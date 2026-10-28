@@ -61,9 +61,12 @@ export function agentExchangesSinceUser(session: Pick<Session, "blocks">): numbe
 }
 
 /** Refuses another agent message once the chat reached the limit. */
-export function assertAgentExchangeAllowed(session: Pick<Session, "blocks">): void {
-  if (agentExchangesSinceUser(session) >= AGENT_EXCHANGE_LIMIT)
+export function assertAgentExchangeAllowed(
+  session: Pick<Session, "blocks">,
+  limit = AGENT_EXCHANGE_LIMIT,
+): void {
+  if (agentExchangesSinceUser(session) >= limit)
     throw new Error(
-      `This chat already exchanged ${AGENT_EXCHANGE_LIMIT} messages with other agents since the user last wrote. Do not message again: give the user what you have and let them decide whether to continue.`,
+      `This chat already exchanged ${limit} messages with other agents since the user last wrote. Do not message again: give the user what you have and let them decide whether to continue.`,
     );
 }

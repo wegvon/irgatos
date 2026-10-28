@@ -1,3 +1,7 @@
+import {
+  MAIN_IRGAT_EXCHANGE_LIMIT,
+  mainIrgatId,
+} from "../../irgats/model/mainIrgat";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { isRemoteProjectPath, looksLikeProject } from "../../projects/model/recents";
 import {
@@ -87,6 +91,7 @@ import {
 } from "../../irgats/model/irgatMemory";
 import {
   assertAgentExchangeAllowed,
+  AGENT_EXCHANGE_LIMIT,
   resolveIrgatContact,
   type IrgatContact,
 } from "../../irgats/model/irgatDirectMessages";
@@ -417,6 +422,14 @@ function requireProject(
 }
 
 /** A Irgat's chat lives outside its projects; project access follows its roster. */
+
+/** The main Irgat coordinates others, so it may exchange more messages. */
+function exchangeLimit(irgatId: string | undefined): number {
+  return irgatId && irgatId === mainIrgatId()
+    ? MAIN_IRGAT_EXCHANGE_LIMIT
+    : AGENT_EXCHANGE_LIMIT;
+}
+
 export function canAccessAgentAppProject(
   source: Session,
   cwd: string,
@@ -1194,7 +1207,7 @@ export async function handleAgentApp(
       throw new Error("App calls cannot enable /operator in another session");
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
       throw new Error("Invalid request ID");
-    assertAgentExchangeAllowed(source);
+    assertAgentExchangeAllowed(source, exchangeLimit(self.id));
     const result = await host.messageIrgat(
       target.id,
       message,
@@ -1228,7 +1241,10 @@ export async function handleAgentApp(
       throw new Error(`${contact.name} does not take messages; it may need a newer Claude Code`);
     if (contact.busy)
       throw new Error(`${contact.name} is busy; try again when it finishes`);
-    assertAgentExchangeAllowed(source);
+    assertAgentExchangeAllowed(
+      source,
+      exchangeLimit(host.irgatOf?.(source.id)?.id),
+    );
     await host.messageExternalClaude(target, message, `app-${source.id}-${requestId}`, source.id);
     return {
       sessionId: contact.id,
