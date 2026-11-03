@@ -146,6 +146,16 @@ impl Loaded {
 
 static STATE: Mutex<Option<Loaded>> = Mutex::new(None);
 static NOTHING_STORED: AtomicBool = AtomicBool::new(false);
+/// The Keychain turned the vault key down in this launch (the user chose
+/// Deny, say). Background work (scrubbing every chat save, agent actions)
+/// then stops asking, so one refusal is not followed by a prompt per chat;
+/// the user's own Vault actions in Settings ask again.
+static KEYCHAIN_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The user acted in Settings > Vault: asking the Keychain again is theirs.
+fn retry_keychain() {
+    KEYCHAIN_REFUSED.store(false, Ordering::Release);
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -204,8 +214,17 @@ fn with_loaded<T>(
 ) -> Result<T, String> {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if state.is_none() {
+        if KEYCHAIN_REFUSED.load(Ordering::Acquire) {
+            return Err("The Keychain refused access to the vault key".into());
+        }
         let path = db_path(app)?;
-        let mut key = keychain_key()?;
+        let mut key = match keychain_key() {
+            Ok(key) => key,
+            Err(error) => {
+                KEYCHAIN_REFUSED.store(true, Ordering::Release);
+                return Err(error);
+            }
+        };
         let opened = Vault::open(&path, &key);
         zeroize::Zeroize::zeroize(&mut key);
         *state = Some(Loaded::new(opened?, now())?);
@@ -1174,6 +1193,7 @@ fn save_core(loaded: &mut Loaded, input: SaveInput, at: i64) -> Result<SecretMet
 
 #[tauri::command(async)]
 pub fn secrets_save(app: AppHandle, input: SaveInput) -> Result<SecretMeta, String> {
+    retry_keychain();
     let meta = with_loaded(&app, |loaded| save_core(loaded, input, now()))?;
     changed(&app);
     Ok(meta)
@@ -1254,6 +1274,7 @@ fn update_core(loaded: &mut Loaded, input: UpdateInput, at: i64) -> Result<Secre
 
 #[tauri::command(async)]
 pub fn secrets_update(app: AppHandle, input: UpdateInput) -> Result<SecretMeta, String> {
+    retry_keychain();
     let meta = with_loaded(&app, |loaded| update_core(loaded, input, now()))?;
     changed(&app);
     Ok(meta)
@@ -1298,6 +1319,7 @@ fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String>
 
 #[tauri::command(async)]
 pub fn secrets_approve(app: AppHandle, input: ApprovalInput) -> Result<(), String> {
+    retry_keychain();
     with_existing(&app, (), |loaded| approve_core(loaded, input))?;
     changed(&app);
     Ok(())
@@ -1305,6 +1327,7 @@ pub fn secrets_approve(app: AppHandle, input: ApprovalInput) -> Result<(), Strin
 
 #[tauri::command(async)]
 pub fn secrets_list(app: AppHandle) -> Result<Vec<SecretMeta>, String> {
+    retry_keychain();
     with_existing(&app, Vec::new(), |loaded| {
         loaded.reload(now())?;
         Ok(loaded.values.iter().map(|(meta, _)| meta.clone()).collect())
@@ -1313,6 +1336,7 @@ pub fn secrets_list(app: AppHandle) -> Result<Vec<SecretMeta>, String> {
 
 #[tauri::command(async)]
 pub fn secrets_revoke(app: AppHandle, id: String) -> Result<(), String> {
+    retry_keychain();
     with_existing(&app, (), |loaded| {
         if let Some(meta) = loaded.vault.get(&id)? {
             loaded.vault.delete(&id)?;
@@ -1326,6 +1350,7 @@ pub fn secrets_revoke(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn secrets_audit(app: AppHandle, limit: Option<u32>) -> Result<Vec<AuditEntry>, String> {
+    retry_keychain();
     let path = db_path(&app)?;
     if !path.exists() {
         return Ok(Vec::new());
