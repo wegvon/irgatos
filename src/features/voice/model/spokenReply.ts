@@ -13,7 +13,8 @@ const REPLY_PROMPTS = 3;
 /**
  * The agent's closing message for the latest turn, once the turn is over.
  * Text before tool calls in the same turn is narration; only the last
- * assistant block answers.
+ * assistant block answers. That includes a reply the agent wrote later on its
+ * own, when work it handed out finished.
  */
 export function latestReply(
   blocks: readonly Block[],
@@ -22,6 +23,10 @@ export function latestReply(
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index];
     if (queued.some((message) => message.blockId === block.id)) continue;
+    // A note the app wrote into the chat (a finished agent's report, say)
+    // is not the user speaking: the reply after it still answers them.
+    if (block.role === "user" && (block.internal || block.irgatSessionCompletion))
+      continue;
     if (block.role === "user") return null;
     if (block.role === "assistant" && block.text.trim())
       return {
@@ -46,6 +51,7 @@ function promptsBefore(
   ) {
     const block = blocks[index];
     if (block.role !== "user" || !block.text.trim()) continue;
+    if (block.internal || block.irgatSessionCompletion) continue;
     if (queued.some((message) => message.blockId === block.id)) continue;
     prompts.unshift(block.text);
   }

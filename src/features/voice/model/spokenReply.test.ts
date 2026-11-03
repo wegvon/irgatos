@@ -22,6 +22,20 @@ describe("latestReply", () => {
     });
   });
 
+  it("reads a later reply written after a finished agent's report", () => {
+    const blocks = [
+      block("u1", "user", "check the pilot"),
+      block("a1", "assistant", "Handed it to an agent."),
+      { ...block("n1", "user", "report"), internal: true } as Block,
+      block("a2", "assistant", "The pilot is ready."),
+    ];
+    expect(latestReply(blocks)).toEqual({
+      id: "a2",
+      text: "The pilot is ready.",
+      prompts: ["check the pilot"],
+    });
+  });
+
   it("is nothing until the agent answers the newest prompt", () => {
     expect(
       latestReply([
