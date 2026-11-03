@@ -720,6 +720,7 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "folders.list",
   "notes.list",
   "notes.read",
+  "kanban.list",
   "artifacts.list",
   "artifacts.read",
   "soul.read",

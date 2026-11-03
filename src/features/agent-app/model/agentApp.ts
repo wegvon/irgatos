@@ -53,6 +53,11 @@ import {
 } from "../../irgats/model/irgatCards";
 import { findIrgat } from "../../irgats/model/irgat";
 import {
+  handleKanbanAgent,
+  isKanbanAgentAction,
+  type KanbanAgentStore,
+} from "../../kanban/model/kanbanAgent";
+import {
   HABITS_MAX,
   READ_ONLY_APP_ACTIONS,
   checkHabitsNow,
@@ -220,6 +225,8 @@ export type AgentAppHost = {
     text: string,
     hash: string,
   ): Promise<string>;
+  /** Board operations for kanban.*; tests swap them for an in-memory board. */
+  kanban?: KanbanAgentStore;
   /** The clock entries are dated by; tests pin it. */
   now?(): Date;
 };
@@ -266,6 +273,11 @@ const FIELDS = new Map<string, readonly string[]>([
   ["folders.list", ["project"]],
   ["folders.move", ["sessionId", "folderId", "newFolderName", "project"]],
   ["notes.list", ["limit", "offset"]],
+  ["kanban.list", ["project"]],
+  ["kanban.add", ["title", "notes", "labels", "column", "sessionId", "project"]],
+  ["kanban.update", ["cardId", "title", "notes", "labels", "project"]],
+  ["kanban.move", ["cardId", "column", "project"]],
+  ["kanban.done", ["cardId", "project"]],
   ["notes.read", ["id"]],
   ["notes.write", ["id", "title", "body", "tags"]],
   ["artifacts.list", ["kind", "limit", "offset"]],
@@ -1256,6 +1268,22 @@ export async function handleAgentApp(
   }
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
+  if (isKanbanAgentAction(action)) {
+    const irgat = host.irgatOf?.(source.id);
+    // An Irgat sees every board it works on unless it names one; a plain
+    // session has only its own project's board.
+    const project =
+      !irgat || input.project !== undefined || irgat.projects.length <= 1
+        ? requireProject(source, input, host)
+        : undefined;
+    return handleKanbanAgent(
+      action,
+      input,
+      { projects: irgat ? irgat.projects : [], ...(project ? { project } : {}) },
+      { sourceId: source.id, requestId },
+      host.kanban,
+    );
+  }
   if (action.startsWith("soul."))
     return handleSoul(source, action, input, host);
   if (action.startsWith("memory."))

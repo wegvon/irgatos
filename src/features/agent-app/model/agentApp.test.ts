@@ -1374,6 +1374,31 @@ describe("agent app commands", () => {
     });
   });
 
+  it("reads the session's own project board through kanban.list", async () => {
+    const { source, host } = fixture();
+    const load = vi.fn(async (project: string) => ({
+      id: "b1",
+      project,
+      columns: [{ id: "c1", title: "Backlog", cards: [], createdAt: 0, updatedAt: 0 }],
+      createdAt: 0,
+    }));
+    host.kanban = {
+      load,
+      create: vi.fn(),
+      update: vi.fn(),
+      move: vi.fn(),
+      link: vi.fn(),
+    };
+    const listed = (await handleAgentApp(source, "board", "kanban.list", {}, host)) as {
+      boards: { project: string; columns: { title: string }[] }[];
+    };
+    expect(load).toHaveBeenCalledWith(source.cwd);
+    expect(listed.boards[0].columns[0].title).toBe("Backlog");
+    await expect(
+      handleAgentApp(source, "bad", "kanban.list", { column: "x" }, host),
+    ).rejects.toThrow();
+  });
+
   it("lists short note previews and reads one full note on request", async () => {
     const { source, host } = fixture();
     const listed = (await handleAgentApp(

@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 63] = [
+const APP_ACTIONS: [&str; 68] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -130,6 +130,11 @@ const APP_ACTIONS: [&str; 63] = [
     "notes.list",
     "notes.read",
     "notes.write",
+    "kanban.list",
+    "kanban.add",
+    "kanban.update",
+    "kanban.move",
+    "kanban.done",
     "artifacts.list",
     "artifacts.read",
     "artifacts.write",
@@ -395,6 +400,21 @@ Actions:
                   to derive it from the body. Use {"id":"...","body":"..."}
                   to edit an existing note; title and tags are also optional.
                   Omitted fields stay unchanged. Reuse --request-id on retries.
+  kanban.list    {}  The user's Kanban boards: columns, cards (id, title,
+                  notes preview, labels) and each card's linked session. An
+                  Irgat gets every project it works on; add "project" for one.
+                  This board is how the user sees all work at a glance: keep
+                  it current as you work.
+  kanban.add     {"title":"Write the Q4 report","notes":"Markdown",
+                  "labels":["finance"],"column":"Backlog","project":"..."}
+                  File a card. column is a title or id (default: the first).
+                  Add "sessionId" to link a session you started for it, so
+                  the card follows that session. Reuse --request-id on retries.
+  kanban.update  {"cardId":"...","title":"...","notes":"...","labels":[]}
+                  Omitted fields stay unchanged.
+  kanban.move    {"cardId":"...","column":"In progress"}
+  kanban.done    {"cardId":"..."}  Move the card to Done once the work is
+                  finished and checked.
   artifacts.list {"limit":30,"offset":0}  Irgat or habit only. Saved artifact titles.
   artifacts.read {"id":"..."}  Full content of one artifact.
   artifacts.write {"kind":"document","title":"PR review",
