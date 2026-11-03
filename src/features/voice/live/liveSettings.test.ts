@@ -13,13 +13,32 @@ import {
 afterEach(() => localStorage.clear());
 
 describe("live voice settings", () => {
-  it("defaults to the native audio model and Puck", () => {
+  it("defaults to Gemini 3.8 Live and Puck", () => {
     expect(loadLiveSettings()).toEqual(LIVE_SETTINGS_DEFAULTS);
-    expect(LIVE_SETTINGS_DEFAULTS.model).toBe(
+    expect(LIVE_SETTINGS_DEFAULTS.model).toBe("models/gemini-3.8-live");
+    expect(LIVE_MODELS.map((model) => model.value)).toContain(
       "models/gemini-2.5-flash-native-audio-preview-12-2025",
     );
-    expect(LIVE_MODELS.map((model) => model.value)).toContain("models/gemini-2.0-flash-live-001");
     expect(LIVE_VOICES).toEqual(["Puck", "Charon", "Kore", "Fenrir", "Aoede"]);
+  });
+
+  it("moves settings saved with an earlier default to Gemini 3.8 Live", () => {
+    localStorage.setItem(
+      "irgat.liveVoice",
+      JSON.stringify({
+        model: "models/gemini-2.5-flash-native-audio-preview-12-2025",
+        voice: "Kore",
+      }),
+    );
+    expect(loadLiveSettings().model).toBe("models/gemini-3.8-live");
+    expect(loadLiveSettings().voice).toBe("Kore");
+  });
+
+  it("keeps an earlier model the user picks after the change", () => {
+    saveLiveSettings({ model: "models/gemini-2.5-flash-native-audio-preview-12-2025" });
+    expect(loadLiveSettings().model).toBe(
+      "models/gemini-2.5-flash-native-audio-preview-12-2025",
+    );
   });
 
   it("saves, notifies and stays stable between changes", () => {

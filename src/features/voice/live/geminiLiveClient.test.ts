@@ -119,7 +119,7 @@ describe("setup", () => {
 
   it("shapes the client messages the way the API reads them", () => {
     expect(audioMessage("QUJD")).toEqual({
-      realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: "QUJD" }] },
+      realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: "QUJD" } },
     });
     expect(textTurnMessage("hi")).toEqual({
       clientContent: { turns: [{ role: "user", parts: [{ text: "hi" }] }], turnComplete: true },

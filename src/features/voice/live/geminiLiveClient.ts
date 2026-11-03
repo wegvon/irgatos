@@ -85,7 +85,7 @@ export function buildSetupMessage(options: LiveSetupOptions) {
 
 export function audioMessage(base64: string) {
   return {
-    realtimeInput: { mediaChunks: [{ mimeType: INPUT_MIME_TYPE, data: base64 }] },
+    realtimeInput: { audio: { mimeType: INPUT_MIME_TYPE, data: base64 } },
   };
 }
 

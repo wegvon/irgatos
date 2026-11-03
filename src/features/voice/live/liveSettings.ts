@@ -6,15 +6,23 @@ export const LIVE_ENDPOINT =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
 export const LIVE_MODELS: { value: string; label: string }[] = [
+  { value: "models/gemini-3.8-live", label: "Gemini 3.8 Live" },
   {
     value: "models/gemini-2.5-flash-native-audio-preview-12-2025",
     label: "Gemini 2.5 Flash native audio",
   },
-  {
-    value: "models/gemini-2.0-flash-live-001",
-    label: "Gemini 2.0 Flash Live",
-  },
 ];
+
+/**
+ * Earlier defaults. Settings saved before Gemini 3.8 Live became the default
+ * still name one of these only because it was preselected, so they move on.
+ */
+const RETIRED_DEFAULT_MODELS = new Set([
+  "models/gemini-2.5-flash-native-audio-preview-12-2025",
+  "models/gemini-2.0-flash-live-001",
+]);
+/** Saved with the settings once the user's model choice is their own. */
+const SETTINGS_VERSION = 2;
 
 export const LIVE_VOICES = ["Puck", "Charon", "Kore", "Fenrir", "Aoede"] as const;
 export type LiveVoiceName = (typeof LIVE_VOICES)[number];
@@ -61,17 +69,24 @@ function read(): string | null {
   }
 }
 
+function storedModel(model: unknown, version: unknown): string {
+  if (typeof model !== "string" || !model.trim()) return LIVE_SETTINGS_DEFAULTS.model;
+  const normalized = normalizeLiveModel(model);
+  return version !== SETTINGS_VERSION && RETIRED_DEFAULT_MODELS.has(normalized)
+    ? LIVE_SETTINGS_DEFAULTS.model
+    : normalized;
+}
+
 function parse(raw: string | null): LiveVoiceSettings {
   if (!raw) return LIVE_SETTINGS_DEFAULTS;
   try {
-    const stored = JSON.parse(raw) as Partial<Record<keyof LiveVoiceSettings, unknown>>;
+    const stored = JSON.parse(raw) as Partial<
+      Record<keyof LiveVoiceSettings | "version", unknown>
+    >;
     const bool = (value: unknown, fallback: boolean) =>
       typeof value === "boolean" ? value : fallback;
     return {
-      model:
-        typeof stored.model === "string" && stored.model.trim()
-          ? normalizeLiveModel(stored.model)
-          : LIVE_SETTINGS_DEFAULTS.model,
+      model: storedModel(stored.model, stored.version),
       voice: (LIVE_VOICES as readonly unknown[]).includes(stored.voice)
         ? (stored.voice as LiveVoiceName)
         : LIVE_SETTINGS_DEFAULTS.voice,
@@ -97,7 +112,10 @@ export function saveLiveSettings(patch: Partial<LiveVoiceSettings>) {
   const next = { ...loadLiveSettings(), ...patch };
   next.model = normalizeLiveModel(next.model);
   try {
-    localStorage.setItem(KEY, JSON.stringify(next));
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ ...next, version: SETTINGS_VERSION }),
+    );
   } catch {
     // private mode / quota
   }
