@@ -5,12 +5,17 @@ import { Plus, Share } from "../../../shared/ui/icons";
 import { listSecrets, type SecretMeta } from "../../secrets/model/secrets";
 import {
   SHARED_MCP_NAME_PATTERN,
+  SHARED_MCP_OAUTH_REDIRECT,
+  cancelSharedMcpSignIn,
   executorMcpUrl,
   listSharedMcp,
   removeSharedMcp,
   saveSharedMcp,
   sharedMcpAuthLabel,
   sharedMcpHost,
+  signInSharedMcp,
+  signOutSharedMcp,
+  signedInSharedMcp,
   testSharedMcp,
   usableVaultKeys,
   type SharedMcpAuth,
@@ -32,6 +37,8 @@ export function SharedMcpSettings() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [tests, setTests] = useState<Record<string, string>>({});
+  const [signedIn, setSignedIn] = useState<string[]>([]);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -41,6 +48,12 @@ export function SharedMcpSettings() {
       ]);
       setServers(Array.isArray(list) ? list : []);
       setExecutorUrl(executor);
+      if (
+        Array.isArray(list) &&
+        list.some((server) => server.auth.kind === "oauth")
+      ) {
+        setSignedIn(await signedInSharedMcp().catch(() => []));
+      }
       // The Vault opens with the Keychain; only ask it when a key is in use.
       if (
         Array.isArray(list) &&
@@ -95,8 +108,39 @@ export function SharedMcpSettings() {
       }));
     } catch (cause) {
       setTests((current) => ({ ...current, [server.id]: String(cause) }));
+    } finally {
+      // A refused refresh signs the server out; show that at once.
+      if (server.auth.kind === "oauth") {
+        setSignedIn(await signedInSharedMcp().catch(() => []));
+      }
     }
   }
+
+  async function signIn(server: SharedMcpServer) {
+    setSigningIn(server.id);
+    setError("");
+    setTests((current) => ({
+      ...current,
+      [server.id]: "Finish signing in in your browser…",
+    }));
+    try {
+      await signInSharedMcp(server.id);
+      await refresh();
+      await test(server);
+    } catch (cause) {
+      setTests((current) => ({ ...current, [server.id]: String(cause) }));
+    } finally {
+      setSigningIn(null);
+    }
+  }
+
+  const signOut = (server: SharedMcpServer) =>
+    run(server.id, async () => {
+      await signOutSharedMcp(server.id);
+      setTests((current) => ({ ...current, [server.id]: "Signed out" }));
+      setSignedIn((current) => current.filter((id) => id !== server.id));
+      await refresh();
+    });
 
   const toggle = (server: SharedMcpServer) =>
     run(server.id, async () => {
@@ -194,7 +238,11 @@ export function SharedMcpSettings() {
                 </div>
                 <div className="mt-0.5 truncate text-[12px] text-content/45">
                   {sharedMcpHost(server.url)} ·{" "}
-                  {sharedMcpAuthLabel(server.auth, secrets)}
+                  {sharedMcpAuthLabel(
+                    server.auth,
+                    secrets,
+                    signedIn.includes(server.id),
+                  )}
                 </div>
                 {tests[server.id] ? (
                   <div className="mt-0.5 text-[11px] text-content/55">
@@ -202,8 +250,29 @@ export function SharedMcpSettings() {
                   </div>
                 ) : null}
               </div>
+              {server.auth.kind === "oauth" ? (
+                signingIn === server.id ? (
+                  <SecondaryButton onClick={() => void cancelSharedMcpSignIn()}>
+                    Cancel sign-in
+                  </SecondaryButton>
+                ) : signedIn.includes(server.id) ? (
+                  <SecondaryButton
+                    disabled={busy !== null || signingIn !== null}
+                    onClick={() => void signOut(server)}
+                  >
+                    Sign out
+                  </SecondaryButton>
+                ) : (
+                  <SecondaryButton
+                    disabled={busy !== null || signingIn !== null}
+                    onClick={() => void signIn(server)}
+                  >
+                    Sign in
+                  </SecondaryButton>
+                )
+              ) : null}
               <SecondaryButton
-                disabled={busy !== null}
+                disabled={busy !== null || signingIn !== null}
                 onClick={() => void test(server)}
               >
                 Test
@@ -242,7 +311,8 @@ export function SharedMcpSettings() {
               const saved = await saveSharedMcp(server);
               setAdding(false);
               await refresh();
-              await test(saved);
+              if (saved.auth.kind === "oauth") void signIn(saved);
+              else await test(saved);
             })
           }
           busy={busy !== null}
@@ -274,13 +344,18 @@ function AddSharedServer({
   const [url, setUrl] = useState("");
   const [choice, setChoice] = useState<AuthChoice>("none");
   const [secretId, setSecretId] = useState("");
+  const [clientId, setClientId] = useState("");
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const auth: SharedMcpAuth =
       choice === "vault"
         ? { kind: "vault", secretId: secretId || keys[0]?.id || "" }
-        : { kind: choice };
+        : choice === "oauth"
+          ? clientId.trim()
+            ? { kind: "oauth", clientId: clientId.trim() }
+            : { kind: "oauth" }
+          : { kind: choice };
     onSave({ id: "", name: name.trim(), url: url.trim(), auth, enabled: true });
   }
 
@@ -322,6 +397,7 @@ function AddSharedServer({
           className={inputClass}
         >
           <option value="none">None</option>
+          <option value="oauth">Sign in with browser (OAuth)</option>
           {executorUrl ? (
             <option value="executor">Mail's Executor key</option>
           ) : null}
@@ -330,6 +406,25 @@ function AddSharedServer({
           </option>
         </select>
       </label>
+      {choice === "oauth" ? (
+        <label className="block text-xs text-content/65">
+          Client ID (optional)
+          <input
+            value={clientId}
+            onChange={(event) => setClientId(event.target.value)}
+            className={inputClass}
+            placeholder="Leave empty to let Irgatos register itself"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <span className="mt-1 block text-[11px] text-content/40">
+            Saving opens your browser to sign in. Most servers register Irgatos
+            on their own; if one asks for a client ID, register an app there
+            with the redirect URI {SHARED_MCP_OAUTH_REDIRECT}. Servers that also
+            need a client secret are not supported yet.
+          </span>
+        </label>
+      ) : null}
       {choice === "vault" ? (
         <label className="block text-xs text-content/65">
           Vault key (sent as a Bearer token)

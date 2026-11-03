@@ -2,7 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import type { SecretMeta } from "../../secrets/model/secrets";
 
 export type SharedMcpAuth =
-  { kind: "none" } | { kind: "executor" } | { kind: "vault"; secretId: string };
+  | { kind: "none" }
+  | { kind: "executor" }
+  | { kind: "vault"; secretId: string }
+  /** Browser sign-in; `clientId` only for servers that do not let apps
+   * register themselves. */
+  | { kind: "oauth"; clientId?: string };
+
+/** The redirect a hand-registered OAuth client must allow; matches
+ * `oauth::FIXED_PORT` in src-tauri/src/shared_mcp/oauth.rs. */
+export const SHARED_MCP_OAUTH_REDIRECT = "http://127.0.0.1:47821/callback";
 
 /** An MCP server every agent gets, signed in once in Irgatos. */
 export type SharedMcpServer = {
@@ -35,6 +44,26 @@ export function testSharedMcp(id: string): Promise<SharedMcpTest> {
   return invoke<SharedMcpTest>("shared_mcp_test", { id });
 }
 
+/** Opens the browser to sign in; settles when the browser comes back, the
+ * sign-in is cancelled, or it times out. */
+export function signInSharedMcp(id: string): Promise<void> {
+  return invoke("shared_mcp_sign_in", { id });
+}
+
+export function cancelSharedMcpSignIn(): Promise<void> {
+  return invoke("shared_mcp_sign_in_cancel");
+}
+
+export function signOutSharedMcp(id: string): Promise<void> {
+  return invoke("shared_mcp_sign_out", { id });
+}
+
+/** Ids of OAuth servers that have tokens for their current URL. */
+export async function signedInSharedMcp(): Promise<string[]> {
+  const ids = await invoke<string[] | null>("shared_mcp_signed_in");
+  return Array.isArray(ids) ? ids : [];
+}
+
 /** Executor's MCP URL when Mail is connected, else null. */
 export async function executorMcpUrl(): Promise<string | null> {
   return (await invoke<string | null>("shared_mcp_executor_url")) ?? null;
@@ -57,10 +86,13 @@ export function usableVaultKeys(secrets: SecretMeta[]): SecretMeta[] {
 export function sharedMcpAuthLabel(
   auth: SharedMcpAuth,
   secrets: SecretMeta[],
+  signedIn = false,
 ): string {
   switch (auth.kind) {
     case "none":
       return "No sign-in";
+    case "oauth":
+      return signedIn ? "OAuth · signed in" : "OAuth · not signed in";
     case "executor":
       return "Mail's Executor key";
     case "vault": {

@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 let container: HTMLDivElement;
 let root: Root;
 let saved: Record<string, unknown>[];
+let signedIn: string[];
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -23,6 +24,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   saved = [];
+  signedIn = [];
   invoke.mockReset();
   invoke.mockImplementation(async (command: string, args?: unknown) => {
     switch (command) {
@@ -45,6 +47,14 @@ beforeEach(() => {
         return undefined;
       case "secrets_list":
         return [];
+      case "shared_mcp_signed_in":
+        return signedIn;
+      case "shared_mcp_sign_in":
+        signedIn = ["s1"];
+        return undefined;
+      case "shared_mcp_sign_out":
+        signedIn = [];
+        return undefined;
       default:
         return undefined;
     }
@@ -122,4 +132,62 @@ it("turns a server off and removes it after confirming", async () => {
   await settle();
   expect(ask).toHaveBeenCalled();
   expect(invoke).toHaveBeenCalledWith("shared_mcp_remove", { id: "s1" });
+});
+
+function setField(
+  element: HTMLInputElement | HTMLSelectElement,
+  value: string,
+) {
+  const proto =
+    element instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
+  element.dispatchEvent(
+    new Event(element instanceof HTMLSelectElement ? "change" : "input", {
+      bubbles: true,
+    }),
+  );
+}
+
+it("adds an OAuth server, signs in through the browser, then checks it", async () => {
+  await act(async () => root.render(createElement(SharedMcpSettings)));
+  await settle();
+  await act(async () => button("Add a shared MCP server").click());
+  await settle();
+
+  const [name, url] = Array.from(container.querySelectorAll("input"));
+  await act(async () => {
+    setField(name, "linear");
+    setField(url, "https://mcp.linear.app/mcp");
+    setField(container.querySelector("select")!, "oauth");
+  });
+  await settle();
+  expect(container.textContent).toContain("http://127.0.0.1:47821/callback");
+
+  await act(async () => {
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  await settle();
+
+  expect(invoke).toHaveBeenCalledWith("shared_mcp_save", {
+    server: {
+      id: "",
+      name: "linear",
+      url: "https://mcp.linear.app/mcp",
+      auth: { kind: "oauth" },
+      enabled: true,
+    },
+  });
+  expect(invoke).toHaveBeenCalledWith("shared_mcp_sign_in", { id: "s1" });
+  expect(invoke).toHaveBeenCalledWith("shared_mcp_test", { id: "s1" });
+  expect(container.textContent).toContain("OAuth · signed in");
+
+  await act(async () => button("Sign out").click());
+  await settle();
+  expect(invoke).toHaveBeenCalledWith("shared_mcp_sign_out", { id: "s1" });
+  expect(container.textContent).toContain("OAuth · not signed in");
+  expect(button("Sign in")).toBeTruthy();
 });

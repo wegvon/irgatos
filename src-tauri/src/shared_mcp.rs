@@ -1,7 +1,7 @@
 //! MCP servers shared by every agent. The user adds a remote server once in
-//! Settings > MCP, with its sign-in (the Executor key Mail already uses, or a
-//! key saved in the Vault), and every agent Irgatos starts gets it, whatever
-//! harness runs it.
+//! Settings > MCP, with its sign-in (the Executor key Mail already uses, a
+//! key saved in the Vault, or OAuth in the browser), and every agent Irgatos
+//! starts gets it, whatever harness runs it.
 //!
 //! Agents never see the key. Each one gets a local stdio server instead,
 //! `Irgatos mcp-bridge <id>`, which hands every JSON-RPC message to the app
@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
+
+mod oauth;
 
 const CONFIG_FILE: &str = "shared-mcp.json";
 pub const BRIDGE_COMMAND: &str = "mcp-bridge";
@@ -44,6 +46,20 @@ pub enum Auth {
         #[serde(rename = "secretId")]
         secret_id: String,
     },
+    /// OAuth in the browser, as the MCP authorization spec describes; the
+    /// tokens live apart from this config. `client_id` is for servers that
+    /// do not let apps register themselves.
+    #[serde(rename = "oauth")]
+    OAuth {
+        #[serde(default, rename = "clientId", skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+}
+
+impl Auth {
+    fn is_oauth(&self) -> bool {
+        matches!(self, Auth::OAuth { .. })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -144,12 +160,27 @@ fn validate(server: &Server, others: &[Server]) -> Result<(), String> {
             return Err("Vault keys are sent to HTTPS servers only".into());
         }
     }
+    if let Auth::OAuth {
+        client_id: Some(client_id),
+    } = &server.auth
+    {
+        if client_id.trim().is_empty() || client_id.chars().count() > 256 {
+            return Err("Enter the client ID, or leave it empty".into());
+        }
+    }
     Ok(())
 }
 
 fn upsert(config: &mut Config, mut server: Server) -> Result<Server, String> {
     server.name = server.name.trim().to_string();
     server.url = checked_url(&server.url)?;
+    if let Auth::OAuth { client_id } = &mut server.auth {
+        *client_id = client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+    }
     if server.id.trim().is_empty() {
         server.id = uuid::Uuid::new_v4().simple().to_string();
     }
@@ -211,7 +242,45 @@ pub fn shared_mcp_remove(app: AppHandle, id: String) -> Result<(), String> {
     let dir = data_dir(&app)?;
     let mut config = load(&dir);
     config.servers.retain(|server| server.id != id);
-    save(&dir, &config)
+    save(&dir, &config)?;
+    oauth::forget(&dir, &id)
+}
+
+/// Opens the browser to sign `id` in with OAuth; finishes when the browser
+/// comes back, is cancelled, or times out.
+#[tauri::command]
+pub async fn shared_mcp_sign_in(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let server = find(&app, &id)?;
+        let Auth::OAuth { client_id } = &server.auth else {
+            return Err(format!("{} does not sign in with OAuth", server.name));
+        };
+        oauth::sign_in(&data_dir(&app)?, &server, client_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn shared_mcp_sign_in_cancel() {
+    oauth::cancel();
+}
+
+#[tauri::command]
+pub fn shared_mcp_sign_out(app: AppHandle, id: String) -> Result<(), String> {
+    oauth::forget(&data_dir(&app)?, &id)
+}
+
+/// The OAuth servers that are signed in, by id.
+#[tauri::command]
+pub fn shared_mcp_signed_in(app: AppHandle) -> Result<Vec<String>, String> {
+    let dir = data_dir(&app)?;
+    Ok(load(&dir)
+        .servers
+        .into_iter()
+        .filter(|server| server.auth.is_oauth() && oauth::signed_in(&dir, server))
+        .map(|server| server.id)
+        .collect())
 }
 
 #[tauri::command]
@@ -292,10 +361,16 @@ fn find(app: &AppHandle, id: &str) -> Result<Server, String> {
 }
 
 /// The header value that signs a request in, fetched for every request so a
-/// changed or removed key takes effect at once.
-fn authorization(app: &AppHandle, server: &Server) -> Result<Option<Zeroizing<String>>, String> {
+/// changed or removed key takes effect at once. `rejected` is the value the
+/// server just turned down, so an OAuth token gets refreshed.
+fn authorization(
+    app: &AppHandle,
+    server: &Server,
+    rejected: Option<&str>,
+) -> Result<Option<Zeroizing<String>>, String> {
     let key = match &server.auth {
         Auth::None => return Ok(None),
+        Auth::OAuth { .. } => return oauth::bearer(&data_dir(app)?, server, rejected).map(Some),
         Auth::Executor => crate::mail::executor_key(app)?
             .map(Zeroizing::new)
             .ok_or("Connect Executor on the Mail page first")?,
@@ -304,7 +379,13 @@ fn authorization(app: &AppHandle, server: &Server) -> Result<Option<Zeroizing<St
     Ok(Some(Zeroizing::new(format!("Bearer {}", key.trim()))))
 }
 
-type Signer = Box<dyn Fn() -> Result<Option<Zeroizing<String>>, String> + Send + Sync>;
+/// An answer (or HTTP error), and the Authorization value that was sent.
+type Posted = (
+    Result<ureq::Response, ureq::Error>,
+    Option<Zeroizing<String>>,
+);
+
+type Signer = Box<dyn Fn(Option<&str>) -> Result<Option<Zeroizing<String>>, String> + Send + Sync>;
 
 /// One agent's connection to one upstream server: the MCP session it opened.
 struct Upstream {
@@ -318,7 +399,10 @@ struct Upstream {
 impl Upstream {
     fn new(app: AppHandle, server: Server) -> Self {
         let signed = server.clone();
-        Self::with_signer(server, Box::new(move || authorization(&app, &signed)))
+        Self::with_signer(
+            server,
+            Box::new(move |rejected| authorization(&app, &signed, rejected)),
+        )
     }
 
     fn with_signer(server: Server, sign: Signer) -> Self {
@@ -334,12 +418,18 @@ impl Upstream {
         }
     }
 
-    fn request(&self, method: &str) -> Result<ureq::Request, String> {
+    /// The request, and the sign-in it carries.
+    fn request(
+        &self,
+        method: &str,
+        rejected: Option<&str>,
+    ) -> Result<(ureq::Request, Option<Zeroizing<String>>), String> {
         let mut request = self
             .agent
             .request(method, &self.server.url)
             .set("Accept", "application/json, text/event-stream");
-        if let Some(value) = (self.sign)()? {
+        let signed = (self.sign)(rejected)?;
+        if let Some(value) = &signed {
             request = request.set("Authorization", value.as_str());
         }
         if let Some(session) = self
@@ -358,18 +448,50 @@ impl Upstream {
         {
             request = request.set("MCP-Protocol-Version", &protocol);
         }
-        Ok(request)
+        Ok((request, signed))
+    }
+
+    /// Posts `body`: what came back, and the sign-in it carried.
+    fn post(&self, body: &str, rejected: Option<&str>) -> Result<Posted, String> {
+        let (request, signed) = self.request("POST", rejected)?;
+        Ok((
+            request
+                .set("Content-Type", "application/json")
+                .send_string(body),
+            signed,
+        ))
     }
 
     /// Sends one message and passes each message that comes back to `emit`,
     /// as it arrives.
     fn send(&self, message: &Value, emit: &mut dyn FnMut(Value)) -> Result<(), String> {
-        let response = self
-            .request("POST")?
-            .set("Content-Type", "application/json")
-            .send_string(&message.to_string());
+        let body = message.to_string();
+        let (mut response, signed) = self.post(&body, None)?;
+        // An OAuth token can run out early: refresh once and try again.
+        if self.server.auth.is_oauth() && matches!(response, Err(ureq::Error::Status(401, _))) {
+            if let Some(sent) = signed.as_deref() {
+                response = self.post(&body, Some(sent))?.0;
+            }
+        }
         let response = match response {
             Ok(response) => response,
+            Err(ureq::Error::Status(403, response))
+                if self.server.auth.is_oauth()
+                    && response
+                        .header("www-authenticate")
+                        .is_some_and(|h| h.contains("insufficient_scope")) =>
+            {
+                return Err(format!(
+                    "{} needs more access than this sign-in gave; sign in again in Irgatos Settings > MCP",
+                    self.server.name
+                ))
+            }
+            Err(ureq::Error::Status(401, _)) if self.server.auth.is_oauth() => {
+                return Err(format!(
+                    "{}'s sign-in ran out; sign in again in Irgatos Settings > MCP",
+                    self.server.name
+                ))
+            }
             Err(ureq::Error::Status(401 | 403, _)) if self.server.auth == Auth::None => {
                 return Err(format!(
                     "{} needs a sign-in; pick one for it in Irgatos Settings > MCP",
@@ -447,7 +569,7 @@ impl Upstream {
     /// Ends the upstream session, as the spec asks of a client that leaves.
     fn close(&self) {
         if self.session_id().is_some() {
-            if let Ok(request) = self.request("DELETE") {
+            if let Ok((request, _)) = self.request("DELETE", None) {
                 let _ = request.timeout(Duration::from_secs(5)).call();
             }
         }
@@ -537,11 +659,17 @@ fn serve(stream: TcpStream, app: AppHandle) {
         Err(error) => return eprintln!("shared MCP: {error}"),
     };
     let scrub_app = app.clone();
+    let oauth_id = server.auth.is_oauth().then(|| server.id.clone());
     relay(
         reader,
         Upstream::new(app, server),
         // Agents read these into the model: no saved secret goes back.
-        Arc::new(move |value: &mut Value| crate::secrets::scrub_for_model(&scrub_app, value)),
+        Arc::new(move |value: &mut Value| {
+            crate::secrets::scrub_for_model(&scrub_app, value);
+            if let (Some(id), Ok(dir)) = (&oauth_id, data_dir(&scrub_app)) {
+                oauth::scrub(&dir, id, value);
+            }
+        }),
     );
 }
 
@@ -871,7 +999,7 @@ mod tests {
         let (url, seen) = mock_upstream();
         let upstream = Upstream::with_signer(
             server("mock", &url, Auth::None),
-            Box::new(|| Ok(Some(Zeroizing::new("Bearer k".to_string())))),
+            Box::new(|_| Ok(Some(Zeroizing::new("Bearer k".to_string())))),
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut agent = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -933,7 +1061,7 @@ mod tests {
         let (url, _) = mock_upstream();
         let upstream = Upstream::with_signer(
             server("mock", &url, Auth::Executor),
-            Box::new(|| Ok(Some(Zeroizing::new("Bearer wrong".to_string())))),
+            Box::new(|_| Ok(Some(Zeroizing::new("Bearer wrong".to_string())))),
         );
         let messages = upstream.call(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
         assert_eq!(
@@ -941,9 +1069,71 @@ mod tests {
             "mock rejected the sign-in saved in Irgatos"
         );
         let unsigned =
-            Upstream::with_signer(server("mock", &url, Auth::None), Box::new(|| Ok(None)));
+            Upstream::with_signer(server("mock", &url, Auth::None), Box::new(|_| Ok(None)));
         let messages = unsigned.call(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
         assert!(messages.unwrap_err().contains("needs a sign-in"));
+    }
+
+    #[test]
+    fn an_oauth_token_turned_down_is_refreshed_once_and_retried() {
+        let (url, _) = mock_upstream();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let upstream = Upstream::with_signer(
+            server("mock", &url, Auth::OAuth { client_id: None }),
+            Box::new(move |rejected: Option<&str>| {
+                log.lock().unwrap().push(rejected.map(str::to_string));
+                let token = if rejected.is_some() { "k" } else { "stale" };
+                Ok(Some(Zeroizing::new(format!("Bearer {token}"))))
+            }),
+        );
+        let messages = upstream
+            .call(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+            .unwrap();
+        assert_eq!(messages[0]["result"]["serverInfo"]["name"], "mock");
+        assert_eq!(
+            asked.lock().unwrap().clone(),
+            vec![None, Some("Bearer stale".to_string())]
+        );
+
+        let never = Upstream::with_signer(
+            server("mock", &url, Auth::OAuth { client_id: None }),
+            Box::new(|_| Ok(Some(Zeroizing::new("Bearer stale".to_string())))),
+        );
+        let error = never
+            .call(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+            .unwrap_err();
+        assert!(error.contains("sign in again"), "{error}");
+    }
+
+    #[test]
+    fn oauth_auth_keeps_an_optional_client_id() {
+        let parsed: Server = serde_json::from_value(json!({
+            "id": "1", "name": "n", "url": "https://x.example",
+            "auth": {"kind": "oauth"}
+        }))
+        .unwrap();
+        assert_eq!(parsed.auth, Auth::OAuth { client_id: None });
+        assert_eq!(
+            serde_json::to_value(Auth::OAuth {
+                client_id: Some("abc".into())
+            })
+            .unwrap(),
+            json!({"kind": "oauth", "clientId": "abc"})
+        );
+        let mut config = Config::default();
+        let saved = upsert(
+            &mut config,
+            server(
+                "n",
+                "https://x.example/mcp",
+                Auth::OAuth {
+                    client_id: Some("  ".into()),
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(saved.auth, Auth::OAuth { client_id: None });
     }
 
     #[test]
