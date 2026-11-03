@@ -41,6 +41,8 @@ let irgatCount = 0;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // These cover the Changes section, a developer surface.
+  localStorage.setItem("irgat.developerMode", "1");
   vi.stubGlobal(
     "ResizeObserver",
     class {

@@ -450,6 +450,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "zoom font size bigger smaller ui",
   },
   {
+    id: "developer-mode",
+    section: "appearance",
+    label: "Developer mode",
+    keywords: "developer code changes diff git github inbox pull request pr advanced gelistirici",
+  },
+  {
     id: "collapsed-project-rail",
     section: "appearance",
     label: "Collapsed project rail",

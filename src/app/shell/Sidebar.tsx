@@ -216,7 +216,10 @@ import {
   type IrgatStatus,
 } from "../../features/irgats/model/irgat";
 import { IrgatRailMascot } from "../../features/irgats/ui/IrgatRailMascot";
-import { useRailIrgatsPinned } from "../../features/settings/model/displayPrefs";
+import {
+  useDeveloperMode,
+  useRailIrgatsPinned,
+} from "../../features/settings/model/displayPrefs";
 import type { PickerIrgats } from "../../features/projects/ui/SearchableProjectPicker";
 import { isHabitRun } from "../../features/irgats/model/irgatHabits";
 import {
@@ -482,7 +485,7 @@ function SidebarComponent({
   onRemoveProject,
   onNew,
   onSearch,
-  onOpenInbox,
+  onOpenInbox: onOpenInboxProp,
   onOpenInboxItem,
   onOpenNotes,
   onOpenAutomations,
@@ -535,7 +538,12 @@ function SidebarComponent({
   irgatViewActive = false,
 }: Props) {
   const remoteProject = isRemoteProjectPath(cwd);
-  const tab: SidebarTabId = requestedTab;
+  const developerMode = useDeveloperMode();
+  const onOpenInbox = developerMode ? onOpenInboxProp : undefined;
+  // Code changes are a developer surface; without developer mode the
+  // workspace falls back to its sessions.
+  const tab: SidebarTabId =
+    !developerMode && requestedTab === "changes" ? "sessions" : requestedTab;
   const remote = useRemoteProjectSessions(cwd, remoteProject);
   const hostProject = remoteProject ? remoteProjectFor(cwd) : undefined;
   const remoteChange = async (
@@ -845,7 +853,9 @@ function SidebarComponent({
   const sessionListKey = `${cwd}\0${sessionFilters.showArchived}\0${sessionFilters.time}\0${sessionFilters.hiddenHarnesses.join(",")}\0${sessionFilters.status.working}\0${sessionFilters.status.needsApproval}\0${sessionFilters.status.done}\0${searchQuery}`;
   const sessionHarnesses = harnessesInSessions(projectSessions);
   const narrowedByUser = searchNarrowed || filtersActive;
-  const visibleTabs = workspaceHeaderTabs(tabOrder);
+  const visibleTabs = workspaceHeaderTabs(tabOrder).filter(
+    (item) => developerMode || item !== "changes",
+  );
   const sortable = useAnimatedReorder(visibleTabs, (ids) => {
     const next = reorderWorkspaceHeaderTabs(tabOrder, ids);
     setTabOrder(next);
@@ -3043,20 +3053,22 @@ function CompactProjectRail({
           active={searchActive}
           onClick={action(searchActive, onSearch)}
         />
-        <CompactRailAction
-          label={inboxUnseen ? "Inbox, new items" : "Inbox"}
-          icon={Inbox}
-          active={inboxActive}
-          dot={inboxUnseen}
-          onClick={action(inboxActive, onOpenInbox)}
-          onOpenContextMenu={(x, y) => {
-            inboxTrigger.current =
-              document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-            setInboxMenu({ x, y });
-          }}
-        />
+        {onOpenInbox ? (
+          <CompactRailAction
+            label={inboxUnseen ? "Inbox, new items" : "Inbox"}
+            icon={Inbox}
+            active={inboxActive}
+            dot={inboxUnseen}
+            onClick={action(inboxActive, onOpenInbox)}
+            onOpenContextMenu={(x, y) => {
+              inboxTrigger.current =
+                document.activeElement instanceof HTMLElement
+                  ? document.activeElement
+                  : null;
+              setInboxMenu({ x, y });
+            }}
+          />
+        ) : null}
         {onOpenMail ? (
           <CompactRailAction
             label="Mail"

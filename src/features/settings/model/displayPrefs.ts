@@ -97,6 +97,24 @@ export const saveRailIrgatsPinned = railIrgatsPinned.save;
 export const subscribeRailIrgatsPinned = railIrgatsPinned.subscribe;
 export const useRailIrgatsPinned = railIrgatsPinned.useFlag;
 
+const DEVELOPER_MODE_KEY = "irgat.developerMode";
+export const DEVELOPER_MODE_DEFAULT = false;
+/** Fired on `window` whenever developer mode flips (detail: boolean). */
+export const DEVELOPER_MODE_CHANGE_EVENT = "irgat:developermodechange";
+const developerMode = flagStore(
+  DEVELOPER_MODE_KEY,
+  DEVELOPER_MODE_DEFAULT,
+  DEVELOPER_MODE_CHANGE_EVENT,
+);
+
+/**
+ * Developer surfaces (code changes, the GitHub inbox) stay hidden until this
+ * is on. Off by default: Irgatos is run by someone who manages Irgats, not code.
+ */
+export const loadDeveloperMode = developerMode.load;
+export const saveDeveloperMode = developerMode.save;
+export const useDeveloperMode = developerMode.useFlag;
+
 const NEXT_PROMPT_KEY = "irgat.nextPromptSuggestions";
 export const NEXT_PROMPT_DEFAULT = true;
 /** Fired on `window` whenever next-message suggestions flip (detail: boolean). */

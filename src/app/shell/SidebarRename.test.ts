@@ -102,6 +102,8 @@ beforeEach(() => {
     removeItem: (key: string) => stored.delete(key),
     clear: () => stored.clear(),
   });
+  // These cover the developer surfaces (Changes, the GitHub inbox).
+  stored.set("irgat.developerMode", "1");
   props = {
     cwd: "/workspace/project",
     open: true,
@@ -2484,4 +2486,20 @@ it("labels preserved sessions as having no branch selected", () => {
   act(render);
   expect(card().textContent).not.toContain("No branch selected");
   expect(card().textContent).toContain("project/main");
+});
+
+describe("without developer mode", () => {
+  it("hides the Changes tab and the Inbox", async () => {
+    localStorage.removeItem("irgat.developerMode");
+    props.projectRailOpen = false;
+    props.onOpenInbox = vi.fn();
+    props.tab = "changes";
+    await act(async () => render());
+    const labels = [...container.querySelectorAll("button")].map(
+      (button) => button.getAttribute("aria-label") ?? "",
+    );
+    expect(labels.some((label) => label.startsWith("Inbox"))).toBe(false);
+    expect(labels.some((label) => label.startsWith("Changes"))).toBe(false);
+    expect(container.querySelector("[data-source-control]")).toBeNull();
+  });
 });

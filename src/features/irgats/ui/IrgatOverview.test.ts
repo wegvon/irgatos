@@ -55,6 +55,8 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // These cover the Changes tab, a developer surface.
+  localStorage.setItem("irgat.developerMode", "1");
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -321,4 +323,17 @@ it("shows what the Irgat orchestrated as a tree on the Agents tab", async () => 
   expect(cards[0].dataset.agentId).toBe("irgat-chat");
   expect(cards[0].textContent).toContain("Broski");
   expect(cards.map((card) => card.dataset.agentId).sort()).toEqual(["a", "b", "irgat-chat"]);
+});
+
+it("leaves out the Changes tab without developer mode", async () => {
+  localStorage.removeItem("irgat.developerMode");
+  await render(
+    "changes",
+    vi.fn(),
+    changes({ files: 3, additions: 12, deletions: 4 }),
+  );
+  expect(tabs().map((tab) => tab.getAttribute("aria-label"))).not.toContain(
+    "Changes",
+  );
+  expect(container.querySelector("[data-changes-view]")).toBeNull();
 });

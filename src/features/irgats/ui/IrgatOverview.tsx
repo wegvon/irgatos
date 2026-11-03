@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useDeveloperMode } from "../../settings/model/displayPrefs";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   Artifacts,
@@ -182,9 +183,9 @@ export function IrgatOverview({
   sessions,
   history,
   documents,
-  changes,
+  changes: changesProp,
   settings,
-  tab,
+  tab: tabProp,
   onTabChange,
   onOpenSession,
   sessionActions,
@@ -203,6 +204,11 @@ export function IrgatOverview({
   windowControls,
   onRetryAgent,
 }: Props) {
+  const developerMode = useDeveloperMode();
+  // Code changes are a developer surface, hidden without developer mode.
+  const changes = developerMode ? changesProp : undefined;
+  const tab: IrgatOverviewTab =
+    !developerMode && tabProp === "changes" ? "all" : tabProp;
   const lock = useLockOverscroll<HTMLDivElement>();
   const habitsLoad = useHabitsLoad(irgatId, state.status);
   const habits = habitsLoad.habits;
@@ -741,13 +747,17 @@ function OverviewTabs({
   counts: Record<IrgatOverviewTab, number | undefined>;
   onChange: (tab: IrgatOverviewTab) => void;
 }) {
+  const developerMode = useDeveloperMode();
+  const visibleTabs = TABS.filter(
+    (entry) => developerMode || entry.id !== "changes",
+  );
   return (
     <div
       role="tablist"
       aria-label="Overview"
       className="-ml-2 flex items-center gap-0.5"
     >
-      {TABS.map(({ id, label, icon: Icon }) => {
+      {visibleTabs.map(({ id, label, icon: Icon }) => {
         const selected = id === tab;
         const count = counts[id];
         return (

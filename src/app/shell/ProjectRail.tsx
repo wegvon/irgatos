@@ -85,6 +85,7 @@ import {
 import { DevModeSlot, TabVisitNav } from "./TitleBar";
 import { CompactRailAction } from "./CompactRailAction";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
+import { useDeveloperMode } from "../../features/settings/model/displayPrefs";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { SettingsNav } from "./SettingsRail";
 import { Shimmer } from "../../shared/ui/Shimmer";
@@ -189,7 +190,7 @@ export function ProjectRail({
   onGoForward,
   onSearch,
   searchActive = false,
-  onOpenInbox,
+  onOpenInbox: onOpenInboxProp,
   inboxActive = false,
   chatActive = false,
   chats,
@@ -229,6 +230,8 @@ export function ProjectRail({
   onDismissUpdate,
   irgats,
 }: Props) {
+  const developerMode = useDeveloperMode();
+  const onOpenInbox = developerMode ? onOpenInboxProp : undefined;
   const resize = useDragResize({
     min: PROJECT_RAIL_WIDTH_MIN,
     max: () =>
@@ -438,21 +441,23 @@ export function ProjectRail({
         className="flex w-12 shrink-0 flex-col items-center border-r border-stroke"
       >
         <div className="flex w-full flex-col items-center gap-1.5 py-1.5">
-          <CompactRailAction
-            label={inboxUnseen ? "Inbox, new items" : "Inbox"}
-            icon={Inbox}
-            active={inboxActive}
-            dot={inboxUnseen}
-            onClick={onOpenInbox}
-            onOpenContextMenu={(x, y) => {
-              menuTrigger.current =
-                document.activeElement instanceof HTMLElement
-                  ? document.activeElement
-                  : null;
-              projectMenu.close();
-              setInboxMenu({ x, y });
-            }}
-          />
+          {onOpenInbox ? (
+            <CompactRailAction
+              label={inboxUnseen ? "Inbox, new items" : "Inbox"}
+              icon={Inbox}
+              active={inboxActive}
+              dot={inboxUnseen}
+              onClick={onOpenInbox}
+              onOpenContextMenu={(x, y) => {
+                menuTrigger.current =
+                  document.activeElement instanceof HTMLElement
+                    ? document.activeElement
+                    : null;
+                projectMenu.close();
+                setInboxMenu({ x, y });
+              }}
+            />
+          ) : null}
           {onOpenMail ? (
             <CompactRailAction
               label="Mail"

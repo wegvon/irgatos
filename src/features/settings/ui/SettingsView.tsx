@@ -289,6 +289,8 @@ import {
   saveNextPromptSuggestions,
   saveMaskEmails,
   saveRailIrgatsPinned,
+  saveDeveloperMode,
+  useDeveloperMode,
   saveShowRemainingUsage,
   useComposerAutocorrect,
   useNextPromptSuggestions,
@@ -2731,6 +2733,20 @@ function UpdateSourceRow() {
   );
 }
 
+/** Shows the developer surfaces: code changes and the GitHub inbox. */
+function DeveloperModeRow() {
+  const on = useDeveloperMode();
+  return (
+    <Row
+      id="developer-mode"
+      label="Developer mode"
+      description="Show code changes and the GitHub inbox for pull requests and issues. Terminal and files stay available either way."
+    >
+      <Toggle label="Developer mode" on={on} onChange={saveDeveloperMode} />
+    </Row>
+  );
+}
+
 function SettingsVersionBadge() {
   const build = useAppBuild();
   if (build.currentVersion === "…") return null;
@@ -3200,6 +3216,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
       <ChatBackgroundCard appearance={appearance} />
 
       <Group title="Layout">
+        <DeveloperModeRow />
         <Row
           id="collapsed-project-rail"
           label="Collapsed project rail"
