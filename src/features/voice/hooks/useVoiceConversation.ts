@@ -3,6 +3,7 @@ import { speak, summarizeReply } from "../../../platform/tauri/voice";
 import { createEndpointer, type Endpointer } from "../model/endpointing";
 import { replySummary, spokenReply, type Reply } from "../model/spokenReply";
 import { loadVoiceSettings } from "../model/voiceSettings";
+import type { VoiceAsk } from "../model/voiceAsk";
 import type { Dictation } from "./useDictation";
 
 export type ConversationPhase =
@@ -25,6 +26,11 @@ type Options = {
   draftEmpty: boolean;
   /** The agent's last finished reply in this session. */
   reply: Reply | null;
+  /**
+   * What the agent waits on the user for (a question, an approval). Voice
+   * mode asks it and listens even though the agent counts as busy.
+   */
+  ask?: VoiceAsk | null;
   /** Finish the capture and send what was heard. */
   send: () => void;
 };
@@ -44,6 +50,7 @@ export function useVoiceConversation({
   busy,
   draftEmpty,
   reply,
+  ask = null,
   send,
 }: Options) {
   const [on, setOn] = useState(false);
@@ -64,6 +71,10 @@ export function useVoiceConversation({
   sendRef.current = send;
   const replyRef = useRef(reply);
   replyRef.current = reply;
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  /** The ask last read out, so it is read once and then listened for. */
+  const askedRef = useRef<string | null>(null);
 
   const stopSpeaking = useCallback(() => {
     speechRef.current?.stop();
@@ -140,6 +151,7 @@ export function useVoiceConversation({
   const turnOn = useCallback(() => {
     setError(null);
     spokenRef.current = replyRef.current?.id ?? null;
+    askedRef.current = null;
     holdUntilRef.current = 0;
     setOn(true);
   }, []);
@@ -173,8 +185,16 @@ export function useVoiceConversation({
 
   // Decides what happens next between turns: read the new reply, or listen.
   useEffect(() => {
-    if (!on || !available || busy || speakingRef.current) return;
-    const latest = replyRef.current;
+    if (!on || !available || speakingRef.current) return;
+    const asking = askRef.current;
+    if (busy && !asking) return;
+    if (asking && asking.id !== askedRef.current) {
+      if (capturePhase !== "idle") return;
+      askedRef.current = asking.id;
+      startSpeaking(asking.text);
+      return;
+    }
+    const latest = asking ? null : replyRef.current;
     if (latest && latest.id !== spokenRef.current) {
       spokenRef.current = latest.id;
       const { readReplies, speechSummary } = loadVoiceSettings();
@@ -209,6 +229,7 @@ export function useVoiceConversation({
     draftEmpty,
     on,
     reply?.id,
+    ask?.id,
     speaking,
     startCapture,
     startSpeaking,
@@ -252,7 +273,13 @@ export function useVoiceConversation({
 
   // A turn started some other way; nothing said yet is not worth keeping open.
   useEffect(() => {
-    if (!on || !busy || capturePhase === "idle" || !ownsCaptureRef.current)
+    if (
+      !on ||
+      !busy ||
+      askRef.current ||
+      capturePhase === "idle" ||
+      !ownsCaptureRef.current
+    )
       return;
     if (!endpointerRef.current?.heard()) cancelCapture();
   }, [busy, cancelCapture, capturePhase, on]);
@@ -285,7 +312,7 @@ export function useVoiceConversation({
         ? "sending"
         : capturePhase !== "idle"
           ? "listening"
-          : busy
+          : busy && !ask
             ? "waiting"
             : !draftEmpty ||
                 (holdReasonRef.current === "typing" &&
@@ -305,6 +332,13 @@ export function useVoiceConversation({
     stopSpeaking,
     noteWords,
     noteTyping,
+    /** Says a line (asking again, say), then listens as usual. */
+    say: useCallback(
+      (text: string) => {
+        if (on) startSpeaking(text);
+      },
+      [on, startSpeaking],
+    ),
   };
 }
 

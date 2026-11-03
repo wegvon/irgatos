@@ -1,3 +1,10 @@
+import {
+  approvalAsk,
+  questionAsk,
+  voiceLang,
+  type VoiceAsk,
+} from "../../voice/model/voiceAsk";
+import { loadVoiceSettings } from "../../voice/model/voiceSettings";
 import type { ProviderAccountProvider } from "../../providers/model/providerAccounts";
 import { ColumnInsert, GripVertical, X } from "../../../shared/ui/icons";
 import {
@@ -836,6 +843,57 @@ const LocalSessionPane = memo(function LocalSessionPane({
         : latestReply(session.blocks, session.queuedMessages),
     [session.blocks, session.busy, session.queuedMessages],
   );
+  // What the agent waits on the user for, asked out loud in voice mode: a
+  // step to approve first, then a question card, one question at a time.
+  const [voiceAnswerCount, setVoiceAnswerCount] = useState(0);
+  const voiceAnswers = useRef<{
+    requestId: number;
+    collected: Map<string, { ids: string[]; custom?: string } | "skip">;
+  } | null>(null);
+  const voiceAsk = useMemo((): VoiceAsk | null => {
+    if (session.worktreeRemoved) return null;
+    const lang = voiceLang(loadVoiceSettings().locale);
+    const name = agent?.name ?? (lang === "tr" ? "Ajan" : "The agent");
+    const waiting = session.blocks.find(
+      (block) => block.approval && !block.approval.decided,
+    );
+    if (waiting?.approval) {
+      const requestId = waiting.approval.requestId;
+      return approvalAsk(waiting, name, lang, (decision) =>
+        approve(requestId, decision),
+      );
+    }
+    const pending = session.pendingQuestion;
+    if (!pending) return null;
+    if (voiceAnswers.current?.requestId !== pending.requestId)
+      voiceAnswers.current = { requestId: pending.requestId, collected: new Map() };
+    const ask = questionAsk(
+      pending,
+      name,
+      lang,
+      voiceAnswers.current.collected,
+      (reply) => replyQuestion(pending.requestId, reply),
+    );
+    if (!ask) return null;
+    return {
+      ...ask,
+      answer: (spoken) => {
+        const again = ask.answer(spoken);
+        setVoiceAnswerCount((count) => count + 1);
+        return again;
+      },
+    };
+    // voiceAnswerCount moves the card on to the next question.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    agent?.name,
+    approve,
+    replyQuestion,
+    session.blocks,
+    session.pendingQuestion,
+    session.worktreeRemoved,
+    voiceAnswerCount,
+  ]);
   const reviewTray = session.inboxAsk ? null : (
     <RedlineReviewTray
       scope={
@@ -1011,6 +1069,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       onOpenFile={onOpenFile}
       busy={!!session.busy}
       voiceReply={voiceReply}
+      voiceAsk={voiceAsk}
       editLastTurnSupported={editLastTurnSupported}
       lastTurnRecall={turnRecall}
       onRecallLastTurnReady={(recall) => {

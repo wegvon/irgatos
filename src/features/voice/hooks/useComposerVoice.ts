@@ -14,6 +14,7 @@ import {
   type DictationAnchor,
 } from "../model/dictationText";
 import type { Reply } from "../model/spokenReply";
+import type { VoiceAsk } from "../model/voiceAsk";
 import {
   loadVoiceSettings,
   subscribeVoiceSettings,
@@ -42,6 +43,8 @@ type Options = {
   draftEmpty: boolean;
   /** The agent's last finished reply, which voice mode reads aloud. */
   reply?: Reply | null;
+  /** What the agent waits on the user for; voice mode asks it out loud. */
+  ask?: VoiceAsk | null;
   /**
    * Writes dictated text the way typing would, without an input event, and
    * leaves the caret where the hook asks.
@@ -68,6 +71,7 @@ export function useComposerVoice({
   busy = false,
   draftEmpty,
   reply = null,
+  ask = null,
   write,
   submit,
   onBegin,
@@ -89,6 +93,9 @@ export function useComposerVoice({
   /** Enter while dictating sends once the transcript settles. */
   const sendAfterRef = useRef(false);
   const noteWordsRef = useRef<() => void>(() => {});
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const sayRef = useRef<(text: string) => void>(() => {});
 
   const dictation = useDictation({
     onBegin: () => {
@@ -132,7 +139,16 @@ export function useComposerVoice({
       sendAfterRef.current = false;
       field.current?.focus();
       const value = field.current?.value ?? "";
-      if (send && value.trim()) callbacks.current.submit(value);
+      if (!send || !value.trim()) return;
+      // An answer to what the agent asked settles that, not a new message.
+      const asking = askRef.current;
+      if (asking) {
+        callbacks.current.write("", 0);
+        const again = asking.answer(value);
+        if (again) sayRef.current(again);
+        return;
+      }
+      callbacks.current.submit(value);
     },
   });
 
@@ -143,12 +159,14 @@ export function useComposerVoice({
     busy,
     draftEmpty,
     reply,
+    ask,
     send: () => {
       sendAfterRef.current = true;
       dictation.stop();
     },
   });
   noteWordsRef.current = conversation.noteWords;
+  sayRef.current = conversation.say;
   const {
     toggle: toggleVoiceMode,
     stopSpeaking,

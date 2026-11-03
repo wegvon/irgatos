@@ -1,3 +1,4 @@
+import type { VoiceAsk } from "../../voice/model/voiceAsk";
 import {
   ArrowUp,
   AiIdea,
@@ -300,6 +301,8 @@ type Props = {
   busy?: boolean;
   /** The agent's last finished reply, which voice mode reads aloud. */
   voiceReply?: Reply | null;
+  /** What the agent waits on the user for, asked out loud in voice mode. */
+  voiceAsk?: VoiceAsk | null;
   /** Allow typed text to replace Stop with Send while a turn is running. */
   allowBusySubmit?: boolean;
   editLastTurnSupported?: boolean;
@@ -481,6 +484,7 @@ export function Composer({
   question,
   busy = false,
   voiceReply = null,
+  voiceAsk = null,
   allowBusySubmit = true,
   editLastTurnSupported = false,
   lastTurnRecall = null,
@@ -827,6 +831,7 @@ export function Composer({
     busy,
     draftEmpty: !draft.trim() && attachments.length === 0,
     reply: voiceReply,
+    ask: voiceAsk,
     write: writeDraft,
     submit: (text) => submit(text),
     onBegin: () => {
