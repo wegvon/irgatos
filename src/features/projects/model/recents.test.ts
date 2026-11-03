@@ -102,6 +102,22 @@ describe("projectRailSections", () => {
     expect(projects.map((item) => item.path)).toEqual(["/tmp/a", "/tmp/c"]);
   });
 
+  it("never lists the chats' scratch folder as a project", () => {
+    const scratch = "/Users/me/.irgatos/scratch";
+    const { pinned, projects } = projectRailSections(
+      [
+        { path: "/tmp/a", openedAt: 1 },
+        { path: scratch, openedAt: 2 },
+      ],
+      scratch,
+      ["/tmp/a", scratch],
+      [],
+    );
+    expect([...pinned, ...projects].map((item) => item.path)).toEqual([
+      "/tmp/a",
+    ]);
+  });
+
   it("appends new projects without reordering existing entries", () => {
     const recents = [
       { path: "/tmp/older", openedAt: 1 },

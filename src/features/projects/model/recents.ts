@@ -317,12 +317,14 @@ export function collectRailProjects(
   currentCwd: string,
 ): Map<string, RecentProject> {
   const map = new Map<string, RecentProject>();
+  // Chats run in a private scratch folder; they belong under Chats, never
+  // in the project list, even when one is open or was remembered earlier.
   for (const item of recents) {
-    if (!looksLikeProject(item.path)) continue;
+    if (!looksLikeProject(item.path) || isFreeChatCwd(item.path)) continue;
     const path = normalize(item.path);
     map.set(pathKey(path), { path, openedAt: item.openedAt });
   }
-  if (currentCwd && looksLikeProject(currentCwd)) {
+  if (currentCwd && looksLikeProject(currentCwd) && !isFreeChatCwd(currentCwd)) {
     const path = normalize(currentCwd);
     const key = pathKey(path);
     if (!map.has(key)) {
