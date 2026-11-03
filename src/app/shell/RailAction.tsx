@@ -73,7 +73,7 @@ export function RailAction({
         </span>
       ) : null}
       <Icon
-        className={`size-4 shrink-0 opacity-70 ${badge != null ? "ml-4" : ""}`}
+        className={`size-[18px] shrink-0 opacity-70 ${badge != null ? "ml-4" : ""}`}
         strokeWidth={1.75}
       />
       <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight">
@@ -202,7 +202,7 @@ export function RailSearch({
           : "text-content/50 hover:bg-content/10 hover:text-content"
       } disabled:cursor-default disabled:opacity-40`}
     >
-      <Icon className="size-4 shrink-0 opacity-70" strokeWidth={1.75} />
+      <Icon className="size-[18px] shrink-0 opacity-70" strokeWidth={1.75} />
       <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight">
         {label}
       </span>

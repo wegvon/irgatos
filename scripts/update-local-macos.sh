@@ -140,11 +140,15 @@ trap 'exit 143' TERM
 ditto "$BUILT" "$STAGE/Irgatos.app"
 codesign --verify --deep --strict "$STAGE/Irgatos.app"
 if [[ -e "$DEST" ]]; then
-  BACKUP="/Applications/Irgatos-backup-$(date +%Y%m%d-%H%M%S)-$$.app"
+  BACKUP="$STAGE/Irgatos-old.app"
   mv "$DEST" "$BACKUP"
 fi
 mv "$STAGE/Irgatos.app" "$DEST"
+# The swap succeeded: drop the old bundle instead of keeping app backups.
+if [[ -n "$BACKUP" ]]; then
+  rm -rf "$BACKUP"
+  BACKUP=""
+fi
 refresh_launch_services "$DEST"
 echo "Irgatos $VERSION kuruldu. Sohbetler ve ayarlar korundu."
-[[ -z "$BACKUP" ]] || echo "Önceki uygulama: $BACKUP"
 open "$DEST"

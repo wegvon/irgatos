@@ -84,7 +84,7 @@ import {
 } from "./RailAction";
 import { DevModeSlot, TabVisitNav } from "./TitleBar";
 import { CompactRailAction } from "./CompactRailAction";
-import { AppVersionBadge, SidebarUpdateFooter } from "./SidebarUpdate";
+import { SidebarUpdateFooter } from "./SidebarUpdate";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { SettingsNav } from "./SettingsRail";
 import { Shimmer } from "../../shared/ui/Shimmer";
@@ -520,7 +520,6 @@ export function ProjectRail({
             active={settingsOpen}
             onClick={settingsOpen ? onCloseSettings : onOpenSettings}
           />
-          <AppVersionBadge />
         </div>
       </div>
 

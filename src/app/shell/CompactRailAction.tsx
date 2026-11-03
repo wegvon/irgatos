@@ -68,7 +68,7 @@ export function CompactRailAction({
       } disabled:cursor-default disabled:opacity-35`}
     >
       <Icon
-        className={`size-4 ${dot ? "compact-rail-icon-with-dot" : ""}`}
+        className={`size-[18px] ${dot ? "compact-rail-icon-with-dot" : ""}`}
         strokeWidth={1.75}
       />
       {dot ? (
