@@ -24,7 +24,8 @@ it("brings back a hidden session once its Irgat shows started sessions", () => {
   });
   const started = { id: "app-irgat-main-core-server", sidebarHidden: true };
   const fromChat = { id: "app-irgat-chat-req", sidebarHidden: true };
-  expect(hiddenFromSidebar(started, [irgat()])).toBe(false);
+  // Off until turned on: an Irgat's sessions live under the Irgat.
+  expect(hiddenFromSidebar(started, [irgat()])).toBe(true);
   expect(hiddenFromSidebar(fromChat, [irgat(true)])).toBe(false);
   expect(hiddenFromSidebar(started, [irgat(false)])).toBe(true);
   // Nobody left to ask: the saved flag stands.

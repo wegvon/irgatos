@@ -51,6 +51,7 @@ import {
   setIrgatPaused,
   updateIrgat,
   type Irgat,
+  irgatShowsStartedSessions,
 } from "../../irgats/model/irgat";
 import {
   editIrgatFile,
@@ -559,7 +560,7 @@ export async function handleWebAgents(
         modelName: host.modelName(session.harness, session.model),
         runtimeMode: session.runtimeMode,
         busy: !!session.busy,
-        showSessions: irgat.showStartedSessionsInSidebar !== false,
+        showSessions: irgatShowsStartedSessions(irgat),
         groupInFolder: irgat.useSidebarFolders === true,
         paused: irgat.paused === true,
         soul: files.soul,

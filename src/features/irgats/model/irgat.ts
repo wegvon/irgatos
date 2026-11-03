@@ -266,6 +266,16 @@ export function irgatThatStarted(
 }
 
 /**
+ * Sessions an Irgat starts stay out of the project sidebar unless it is told
+ * to show them: they live under the Irgat, so the sidebar stays uncluttered.
+ */
+export function irgatShowsStartedSessions(
+  irgat: Pick<Irgat, "showStartedSessionsInSidebar">,
+): boolean {
+  return irgat.showStartedSessionsInSidebar === true;
+}
+
+/**
  * A session saved as hidden stays out of the sidebar only while the Irgat
  * that started it still says so; one whose Irgat is gone keeps its flag.
  */
@@ -275,7 +285,7 @@ export function hiddenFromSidebar(
 ): boolean {
   if (!session.sidebarHidden) return false;
   const irgat = irgatThatStarted(session.id, irgats);
-  return !irgat || irgat.showStartedSessionsInSidebar === false;
+  return !irgat || !irgatShowsStartedSessions(irgat);
 }
 
 export function isIrgatSession(sessionId: string): boolean {

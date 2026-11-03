@@ -363,6 +363,7 @@ import {
   subscribeIrgats,
   updateIrgat,
   type Irgat,
+  irgatShowsStartedSessions,
 } from "../../irgats/model/irgat";
 import { resetIrgatDefaults } from "../../irgats/model/irgatFiles";
 import { ConfirmReset } from "../../irgats/ui/ConfirmReset";
@@ -5364,7 +5365,7 @@ function IrgatRow({ irgat }: { irgat: Irgat }) {
       </span>
       <Toggle
         label={`Show sessions started by ${look.name} in sidebar`}
-        on={irgat.showStartedSessionsInSidebar !== false}
+        on={irgatShowsStartedSessions(irgat)}
         onChange={(on) =>
           updateIrgat(irgat.id, (entry) => ({
             ...entry,

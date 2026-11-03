@@ -22,6 +22,7 @@ import {
   subscribeIrgats,
   updateIrgat,
   type IrgatLook,
+  irgatShowsStartedSessions,
 } from "../model/irgat";
 import type { IrgatFiles } from "../model/irgatFiles";
 import {
@@ -87,7 +88,10 @@ export function IrgatSettings({
   const lock = useLockOverscroll<HTMLDivElement>();
   const shown = useSyncExternalStore(
     subscribeIrgats,
-    () => findIrgat(irgatId)?.showStartedSessionsInSidebar !== false,
+    () => {
+      const irgat = findIrgat(irgatId);
+      return !!irgat && irgatShowsStartedSessions(irgat);
+    },
   );
   const folders = useSyncExternalStore(
     subscribeIrgats,

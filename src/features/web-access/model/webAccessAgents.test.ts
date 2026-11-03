@@ -266,7 +266,7 @@ describe("Irgat settings on the web page", () => {
       harness: "claude",
       runtimeMode: "auto",
       projects: [{ path: "/Users/me/code/shop", label: "shop" }],
-      showSessions: true,
+      showSessions: false,
       groupInFolder: false,
       soul: "# Soul\n",
       agents: [],

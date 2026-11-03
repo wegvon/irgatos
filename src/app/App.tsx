@@ -771,6 +771,7 @@ import {
   saveOpenIrgat,
   subscribeIrgats,
   type IrgatState,
+  irgatShowsStartedSessions,
 } from "../features/irgats/model/irgat";
 import {
   loadIrgatFiles,
@@ -13267,7 +13268,7 @@ function Workspace({
                   projects: irgat.projects,
                   sessionIds: allIrgatSessionIds(irgat),
                   showStartedSessionsInSidebar:
-                    irgat.showStartedSessionsInSidebar,
+                    irgatShowsStartedSessions(irgat),
                   ...(irgat.useSidebarFolders
                     ? {
                         folder: {
