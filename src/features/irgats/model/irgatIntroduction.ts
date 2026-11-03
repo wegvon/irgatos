@@ -11,7 +11,7 @@ export function irgatIntroductionPrompt(name: string): string {
 
 Introduce yourself as ${name}, in your own voice and in the user's language if your memory or soul shows it (otherwise English). Keep it short: two or three sentences on who you are and what you can do for them here (watch and start sessions on their projects, keep habits that run on their own and only speak up when something is worth saying, remember what matters, write things up).
 
-Then look around with the app CLI (your projects, recent sessions, memory) and, if something fits, post at most two habit suggestions with chat.card type "habit" that would genuinely help with what you see. They are only suggestions; the user starts them. Finish with a chat.card type "choices" of up to three first things they could ask you. Do not start sessions, add habits or change anything yet.`;
+Then look around with the app CLI (\`app projects.list {}\`, \`app sessions.list {"project":"<path>"}\`, \`app memory.read {}\`) and, if something fits, post at most two habit suggestions with chat.card type "habit" that would genuinely help with what you see, for example \`app chat.card {"type":"habit","name":"Morning check","instructions":"...","schedule":{"kind":"weekdays","time":"09:00"}}\`. Skip this when you already have habits (\`app habits.list {}\`). They are only suggestions; the user starts them. Finish with a chat.card type "choices" of up to three first things they could ask you: \`app chat.card {"type":"choices","options":["...","...","..."]}\`. These commands are all you need; do not inspect Irgatos's own files or program to work out a format. If one fails, run \`app --help\` once, and skip the card if it still fails. Do not start sessions, add habits or change anything yet.`;
 }
 
 /**
