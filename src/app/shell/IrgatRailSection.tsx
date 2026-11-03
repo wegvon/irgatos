@@ -300,11 +300,8 @@ export function IrgatRailSection({
                   )
                     return;
                   if (sortable.consumeClick()) return;
-                  if (onCreateChat)
-                    updateIrgat(irgat.id, (current) => ({
-                      ...current,
-                      chatsCollapsed: expanded,
-                    }));
+                  // The row opens the Irgat's main chat; only the chevron
+                  // shows or hides its other chats.
                   onOpen(irgat.id);
                 }}
                 onContextMenu={(event) => {
@@ -315,6 +312,27 @@ export function IrgatRailSection({
                   });
                 }}
               >
+                {onCreateChat ? (
+                  <button
+                    type="button"
+                    data-no-drag
+                    aria-label={`${expanded ? "Hide" : "Show"} ${look.name}'s other chats`}
+                    title={expanded ? "Hide other chats" : "Show other chats"}
+                    aria-expanded={expanded}
+                    aria-controls={`irgat-chats-${irgat.id}`}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      updateIrgat(irgat.id, (current) => ({
+                        ...current,
+                        chatsCollapsed: expanded,
+                      }));
+                    }}
+                    className="-ml-1 mr-1 grid w-4 shrink-0 place-items-center self-center rounded text-content/45 hover:bg-content/8 hover:text-content"
+                  >
+                    <Chevron className="size-3" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   title={[look.name, projects, status, alertLabel]
@@ -329,15 +347,8 @@ export function IrgatRailSection({
                     .filter(Boolean)
                     .join(", ")}
                   aria-current={selected ? "true" : undefined}
-                  aria-expanded={onCreateChat ? expanded : undefined}
-                  aria-controls={
-                    onCreateChat ? `irgat-chats-${irgat.id}` : undefined
-                  }
                   className="flex min-w-0 flex-1 cursor-default items-center gap-2 text-left transition-[padding] duration-150 motion-reduce:transition-none group-hover:pr-6 group-has-[:focus-visible]:pr-6"
                 >
-                  {onCreateChat ? (
-                    <Chevron className="size-3 shrink-0" />
-                  ) : null}
                   <IrgatRailMascot
                     name={look.mascot}
                     color={look.color}

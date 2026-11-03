@@ -177,7 +177,8 @@ it("collapses each Irgat independently and remembers it after reopening the rail
   act(() => toggle(first.id).click());
   expect(chats(first.id)).not.toBeNull();
   expect(chats(second.id)).toBeNull();
-  expect(onOpen).toHaveBeenCalledWith(first.id);
+  // The chevron only shows the chats; it does not open the Irgat.
+  expect(onOpen).not.toHaveBeenCalled();
   act(() => root.unmount());
   root = createRoot(container);
   render(props);
@@ -185,6 +186,19 @@ it("collapses each Irgat independently and remembers it after reopening the rail
   act(() => toggle(first.id).click());
   expect(chats(first.id)).toBeNull();
   expect(findIrgat(first.id)?.chatsCollapsed).toBe(true);
+});
+
+it("opens the Irgat's main chat from its row without showing the other chats", () => {
+  const irgat = createIrgat();
+  const onOpen = vi.fn();
+  render({ onOpen, onCreateChat: vi.fn() });
+  const row = container.querySelector<HTMLButtonElement>(
+    "button[aria-current], [data-irgat-status] > button:not([data-no-drag])",
+  )!;
+  act(() => row.click());
+  expect(onOpen).toHaveBeenCalledWith(irgat.id);
+  expect(container.querySelector(`[data-irgat-chats="${irgat.id}"]`)).toBeNull();
+  expect(findIrgat(irgat.id)?.chatsCollapsed).not.toBe(false);
 });
 
 it("offers deletion for just the selected child without opening it", () => {
