@@ -784,7 +784,7 @@ import {
   writeAgentFile,
 } from "../features/irgats/model/irgatFiles";
 import { useIrgatHabits } from "./hooks/useIrgatHabits";
-import { ensureMainIrgat } from "../features/irgats/model/mainIrgat";
+import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { useIrgatApprovalRules } from "./hooks/useIrgatApprovalRules";
 import {
   irgatIntroductionPrompt,
@@ -14279,6 +14279,35 @@ function Workspace({
     [closeIrgatView, setSidebarTab],
   );
 
+  // Board cards: carry a session on, or hand the work to the main Irgat.
+  const onSendToCardSession = useCallback(
+    async (sessionId: string, text: string) => {
+      const session = await ensureOpenSessionRef.current(sessionId);
+      if (!session) throw new Error("That session is no longer available");
+      const accepted = await submitSessionRef.current(sessionId, text, []);
+      if (!accepted) throw new Error("The session could not take the message");
+    },
+    [],
+  );
+  const onAskMainIrgat = useCallback(
+    async (text: string) => {
+      const irgatId = mainIrgatId();
+      if (!irgatId) throw new Error("There is no main Irgat to hand this to");
+      const target = await ensureIrgatSession(irgatId, {
+        home: homeDir,
+        load: (id) => ensureOpenSessionRef.current(id),
+        create: (path) => newDefaultSession(path),
+        add: (created) => {
+          sessionsRef.current = [...sessionsRef.current, created];
+          setSessions(sessionsRef.current);
+        },
+      });
+      if (!target) throw new Error("The main Irgat is no longer available");
+      const accepted = await submitSessionRef.current(target.id, text, []);
+      if (!accepted) throw new Error("The main Irgat could not take the message");
+    },
+    [homeDir],
+  );
   const onStartCardSession = useCallback(
     (card: KanbanCard, project: string) => {
       setSearchViewOpen(false);
@@ -16854,6 +16883,9 @@ function Workspace({
                   onOpenTerminal={onShowTerminal}
                   onStartSession={onStartCardSession}
                   onOpenSession={onOpenAutomationSession}
+                  onSendToSession={onSendToCardSession}
+                  onAskMainIrgat={onAskMainIrgat}
+                  openOnAllProjects
                   onClose={onLeaveKanban}
                   onToggleSidebar={onToggleSidebar}
                 />

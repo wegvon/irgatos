@@ -27,7 +27,11 @@ import {
 } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
 import { ExplorerMenu, type ExplorerMenuItem } from "../../files/ui/ExplorerMenu";
-import { looksLikeProject, type RecentProject } from "../../projects/model/recents";
+import {
+  isRemoteProjectPath,
+  looksLikeProject,
+  type RecentProject,
+} from "../../projects/model/recents";
 import { SearchableProjectPicker } from "../../projects/ui/SearchableProjectPicker";
 import {
   boardCardCount,
@@ -73,11 +77,14 @@ import {
   type KanbanColumn,
 } from "../model/kanban";
 import { backfillKanbanBoard } from "../model/backfill";
+import { doneColumn } from "../model/kanbanAgent";
 import { projectActivity, type LiveCardSession, type ProjectActivity } from "../model/cardSession";
 import type { TerminalAgentEntry } from "../../terminal/model/agentDetection/terminalAgentStore";
 import { terminalAgentsForProject } from "../../terminal/model/agentDetection/terminalAgentStore";
 import { TerminalAgentPill } from "../../terminal/ui/TerminalAgentBadge";
 import { useTerminalAgents } from "../../terminal/hooks/useTerminalAgents";
+import { AllProjectsBoard } from "./AllProjectsBoard";
+import { CardQuickActions, type CardQuickHandlers } from "./CardQuickActions";
 import { CardDialog } from "./CardDialog";
 import { CardApprovalActions, CardSessionSection, SessionChip } from "./CardSession";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
@@ -99,7 +106,7 @@ type SessionProps = {
   onOpenSession?: (sessionId: string) => void | Promise<void>;
   /** Answers a linked session's tool permission from its card. */
   onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny") => void;
-};
+} & CardQuickHandlers;
 
 type Props = SessionProps & {
   besideRail?: boolean;
@@ -116,6 +123,8 @@ type Props = SessionProps & {
    */
   terminalAgents?: readonly TerminalAgentEntry[];
   onOpenTerminal?: (terminalId: string) => void;
+  /** Open on every project's work at once instead of the active project. */
+  openOnAllProjects?: boolean;
   onClose: () => void;
   onToggleSidebar?: () => void;
 };
@@ -129,21 +138,40 @@ export function KanbanView({
   chatBoard,
   terminalAgents: terminalAgentsProp,
   onOpenTerminal,
+  openOnAllProjects = false,
   onClose,
   onToggleSidebar,
   ...sessionProps
 }: Props) {
-  const [project, setProject] = useState(focusRequest?.project ?? cwd ?? "");
+  // Opened on every project at once, one project is a click away.
+  const [project, setProject] = useState(
+    focusRequest?.project ?? (openOnAllProjects ? "" : (cwd ?? "")),
+  );
   const [query, setQuery] = useState("");
+  const [cardFocus, setCardFocus] = useState<KanbanFocusRequest | null>(null);
   useEffect(() => {
-    if (cwd && !focusRequest) setProject(cwd);
-  }, [cwd, focusRequest]);
+    if (cwd && !focusRequest && !openOnAllProjects) setProject(cwd);
+  }, [cwd, focusRequest, openOnAllProjects]);
   useEffect(() => {
-    if (focusRequest) setProject(focusRequest.project);
+    if (!focusRequest) return;
+    setCardFocus(null);
+    setProject(focusRequest.project);
   }, [focusRequest]);
+  const focus = cardFocus ?? focusRequest ?? null;
   useEffect(() => setQuery(""), [project]);
   const hasProject = looksLikeProject(project);
   const onChats = hasProject && isFreeChatCwd(project);
+  const allProjects = useMemo(
+    () => [
+      ...recents
+        .map((entry) => entry.path)
+        .filter(
+          (path) => looksLikeProject(path) && !isFreeChatCwd(path) && !isRemoteProjectPath(path),
+        ),
+      ...(chatBoard ? [chatBoard] : []),
+    ],
+    [chatBoard, recents],
+  );
   const { liveSessions } = sessionProps;
   const liveTerminalAgents = useTerminalAgents();
   const terminalAgents = terminalAgentsProp ?? liveTerminalAgents;
@@ -204,6 +232,25 @@ export function KanbanView({
             onSelectProject={setProject}
           />
         </div>
+        <button
+          type="button"
+          aria-pressed={!hasProject}
+          data-kanban-all-toggle
+          data-tauri-drag-region="false"
+          title={hasProject ? "See every project's work on one board" : "Every project's work on one board"}
+          onClick={() => {
+            setCardFocus(null);
+            setProject("");
+          }}
+          className={`mr-2 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
+            !hasProject
+              ? "border-content/25 bg-selection text-content"
+              : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
+          }`}
+        >
+          <Kanban className="size-3.5 shrink-0" strokeWidth={1.75} />
+          All projects
+        </button>
         {chatBoard ? (
           <button
             type="button"
@@ -251,7 +298,7 @@ export function KanbanView({
         ) : null}
         {IS_MAC ? null : <WindowControls />}
       </div>
-      {elsewhere.length > 0 ? (
+      {hasProject && elsewhere.length > 0 ? (
         <ElsewhereStrip projects={elsewhere} onSelect={setProject} />
       ) : null}
       {terminalsHere.length > 0 ? (
@@ -264,17 +311,24 @@ export function KanbanView({
           query={query}
           onClearQuery={() => setQuery("")}
           focus={
-            focusRequest && kanbanProject(focusRequest.project) === kanbanProject(project)
-              ? focusRequest
-              : null
+            focus && kanbanProject(focus.project) === kanbanProject(project) ? focus : null
           }
           {...sessionProps}
         />
       ) : (
-        <BoardMessage
-          icon={<Kanban className="size-5 text-content/35" strokeWidth={1.5} />}
-          title="Pick a project to open its board"
-          body="Each project has its own board, so cards sit next to the sessions that work on them."
+        <AllProjectsBoard
+          projects={allProjects}
+          liveSessions={liveSessions}
+          onApproval={sessionProps.onApproval}
+          onOpenSession={sessionProps.onOpenSession}
+          onOpenCard={(cardProject, cardId) => {
+            setCardFocus({ project: cardProject, cardId, token: Date.now() });
+            setProject(cardProject);
+          }}
+          handlers={{
+            onSendToSession: sessionProps.onSendToSession,
+            onAskMainIrgat: sessionProps.onAskMainIrgat,
+          }}
         />
       )}
     </div>
@@ -304,6 +358,8 @@ function KanbanBoardContent({
   onStartSession,
   onOpenSession,
   onApproval,
+  onSendToSession,
+  onAskMainIrgat,
 }: ContentProps) {
   const chatsBoard = isFreeChatCwd(project);
   const [board, setBoard] = useState<KanbanBoard | null>(() => peekKanbanBoard(project));
@@ -901,6 +957,7 @@ function KanbanBoardContent({
         >
           {shownColumns.map((column, index) => {
             const full = board.columns[index]!;
+            const done = doneColumn(board);
             return (
               <KanbanColumnView
                 key={column.id}
@@ -933,6 +990,20 @@ function KanbanBoardContent({
                           onApproval={onApproval}
                         />
                       ) : null}
+                      <CardQuickActions
+                        card={card}
+                        project={project}
+                        live={live}
+                        done={card.columnId === done?.id}
+                        handlers={{ onSendToSession, onAskMainIrgat }}
+                        onComplete={
+                          done
+                            ? () => {
+                                moveCard(card.id, { columnId: done.id, index: 0 });
+                              }
+                            : undefined
+                        }
+                      />
                     </>
                   );
                 }}

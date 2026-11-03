@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetKanbanBoards, type KanbanBoard, type KanbanCard } from "../model/kanban";
 import { KanbanView } from "./KanbanView";
 import { labelTone } from "./KanbanCardItem";
@@ -159,10 +159,61 @@ function button(label: string) {
   );
 }
 
-it("asks for a project when the active folder is not one", async () => {
+it("shows every project's work when the active folder is not a project", async () => {
   await render("~");
-  expect(container.textContent).toContain("Pick a project to open its board");
-  expect(writes("kanban_board")).toHaveLength(0);
+  expect(container.querySelector("[data-kanban-all]")).not.toBeNull();
+  expect(writes("kanban_board")).toEqual([{ project: PROJECT }]);
+});
+
+describe("all projects", () => {
+  it("opens on every board at once, naming each card's project", async () => {
+    await render(PROJECT, { openOnAllProjects: true });
+    const columns = [...container.querySelectorAll("[data-kanban-all-column]")].map(
+      (column) => column.getAttribute("aria-label"),
+    );
+    expect(columns).toEqual(["Backlog", "In progress", "Review", "Done"]);
+    expect(container.querySelector("[data-kanban-card-project]")?.textContent).toBe("Edefyn");
+    expect(container.textContent).toContain("Nothing waiting on you");
+  });
+
+  it("completes a card into Done and hands a card without a session to the main Irgat", async () => {
+    const onAskMainIrgat = vi.fn(async () => {});
+    await render(PROJECT, { openOnAllProjects: true, onAskMainIrgat });
+    const actions = container.querySelector<HTMLElement>('[data-card-actions="c3"]')!;
+    const byText = (text: string) =>
+      [...actions.querySelectorAll("button")].find((entry) => entry.textContent === text)!;
+    await act(async () => byText("Let AI finish").click());
+    expect(onAskMainIrgat).toHaveBeenCalledWith(expect.stringContaining('"Ship board" (card id c3)'));
+    await act(async () => byText("Complete").click());
+    expect(writes("kanban_card_move")).toEqual([{ id: "c3", columnId: "done", index: 0 }]);
+    const done = container.querySelector('[data-kanban-all-column="done"]')!;
+    expect(done.textContent).toContain("Ship board");
+  });
+
+  it("continues a card's stopped session from the board", async () => {
+    board.columns[1]!.cards[0]!.session = {
+      id: "s1",
+      status: "stopped",
+      title: "Ship it",
+      harness: "codex",
+      saved: true,
+    };
+    const onSendToSession = vi.fn(async () => {});
+    await render(PROJECT, { openOnAllProjects: true, onSendToSession });
+    const actions = container.querySelector<HTMLElement>('[data-card-actions="c3"]')!;
+    const continueButton = [...actions.querySelectorAll("button")].find(
+      (entry) => entry.textContent === "Continue",
+    )!;
+    await act(async () => continueButton.click());
+    expect(onSendToSession).toHaveBeenCalledWith("s1", "Continue where you left off.");
+  });
+
+  it("opens a card on its project's board", async () => {
+    await render(PROJECT, { openOnAllProjects: true });
+    await act(async () => cardElement("c1").click());
+    expect(container.querySelector("[data-kanban-all]")).toBeNull();
+    expect(container.querySelector("[data-kanban-column]")).not.toBeNull();
+  });
 });
 
 it("shows the empty board hint and files quick-add tags as labels", async () => {
