@@ -43,6 +43,8 @@ let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
+  // The Inbox is a developer surface, shown only in developer mode.
+  localStorage.setItem("irgat.developerMode", "1");
   clearKnownInboxItems();
   vi.mocked(listInboxItems).mockReset().mockResolvedValue({ items: [], errors: {} });
   container = document.createElement("div");
