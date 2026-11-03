@@ -82,7 +82,7 @@ import {
   type ChatIndicator,
 } from "./RailAction";
 import { DevModeSlot, TabVisitNav } from "./TitleBar";
-import { AppVersionBadge, SidebarUpdateFooter } from "./SidebarUpdate";
+import { SidebarUpdateFooter } from "./SidebarUpdate";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { SettingsNav } from "./SettingsRail";
 import { Shimmer } from "../../shared/ui/Shimmer";
@@ -644,7 +644,6 @@ export function ProjectRail({
               onClick={onOpenSettings}
               shortcut={`${MOD},`}
               ariaLabel={`Settings (${MOD},)`}
-              meta={<AppVersionBadge />}
             />
           </div>
         </>

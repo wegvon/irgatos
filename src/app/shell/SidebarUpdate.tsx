@@ -1,6 +1,6 @@
 import { ArrowDownCircle, Loader } from "../../shared/ui/icons";
 import { useCallback, useRef } from "react";
-import { formatVersion, shortCommit, shortVersion } from "../model/appVersion";
+import { formatVersion } from "../model/appVersion";
 import {
   installPendingUpdate,
   isUpdateBusy,
@@ -8,7 +8,7 @@ import {
   type UpdaterSnapshot,
 } from "../model/updater";
 import { updateHeadline } from "../model/updateStatus";
-import { useAppBuild, useAutomaticUpdateCheck, useUpdater } from "../model/useUpdater";
+import { useAutomaticUpdateCheck, useUpdater } from "../model/useUpdater";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { UpdateRailCard } from "./UpdateRailCard";
 
@@ -116,20 +116,5 @@ export function SidebarUpdate({
         </span>
       </span>
     </button>
-  );
-}
-
-/** Subtle `v0.1` next to the Settings row; the tooltip has the full build. */
-export function AppVersionBadge() {
-  const build = useAppBuild();
-  if (build.currentVersion === "…") return null;
-  const commit = shortCommit(build.currentCommit);
-  return (
-    <span
-      className="shrink-0 rounded px-1 font-mono text-[10px] leading-4 text-content/35"
-      title={`Irgatos ${formatVersion(build.currentVersion)}${commit ? ` (${commit})` : ""}`}
-    >
-      {shortVersion(build.currentVersion)}
-    </span>
   );
 }

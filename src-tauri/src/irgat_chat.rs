@@ -229,7 +229,7 @@ pub fn irgat_menu_bar_set_visible(app: AppHandle, visible: bool) -> Result<(), S
 }
 
 fn menu_bar_icon() -> Result<tauri::image::Image<'static>, png::DecodingError> {
-    // Use the original monochrome mark, not the padded/shaded Dock tile.
+    // Use the transparent block mark, not the padded/shaded Dock tile.
     // tray-icon sizes images to 18pt on macOS. Remove the Dock padding, then
     // leave a 1pt margin so the mark itself is a slightly quieter 16pt.
     let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!(
@@ -938,7 +938,7 @@ mod tests {
             *occupied_rows.first().unwrap(),
             height - occupied_rows.last().unwrap() - 1
         );
-        // The terminal cutout and space around the orbit remain transparent.
+        // Space around the block remains transparent.
         assert!(icon
             .rgba()
             .as_chunks::<4>()

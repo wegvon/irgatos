@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **All chats** from the sidebar's Chats section; the chats are listed right there.
 - The next step beside the ADHD switch. The status bar shows only the switch, and **Settings › ADHD mode › Next step in status bar** is gone.
 
+## [0.5.4] - 2026-10-18
+
+### Changed
+
+- Replaced the app icon with the selected orange Blok design across the Dock, in-app branding, menu bar source, and platform icon assets. Development bundles use the same ICNS artwork as installed builds.
+
 ## [0.5.3] - 2026-10-15
 
 ### Added
