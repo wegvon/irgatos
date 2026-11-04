@@ -186,6 +186,7 @@ describe("what a chat hears", () => {
     for (const action of ["browser.find", "browser.key", "browser.wait", "browser.batch"])
       expect(tools).toContain(action);
     expect(tools).toContain("Check every step");
+    expect(tools).toContain("web console");
     expect(tools).toContain("belong to the user");
   });
 
