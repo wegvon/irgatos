@@ -43,6 +43,8 @@ import {
 } from "../../files/ui/ExplorerMenu";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { RequestCard } from "./RequestCard";
+import { FleetSnoozeButton } from "./FleetSnoozeButton";
+import { snoozeUntilText, unsnoozeEntry } from "../model/fleetSnooze";
 import { GoalsView } from "../../goals/ui/GoalsView";
 import type { Goal } from "../../goals/model/goals";
 import {
@@ -54,6 +56,7 @@ import {
   FLEET_BUCKET_LABEL,
   buildFleet,
   filterFleet,
+  type Fleet,
   type FleetBucket,
   type FleetEntry,
 } from "../model/fleet";
@@ -272,6 +275,8 @@ export function FleetView({
     y: number;
   } | null>(null);
   const reviews = useReviewMarks();
+  const deferrals = useDecisionDeferrals();
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
   const runs = useSyncExternalStore(
     orchestrator.subscribe,
     orchestrator.snapshot,
@@ -302,6 +307,7 @@ export function FleetView({
       reviews,
       runs,
       unseenFinishedIds,
+      deferrals,
       interruptedIds: interruptedSessionIds,
       irgatName: (sessionId) => {
         const irgat = irgatForSession(sessionId);
@@ -310,7 +316,11 @@ export function FleetView({
       projectLabel: (cwd) =>
         resolveTabGroupLabel(projectKey(cwd), labels, projectName(cwd)),
     });
-  }, [interruptedSessionIds, now, reviews, runs, sessions, unseenFinishedIds]);
+  }, [deferrals, interruptedSessionIds, now, reviews, runs, sessions, unseenFinishedIds]);
+  const snoozedEntries = useMemo(
+    () => shownSnoozed(fleet, query),
+    [fleet, query],
+  );
   const shown = useMemo(() => filterFleet(fleet, query), [fleet, query]);
   const filtering = query.trim().length > 0;
   const shownHabits = useMemo(
@@ -324,6 +334,40 @@ export function FleetView({
   );
   const empty =
     fleet.total === 0 && habitApprovals.length === 0 && outside.length === 0;
+
+  const renderRow = (entry: FleetEntry) => (
+    <FleetRow
+      entry={entry}
+      now={now}
+      run={runs.find(
+        (run) => run.leadId === entry.sessionId,
+      )}
+      onOpenSession={onOpenSession}
+      onReview={(state) => review(entry, state)}
+      actions={actions}
+      onMenu={(x, y) => setMenu({ entry, x, y })}
+      onOpen={() => onOpenSession(entry.sessionId)}
+      onApproval={(requestId, decision) =>
+        onApproval(entry.sessionId, requestId, decision)
+      }
+      onQuestionReply={(requestId, reply) =>
+        onQuestionReply(
+          entry.sessionId,
+          requestId,
+          reply,
+        )
+      }
+      onQuestionInteraction={
+        onQuestionInteraction
+          ? (requestId) =>
+              onQuestionInteraction(
+                entry.sessionId,
+                requestId,
+              )
+          : undefined
+      }
+    />
+  );
 
   const toggle = (bucket: FleetBucket) =>
     setCollapsed((current) => {
@@ -500,7 +544,10 @@ export function FleetView({
             }
           >
             {FLEET_BUCKETS.map((bucket) => {
-              const entries = shown[bucket];
+              const entries =
+                bucket === "needsYou"
+                  ? shown.needsYou.filter((entry) => !entry.snoozed)
+                  : shown[bucket];
               const habits = bucket === "needsYou" ? shownHabits : [];
               const count = entries.length + habits.length;
               if (filtering && count === 0) return null;
@@ -581,39 +628,7 @@ export function FleetView({
                           </li>
                         ))}
                         {entries.map((entry) => (
-                          <li key={entry.sessionId}>
-                            <FleetRow
-                              entry={entry}
-                              now={now}
-                              run={runs.find(
-                                (run) => run.leadId === entry.sessionId,
-                              )}
-                              onOpenSession={onOpenSession}
-                              onReview={(state) => review(entry, state)}
-                              actions={actions}
-                              onMenu={(x, y) => setMenu({ entry, x, y })}
-                              onOpen={() => onOpenSession(entry.sessionId)}
-                              onApproval={(requestId, decision) =>
-                                onApproval(entry.sessionId, requestId, decision)
-                              }
-                              onQuestionReply={(requestId, reply) =>
-                                onQuestionReply(
-                                  entry.sessionId,
-                                  requestId,
-                                  reply,
-                                )
-                              }
-                              onQuestionInteraction={
-                                onQuestionInteraction
-                                  ? (requestId) =>
-                                      onQuestionInteraction(
-                                        entry.sessionId,
-                                        requestId,
-                                      )
-                                  : undefined
-                              }
-                            />
-                          </li>
+                          <li key={entry.sessionId}>{renderRow(entry)}</li>
                         ))}
                       </ul>
                     )
@@ -621,6 +636,40 @@ export function FleetView({
                 </section>
               );
             })}
+            {snoozedEntries.length ? (
+              <section
+                aria-label="Snoozed"
+                data-fleet-bucket="snoozed"
+                className="flex flex-col gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSnoozedOpen((open) => !open)}
+                  aria-expanded={filtering || snoozedOpen}
+                  className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-[12px] font-medium text-content/70 hover:text-content"
+                >
+                  {filtering || snoozedOpen ? (
+                    <ChevronDown className="size-3 opacity-60" />
+                  ) : (
+                    <ChevronRight className="size-3 opacity-60" />
+                  )}
+                  <span className="text-content/55">Snoozed</span>
+                  <span className="tabular-nums text-content/40">
+                    {snoozedEntries.length}
+                  </span>
+                  <span className="font-normal text-content/35">
+                    · still waiting on you, put away for now
+                  </span>
+                </button>
+                {filtering || snoozedOpen ? (
+                  <ul className="flex flex-col gap-1.5">
+                    {snoozedEntries.map((entry) => (
+                      <li key={entry.sessionId}>{renderRow(entry)}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+            ) : null}
             <OutsideClaudeSessions
               sessions={shownOutside}
               now={now}
@@ -786,6 +835,32 @@ function FleetRow({
           onQuestionInteraction={onQuestionInteraction}
         />
       ))}
+      {waiting ? (
+        <div
+          data-fleet-snoozed={entry.snoozed ? entry.sessionId : undefined}
+          className="flex flex-wrap items-center gap-1.5 border-t border-stroke px-3 py-1.5"
+        >
+          {entry.snoozed ? (
+            <>
+              <span className="mr-auto min-w-0 truncate text-[11px] text-content/40">
+                {snoozeUntilText(entry.snoozed.until, now)}, or sooner if it asks something new.
+              </span>
+              <button
+                type="button"
+                className="rounded px-2 py-0.5 text-[11px] text-content/60 hover:bg-content/10 hover:text-content"
+                onClick={() => unsnoozeEntry(entry)}
+              >
+                Bring back
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="mr-auto" />
+              <FleetSnoozeButton entry={entry} />
+            </>
+          )}
+        </div>
+      ) : null}
       {entry.team && onOpenSession ? (
         <FleetTeamPanel
           leadId={entry.sessionId}
@@ -1007,5 +1082,18 @@ function FleetMessage({
       <p className="max-w-sm text-[12px] leading-relaxed text-content/50">{body}</p>
       {action ? <div className="mt-2">{action}</div> : null}
     </div>
+  );
+}
+
+/** Snoozed sessions, soonest back first; a filter narrows them like the rest. */
+function shownSnoozed(fleet: Fleet, query: string): FleetEntry[] {
+  const snoozed = fleet.needsYou.filter((entry) => entry.snoozed);
+  const filtered = query.trim()
+    ? filterFleet({ ...fleet, needsYou: snoozed }, query).needsYou
+    : snoozed;
+  return [...filtered].sort(
+    (a, b) =>
+      (a.snoozed?.until ?? Number.MAX_SAFE_INTEGER) -
+      (b.snoozed?.until ?? Number.MAX_SAFE_INTEGER),
   );
 }

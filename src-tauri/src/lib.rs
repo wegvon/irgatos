@@ -711,6 +711,8 @@ pub fn run() {
             kanban::kanban_card_move,
             kanban::kanban_card_delete,
             kanban::kanban_card_restore,
+            kanban::kanban_card_relate,
+            kanban::kanban_card_brief,
             kanban::kanban_column_create,
             kanban::kanban_column_rename,
             kanban::kanban_column_move,

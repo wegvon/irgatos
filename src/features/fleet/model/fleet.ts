@@ -24,6 +24,11 @@ import {
   type WaitReason,
 } from "../../orchestration/model/orchestrationWaiting";
 import type { ReviewMarks } from "./reviewMarks";
+import {
+  isDecisionDeferred,
+  type DecisionDeferral,
+} from "../../notifications/model/decisionDeferrals";
+import { decisionKey } from "../../notifications/model/decisionUrgency";
 
 /** Attention list order: what blocks on the user first. */
 export const FLEET_BUCKETS = [
@@ -93,6 +98,11 @@ export type FleetEntry = {
   turnAt: number;
   /** In Ready to review, put aside with "Review later". */
   reviewLater?: boolean;
+  /**
+   * Needs you, but every request was snoozed: it waits in Snoozed until its
+   * reminder (null: until the user brings it back), or until a new request.
+   */
+  snoozed?: { until: number | null };
   /** Workers of the orchestration run this session leads. */
   team?: FleetTeam;
   /** Last activity, for ordering within a bucket. */
@@ -227,6 +237,8 @@ export type FleetOptions = {
   projectLabel?: (cwd: string) => string;
   /** Explicit review marks; without them the old unread/two-hour rule applies. */
   reviews?: ReviewMarks;
+  /** Requests put off with Snooze or from their banner. */
+  deferrals?: Readonly<Record<string, DecisionDeferral>>;
   /** Live orchestration runs, so a lead lists its team. */
   runs?: readonly OrchestrationRun[];
   /** Resolves worker sessions for a team; built by `buildFleet`. */
@@ -261,6 +273,33 @@ function approvalRequest(block: Block, session: Session): FleetRequest | null {
         }
       : {}),
   };
+}
+
+/** Every request's deferral key. */
+export function requestKeys(sessionId: string, requests: readonly FleetRequest[]): string[] {
+  return requests.map((request) => decisionKey(sessionId, request.kind, request.requestId));
+}
+
+/**
+ * When all of a session's requests are snoozed, how long for: the earliest
+ * reminder, or null when one has none. Undefined while anything is still open,
+ * so a new request brings the session straight back.
+ */
+export function snoozedRequests(
+  sessionId: string,
+  requests: readonly FleetRequest[],
+  deferrals: Readonly<Record<string, DecisionDeferral>> | undefined,
+  now: number,
+): { until: number | null } | undefined {
+  if (!deferrals || requests.length === 0) return undefined;
+  let until: number | null = null;
+  for (const key of requestKeys(sessionId, requests)) {
+    const deferral = deferrals[key];
+    if (!isDecisionDeferred(deferral, now)) return undefined;
+    if (deferral!.remindAt != null)
+      until = until == null ? deferral!.remindAt : Math.min(until, deferral!.remindAt);
+  }
+  return { until };
 }
 
 /** Undecided approvals, oldest first, then the open question. */
@@ -388,6 +427,10 @@ export function fleetEntry(
         : toReview
           ? "review"
           : "idle";
+  const snoozed =
+    bucket === "needsYou"
+      ? snoozedRequests(session.id, requests, options.deferrals, now)
+      : undefined;
   const workCwd = sessionWorkCwd(session);
   const irgat = options.irgatName?.(session.id);
   const chat = !irgat && isFreeChatCwd(session.cwd);
@@ -423,6 +466,7 @@ export function fleetEntry(
     unseen,
     turnAt: turn.finishedAt,
     ...(bucket === "review" && marked === "later" ? { reviewLater: true } : {}),
+    ...(snoozed ? { snoozed } : {}),
     ...(team ? { team } : {}),
     at: Math.max(turn.finishedAt, lastBlockTime(session.blocks)),
   };
@@ -473,16 +517,24 @@ export function buildFleet(
         b.at - a.at,
     );
   }
-  fleet.needsYouCount = fleet.needsYou.length;
+  fleet.needsYouCount = fleet.needsYou.filter((entry) => !entry.snoozed).length;
   return fleet;
 }
 
-/** Sessions waiting on the user, for the Fleet badge without building rows. */
-export function countNeedsYou(sessions: readonly Session[]): number {
+/**
+ * Sessions waiting on the user, for the Fleet badge without building rows.
+ * With `deferrals`, a session whose every request is snoozed is left out.
+ */
+export function countNeedsYou(
+  sessions: readonly Session[],
+  deferrals?: Readonly<Record<string, DecisionDeferral>>,
+  now = Date.now(),
+): number {
   let count = 0;
   for (const session of sessions) {
     if (session.ephemeral || session.inboxAsk) continue;
-    if (fleetRequests(session).length) count += 1;
+    const requests = fleetRequests(session);
+    if (requests.length && !snoozedRequests(session.id, requests, deferrals, now)) count += 1;
   }
   return count;
 }

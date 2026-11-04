@@ -1,11 +1,20 @@
 import { projectName } from "../../../shared/lib/paths";
 import {
+  boardLinks,
+  briefFromInput,
+  doneColumn,
+  parseCardBrief,
+  type CardLinks,
+} from "./cardLinks";
+import {
   createKanbanCard,
   linkKanbanSession,
   loadKanbanBoard,
   MAX_CARD_TITLE,
   moveKanbanCard,
   normalizeCardLabels,
+  relateKanbanCard,
+  setKanbanCardBrief,
   updateKanbanCard,
   type KanbanBoard,
   type KanbanCard,
@@ -20,6 +29,8 @@ export type KanbanAgentStore = {
   update(card: KanbanCardInput): Promise<KanbanCard>;
   move(id: string, columnId: string, index: number): Promise<void>;
   link(id: string, sessionId: string): Promise<KanbanCard>;
+  relate(id: string, parentId: string | null, blockedBy: readonly string[]): Promise<KanbanCard>;
+  brief(id: string, brief: string | null): Promise<KanbanCard>;
 };
 
 export const KANBAN_AGENT_STORE: KanbanAgentStore = {
@@ -28,7 +39,11 @@ export const KANBAN_AGENT_STORE: KanbanAgentStore = {
   update: updateKanbanCard,
   move: moveKanbanCard,
   link: linkKanbanSession,
+  relate: relateKanbanCard,
+  brief: setKanbanCardBrief,
 };
+
+export { doneColumn };
 
 export const KANBAN_AGENT_ACTIONS = [
   "kanban.list",
@@ -83,26 +98,63 @@ export function findColumn(board: KanbanBoard, named: string): KanbanColumn | un
   );
 }
 
-/** Where finished work goes: a column titled Done, else the last column. */
-export function doneColumn(board: KanbanBoard): KanbanColumn | undefined {
-  return (
-    board.columns.find((column) => column.title.trim().toLowerCase() === "done") ??
-    board.columns[board.columns.length - 1]
-  );
+const BLOCKERS_MAX = 12;
+
+/** A card id from the same board, by id or by its exact title. */
+function cardRef(board: KanbanBoard, value: unknown, field: string): string {
+  const named = text(value, field, 256);
+  const cards = board.columns.flatMap((column) => column.cards);
+  const found =
+    cards.find((card) => card.id === named) ??
+    cards.find((card) => card.title.trim().toLowerCase() === named.toLowerCase());
+  if (!found)
+    throw new Error(`${field} "${named}" is not a card on this board. Use kanban.list to see card ids.`);
+  return found.id;
+}
+
+function parentRef(board: KanbanBoard, value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  return cardRef(board, value, "parentId");
+}
+
+function blockerRefs(board: KanbanBoard, value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  const list = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(list)) throw new Error("blockedBy must be a list of card ids");
+  if (list.length > BLOCKERS_MAX) throw new Error(`blockedBy holds at most ${BLOCKERS_MAX} cards`);
+  return [...new Set(list.map((entry, index) => cardRef(board, entry, `blockedBy[${index}]`)))];
+}
+
+function briefInput(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  const brief = briefFromInput(value);
+  return brief ? JSON.stringify(brief) : null;
 }
 
 function columnChoices(board: KanbanBoard): string {
   return board.columns.map((column) => column.title).join(", ");
 }
 
-function cardView(card: KanbanCard) {
+function cardView(card: KanbanCard, links?: CardLinks) {
   const preview =
     card.notes.length > NOTES_PREVIEW ? `${card.notes.slice(0, NOTES_PREVIEW)}…` : card.notes;
+  const brief = parseCardBrief(card.brief);
   return {
     id: card.id,
     title: card.title,
     ...(preview ? { notes: preview } : {}),
     ...(card.labels.length ? { labels: card.labels } : {}),
+    ...(brief ? { brief } : {}),
+    ...(card.parentId ? { parentId: card.parentId } : {}),
+    ...(card.blockedBy?.length ? { blockedBy: card.blockedBy } : {}),
+    ...(links?.waitingOn.length
+      ? { waitingOn: links.waitingOn.map((blocker) => blocker.title) }
+      : {}),
+    ...(links?.children.length
+      ? { subtasks: { done: links.childrenDone, total: links.children.length } }
+      : {}),
     ...(card.session
       ? {
           session: {
@@ -116,13 +168,14 @@ function cardView(card: KanbanCard) {
 }
 
 function boardView(board: KanbanBoard) {
+  const links = boardLinks(board);
   return {
     project: board.project,
     name: projectName(board.project),
     columns: board.columns.map((column) => ({
       id: column.id,
       title: column.title,
-      cards: column.cards.map(cardView),
+      cards: column.cards.map((card) => cardView(card, links(card))),
     })),
   };
 }
@@ -175,8 +228,11 @@ export async function handleKanbanAgent(
     const body = notes(input.notes) ?? "";
     const tags = labels(input.labels) ?? [];
     const sessionId = optionalText(input.sessionId, "sessionId", 256);
+    const brief = briefInput(input.brief);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ids.requestId)) throw new Error("Invalid request ID");
     const board = await store.load(scope.project);
+    const parentId = parentRef(board, input.parentId);
+    const blockedBy = blockerRefs(board, input.blockedBy);
     const named = optionalText(input.column, "column", 120);
     const column = named ? findColumn(board, named) : board.columns[0];
     if (!column)
@@ -188,6 +244,9 @@ export async function handleKanbanAgent(
     if (existing) return { project: board.project, card: cardView(existing), alreadyAdded: true };
     let card = await store.create(column.id, { id, title, notes: body, labels: tags }, 0);
     if (sessionId) card = await store.link(card.id, sessionId);
+    if (parentId || blockedBy?.length)
+      card = await store.relate(card.id, parentId ?? null, blockedBy ?? []);
+    if (brief) card = await store.brief(card.id, brief);
     return { project: board.project, column: column.title, card: cardView(card) };
   }
   const cardId = text(input.cardId, "cardId", 256);
@@ -196,14 +255,33 @@ export async function handleKanbanAgent(
     const title = optionalText(input.title, "title", MAX_CARD_TITLE);
     const body = notes(input.notes);
     const tags = labels(input.labels);
-    if (title === undefined && body === undefined && tags === undefined)
-      throw new Error("Supply title, notes or labels to update a card");
-    const updated = await store.update({
-      id: card.id,
-      title: title ?? card.title,
-      notes: body ?? card.notes,
-      labels: tags ?? card.labels,
-    });
+    const parentId = parentRef(board, input.parentId);
+    const blockedBy = blockerRefs(board, input.blockedBy);
+    const brief = briefInput(input.brief);
+    if (
+      title === undefined &&
+      body === undefined &&
+      tags === undefined &&
+      parentId === undefined &&
+      blockedBy === undefined &&
+      brief === undefined
+    )
+      throw new Error("Supply title, notes, labels, brief, parentId or blockedBy to update a card");
+    let updated = card;
+    if (title !== undefined || body !== undefined || tags !== undefined)
+      updated = await store.update({
+        id: card.id,
+        title: title ?? card.title,
+        notes: body ?? card.notes,
+        labels: tags ?? card.labels,
+      });
+    if (parentId !== undefined || blockedBy !== undefined)
+      updated = await store.relate(
+        card.id,
+        parentId === undefined ? (card.parentId ?? null) : parentId,
+        blockedBy ?? card.blockedBy ?? [],
+      );
+    if (brief !== undefined) updated = await store.brief(card.id, brief);
     return { project: board.project, card: cardView(updated) };
   }
   const target =
@@ -213,11 +291,19 @@ export async function handleKanbanAgent(
   if (!target)
     throw new Error(`No such column. Columns: ${columnChoices(board)}`);
   if (target.id !== card.columnId) await store.move(card.id, target.id, 0);
+  const links = boardLinks(board)(card);
+  const openSubtasks = links.children.filter((child) => child.columnId !== target.id && child.columnId !== doneColumn(board)?.id);
   return {
     project: board.project,
     cardId: card.id,
     column: target.title,
     moved: target.id !== card.columnId,
+    ...(action === "kanban.done" && openSubtasks.length
+      ? { note: `${openSubtasks.length} sub-task card(s) are not done yet: ${openSubtasks.map((child) => child.title).join("; ")}` }
+      : {}),
+    ...(action === "kanban.move" && links.waitingOn.length
+      ? { note: `This card still waits on: ${links.waitingOn.map((blocker) => blocker.title).join("; ")}` }
+      : {}),
   };
 }
 

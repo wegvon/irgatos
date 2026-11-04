@@ -424,8 +424,15 @@ Actions:
                   File a card. column is a title or id (default: the first).
                   Add "sessionId" to link a session you started for it, so
                   the card follows that session. Reuse --request-id on retries.
-  kanban.update  {"cardId":"...","title":"...","notes":"...","labels":[]}
-                  Omitted fields stay unchanged.
+                  Also takes "parentId", "blockedBy" and "brief" as below.
+  kanban.update  {"cardId":"...","title":"...","notes":"...","labels":[],
+                  "brief":{"goal":"...","now":"...","questions":[],
+                  "assumptions":[]},"parentId":"<card>","blockedBy":["<card>"]}
+                  Omitted fields stay unchanged. brief is the card's summary
+                  the user reads: the goal, where it stands now, open
+                  questions, assumptions; keep it current. parentId makes the
+                  card a sub-task of another card (null clears it). blockedBy
+                  lists cards that must be done first ([] clears it).
   kanban.move    {"cardId":"...","column":"In progress"}
   kanban.done    {"cardId":"..."}  Move the card to Done once the work is
                   finished and checked.

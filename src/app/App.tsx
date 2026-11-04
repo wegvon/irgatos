@@ -236,6 +236,8 @@ import {
 } from "../features/kanban/model/kanban";
 import { liveSessionStatus } from "../features/kanban/model/cardSession";
 import { countNeedsYou } from "../features/fleet/model/fleet";
+import { useDecisionDeferrals } from "../features/notifications/hooks/useDecisionDeferrals";
+import { deskSessionsChanged, registerDesk } from "../features/voice/model/waitingDesk";
 import type { KanbanFocusRequest } from "../features/kanban/ui/KanbanView";
 import {
   loadProjectRailOpen,
@@ -2761,9 +2763,26 @@ function Workspace({
     [sessions],
   );
   const habitApprovals = useHabitApprovals();
+  // Snoozed requests stay out of the badge until they come back.
+  const decisionDeferrals = useDecisionDeferrals();
+  const [deferralClock, setDeferralClock] = useState(0);
+  useEffect(() => {
+    const next = Object.values(decisionDeferrals)
+      .map((deferral) => deferral.remindAt)
+      .filter((at): at is number => at != null && at > Date.now())
+      .sort((a, b) => a - b)[0];
+    if (next == null) return;
+    const timer = window.setTimeout(
+      () => setDeferralClock((tick) => tick + 1),
+      Math.min(next - Date.now() + 500, 24 * 60 * 60 * 1000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [decisionDeferrals, deferralClock]);
   const fleetNeedsYouCount = useMemo(
-    () => countNeedsYou(promptableSessions) + habitApprovals.length,
-    [promptableSessions, habitApprovals],
+    () =>
+      countNeedsYou(promptableSessions, decisionDeferrals) + habitApprovals.length,
+    // deferralClock re-counts once a snooze runs out.
+    [promptableSessions, habitApprovals, decisionDeferrals, deferralClock],
   );
   useInputNotifications(promptableSessions, activeSessionId);
   useTerminalAgentNotifications();
@@ -12041,6 +12060,28 @@ function Workspace({
     },
     [],
   );
+
+  // Voice mode's "bekleyen ne var" round answers requests in any session.
+  const deskActions = useRef({ onApproval, onQuestionReply });
+  deskActions.current = { onApproval, onQuestionReply };
+  useEffect(
+    () =>
+      registerDesk({
+        sessions: () => sessionsRef.current,
+        approve: (sessionId, requestId, decision) =>
+          deskActions.current.onApproval(sessionId, requestId, decision),
+        reply: (sessionId, requestId, reply) =>
+          deskActions.current.onQuestionReply(sessionId, requestId, reply),
+        name: (session) => {
+          const irgat = irgatForSession(session.id);
+          return irgat
+            ? irgatLook(irgat).name
+            : `“${sessionDisplayTitle(session.title, session.harness)}”`;
+        },
+      }),
+    [],
+  );
+  useEffect(() => deskSessionsChanged(), [promptableSessions]);
 
   const onQuestionInteraction = useCallback(
     (sessionId: string, requestId: number) => {

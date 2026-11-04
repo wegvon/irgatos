@@ -8,7 +8,24 @@ export type UserQuestionOption = {
   /** Original wire label when `label` was translated for display. */
   wireLabel?: string;
   description?: string;
+  /** The agent marked this choice as the one it recommends. */
+  recommended?: boolean;
 };
+
+const RECOMMENDED_MARK =
+  /\s*[([]\s*(?:recommended|önerilen|önerim|tavsiye(?:\s+edilen)?)\s*[)\]]\s*$/iu;
+
+/**
+ * Splits an agent's "(Recommended)" mark off a choice label. The label shown
+ * loses the mark; the original stays the wire label, so the answer the agent
+ * gets back reads exactly as it wrote it.
+ */
+export function recommendedLabel(raw: string): { label: string; recommended: boolean } {
+  const label = raw.replace(RECOMMENDED_MARK, "").trim();
+  return label && label !== raw.trim()
+    ? { label, recommended: true }
+    : { label: raw, recommended: false };
+}
 
 export type UserQuestion = {
   id: string;
@@ -358,12 +375,16 @@ function optionsFromUnknown(value: unknown): UserQuestionOption[] {
   const usedIds = new Set<string>();
   return value.flatMap((item) => {
     if (typeof item === "string" && item.trim()) {
-      const { label, wireLabel } = translateOptionLabel(item.trim());
+      const marked = recommendedLabel(item.trim());
+      const { label, wireLabel } = translateOptionLabel(marked.label);
+      const wire = marked.recommended ? item.trim() : wireLabel;
       return [
         {
-          id: uniqueId(label, usedIds),
+          // Ids come from the label as the agent wrote it, mark and all.
+          id: uniqueId(marked.recommended ? item.trim() : label, usedIds),
           label,
-          ...(wireLabel ? { wireLabel } : {}),
+          ...(wire ? { wireLabel: wire } : {}),
+          ...(marked.recommended ? { recommended: true } : {}),
         },
       ];
     }
@@ -375,7 +396,10 @@ function optionsFromUnknown(value: unknown): UserQuestionOption[] {
       stringField(rec, "text") ??
       stringField(rec, "id");
     if (!rawLabel) return [];
-    const { label, wireLabel } = translateOptionLabel(rawLabel);
+    const marked = recommendedLabel(rawLabel);
+    const translated = translateOptionLabel(marked.label);
+    const label = translated.label;
+    const wireLabel = marked.recommended ? rawLabel : translated.wireLabel;
     const description = translateOptionDescription(
       stringField(rec, "description") ?? stringField(rec, "detail"),
     );
@@ -385,12 +409,13 @@ function optionsFromUnknown(value: unknown): UserQuestionOption[] {
           stringField(rec, "id") ??
             stringField(rec, "optionId") ??
             stringField(rec, "value") ??
-            label,
+            (marked.recommended ? rawLabel : label),
           usedIds,
         ),
         label,
         ...(wireLabel ? { wireLabel } : {}),
         ...(description ? { description } : {}),
+        ...(marked.recommended || rec.recommended === true ? { recommended: true } : {}),
       },
     ];
   });

@@ -22,8 +22,6 @@ import {
   MessageSquare,
   Plus,
   Search,
-  Undo2,
-  X,
 } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
 import { ExplorerMenu, type ExplorerMenuItem } from "../../files/ui/ExplorerMenu";
@@ -67,8 +65,10 @@ import {
   peekKanbanBoard,
   rememberKanbanBoard,
   renameKanbanColumn,
+  relateKanbanCard,
   restoreKanbanCard,
   restoreKanbanColumn,
+  setKanbanCardBrief,
   subscribeKanban,
   updateKanbanCard,
   type KanbanBoard,
@@ -84,6 +84,8 @@ import { terminalAgentsForProject } from "../../terminal/model/agentDetection/te
 import { TerminalAgentPill } from "../../terminal/ui/TerminalAgentBadge";
 import { useTerminalAgents } from "../../terminal/hooks/useTerminalAgents";
 import { AllProjectsBoard } from "./AllProjectsBoard";
+import { BoardToast, UNDO_MS, type Notice, type NoticeInput } from "./BoardToast";
+import { boardLinks } from "../model/cardLinks";
 import { CardQuickActions, type CardQuickHandlers } from "./CardQuickActions";
 import { CardDialog } from "./CardDialog";
 import { CardTrace } from "./CardTrace";
@@ -96,7 +98,6 @@ import { useCardDrag } from "./useCardDrag";
 import { columnDropSide, useColumnDrag } from "./useColumnDrag";
 
 export const MAX_KANBAN_COLUMNS = 24;
-const UNDO_MS = 8000;
 
 export type KanbanFocusRequest = { project: string; cardId: string; token: number };
 
@@ -339,10 +340,6 @@ export function KanbanView({
   );
 }
 
-type NoticeInput =
-  | { kind: "undo"; text: string; undo: () => void }
-  | { kind: "error"; text: string };
-type Notice = NoticeInput & { id: number };
 
 type Lift = { cardId: string; before: KanbanBoard };
 
@@ -493,6 +490,7 @@ function KanbanBoardContent({
     }, 30);
   };
 
+  const linksOf = useMemo(() => boardLinks(board), [board]);
   const shownColumns = useMemo(
     () => (board ? filterBoardColumns(board.columns, query) : []),
     [board, query],
@@ -577,15 +575,63 @@ function KanbanBoardContent({
     persist(updateKanbanCard(input));
   };
 
-  const moveCard = (cardId: string, target: CardTarget) => {
+  /** After a card changed column: Undo puts it back where it was. */
+  const offerMoveUndo = (
+    cardId: string,
+    before: { title: string; columnId: string; index: number },
+    to: string,
+  ) => {
+    pushNotice({
+      kind: "undo",
+      text: `Moved “${before.title}” to ${to}`,
+      undo: () => {
+        const latest = boardRef.current;
+        if (!latest?.columns.some((column) => column.id === before.columnId)) {
+          pushNotice({ kind: "error", text: "That card's old column is gone, so it can't go back." });
+          return;
+        }
+        if (moveCard(cardId, { columnId: before.columnId, index: before.index }, false))
+          announce(`Moved ${before.title} back`);
+      },
+    });
+  };
+
+  const moveCard = (cardId: string, target: CardTarget, undoable = true) => {
     const current = boardRef.current;
     if (!current) return false;
+    const before = findCard(current, cardId);
     const next = moveCardInBoard(current, cardId, target);
     if (next === current) return false;
     pendingFocus.current = cardId;
     commit(next);
     persist(moveKanbanCard(cardId, target.columnId, target.index));
+    if (undoable && before && before.column.id !== target.columnId) {
+      const to = next.columns.find((column) => column.id === target.columnId)?.title ?? "another column";
+      offerMoveUndo(
+        cardId,
+        { title: before.card.title, columnId: before.column.id, index: before.index },
+        to,
+      );
+    }
     return true;
+  };
+
+  const relateCard = (cardId: string, parentId: string | null, blockedBy: string[]) => {
+    const current = boardRef.current;
+    const found = current ? findCard(current, cardId) : null;
+    if (!current || !found) return;
+    commit(
+      replaceCardInBoard(current, { ...found.card, parentId, blockedBy, updatedAt: Date.now() }),
+    );
+    persist(relateKanbanCard(cardId, parentId, blockedBy));
+  };
+
+  const clearBrief = (cardId: string) => {
+    const current = boardRef.current;
+    const found = current ? findCard(current, cardId) : null;
+    if (!current || !found) return;
+    commit(replaceCardInBoard(current, { ...found.card, brief: null, updatedAt: Date.now() }));
+    persist(setKanbanCardBrief(cardId, null));
   };
 
   const deleteCard = (cardId: string) => {
@@ -749,6 +795,12 @@ function KanbanBoardContent({
     commit(current);
     persist(moveKanbanCard(lift.cardId, after.column.id, after.index));
     announce(`Dropped in ${positionText(current, lift.cardId)}`);
+    if (before.column.id !== after.column.id)
+      offerMoveUndo(
+        lift.cardId,
+        { title: before.card.title, columnId: before.column.id, index: before.index },
+        after.column.title,
+      );
   };
 
   const cancelLift = () => {
@@ -973,6 +1025,7 @@ function KanbanBoardContent({
                 liftedId={liftedId}
                 highlightId={highlightId}
                 tabbableId={tabbableId}
+                cardLinks={linksOf}
                 cardAttention={(card) =>
                   !!card.session &&
                   liveSessions?.get(card.session.id)?.status === "needs-input"
@@ -1000,6 +1053,7 @@ function KanbanBoardContent({
                         project={project}
                         live={live}
                         done={card.columnId === done?.id}
+                        waiting={linksOf(card).waitingOn.length > 0}
                         handlers={{ onSendToSession, onAskMainIrgat }}
                         onComplete={
                           done
@@ -1131,6 +1185,13 @@ function KanbanBoardContent({
           card={openCard.card}
           columns={board.columns}
           project={project}
+          links={linksOf(openCard.card)}
+          onRelate={(parentId, blockedBy) => relateCard(openCard.card.id, parentId, blockedBy)}
+          onClearBrief={() => clearBrief(openCard.card.id)}
+          onOpenCard={(cardId) => {
+            setOpenCardId(cardId);
+            setFocusId(cardId);
+          }}
           onSave={updateCard}
           onMove={(columnId) => {
             const target = board.columns.find((column) => column.id === columnId);
@@ -1238,57 +1299,6 @@ function ColumnComposer({
       autoComplete="off"
       className="h-9 w-full rounded-xl border border-accent/60 bg-background-base px-3 text-[12.5px] text-content outline-none placeholder:text-content/35"
     />
-  );
-}
-
-function BoardToast({
-  notice,
-  onUndo,
-  onDismiss,
-}: {
-  notice: Notice | null;
-  onUndo: () => void;
-  onDismiss: () => void;
-}) {
-  return (
-    <div
-      role="status"
-      className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4"
-      style={{ zIndex: LAYER.toast }}
-    >
-      {notice ? (
-        <div
-          key={notice.id}
-          data-kanban-toast={notice.kind}
-          className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-xl border bg-background-base px-3 py-2 text-[12px] shadow-xl shadow-black/30 ${
-            notice.kind === "error" ? "border-red-400/30 text-red-300" : "border-content/12 text-content/85"
-          }`}
-        >
-          <span className="min-w-0 truncate">{notice.text}</span>
-          {notice.kind === "undo" ? (
-            <button
-              type="button"
-              onClick={onUndo}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10"
-            >
-              <Undo2 className="size-3" strokeWidth={2} />
-              Undo
-              <kbd className="ml-1 font-sans text-[10.5px] font-normal text-content/40">
-                {IS_MAC ? "⌘Z" : "Ctrl+Z"}
-              </kbd>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label="Dismiss"
-            onClick={onDismiss}
-            className="grid size-5 shrink-0 place-items-center rounded text-content/40 hover:bg-content/10 hover:text-content"
-          >
-            <X className="size-3" strokeWidth={1.75} />
-          </button>
-        </div>
-      ) : null}
-    </div>
   );
 }
 

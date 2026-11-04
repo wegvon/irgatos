@@ -65,7 +65,10 @@ export function questionText(
   agent: string,
   lang: Lang,
 ): string {
-  const options = question.options.map((option, i) => `${i + 1}: ${option.label}`);
+  const options = question.options.map(
+    (option, i) =>
+      `${i + 1}: ${option.label}${option.recommended ? (lang === "tr" ? " (önerilen)" : " (recommended)") : ""}`,
+  );
   if (lang === "tr")
     return [
       total > 1 ? `${agent} ${total} soru soruyor. ${index + 1}. soru:` : `${agent} soruyor:`,
@@ -89,6 +92,16 @@ export function questionText(
 
 const SKIP = /^(geç|atla|boş ver|bilmiyorum|skip|pass)$/u;
 
+/** "Önerdiğini yap", "senin önerin", "go with your recommendation". */
+const RECOMMENDED =
+  /^(?:(?:tamam|peki|olur|evet|ok(?:ay)?)\s+)?(?:sen(?:in)?\s+)?(?:önerdiğin(?:i|le)?|önerin(?:i|le)?|önerilen(?:i|le)?|tavsiye\s+ettiğin(?:i|le)?|tavsiyen(?:i|le)?|(?:go\s+with\s+)?(?:your\s+(?:recommendation|pick)|(?:the\s+)?recommended(?:\s+one)?))(?:\s+(?:olsun|yap|seç|seçelim|gidelim|ile\s+devam|devam|one|please))*$/u;
+
+/** The option the agent recommended, when it marked exactly one. */
+export function recommendedOption(question: UserQuestion) {
+  const marked = question.options.filter((option) => option.recommended);
+  return marked.length === 1 ? marked[0] : undefined;
+}
+
 /**
  * One question's spoken answer as the card's selection: by choice number or
  * label, or as the user's own words where the question allows them. Null when
@@ -101,6 +114,10 @@ export function matchAnswer(
   const answer = normalize(spoken);
   if (!answer) return null;
   if (SKIP.test(answer)) return "skip";
+  if (RECOMMENDED.test(answer)) {
+    const option = recommendedOption(question);
+    if (option) return { ids: [option.id] };
+  }
   const parts = question.multiSelect
     ? answer.split(/ (?:ve|and|ile) /u).filter(Boolean)
     : [answer];

@@ -333,8 +333,16 @@ function QuestionFields({
                     ) : null}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[12px] leading-snug text-content">
-                      {option.label}
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12px] leading-snug text-content">
+                      <span className="min-w-0">{option.label}</span>
+                      {option.recommended ? (
+                        <span
+                          data-question-recommended
+                          className="inline-flex h-4 shrink-0 items-center rounded bg-accent/15 px-1 text-[10px] font-medium text-accent"
+                        >
+                          Recommended
+                        </span>
+                      ) : null}
                     </span>
                     {option.description ? (
                       <span className="mt-0.5 block text-[11px] leading-snug text-content/50">

@@ -6,6 +6,7 @@ import {
   approvalDecision,
   matchAnswer,
   questionAsk,
+  questionText,
   voiceLang,
 } from "./voiceAsk";
 
@@ -101,3 +102,24 @@ describe("approvalAsk", () => {
     expect(decide).toHaveBeenCalledWith("deny");
   });
 });
+
+describe("recommended choice", () => {
+  const question = {
+    id: "q",
+    prompt: "Which one?",
+    multiSelect: false,
+    allowCustom: false,
+    options: [
+      { id: "a", label: "Postgres", recommended: true },
+      { id: "b", label: "SQLite" },
+    ],
+  };
+  it("reads the mark and takes 'önerdiğini' as that choice", () => {
+    expect(questionText(question, 0, 1, "Ajan", "tr")).toContain("1: Postgres (önerilen)");
+    expect(matchAnswer(question, "Önerdiğin olsun")).toEqual({ ids: ["a"] });
+    expect(matchAnswer(question, "tamam senin önerini yap")).toEqual({ ids: ["a"] });
+    expect(matchAnswer(question, "go with your recommendation")).toEqual({ ids: ["a"] });
+    expect(matchAnswer({ ...question, options: question.options.map((o) => ({ ...o, recommended: false })) }, "önerdiğin")).toBeNull();
+  });
+});
+

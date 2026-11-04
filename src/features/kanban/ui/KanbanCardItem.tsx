@@ -5,6 +5,8 @@ import type {
   ReactNode,
 } from "react";
 import { notePreview } from "../../notes/notes";
+import { Check, Clock, CornerDownRight } from "../../../shared/ui/icons";
+import { parseCardBrief, type CardLinks } from "../model/cardLinks";
 import type { KanbanCard } from "../model/kanban";
 import { formatCardTime } from "./cardTime";
 
@@ -24,6 +26,58 @@ export function labelTone(label: string): string {
   let hash = 0;
   for (const char of label) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
   return LABEL_TONES[hash % LABEL_TONES.length]!;
+}
+
+/** Sub-task, progress and waiting chips for a card; nothing when it has no links. */
+export function CardLinkChips({ links }: { links?: CardLinks }) {
+  if (!links) return null;
+  const { parent, children, childrenDone, waitingOn } = links;
+  if (!parent && children.length === 0 && waitingOn.length === 0) return null;
+  const chip =
+    "inline-flex h-4.5 max-w-40 shrink-0 items-center gap-1 rounded px-1.5 text-[10.5px]";
+  return (
+    <>
+      {waitingOn.length ? (
+        <span
+          data-kanban-card-waiting
+          className={`${chip} bg-amber-500/12 text-amber-400`}
+          title={`Waits until these are done: ${waitingOn.map((card) => card.title).join(", ")}`}
+        >
+          <Clock className="size-3 shrink-0" strokeWidth={1.75} />
+          <span className="truncate">
+            Waiting on {waitingOn[0]!.title}
+            {waitingOn.length > 1 ? ` +${waitingOn.length - 1}` : ""}
+          </span>
+        </span>
+      ) : null}
+      {children.length ? (
+        <span
+          data-kanban-card-subtasks
+          className={`${chip} ${
+            childrenDone === children.length
+              ? "bg-emerald-500/12 text-emerald-400"
+              : "bg-content/8 text-content/65"
+          }`}
+          title={`${childrenDone} of ${children.length} sub-tasks done`}
+        >
+          <Check className="size-3 shrink-0" strokeWidth={2} />
+          <span className="tabular-nums">
+            {childrenDone}/{children.length}
+          </span>
+        </span>
+      ) : null}
+      {parent ? (
+        <span
+          data-kanban-card-parent
+          className={`${chip} bg-content/8 text-content/60`}
+          title={`Sub-task of ${parent.title}`}
+        >
+          <CornerDownRight className="size-3 shrink-0" strokeWidth={1.75} />
+          <span className="truncate">{parent.title}</span>
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 export function CardLabels({ labels }: { labels: readonly string[] }) {
@@ -51,6 +105,8 @@ type Props = {
   highlighted?: boolean;
   /** Its session is waiting on the user. */
   attention?: boolean;
+  /** Parent, sub-tasks and blockers, read from its board. */
+  links?: CardLinks;
   overlay?: boolean;
   hintId?: string;
   style?: CSSProperties;
@@ -67,6 +123,7 @@ export function KanbanCardItem({
   lifted = false,
   highlighted = false,
   attention = false,
+  links,
   overlay = false,
   hintId,
   style,
@@ -76,9 +133,13 @@ export function KanbanCardItem({
   onKeyDown,
   onFocus,
 }: Props) {
-  const preview = card.notes
-    ? notePreview(card.notes, card.title).replace(/\[[ xX]\]\s*/g, "")
-    : "";
+  const brief = parseCardBrief(card.brief);
+  const preview = brief?.now
+    ? ""
+    : card.notes
+      ? notePreview(card.notes, card.title).replace(/\[[ xX]\]\s*/g, "")
+      : "";
+  const waiting = !!links?.waitingOn.length && !links.done;
   const label = card.labels.length
     ? `${card.title}. Labels: ${card.labels.join(", ")}`
     : card.title;
@@ -87,6 +148,7 @@ export function KanbanCardItem({
       data-kanban-card={overlay ? undefined : card.id}
       data-kanban-highlighted={highlighted || undefined}
       data-kanban-attention={attention || undefined}
+      data-kanban-waiting={waiting || undefined}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : tabbable ? 0 : -1}
       aria-roledescription={overlay ? undefined : "card"}
@@ -110,9 +172,34 @@ export function KanbanCardItem({
                 : "border-content/10 shadow-sm shadow-black/5 hover:border-content/20"
       }`}
     >
-      <span className="line-clamp-3 break-words text-[13px] leading-snug text-content">
+      <span
+        className={`line-clamp-3 break-words text-[13px] leading-snug ${
+          waiting ? "text-content/60" : "text-content"
+        }`}
+      >
         {card.title}
       </span>
+      {brief?.now ? (
+        <span
+          data-kanban-card-now
+          className="line-clamp-2 break-words text-[11.5px] leading-snug text-content/55"
+          title={brief.goal ? `Goal: ${brief.goal}` : undefined}
+        >
+          <span className="text-content/35">Now: </span>
+          {brief.now}
+        </span>
+      ) : null}
+      {brief?.questions?.length ? (
+        <span
+          data-kanban-card-questions
+          className="line-clamp-1 break-words text-[11px] leading-snug text-sky-400/80"
+          title={brief.questions.join("\n")}
+        >
+          {brief.questions.length === 1
+            ? "1 open question"
+            : `${brief.questions.length} open questions`}
+        </span>
+      ) : null}
       {preview ? (
         <span className="line-clamp-2 break-words text-[11.5px] leading-snug text-content/45">
           {preview}
@@ -120,6 +207,7 @@ export function KanbanCardItem({
       ) : null}
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <CardLabels labels={card.labels} />
+        <CardLinkChips links={links} />
         {accessory}
         <span
           className="ml-auto shrink-0 text-[10.5px] text-content/35"

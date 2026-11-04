@@ -25,6 +25,12 @@ export type KanbanCard = {
   session?: KanbanCardSession | null;
   /** Set when the board filed this card for its session by itself. */
   autoTitle?: string | null;
+  /** The card this one is a sub-task of, on the same board. */
+  parentId?: string | null;
+  /** Cards on the same board that must be done before this one starts. */
+  blockedBy?: string[];
+  /** JSON object agents keep current; read it with `parseCardBrief`. */
+  brief?: string | null;
 };
 
 /** Last state the app saw for a stored session; live sessions report their own. */
@@ -198,6 +204,28 @@ export function restoreKanbanCard(
 ): Promise<KanbanCard> {
   return enqueueKanbanWrite(() =>
     invoke<KanbanCard>("kanban_card_restore", { card, index }),
+  );
+}
+
+/** Sets the card's parent (null for none) and the cards it waits on. */
+export function relateKanbanCard(
+  id: string,
+  parentId: string | null,
+  blockedBy: readonly string[],
+): Promise<KanbanCard> {
+  return enqueueKanbanWrite(() =>
+    invoke<KanbanCard>("kanban_card_relate", {
+      id,
+      parentId,
+      blockedBy: [...blockedBy],
+    }),
+  );
+}
+
+/** Replaces the card's brief (a JSON object), or clears it with null. */
+export function setKanbanCardBrief(id: string, brief: string | null): Promise<KanbanCard> {
+  return enqueueKanbanWrite(() =>
+    invoke<KanbanCard>("kanban_card_brief", { id, brief }),
   );
 }
 

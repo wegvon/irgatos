@@ -11,6 +11,7 @@ import { MoreHorizontal, Plus } from "../../../shared/ui/icons";
 import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, type KanbanCard, type KanbanColumn } from "../model/kanban";
 import type { CardDrag, CardDragSlot } from "./useCardDrag";
 import { KanbanCardItem } from "./KanbanCardItem";
+import type { CardLinks } from "../model/cardLinks";
 
 type Props = {
   /** The column as shown, which is filtered while a filter is active. */
@@ -28,6 +29,7 @@ type Props = {
   dropSide: "before" | "after" | null;
   cardAccessory?: (card: KanbanCard) => ReactNode;
   cardAttention?: (card: KanbanCard) => boolean;
+  cardLinks?: (card: KanbanCard) => CardLinks;
   onHeaderPointerDown: (event: ReactPointerEvent) => void;
   onCardPointerDown: (cardId: string, slot: CardDragSlot, event: ReactPointerEvent) => void;
   onCardOpen: (cardId: string) => void;
@@ -55,6 +57,7 @@ export function KanbanColumnView({
   dropSide,
   cardAccessory,
   cardAttention,
+  cardLinks,
   onHeaderPointerDown,
   onCardPointerDown,
   onCardOpen,
@@ -139,6 +142,7 @@ export function KanbanColumnView({
               hintId={hintId}
               accessory={cardAccessory?.(card)}
               attention={cardAttention?.(card) ?? false}
+              links={cardLinks?.(card)}
               onPointerDown={(event) =>
                 onCardPointerDown(card.id, { columnId: column.id, slot: index }, event)
               }

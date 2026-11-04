@@ -12,6 +12,11 @@ const NOTES_MAX: usize = 100_000;
 const LABEL_MAX: usize = 32;
 const LABELS_MAX: usize = 3;
 const COLUMNS_MAX: usize = 24;
+/// A card's brief is a small JSON object agents keep current.
+const BRIEF_MAX: usize = 8_000;
+const BLOCKERS_MAX: usize = 12;
+/// How far up a parent chain may reach; deeper is treated as a loop.
+const PARENT_DEPTH_MAX: usize = 16;
 const PROJECT_MAX: usize = 4096;
 const SESSION_STATUSES: [&str; 6] = [
     "running",
@@ -57,6 +62,16 @@ pub struct KanbanCard {
     /// Present on cards the board filed for their session by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_title: Option<String>,
+    /// The card this one is a sub-task of, on the same board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Cards on the same board that must be done before this one starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// JSON object with the goal, where things stand, open questions and
+    /// assumptions; written by agents, read by the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
 }
 
 /// The agent session a card is linked to. `status` is the last state the app
@@ -155,6 +170,10 @@ pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
     // Set on cards the board filed for a session: the title it last wrote, so
     // a title the user typed is never replaced.
     ensure_card_column(conn, "auto_title", "TEXT")?;
+    // Sub-tasks, ordering between cards, and the agents' brief.
+    ensure_card_column(conn, "parent_id", "TEXT")?;
+    ensure_card_column(conn, "blocked_by_json", "TEXT")?;
+    ensure_card_column(conn, "brief", "TEXT")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS kanban_cards_session
            ON kanban_cards (session_id) WHERE session_id IS NOT NULL;
@@ -254,6 +273,33 @@ pub fn kanban_card_restore(
     let restored = restore_card(&mut conn, &card, index)?;
     notify_column(&app, &conn, &restored.column_id);
     Ok(restored)
+}
+
+#[tauri::command(async)]
+pub fn kanban_card_relate(
+    app: AppHandle,
+    store: State<'_, SessionStore>,
+    id: String,
+    parent_id: Option<String>,
+    blocked_by: Vec<String>,
+) -> Result<KanbanCard, String> {
+    let conn = store.lock_conn()?;
+    let updated = relate_card(&conn, &id, parent_id.as_deref(), &blocked_by, now_millis())?;
+    notify_column(&app, &conn, &updated.column_id);
+    Ok(updated)
+}
+
+#[tauri::command(async)]
+pub fn kanban_card_brief(
+    app: AppHandle,
+    store: State<'_, SessionStore>,
+    id: String,
+    brief: Option<String>,
+) -> Result<KanbanCard, String> {
+    let conn = store.lock_conn()?;
+    let updated = set_card_brief(&conn, &id, brief.as_deref(), now_millis())?;
+    notify_column(&app, &conn, &updated.column_id);
+    Ok(updated)
 }
 
 #[tauri::command(async)]
@@ -573,7 +619,8 @@ fn read_columns(conn: &Connection, board_id: &str) -> rusqlite::Result<Vec<Kanba
 
 const CARD_SELECT: &str = "SELECT k.id, k.column_id, k.title, k.notes, k.labels_json,
        k.created_at, k.updated_at, k.session_id, k.session_status,
-       s.title, s.harness, s.id IS NOT NULL, k.auto_title
+       s.title, s.harness, s.id IS NOT NULL, k.auto_title,
+       k.parent_id, k.blocked_by_json, k.brief
      FROM kanban_cards k LEFT JOIN sessions s ON s.id = k.session_id";
 
 fn read_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<KanbanCard> {
@@ -598,6 +645,12 @@ fn read_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<KanbanCard> {
             None => None,
         },
         auto_title: row.get(12)?,
+        parent_id: row.get(13)?,
+        blocked_by: row
+            .get::<_, Option<String>>(14)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
+        brief: row.get(15)?,
     })
 }
 
@@ -774,8 +827,8 @@ fn insert_card_row(conn: &Connection, card: &KanbanCard) -> Result<(), String> {
         undismiss_session(conn, &session.id)?;
     }
     conn.execute(
-        "INSERT INTO kanban_cards (id, column_id, title, notes, labels_json, position, created_at, updated_at, session_id, session_status, auto_title)
-         VALUES (?1, ?2, ?3, ?4, ?5, -1, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO kanban_cards (id, column_id, title, notes, labels_json, position, created_at, updated_at, session_id, session_status, auto_title, parent_id, blocked_by_json, brief)
+         VALUES (?1, ?2, ?3, ?4, ?5, -1, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             card.id,
             card.column_id,
@@ -789,10 +842,150 @@ fn insert_card_row(conn: &Connection, card: &KanbanCard) -> Result<(), String> {
                 .and_then(|session| session.status.as_deref())
                 .filter(|status| SESSION_STATUSES.contains(status)),
             session.and(card.auto_title.as_deref()),
+            card.parent_id
+                .as_deref()
+                .filter(|parent| validate_id(parent, "card").is_ok() && *parent != card.id),
+            blockers_json(&card.id, &card.blocked_by)?,
+            match card.brief.as_deref() {
+                Some(brief) => normalize_brief(brief)?,
+                None => None,
+            },
         ],
     )
     .map_err(sql)?;
     Ok(())
+}
+
+/// Stored form of a blocker list: None when empty, ids checked and deduplicated.
+fn blockers_json(card_id: &str, blocked_by: &[String]) -> Result<Option<String>, String> {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in blocked_by {
+        let id = id.trim();
+        if id == card_id || ids.contains(&id) {
+            continue;
+        }
+        validate_id(id, "card")?;
+        ids.push(id);
+    }
+    if ids.len() > BLOCKERS_MAX {
+        return Err(format!("A card can wait on at most {BLOCKERS_MAX} cards."));
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&ids)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// A brief must be a JSON object of a modest size; an empty one clears it.
+fn normalize_brief(brief: &str) -> Result<Option<String>, String> {
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return Ok(None);
+    }
+    if brief.len() > BRIEF_MAX {
+        return Err(format!("The brief is longer than {BRIEF_MAX} characters."));
+    }
+    match serde_json::from_str::<serde_json::Value>(brief) {
+        Ok(serde_json::Value::Object(map)) if map.is_empty() => Ok(None),
+        Ok(serde_json::Value::Object(map)) => serde_json::to_string(&map)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        _ => Err("The brief must be a JSON object.".into()),
+    }
+}
+
+/// Sets which card `id` is a sub-task of and which cards it waits on. Every
+/// card named must be on the same board, and a card is never its own
+/// ancestor.
+pub(crate) fn relate_card(
+    conn: &Connection,
+    id: &str,
+    parent_id: Option<&str>,
+    blocked_by: &[String],
+    now: i64,
+) -> Result<KanbanCard, String> {
+    validate_id(id, "card")?;
+    let card = get_card(conn, id)?;
+    let board = column_board(conn, &card.column_id)?;
+    let same_board = |other: &str| -> Result<(), String> {
+        let found = get_card(conn, other)
+            .map_err(|_| format!("Card {other} was not found on this board."))?;
+        if column_board(conn, &found.column_id)? != board {
+            return Err(format!("Card {other} is on another board."));
+        }
+        Ok(())
+    };
+    let parent_id = parent_id.map(str::trim).filter(|parent| !parent.is_empty());
+    if let Some(parent) = parent_id {
+        validate_id(parent, "card")?;
+        if parent == id {
+            return Err("A card can't be its own sub-task.".into());
+        }
+        same_board(parent)?;
+        let mut at = parent.to_string();
+        for _ in 0..PARENT_DEPTH_MAX {
+            let above: Option<String> = conn
+                .query_row(
+                    "SELECT parent_id FROM kanban_cards WHERE id = ?1",
+                    [&at],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)?
+                .flatten();
+            match above {
+                Some(above) if above == id => {
+                    return Err("That would make the card a sub-task of itself.".into())
+                }
+                Some(above) => at = above,
+                None => break,
+            }
+        }
+    }
+    let blockers = blockers_json(id, blocked_by)?;
+    let parsed: Vec<String> = blockers
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    for blocker in &parsed {
+        same_board(blocker)?;
+    }
+    if parent_id == card.parent_id.as_deref() && parsed == card.blocked_by {
+        return Ok(card);
+    }
+    conn.execute(
+        "UPDATE kanban_cards SET parent_id = ?1, blocked_by_json = ?2, updated_at = ?3
+         WHERE id = ?4",
+        params![parent_id, blockers, now, id],
+    )
+    .map_err(sql)?;
+    get_card(conn, id)
+}
+
+/// Replaces a card's brief, or clears it with `None` or an empty object.
+pub(crate) fn set_card_brief(
+    conn: &Connection,
+    id: &str,
+    brief: Option<&str>,
+    now: i64,
+) -> Result<KanbanCard, String> {
+    validate_id(id, "card")?;
+    let card = get_card(conn, id)?;
+    let brief = match brief {
+        Some(brief) => normalize_brief(brief)?,
+        None => None,
+    };
+    if brief == card.brief {
+        return Ok(card);
+    }
+    conn.execute(
+        "UPDATE kanban_cards SET brief = ?1, updated_at = ?2 WHERE id = ?3",
+        params![brief, now, id],
+    )
+    .map_err(sql)?;
+    get_card(conn, id)
 }
 
 /// Link `id` to a session, or clear the link with `None`. The status starts
@@ -2296,5 +2489,96 @@ mod tests {
             )
             .unwrap();
         assert_eq!(auto, None);
+    }
+
+    #[test]
+    fn a_card_takes_a_parent_and_blockers_on_its_own_board() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let board = load_board(&mut conn, "/work/app").unwrap();
+        let other = load_board(&mut conn, "/work/other").unwrap();
+        let column = board.columns[0].id.clone();
+        for id in ["parent", "child", "first", "second"] {
+            create_card(&mut conn, &column, &input(id, id), None, 1).unwrap();
+        }
+        create_card(&mut conn, &other.columns[0].id, &input("far", "far"), None, 1).unwrap();
+
+        let child = relate_card(
+            &conn,
+            "child",
+            Some("parent"),
+            &["first".into(), "second".into(), "first".into(), "child".into()],
+            5,
+        )
+        .unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some("parent"));
+        assert_eq!(child.blocked_by, vec!["first", "second"]);
+        assert_eq!(child.updated_at, 5);
+        let read = load_board(&mut conn, "/work/app").unwrap();
+        let again = read.columns[0].cards.iter().find(|card| card.id == "child").unwrap();
+        assert_eq!(again.blocked_by, vec!["first", "second"]);
+
+        assert!(relate_card(&conn, "child", Some("child"), &[], 6).is_err());
+        assert!(relate_card(&conn, "parent", Some("child"), &[], 6).is_err());
+        assert!(relate_card(&conn, "child", Some("far"), &[], 6).is_err());
+        assert!(relate_card(&conn, "child", None, &["far".into()], 6).is_err());
+        assert!(relate_card(&conn, "child", None, &["missing".into()], 6).is_err());
+
+        let cleared = relate_card(&conn, "child", None, &[], 7).unwrap();
+        assert_eq!(cleared.parent_id, None);
+        assert!(cleared.blocked_by.is_empty());
+    }
+
+    #[test]
+    fn a_brief_is_a_json_object_and_survives_undo() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let board = load_board(&mut conn, "/work/app").unwrap();
+        let column = board.columns[0].id.clone();
+        create_card(&mut conn, &column, &input("a", "A"), None, 1).unwrap();
+        create_card(&mut conn, &column, &input("b", "B"), None, 1).unwrap();
+        assert!(set_card_brief(&conn, "a", Some("[1]"), 2).is_err());
+        assert!(set_card_brief(&conn, "a", Some("not json"), 2).is_err());
+        let card = set_card_brief(&conn, "a", Some(r#"{"goal":"Ship it"}"#), 3).unwrap();
+        assert_eq!(card.brief.as_deref(), Some(r#"{"goal":"Ship it"}"#));
+        let card = relate_card(&conn, "a", None, &["b".into()], 4).unwrap();
+
+        delete_card(&mut conn, "a").unwrap();
+        let restored = restore_card(&mut conn, &card, 0).unwrap();
+        assert_eq!(restored.brief, card.brief);
+        assert_eq!(restored.blocked_by, vec!["b"]);
+
+        let cleared = set_card_brief(&conn, "a", Some("{}"), 5).unwrap();
+        assert_eq!(cleared.brief, None);
+    }
+
+    #[test]
+    fn old_boards_gain_the_new_card_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE kanban_cards (
+               id TEXT PRIMARY KEY,
+               column_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               notes TEXT NOT NULL DEFAULT '',
+               labels_json TEXT NOT NULL DEFAULT '[]',
+               position INTEGER NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
+             INSERT INTO kanban_cards VALUES ('a', 'c', 'Kept', 'note', '[]', 0, 1, 1);",
+        )
+        .unwrap();
+        ensure_tables(&conn).unwrap();
+        ensure_tables(&conn).unwrap();
+        let (title, parent, blockers, brief): (String, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title, parent_id, blocked_by_json, brief FROM kanban_cards WHERE id = 'a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Kept");
+        assert_eq!((parent, blockers, brief), (None, None, None));
     }
 }

@@ -1,10 +1,11 @@
 import type { Session } from "./session";
 import {
+  recommendedLabel,
   type UserQuestionPrompt,
   type UserQuestionReply,
 } from "./userQuestion";
 
-export const INTERACTIVE_QUESTION_RULES = `\n\n<interactive_questions>\nAsk every user question through the available interactive question tool (AskUserQuestion, request_user_input, ask_question, or equivalent). Always supply concrete clickable choices, including yes/no decisions. Never ask the user to type A/B/C or 1/2/3. If no question tool is available, end your reply with one question on its own line ending in ?, followed by 2–8 numbered choices (1. Choice, 2. Choice). Irgatos renders those choices as buttons. Put your recommendation first. Only request free text for information that cannot be chosen, and never ask for passwords or secrets in chat.\n</interactive_questions>`;
+export const INTERACTIVE_QUESTION_RULES = `\n\n<interactive_questions>\nAsk every user question through the available interactive question tool (AskUserQuestion, request_user_input, ask_question, or equivalent). Always supply concrete clickable choices, including yes/no decisions. Never ask the user to type A/B/C or 1/2/3. If no question tool is available, end your reply with one question on its own line ending in ?, followed by 2–8 numbered choices (1. Choice, 2. Choice). Irgatos renders those choices as buttons. Put your recommendation first and end its label with " (Recommended)" so Irgatos can mark it. Only request free text for information that cannot be chosen, and never ask for passwords or secrets in chat.\n</interactive_questions>`;
 
 export const TEXT_QUESTION_ID = -2147483647;
 
@@ -39,9 +40,12 @@ export function textQuestion(
       )
     )
       return undefined;
+    const raw = match[2].replace(/^\*\*|\*\*$/g, "");
+    const marked = recommendedLabel(raw);
     return {
       id: String(index + 1),
-      label: match[2].replace(/^\*\*|\*\*$/g, ""),
+      label: marked.label,
+      ...(marked.recommended ? { wireLabel: raw, recommended: true } : {}),
     };
   });
   if (options.some((option) => !option)) return undefined;

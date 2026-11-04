@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Modal } from "../../../shared/ui/Modal";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
-import { Trash2, X } from "../../../shared/ui/icons";
+import { Check, Clock, CornerDownRight, Trash2, X } from "../../../shared/ui/icons";
 import { AgentMarkdown } from "../../sessions/ui/AgentMarkdown";
 import { MarkdownSourceEditor } from "../../sessions/ui/MarkdownSourceEditor";
 import { useMarkdownMode } from "../../sessions/ui/MarkdownModeToggle";
@@ -14,6 +14,7 @@ import {
   type KanbanColumn,
 } from "../model/kanban";
 import { formatCardTime } from "./cardTime";
+import { parseCardBrief, type CardBrief, type CardLinks } from "../model/cardLinks";
 
 const SAVE_DELAY = 500;
 
@@ -27,6 +28,13 @@ type Props = {
   onClose: () => void;
   /** Rendered under the metadata, for the linked agent session. */
   children?: ReactNode;
+  /** Its parent, sub-tasks and blockers on this board. */
+  links?: CardLinks;
+  /** Sets what the card is a sub-task of and which cards it waits on. */
+  onRelate?: (parentId: string | null, blockedBy: string[]) => void;
+  onClearBrief?: () => void;
+  /** Opens another card from this board in the dialog. */
+  onOpenCard?: (cardId: string) => void;
 };
 
 export function CardDialog({
@@ -38,7 +46,12 @@ export function CardDialog({
   onDelete,
   onClose,
   children,
+  links,
+  onRelate,
+  onClearBrief,
+  onOpenCard,
 }: Props) {
+  const brief = parseCardBrief(card.brief);
   const [title, setTitle] = useState(card.title);
   const [notes, setNotes] = useState(card.notes);
   const [labels, setLabels] = useState(card.labels);
@@ -144,6 +157,16 @@ export function CardDialog({
           }}
         />
         {children}
+        <BriefPanel brief={brief} onClear={onClearBrief} />
+        {onRelate ? (
+          <RelationsPanel
+            card={card}
+            columns={columns}
+            links={links}
+            onRelate={onRelate}
+            onOpenCard={onOpenCard}
+          />
+        ) : null}
         <div className="flex flex-col rounded-lg border border-content/10">
           <div
             role="tablist"
@@ -272,4 +295,230 @@ function LabelsEditor({
       ) : null}
     </div>
   );
+}
+
+function BriefPanel({ brief, onClear }: { brief: CardBrief | null; onClear?: () => void }) {
+  if (!brief) return null;
+  const row = "flex min-w-0 gap-2 text-[12.5px] leading-snug";
+  const key = "w-24 shrink-0 text-[11.5px] text-content/45";
+  return (
+    <section
+      aria-label="Brief"
+      data-kanban-brief
+      className="flex flex-col gap-1.5 rounded-lg border border-content/10 px-3 py-2.5"
+    >
+      <div className="flex items-center">
+        <span className="text-[11px] text-content/45">Brief, kept by the agents working on it</span>
+        {onClear ? (
+          <button
+            type="button"
+            onClick={onClear}
+            className="ml-auto rounded px-1.5 py-0.5 text-[11px] text-content/40 hover:bg-content/10 hover:text-content"
+          >
+            Clear
+          </button>
+        ) : null}
+      </div>
+      {brief.goal ? (
+        <div className={row}>
+          <span className={key}>Goal</span>
+          <span className="min-w-0 text-content/85">{brief.goal}</span>
+        </div>
+      ) : null}
+      {brief.now ? (
+        <div className={row}>
+          <span className={key}>Now</span>
+          <span className="min-w-0 text-content/85">{brief.now}</span>
+        </div>
+      ) : null}
+      {brief.questions?.length ? (
+        <div className={row}>
+          <span className={key}>Open questions</span>
+          <ul className="min-w-0 list-disc pl-4 text-sky-300/90">
+            {brief.questions.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {brief.assumptions?.length ? (
+        <div className={row}>
+          <span className={key}>Assumptions</span>
+          <ul className="min-w-0 list-disc pl-4 text-content/70">
+            {brief.assumptions.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function RelationsPanel({
+  card,
+  columns,
+  links,
+  onRelate,
+  onOpenCard,
+}: {
+  card: KanbanCard;
+  columns: readonly KanbanColumn[];
+  links?: CardLinks;
+  onRelate: (parentId: string | null, blockedBy: string[]) => void;
+  onOpenCard?: (cardId: string) => void;
+}) {
+  const parentFieldId = useId();
+  const blockerFieldId = useId();
+  const cards = columns.flatMap((column) => column.cards);
+  const parentOf = new Map(cards.map((item) => [item.id, item.parentId ?? null]));
+  // A card can't sit under itself or under one of its own sub-tasks.
+  const below = (candidate: string) => {
+    let at: string | null = candidate;
+    for (let depth = 0; at && depth < 32; depth++) {
+      if (at === card.id) return true;
+      at = parentOf.get(at) ?? null;
+    }
+    return false;
+  };
+  const parentChoices = cards.filter((item) => item.id !== card.id && !below(item.id));
+  const blockedBy = card.blockedBy ?? [];
+  const blockers = links?.blockers ?? [];
+  const blockerChoices = cards.filter(
+    (item) => item.id !== card.id && !blockedBy.includes(item.id),
+  );
+  const parentId = card.parentId && cards.some((item) => item.id === card.parentId) ? card.parentId : "";
+  const select =
+    "h-6.5 min-w-0 max-w-full rounded-md border border-content/10 bg-transparent px-1.5 text-[12px] text-content/80 outline-none hover:border-content/25 focus-visible:ring-2 focus-visible:ring-accent";
+  const chip =
+    "inline-flex h-6 max-w-56 items-center gap-1 rounded-md pl-2 pr-1 text-[11px]";
+  return (
+    <section
+      aria-label="Sub-tasks and order"
+      data-kanban-relations
+      className="flex flex-col gap-2 text-[12px] text-content/60"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <label htmlFor={parentFieldId} className="flex shrink-0 items-center gap-1 text-[11px] text-content/45">
+          <CornerDownRight className="size-3" strokeWidth={1.75} />
+          Sub-task of
+        </label>
+        <select
+          id={parentFieldId}
+          value={parentId}
+          onChange={(event) => onRelate(event.target.value || null, blockedBy)}
+          className={select}
+        >
+          <option value="">Nothing, it stands on its own</option>
+          {parentChoices.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <label htmlFor={blockerFieldId} className="flex shrink-0 items-center gap-1 text-[11px] text-content/45">
+          <Clock className="size-3" strokeWidth={1.75} />
+          Waits on
+        </label>
+        {blockers.map((blocker) => {
+          const open = links?.waitingOn.some((item) => item.id === blocker.id);
+          return (
+            <span
+              key={blocker.id}
+              className={`${chip} ${open ? "bg-amber-500/12 text-amber-300" : "bg-emerald-500/12 text-emerald-300"}`}
+              title={open ? "Not done yet" : "Done"}
+            >
+              {open ? null : <Check className="size-3 shrink-0" strokeWidth={2} />}
+              {onOpenCard ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenCard(blocker.id)}
+                  className="min-w-0 truncate hover:underline"
+                >
+                  {blocker.title}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate">{blocker.title}</span>
+              )}
+              <button
+                type="button"
+                aria-label={`Stop waiting on ${blocker.title}`}
+                onClick={() =>
+                  onRelate(
+                    parentId || null,
+                    blockedBy.filter((id) => id !== blocker.id),
+                  )
+                }
+                className="grid size-4 shrink-0 place-items-center rounded opacity-60 hover:bg-content/10 hover:opacity-100"
+              >
+                <X className="size-2.5" strokeWidth={1.75} />
+              </button>
+            </span>
+          );
+        })}
+        {blockerChoices.length && blockedBy.length < 12 ? (
+          <select
+            id={blockerFieldId}
+            value=""
+            onChange={(event) => {
+              if (event.target.value)
+                onRelate(parentId || null, [...blockedBy, event.target.value]);
+            }}
+            className={select}
+          >
+            <option value="">{blockers.length ? "Add another…" : "Nothing. Pick a card it waits on…"}</option>
+            {blockerChoices.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.title}
+              </option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+      {links?.children.length ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11px] text-content/45">
+            Sub-tasks · {links.childrenDone} of {links.children.length} done
+          </span>
+          <ul className="flex flex-col gap-0.5">
+            {links.children.map((child) => {
+              const done = links.childrenDone > 0 && isDoneIn(columns, child);
+              return (
+                <li key={child.id} className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className={`grid size-3.5 shrink-0 place-items-center rounded-[3px] border ${
+                      done ? "border-emerald-400 bg-emerald-400 text-background-base" : "border-content/30"
+                    }`}
+                  >
+                    {done ? <Check className="size-2.5" strokeWidth={2.5} /> : null}
+                  </span>
+                  {onOpenCard ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCard(child.id)}
+                      className={`min-w-0 truncate text-left hover:underline ${done ? "text-content/45 line-through" : "text-content/80"}`}
+                    >
+                      {child.title}
+                    </button>
+                  ) : (
+                    <span className="min-w-0 truncate">{child.title}</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function isDoneIn(columns: readonly KanbanColumn[], card: KanbanCard): boolean {
+  const done =
+    columns.find((column) => column.title.trim().toLowerCase() === "done") ??
+    columns[columns.length - 1];
+  return !!done && card.columnId === done.id;
 }

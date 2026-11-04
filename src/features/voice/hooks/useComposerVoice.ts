@@ -14,7 +14,8 @@ import {
   type DictationAnchor,
 } from "../model/dictationText";
 import type { Reply } from "../model/spokenReply";
-import type { VoiceAsk } from "../model/voiceAsk";
+import { voiceLang, type VoiceAsk } from "../model/voiceAsk";
+import { endDeskTriage, isDeskCommand, startDeskTriage } from "../model/waitingDesk";
 import {
   loadVoiceSettings,
   subscribeVoiceSettings,
@@ -144,6 +145,14 @@ export function useComposerVoice({
       field.current?.focus();
       const value = field.current?.value ?? "";
       if (!send || !value.trim()) return;
+      // "Bekleyen ne var?" goes through everything waiting on the user,
+      // across every session, instead of reaching the agent.
+      if (voiceModeRef.current && !askRef.current && isDeskCommand(value)) {
+        callbacks.current.write("", 0);
+        const line = startDeskTriage(voiceLang(loadVoiceSettings().locale));
+        if (line) sayRef.current(line);
+        return;
+      }
       // An answer to what the agent asked settles that, not a new message.
       const asking = askRef.current;
       if (asking) {
@@ -173,6 +182,13 @@ export function useComposerVoice({
     },
   });
   noteWordsRef.current = conversation.noteWords;
+  // Turning voice mode off here ends a round it started; other composers that
+  // were never on leave it alone.
+  const wasOn = useRef(false);
+  useEffect(() => {
+    if (wasOn.current && !conversation.on) endDeskTriage();
+    wasOn.current = conversation.on;
+  }, [conversation.on]);
   sayRef.current = conversation.say;
   voiceModeRef.current = conversation.on;
   const {

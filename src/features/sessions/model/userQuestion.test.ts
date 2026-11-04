@@ -255,3 +255,35 @@ describe("buildQuestionReply", () => {
     }
   });
 });
+
+describe("recommended choices", () => {
+  it("marks the agent's pick, shows it without the mark, and answers with the original", () => {
+    const [question] = questionsFromUnknown({
+      questions: [
+        {
+          question: "Which cache?",
+          options: [{ label: "Redis (Recommended)", description: "Fast" }, { label: "SQLite" }],
+        },
+      ],
+    });
+    expect(question!.options[0]).toMatchObject({
+      label: "Redis",
+      wireLabel: "Redis (Recommended)",
+      recommended: true,
+    });
+    expect(question!.options[1]!.recommended).toBeUndefined();
+    expect(question!.options[0]!.id).toBe("Redis (Recommended)");
+    const reply = buildQuestionReply([question!], { [question!.id]: [question!.options[0]!.id] });
+    expect(reply.kind === "answered" && selectedAnswerLabels(question!, reply)).toEqual([
+      "Redis (Recommended)",
+    ]);
+  });
+
+  it("reads the Turkish mark too", () => {
+    const [question] = questionsFromUnknown({
+      questions: [{ question: "Hangisi?", options: ["Bunu yap (önerilen)", "Şunu yap"] }],
+    });
+    expect(question!.options[0]).toMatchObject({ label: "Bunu yap", recommended: true });
+  });
+});
+

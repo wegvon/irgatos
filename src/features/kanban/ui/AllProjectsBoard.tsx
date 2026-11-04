@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import { LoaderCircle } from "../../../shared/ui/icons";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
@@ -13,7 +13,8 @@ import {
   type KanbanBoard,
   type KanbanCard,
 } from "../model/kanban";
-import { doneColumn } from "../model/kanbanAgent";
+import { boardLinks, doneColumn } from "../model/cardLinks";
+import { BoardToast, UNDO_MS, type Notice, type NoticeInput } from "./BoardToast";
 import { CardApprovalActions, SessionChip } from "./CardSession";
 import { CardQuickActions, type CardQuickHandlers } from "./CardQuickActions";
 import { KanbanCardItem } from "./KanbanCardItem";
@@ -84,6 +85,51 @@ export function AllProjectsBoard({
     // keysId stands for keys.
   }, [keysId]);
 
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const noticeSeq = useRef(0);
+  const pushNotice = (next: NoticeInput) => {
+    noticeSeq.current += 1;
+    setNotice({ ...next, id: noticeSeq.current });
+  };
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(
+      () => setNotice((current) => (current?.id === notice.id ? null : current)),
+      notice.kind === "undo" ? UNDO_MS : UNDO_MS * 1.5,
+    );
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  const runUndo = () => {
+    if (notice?.kind !== "undo") return false;
+    setNotice(null);
+    notice.undo();
+    return true;
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key.toLowerCase() !== "z" ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.shiftKey ||
+        event.defaultPrevented
+      )
+        return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (runUndo()) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const linksByProject = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof boardLinks>>();
+    for (const [key, board] of boards) map.set(key, boardLinks(board));
+    return map;
+  }, [boards]);
+  const linksFor = (project: string, card: KanbanCard) =>
+    linksByProject.get(kanbanProject(project))?.(card);
+
   const waiting = (card: KanbanCard) =>
     !!card.session && liveSessions?.get(card.session.id)?.status === "needs-input";
   const shown = keys.flatMap((key) => {
@@ -103,11 +149,8 @@ export function AllProjectsBoard({
     0,
   );
 
-  const complete = async (project: string, card: KanbanCard) => {
-    const board = boards.get(kanbanProject(project));
-    const done = board ? doneColumn(board) : undefined;
-    if (!done) throw new Error("This board has no Done column");
-    await moveKanbanCard(card.id, done.id, 0);
+  /** Moves the card on screen at once; the store follows. */
+  const place = (project: string, card: KanbanCard, columnId: string, index: number) =>
     setBoards((current) => {
       const next = new Map(current);
       const key = kanbanProject(project);
@@ -115,15 +158,43 @@ export function AllProjectsBoard({
       if (!entry) return current;
       next.set(key, {
         ...entry,
-        columns: entry.columns.map((column) => ({
-          ...column,
-          cards:
-            column.id === done.id
-              ? [{ ...card, columnId: done.id, updatedAt: Date.now() }, ...column.cards.filter((item) => item.id !== card.id)]
-              : column.cards.filter((item) => item.id !== card.id),
-        })),
+        columns: entry.columns.map((column) => {
+          const rest = column.cards.filter((item) => item.id !== card.id);
+          if (column.id !== columnId) return { ...column, cards: rest };
+          const at = Math.min(Math.max(index, 0), rest.length);
+          return {
+            ...column,
+            cards: [...rest.slice(0, at), { ...card, columnId, updatedAt: Date.now() }, ...rest.slice(at)],
+          };
+        }),
       });
       return next;
+    });
+
+  const complete = async (project: string, card: KanbanCard) => {
+    const board = boards.get(kanbanProject(project));
+    const done = board ? doneColumn(board) : undefined;
+    if (!board || !done) throw new Error("This board has no Done column");
+    const from = board.columns.find((column) => column.id === card.columnId);
+    const index = from ? from.cards.findIndex((item) => item.id === card.id) : -1;
+    await moveKanbanCard(card.id, done.id, 0);
+    place(project, card, done.id, 0);
+    if (!from || index < 0) return;
+    pushNotice({
+      kind: "undo",
+      text: `Completed “${card.title}”`,
+      undo: () => {
+        place(project, card, from.id, index);
+        moveKanbanCard(card.id, from.id, index).catch((reason: unknown) => {
+          pushNotice({
+            kind: "error",
+            text: `Couldn't move it back. ${reason instanceof Error ? reason.message : String(reason)}`,
+          });
+          void loadKanbanBoard(kanbanProject(project)).then((fresh) =>
+            setBoards((current) => new Map(current).set(kanbanProject(project), fresh)),
+          );
+        });
+      },
     });
   };
 
@@ -135,7 +206,7 @@ export function AllProjectsBoard({
     );
 
   return (
-    <div data-kanban-all className="flex min-h-0 flex-1 flex-col">
+    <div data-kanban-all className="relative flex min-h-0 flex-1 flex-col">
       <div
         data-kanban-all-summary
         className="flex shrink-0 items-center gap-3 border-b border-stroke px-4 py-1.5 text-[11.5px] text-content/55"
@@ -175,10 +246,12 @@ export function AllProjectsBoard({
               <div className="flex min-h-0 flex-col gap-2 overflow-y-auto px-2 pb-2">
                 {entries.map(({ card, project, done }) => {
                   const live = card.session ? liveSessions?.get(card.session.id) : undefined;
+                  const links = linksFor(project, card);
                   return (
                     <KanbanCardItem
                       key={`${project}\u0000${card.id}`}
                       card={card}
+                      links={links}
                       attention={waiting(card)}
                       onClick={() => onOpenCard(project, card.id)}
                       accessory={
@@ -209,6 +282,7 @@ export function AllProjectsBoard({
                             project={project}
                             live={live}
                             done={done}
+                            waiting={!!links?.waitingOn.length}
                             handlers={handlers}
                             onComplete={() => complete(project, card)}
                           />
@@ -228,6 +302,7 @@ export function AllProjectsBoard({
           );
         })}
       </div>
+      <BoardToast notice={notice} onUndo={runUndo} onDismiss={() => setNotice(null)} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { projectName } from "../../../shared/lib/paths";
+import { parseCardBrief } from "../model/cardLinks";
 import { cardSessionView, type LiveCardSession } from "../model/cardSession";
 import type { KanbanCard } from "../model/kanban";
 
@@ -17,9 +18,16 @@ export function finishInSessionPrompt(card: Pick<KanbanCard, "title">): string {
 }
 
 /** What the main Irgat gets for a card with no session behind it. */
-export function finishByIrgatPrompt(card: Pick<KanbanCard, "id" | "title" | "notes">, project: string): string {
+export function finishByIrgatPrompt(
+  card: Pick<KanbanCard, "id" | "title" | "notes" | "brief">,
+  project: string,
+): string {
   const notes = card.notes.trim() ? `\n\nNotes on the card:\n${card.notes.trim()}` : "";
-  return `Please get this board card done in ${projectName(project)} (${project}): "${card.title}" (card id ${card.id}).${notes}\n\nStart the work yourself or with sessions, link any session you start to the card, keep the card moving on the board with kanban.move, and move it to Done with kanban.done once it is finished and checked. Tell me in plain words when it is done or if you need a decision from me.`;
+  const brief = parseCardBrief(card.brief);
+  const summary = brief
+    ? `\n\nThe card's brief so far:\n${JSON.stringify(brief, null, 2)}`
+    : "";
+  return `Please get this board card done in ${projectName(project)} (${project}): "${card.title}" (card id ${card.id}).${notes}${summary}\n\nStart the work yourself or with sessions, link any session you start to the card, keep the card moving on the board with kanban.move, and move it to Done with kanban.done once it is finished and checked. Tell me in plain words when it is done or if you need a decision from me.`;
 }
 
 /**
@@ -31,6 +39,7 @@ export function CardQuickActions({
   project,
   live,
   done,
+  waiting = false,
   handlers,
   onComplete,
 }: {
@@ -39,6 +48,8 @@ export function CardQuickActions({
   live: LiveCardSession | undefined;
   /** The card is already in Done. */
   done: boolean;
+  /** It waits on cards that are not done yet, so agents should not start it. */
+  waiting?: boolean;
   handlers: CardQuickHandlers;
   /** Moves the card to Done. */
   onComplete?: () => void | Promise<void>;
@@ -51,10 +62,11 @@ export function CardQuickActions({
   const waitingApproval = !!live?.approval;
   const session = card.session && state !== "missing" ? card.session.id : null;
   const canContinue =
-    !!session && !!handlers.onSendToSession && !running && !waitingApproval;
+    !!session && !!handlers.onSendToSession && !running && !waitingApproval && !waiting;
   const canFinish =
     !running &&
     !waitingApproval &&
+    !waiting &&
     (session ? !!handlers.onSendToSession : !!handlers.onAskMainIrgat);
 
   const run = (work: () => Promise<void> | void) => async (event: MouseEvent) => {

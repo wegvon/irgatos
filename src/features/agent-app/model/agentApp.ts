@@ -290,8 +290,14 @@ const FIELDS = new Map<string, readonly string[]>([
   ["folders.move", ["sessionId", "folderId", "newFolderName", "project"]],
   ["notes.list", ["limit", "offset"]],
   ["kanban.list", ["project"]],
-  ["kanban.add", ["title", "notes", "labels", "column", "sessionId", "project"]],
-  ["kanban.update", ["cardId", "title", "notes", "labels", "project"]],
+  [
+    "kanban.add",
+    ["title", "notes", "labels", "column", "sessionId", "parentId", "blockedBy", "brief", "project"],
+  ],
+  [
+    "kanban.update",
+    ["cardId", "title", "notes", "labels", "parentId", "blockedBy", "brief", "project"],
+  ],
   ["kanban.move", ["cardId", "column", "project"]],
   ["kanban.done", ["cardId", "project"]],
   ["notes.read", ["id"]],
