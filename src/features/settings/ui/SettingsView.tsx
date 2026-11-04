@@ -75,6 +75,7 @@ import {
   type SemanticIndexStatus,
   type SemanticSearchSettings,
 } from "../model/semanticSearch";
+import { AgentBrowserSettings } from "./AgentBrowserSettings";
 import { LightpandaSettings } from "./LightpandaSettings";
 import { AgentQuotaSettings } from "./AgentQuotaSettings";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
@@ -5328,6 +5329,13 @@ function IrgatsPage() {
           </p>
         )}
       </Group>
+      <section
+        id={settingDomId("irgat-agent-browser")}
+        data-setting-id="irgat-agent-browser"
+        className="pt-8"
+      >
+        <AgentBrowserSettings />
+      </section>
       <section
         id={settingDomId("irgat-lightpanda")}
         data-setting-id="irgat-lightpanda"

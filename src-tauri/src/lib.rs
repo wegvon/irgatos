@@ -39,6 +39,7 @@ mod jira;
 mod jsonc;
 mod kanban;
 mod lightpanda;
+mod agent_chrome;
 mod linear;
 mod link_preview;
 #[cfg(target_os = "macos")]
@@ -488,6 +489,10 @@ pub fn run() {
             browser_agent::browser_set_agent_hold,
             browser_agent::browser_agent_reply,
             browser_agent::browser_page_excerpt,
+            browser_agent::agent_browser_settings,
+            browser_agent::agent_browser_set_surface,
+            browser_agent::agent_browser_open_chrome,
+            browser_agent::agent_browser_close_chrome,
             fs::git_branches,
             fs::git_checkout,
             fs::git_create_branch,
@@ -886,6 +891,7 @@ fn reap_harness_children(handle: &tauri::AppHandle) {
     if let Some(host) = handle.try_state::<lightpanda::LightpandaHost>() {
         host.stop();
     }
+    agent_chrome::shutdown();
 }
 
 #[cfg(all(debug_assertions, target_os = "macos"))]

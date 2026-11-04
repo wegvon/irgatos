@@ -284,6 +284,13 @@ pub(crate) struct Rgba {
     pixels: Vec<u8>,
 }
 
+impl Rgba {
+    /// `pixels` holds width * height RGBA quadruples.
+    pub(crate) fn from_parts(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        Rgba { width, height, pixels }
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn decode_png(bytes: &[u8]) -> Result<Rgba, String> {
     let fail = |_| "The page snapshot couldn't be read".to_string();

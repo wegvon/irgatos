@@ -294,6 +294,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "irgat reset soul name projects sessions sidebar visibility hidden show",
   },
   {
+    id: "irgat-agent-browser",
+    section: "irgats",
+    label: "Agents' browser",
+    keywords:
+      "browser chrome irgatos chrome google sign in login passkey panel agents web",
+  },
+  {
     id: "irgat-lightpanda",
     section: "irgats",
     label: "Headless browser for Irgats",

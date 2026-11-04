@@ -11,8 +11,9 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -20,8 +21,127 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
+use crate::agent_chrome::{self, Chrome};
 use crate::browser::{on_main, VIEWS};
-use crate::browser_picker::{encode_png, platform, shrink};
+use crate::browser_picker::{encode_png, platform, shrink, Rgba};
+
+/// Where an agent's browser actions run: the window's Browser panel, or the
+/// separate Irgatos Chrome window (see agent_chrome.rs).
+#[derive(Clone)]
+enum Surface {
+    Panel(WebviewWindow),
+    Chrome(Arc<Chrome>),
+}
+
+/// The key Irgatos Chrome's state (screenshot size, eval pause) is kept under.
+const CHROME_KEY: &str = "irgatos-chrome";
+/// Which surface agents use, in the app data folder.
+const SURFACE_FILE: &str = "agent-browser.json";
+
+impl Surface {
+    fn key(&self) -> String {
+        match self {
+            Surface::Panel(window) => window.label().to_string(),
+            Surface::Chrome(_) => CHROME_KEY.into(),
+        }
+    }
+}
+
+fn chrome_binary() -> Option<PathBuf> {
+    agent_chrome::find_binary(crate::dirs_home().map(PathBuf::from).as_deref())
+}
+
+/// The surface the user chose for agents: "chrome" or "panel". Until they
+/// choose, Irgatos Chrome when Chrome is installed, since Google sign-in and
+/// passkeys only work there.
+fn chosen_surface(app: &AppHandle) -> &'static str {
+    let saved = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join(SURFACE_FILE)).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("surface").and_then(Value::as_str).map(str::to_string));
+    match saved.as_deref() {
+        Some("panel") => "panel",
+        Some("chrome") => "chrome",
+        _ if chrome_binary().is_some() => "chrome",
+        _ => "panel",
+    }
+}
+
+fn start_chrome() -> Result<Arc<Chrome>, String> {
+    let binary = chrome_binary().ok_or(
+        "Google Chrome is not installed, so Irgatos Chrome cannot open. Install Chrome, or choose the Browser panel for agents in Settings.",
+    )?;
+    let home = crate::dirs_home().map(PathBuf::from).ok_or("No home folder")?;
+    agent_chrome::get_or_start(&binary, &agent_chrome::profile_dir(&home), &[])
+}
+
+/// The surface for a turn in `window`; the panel refuses while the user holds it.
+fn surface_for(app: &AppHandle, window: &WebviewWindow) -> Result<Surface, String> {
+    if chosen_surface(app) == "chrome" {
+        return Ok(Surface::Chrome(start_chrome()?));
+    }
+    if is_held(window.label()) {
+        return Err(TAKEN_OVER.into());
+    }
+    Ok(Surface::Panel(window.clone()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBrowserSettings {
+    surface: &'static str,
+    chrome_installed: bool,
+    chrome_running: bool,
+}
+
+fn agent_browser_status(app: &AppHandle) -> AgentBrowserSettings {
+    AgentBrowserSettings {
+        surface: chosen_surface(app),
+        chrome_installed: chrome_binary().is_some(),
+        chrome_running: agent_chrome::running().is_some(),
+    }
+}
+
+#[tauri::command]
+pub fn agent_browser_settings(app: AppHandle) -> AgentBrowserSettings {
+    agent_browser_status(&app)
+}
+
+/// `surface`: "chrome" (Irgatos Chrome) or "panel" (the Browser panel).
+#[tauri::command]
+pub fn agent_browser_set_surface(
+    app: AppHandle,
+    surface: String,
+) -> Result<AgentBrowserSettings, String> {
+    if surface != "chrome" && surface != "panel" {
+        return Err("Choose chrome or panel".into());
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::state_file::write_json_atomic(&dir.join(SURFACE_FILE), &json!({ "surface": surface }), true)?;
+    Ok(agent_browser_status(&app))
+}
+
+/// Opens Irgatos Chrome (for signing in) and brings it to the front.
+#[tauri::command]
+pub async fn agent_browser_open_chrome(app: AppHandle) -> Result<AgentBrowserSettings, String> {
+    tauri::async_runtime::spawn_blocking(|| start_chrome()?.bring_to_front())
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(agent_browser_status(&app))
+}
+
+/// Closes Irgatos Chrome; its sign-ins stay in its profile.
+#[tauri::command]
+pub async fn agent_browser_close_chrome(app: AppHandle) -> Result<AgentBrowserSettings, String> {
+    tauri::async_runtime::spawn_blocking(agent_chrome::shutdown)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(agent_browser_status(&app))
+}
 
 const AGENT_JS: &str = include_str!("browser_agent.js");
 const REQUEST_EVENT: &str = "browser-agent-request";
@@ -155,7 +275,7 @@ pub async fn browser_page_excerpt(
 ) -> Result<Value, String> {
     let max = max_chars.clamp(200, 6000);
     run_page(
-        window,
+        Surface::Panel(window),
         format!("read({})", json!({ "maxChars": max, "elements": false })),
     )
     .await
@@ -212,9 +332,7 @@ pub fn fill_login(
     let window = app
         .get_webview_window(window_label)
         .ok_or("The Irgatos window for this chat is closed")?;
-    if is_held(window_label) {
-        return Err(TAKEN_OVER.into());
-    }
+    let surface = surface_for(app, &window)?;
     let call = format!(
         "fillLogin({}, {}, {}, {})",
         json!(username),
@@ -223,12 +341,12 @@ pub fn fill_login(
         json!({ "submit": submit })
     );
     if let Ok(mut paused) = eval_paused().lock() {
-        paused.insert(window_label.to_string(), SystemTime::now());
+        paused.insert(surface.key(), SystemTime::now());
     }
     tauri::async_runtime::block_on(async move {
-        let result = run_page(window.clone(), call).await?;
+        let result = run_page(surface.clone(), call).await?;
         if submit {
-            settled(window, result).await
+            settled(surface, result).await
         } else {
             Ok(result)
         }
@@ -240,10 +358,8 @@ pub fn page_url(app: &AppHandle, window_label: &str) -> Result<String, String> {
     let window = app
         .get_webview_window(window_label)
         .ok_or("The Irgatos window for this chat is closed")?;
-    if is_held(window_label) {
-        return Err(TAKEN_OVER.into());
-    }
-    let page = tauri::async_runtime::block_on(run_page(window, "page()".into()))?;
+    let surface = surface_for(app, &window)?;
+    let page = tauri::async_runtime::block_on(run_page(surface, "page()".into()))?;
     page.get("url")
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -266,22 +382,33 @@ pub fn agent_action(
     let window = app
         .get_webview_window(window_label)
         .ok_or("The Irgatos window for this chat is closed")?;
-    if is_held(window_label) {
-        return Err(TAKEN_OVER.into());
+    // Looking does not open Irgatos Chrome; acting does.
+    if action == "browser.state"
+        && chosen_surface(app) == "chrome"
+        && agent_chrome::running().is_none()
+    {
+        return Ok(json!({
+            "surface": "Irgatos Chrome, a separate Chrome window",
+            "open": false,
+            "note": "Irgatos Chrome is closed. browser.open opens it with the user's sign-ins there.",
+        }));
     }
-    let notice = ActingNotice {
-        session_id: session.into(),
-        action: action.into(),
-    };
-    let _ = window.emit_to(window_label, ACTING_EVENT, notice);
-    tauri::async_runtime::block_on(dispatch(window, action, input))
+    let surface = surface_for(app, &window)?;
+    if let Surface::Panel(_) = surface {
+        let notice = ActingNotice {
+            session_id: session.into(),
+            action: action.into(),
+        };
+        let _ = window.emit_to(window_label, ACTING_EVENT, notice);
+    }
+    tauri::async_runtime::block_on(dispatch(surface, action, input))
 }
 
-async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<Value, String> {
+async fn dispatch(surface: Surface, action: &str, input: &Value) -> Result<Value, String> {
     let field = |key: &str| input.get(key).cloned().unwrap_or(Value::Null);
     match action {
         "browser.state" | "browser.open" | "browser.tabs" | "browser.tab" => {
-            relay(&window, action, input)
+            relay(&surface, action, input)
         }
         "browser.read" => {
             let options = json!({
@@ -289,7 +416,7 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                 "maxChars": field("maxChars"),
                 "elements": input.get("elements").and_then(Value::as_bool).unwrap_or(true),
             });
-            run_page(window, format!("read({options})")).await
+            run_page(surface, format!("read({options})")).await
         }
         "browser.find" => {
             let query = input
@@ -298,7 +425,7 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                 .and_then(Value::as_str)
                 .filter(|q| !q.trim().is_empty())
                 .ok_or("browser.find takes {\"query\":\"Save\"}")?;
-            run_page(window, format!("search({})", json!(query))).await
+            run_page(surface, format!("search({})", json!(query))).await
         }
         "browser.click" => {
             let call = match point_of(input)? {
@@ -306,14 +433,14 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                     let shot = last_shots()
                         .lock()
                         .ok()
-                        .and_then(|shots| shots.get(window.label()).copied());
+                        .and_then(|shots| shots.get(&surface.key()).copied());
                     let (fx, fy) = point_fraction(x, y, shot)?;
                     format!("clickAt({fx}, {fy})")
                 }
                 None => format!("click({})", target_of(input)?),
             };
-            let result = run_page(window.clone(), call).await?;
-            settled(window, result).await
+            let result = run_page(surface.clone(), call).await?;
+            settled(surface, result).await
         }
         "browser.key" => {
             let key = input
@@ -322,11 +449,11 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                 .filter(|k| !k.trim().is_empty() && k.len() <= 40)
                 .ok_or("browser.key takes {\"key\":\"Escape\"} (optionally with a ref, selector or text to focus first)")?;
             let target = target_of(input).unwrap_or(Value::Null);
-            let result = run_page(window.clone(), format!("key({}, {target})", json!(key))).await?;
-            settled(window, result).await
+            let result = run_page(surface.clone(), format!("key({}, {target})", json!(key))).await?;
+            settled(surface, result).await
         }
-        "browser.wait" => wait(window, input).await,
-        "browser.batch" => batch(window, input).await,
+        "browser.wait" => wait(surface, input).await,
+        "browser.batch" => batch(surface, input).await,
         "browser.type" => {
             let target = target_of(input)?;
             let text = input
@@ -338,8 +465,8 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                 "clear": input.get("clear").and_then(Value::as_bool).unwrap_or(true),
             });
             let call = format!("type({target}, {}, {options})", json!(text));
-            let result = run_page(window.clone(), call).await?;
-            settled(window, result).await
+            let result = run_page(surface.clone(), call).await?;
+            settled(surface, result).await
         }
         "browser.scroll" => {
             let options = json!({
@@ -349,10 +476,10 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
                 "selector": field("selector"),
                 "text": field("text"),
             });
-            run_page(window, format!("scroll({options})")).await
+            run_page(surface, format!("scroll({options})")).await
         }
         "browser.eval" => {
-            if let Some(left) = eval_pause_left(window.label()) {
+            if let Some(left) = eval_pause_left(&surface.key()) {
                 return Err(format!(
                     "browser.eval is paused for {} s: a password from the vault was just filled in this Browser. Use browser.read, click and type meanwhile.",
                     left.as_secs().max(1)
@@ -366,22 +493,17 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
             if script.len() > MAX_SCRIPT_BYTES {
                 return Err("Scripts are limited to 32 KiB".into());
             }
-            run_page(window, format!("evaluate(() => {{\n{script}\n}})")).await
+            run_page(surface, format!("evaluate(() => {{\n{script}\n}})")).await
         }
-        "browser.screenshot" => screenshot(window).await,
+        "browser.screenshot" => screenshot(surface).await,
         "browser.back" | "browser.forward" | "browser.reload" => {
             let script = match action {
                 "browser.back" => "history.back()",
                 "browser.forward" => "history.forward()",
                 _ => "location.reload()",
             };
-            on_main(window.clone(), move |window| {
-                with_active_view(&window, |view| {
-                    view.evaluate_script(script).map_err(|e| e.to_string())
-                })
-            })
-            .await?;
-            settled(window, json!({})).await
+            history(surface.clone(), script).await?;
+            settled(surface, json!({})).await
         }
         _ => Err(format!("Unknown browser action {action}")),
     }
@@ -414,7 +536,7 @@ fn point_fraction(x: f64, y: f64, shot: Option<(u32, u32)>) -> Result<(f64, f64)
 
 /// Waits `seconds`, or until the page shows `text` (or stops showing it with
 /// `gone`), then reports where the page is.
-async fn wait(window: WebviewWindow, input: &Value) -> Result<Value, String> {
+async fn wait(surface: Surface, input: &Value) -> Result<Value, String> {
     let text = input
         .get("text")
         .and_then(Value::as_str)
@@ -434,15 +556,15 @@ async fn wait(window: WebviewWindow, input: &Value) -> Result<Value, String> {
         tauri::async_runtime::spawn_blocking(move || std::thread::sleep(deadline))
             .await
             .map_err(|e| e.to_string())?;
-        return settled(window, json!({ "waited": seconds })).await;
+        return settled(surface, json!({ "waited": seconds })).await;
     };
     loop {
         // A page mid-navigation may not answer; that is not the end of the wait.
-        if let Ok(state) = run_page(window.clone(), format!("has({})", json!(text))).await {
+        if let Ok(state) = run_page(surface.clone(), format!("has({})", json!(text))).await {
             let found = state.get("found").and_then(Value::as_bool).unwrap_or(false);
             if found != gone {
                 let waited = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
-                return settled(window, json!({ "seen": !gone, "text": text, "waited": waited })).await;
+                return settled(surface, json!({ "seen": !gone, "text": text, "waited": waited })).await;
             }
         }
         if started.elapsed() >= deadline {
@@ -486,14 +608,14 @@ fn batch_steps(input: &Value) -> Result<Vec<(String, Value)>, String> {
 }
 
 /// Runs browser actions one after another and stops at the first failure.
-async fn batch(window: WebviewWindow, input: &Value) -> Result<Value, String> {
+async fn batch(surface: Surface, input: &Value) -> Result<Value, String> {
     let steps = batch_steps(input)?;
     let mut results = Vec::new();
     for (i, (action, step_input)) in steps.iter().enumerate() {
-        if is_held(window.label()) {
+        if matches!(&surface, Surface::Panel(window) if is_held(window.label())) {
             return Err(TAKEN_OVER.into());
         }
-        match Box::pin(dispatch(window.clone(), action, step_input)).await {
+        match Box::pin(dispatch(surface.clone(), action, step_input)).await {
             Ok(result) => results.push(json!({ "action": action, "result": result })),
             Err(error) => {
                 return Ok(json!({
@@ -524,12 +646,12 @@ fn target_of(input: &Value) -> Result<Value, String> {
 }
 
 /// Give a click or submit time to navigate, then report where the page is.
-async fn settled(window: WebviewWindow, mut result: Value) -> Result<Value, String> {
+async fn settled(surface: Surface, mut result: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| std::thread::sleep(SETTLE))
         .await
         .map_err(|e| e.to_string())?;
     // A page mid-navigation may not answer yet; the action itself succeeded.
-    if let Ok(page) = run_page(window, "page()".into()).await {
+    if let Ok(page) = run_page(surface, "page()".into()).await {
         if let (Some(out), Some(page)) = (result.as_object_mut(), page.as_object()) {
             out.extend(page.clone());
         }
@@ -545,8 +667,37 @@ fn with_active_view<T>(
     VIEWS.with(|views| task(views.borrow().get(&key).ok_or(NO_PAGE)?))
 }
 
-/// Call `__irgatAgent.<call>` in the active view and unwrap its reply.
-async fn run_page(window: WebviewWindow, call: String) -> Result<Value, String> {
+/// Call `__irgatAgent.<call>` on the surface's active page and unwrap its reply.
+async fn run_page(surface: Surface, call: String) -> Result<Value, String> {
+    match surface {
+        Surface::Panel(window) => panel_run_page(window, call).await,
+        Surface::Chrome(chrome) => {
+            let raw = tauri::async_runtime::spawn_blocking(move || chrome.run_agent(&call))
+                .await
+                .map_err(|e| e.to_string())??;
+            parse_reply(&raw)
+        }
+    }
+}
+
+/// Runs a history step (back, forward, reload) in the page's own world.
+async fn history(surface: Surface, script: &'static str) -> Result<(), String> {
+    match surface {
+        Surface::Panel(window) => {
+            on_main(window, move |window| {
+                with_active_view(&window, |view| {
+                    view.evaluate_script(script).map_err(|e| e.to_string())
+                })
+            })
+            .await
+        }
+        Surface::Chrome(chrome) => tauri::async_runtime::spawn_blocking(move || chrome.run_main(script))
+            .await
+            .map_err(|e| e.to_string())?,
+    }
+}
+
+async fn panel_run_page(window: WebviewWindow, call: String) -> Result<Value, String> {
     let rx = on_main(window, move |window| {
         let key = (window.label().to_string(), active_view(window.label()));
         let (tx, rx) = mpsc::channel();
@@ -593,8 +744,37 @@ fn parse_reply(raw: &str) -> Result<Value, String> {
     }
 }
 
+/// Tabs, opening pages and the overall state: the panel's UI owns them;
+/// Irgatos Chrome answers them itself.
+fn relay(surface: &Surface, action: &str, input: &Value) -> Result<Value, String> {
+    let chrome = match surface {
+        Surface::Panel(window) => return panel_relay(window, action, input),
+        Surface::Chrome(chrome) => chrome,
+    };
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    match action {
+        "browser.state" => chrome.state(),
+        "browser.tabs" => chrome.tabs().map(Value::from),
+        "browser.open" => {
+            let url = agent_chrome::resolve_address(&text("url"))?;
+            chrome.open(&url, input.get("newTab").and_then(Value::as_bool).unwrap_or(false))
+        }
+        "browser.tab" => {
+            let (activate, close) = (text("activate"), text("close"));
+            if !activate.is_empty() {
+                chrome.activate(&activate)
+            } else if !close.is_empty() {
+                chrome.close_tab(&close)
+            } else {
+                Err("browser.tab takes {\"activate\":\"<tab id>\"} or {\"close\":\"<tab id>\"}".into())
+            }
+        }
+        _ => Err(format!("Unknown browser action {action}")),
+    }
+}
+
 /// Ask the window's UI to do what the browser panel owns, and wait for it.
-fn relay(window: &WebviewWindow, action: &str, input: &Value) -> Result<Value, String> {
+fn panel_relay(window: &WebviewWindow, action: &str, input: &Value) -> Result<Value, String> {
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = mpsc::channel();
     pending()
@@ -619,27 +799,38 @@ fn relay(window: &WebviewWindow, action: &str, input: &Value) -> Result<Value, S
 }
 
 /// A PNG of the visible page, written to a temp file the agent can open.
-async fn screenshot(window: WebviewWindow) -> Result<Value, String> {
-    let label = window.label().to_string();
-    let rx = on_main(window, move |window| {
-        let (tx, rx) = mpsc::channel();
-        with_active_view(&window, move |view| {
-            platform::snapshot(view, move |image| {
-                let _ = tx.send(image);
+async fn screenshot(surface: Surface) -> Result<Value, String> {
+    let key = surface.key();
+    let image: Rgba = match surface {
+        Surface::Panel(window) => {
+            let rx = on_main(window, move |window| {
+                let (tx, rx) = mpsc::channel();
+                with_active_view(&window, move |view| {
+                    platform::snapshot(view, move |image| {
+                        let _ = tx.send(image);
+                    })
+                })?;
+                Ok(rx)
             })
-        })?;
-        Ok(rx)
-    })
-    .await?;
-    let image = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(PAGE_TIMEOUT))
+            .await?;
+            tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(PAGE_TIMEOUT))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|_| "The browser didn't respond".to_string())??
+        }
+        Surface::Chrome(chrome) => tauri::async_runtime::spawn_blocking(move || {
+            let png = chrome.screenshot_png()?;
+            let (width, height, pixels) = agent_chrome::decode_png(&png)?;
+            Ok::<_, String>(Rgba::from_parts(width, height, pixels))
+        })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|_| "The browser didn't respond".to_string())??;
+        .map_err(|e| e.to_string())??,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let image = shrink(image, SCREENSHOT_EDGE);
         let (width, height) = (image.width, image.height);
         if let Ok(mut shots) = last_shots().lock() {
-            shots.insert(label, (width, height));
+            shots.insert(key, (width, height));
         }
         let png = encode_png(&image)?;
         let dir = std::env::temp_dir().join("irgatos-browser-shots");
