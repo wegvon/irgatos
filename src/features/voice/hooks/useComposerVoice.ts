@@ -50,8 +50,11 @@ type Options = {
    * leaves the caret where the hook asks.
    */
   write: (text: string, selectionStart: number, selectionEnd?: number) => void;
-  /** Sends what dictation settled on, for Enter mid-sentence and voice mode. */
-  submit: (text: string) => void;
+  /**
+   * Sends what dictation settled on, for Enter mid-sentence and voice mode;
+   * `readAloud` when voice mode is on and will read the reply.
+   */
+  submit: (text: string, meta?: { readAloud?: boolean }) => void;
   /** Runs just before the microphone opens, while the draft is untouched. */
   onBegin?: () => void;
   /** Dictation drops whenever this changes, as a cleared draft should. */
@@ -96,6 +99,7 @@ export function useComposerVoice({
   const askRef = useRef(ask);
   askRef.current = ask;
   const sayRef = useRef<(text: string) => void>(() => {});
+  const voiceModeRef = useRef(false);
 
   const dictation = useDictation({
     onBegin: () => {
@@ -148,7 +152,10 @@ export function useComposerVoice({
         if (again) sayRef.current(again);
         return;
       }
-      callbacks.current.submit(value);
+      callbacks.current.submit(
+        value,
+        voiceModeRef.current ? { readAloud: true } : undefined,
+      );
     },
   });
 
@@ -167,6 +174,7 @@ export function useComposerVoice({
   });
   noteWordsRef.current = conversation.noteWords;
   sayRef.current = conversation.say;
+  voiceModeRef.current = conversation.on;
   const {
     toggle: toggleVoiceMode,
     stopSpeaking,

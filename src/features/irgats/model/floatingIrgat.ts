@@ -23,7 +23,13 @@ export type FloatingIrgatView = {
 };
 export type FloatingIrgatAction =
   | { kind: "open" }
-  | { kind: "submit"; text: string; attachments: Attachment[] }
+  | {
+      kind: "submit";
+      text: string;
+      attachments: Attachment[];
+      /** Said in voice mode, which reads the reply aloud. */
+      readAloud?: boolean;
+    }
   | { kind: "stop" }
   | { kind: "create" }
   | { kind: "approval"; requestId: number; decision: ApprovalDecision }
@@ -94,6 +100,7 @@ export type FloatingIrgatHost = {
     sessionId: string,
     text: string,
     attachments: Attachment[],
+    options?: { readAloud?: boolean },
   ): boolean | void;
   stop(sessionId: string): void;
   approval(
@@ -129,7 +136,13 @@ export async function deliverFloatingIrgatRequest(
     case "open":
       break;
     case "submit":
-      if (host.submit(session.id, action.text, action.attachments) === false)
+      if (
+        (action.readAloud
+          ? host.submit(session.id, action.text, action.attachments, {
+              readAloud: true,
+            })
+          : host.submit(session.id, action.text, action.attachments)) === false
+      )
         throw new Error(
           "The message could not be sent. Try again in a moment.",
         );

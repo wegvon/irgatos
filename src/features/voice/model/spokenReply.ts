@@ -234,3 +234,11 @@ export function replySummary(markdown: string, limit = SUMMARY_LIMIT): string {
   );
   return [spokenLead, ...spokenTail].filter(Boolean).join(" ");
 }
+
+/**
+ * What a message said in voice mode carries to the agent: its reply will be
+ * read aloud, so it should sound like one. The user does not see this.
+ */
+export const VOICE_MODE_CONTEXT = `<voice_mode>
+The user said this out loud in voice mode. Your final reply will be read aloud to them, and they may not be looking at the screen. Make that reply short and spoken: a few plain sentences in their language, with no tables, code, links, file paths or long lists. If detail matters, put it in a note or document and say so in one sentence. When you need a decision from them, ask one clear question; for choices, use your question tool with at most four short options, which are read out and answered by voice. Steps that need their approval are also asked out loud. Messages you write before tool calls are not read aloud.
+</voice_mode>`;

@@ -33,7 +33,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import { Composer } from "../../sessions/ui/Composer";
+import { IrgatComposer } from "../../irgats/ui/IrgatComposer";
+import { setComposerDraft } from "../../sessions/model/draftCache";
 import { resetVoiceSupportForTests } from "./useVoiceSupport";
+import { saveVoiceSettings } from "../model/voiceSettings";
 
 const GRANTED: VoiceStatus = {
   supported: true,
@@ -159,5 +162,35 @@ describe("voice mode and what the agent waits on", () => {
     expect(answer).toHaveBeenCalledWith("evet");
     expect(onSubmit).not.toHaveBeenCalled();
     expect(textarea.value).toBe("");
+  });
+
+  it("marks a message said in voice mode as one to read aloud", async () => {
+    saveVoiceSettings({ conversationPauseMs: 800 });
+    const onSubmit = vi.fn(() => true);
+    setComposerDraft("voice-asistan", "");
+    await act(async () =>
+      root.render(
+        createElement(IrgatComposer, {
+          sessionId: "voice-asistan",
+          name: "Asistan",
+          hotkeys: true,
+          controls: null,
+          onSubmit,
+        }),
+      ),
+    );
+    await flush();
+    await act(async () => voiceModeShortcut());
+    await flush(6);
+    const capture = captures[captures.length - 1];
+    await act(async () => capture.handlers.onPartial?.("merhaba"));
+    // The pause after the words ends the turn, as when talking.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    });
+    expect(voice.stop).toHaveBeenCalled();
+    await act(async () => capture.handlers.onFinal("merhaba"));
+    await flush();
+    expect(onSubmit).toHaveBeenCalledWith("merhaba", [], { readAloud: true });
   });
 });

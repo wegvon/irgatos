@@ -1,3 +1,4 @@
+import { VOICE_MODE_CONTEXT } from "../features/voice/model/spokenReply";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { appWindowTokens, hasAppWindowUserTurn } from "../features/sessions/model/appWindows";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
@@ -9272,6 +9273,7 @@ function Workspace({
           // Likewise what was said in a Live voice call since the last turn.
           const liveTurns = unseenLiveTurns(current.blocks);
           if (liveTurns.length) appContext.push(liveTurnsContext(liveTurns));
+          if (options?.readAloud) appContext.push(VOICE_MODE_CONTEXT);
           if (
             agentFiles &&
             agentLook &&

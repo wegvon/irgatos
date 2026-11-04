@@ -95,6 +95,8 @@ export type ComposerTurnOptions = {
   onResendRejected?: (recovery: EditedResendRejection) => void;
   /** Promote an existing unsent transcript block instead of appending a turn. */
   draftBlockId?: string;
+  /** Said in voice mode: the reply will be read aloud. */
+  readAloud?: boolean;
 };
 
 export type PlanStatus = "streaming" | "ready" | "building" | "built";

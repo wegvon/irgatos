@@ -76,6 +76,22 @@ describe("floating Irgat delivery", () => {
     expect(runtime.approval).toHaveBeenCalledWith(session.id, 7, "deny");
   });
 
+  it("passes on that a message was said in voice mode", async () => {
+    const runtime = host();
+    await deliverFloatingIrgatRequest(
+      {
+        id: 3,
+        irgatId: "irgat",
+        action: { kind: "submit", text: "selam", attachments: [], readAloud: true },
+      },
+      runtime,
+      vi.fn().mockResolvedValue(true),
+    );
+    expect(runtime.submit).toHaveBeenCalledExactlyOnceWith(session.id, "selam", [], {
+      readAloud: true,
+    });
+  });
+
   it("does not deliver a request that expired while its Irgat was loading", async () => {
     const runtime = host();
     await deliverFloatingIrgatRequest(

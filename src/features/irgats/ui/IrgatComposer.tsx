@@ -1,3 +1,4 @@
+import type { VoiceAsk } from "../../voice/model/voiceAsk";
 import {
   lazy,
   Suspense,
@@ -97,6 +98,8 @@ type Props = {
   busy?: boolean;
   /** The Irgat's last finished reply, which voice mode reads aloud. */
   voiceReply?: Reply | null;
+  /** What the agent waits on the user for, asked out loud in voice mode. */
+  voiceAsk?: VoiceAsk | null;
   focusToken?: number;
   quoteRequest?: QuoteRequest;
   onQuoteRequestConsumed?: (id: number) => void;
@@ -105,6 +108,8 @@ type Props = {
   onSubmit: (
     text: string,
     attachments: Attachment[],
+    /** Said in voice mode, which reads the reply aloud. */
+    meta?: { readAloud?: boolean },
   ) => boolean | void | Promise<boolean | void>;
   onFocus?: () => void;
   /**
@@ -140,6 +145,7 @@ export function IrgatComposer({
   voiceEnabled = true,
   busy = false,
   voiceReply = null,
+  voiceAsk = null,
   focusToken,
   quoteRequest,
   onQuoteRequestConsumed,
@@ -361,7 +367,7 @@ export function IrgatComposer({
     read: readDropped,
     onError: setDropError,
   });
-  const send = () => {
+  const send = (meta?: { readAloud?: boolean }) => {
     if (
       !enabled ||
       submittingRef.current ||
@@ -386,10 +392,10 @@ export function IrgatComposer({
       setAttachments([]);
       setDropError(null);
     };
-    const result = onSubmit(
-      withAppWindow(message, appWindows.selection),
-      files,
-    );
+    const text = withAppWindow(message, appWindows.selection);
+    const result = meta?.readAloud
+      ? onSubmit(text, files, { readAloud: true })
+      : onSubmit(text, files);
     if (result instanceof Promise) {
       submittingRef.current = true;
       setSubmitting(true);
@@ -480,8 +486,9 @@ export function IrgatComposer({
     busy: busy || submitting,
     draftEmpty: !text.trim() && attachments.length === 0,
     reply: voiceReply,
+    ask: voiceAsk,
     write: writeDraft,
-    submit: () => send(),
+    submit: (_text, meta) => send(meta),
     onBegin: () => setEmojiOpen(false),
   });
   const inlineColumns = voice.available ? VOICE_INPUT_COLUMNS : INPUT_COLUMNS;

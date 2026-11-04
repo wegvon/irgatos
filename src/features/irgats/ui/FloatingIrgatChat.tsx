@@ -33,6 +33,7 @@ import {
   type FloatingIrgatView,
 } from "../model/floatingIrgat";
 import { latestReply } from "../../voice/model/spokenReply";
+import { useVoiceAsk } from "../../voice/hooks/useVoiceAsk";
 import { IrgatComposer } from "./IrgatComposer";
 import { IrgatStatusDot } from "./IrgatRailMascot";
 import { IrgatStatus } from "./IrgatStatus";
@@ -402,6 +403,12 @@ function FloatingConversation({
     [session.blocks, session.busy, session.queuedMessages],
   );
   const question = session.pendingQuestion ?? textQuestion(session);
+  const voiceAsk = useVoiceAsk(
+    session,
+    irgat.name,
+    (requestId, decision) => void action({ kind: "approval", requestId, decision }),
+    (requestId, reply) => void action({ kind: "question", requestId, reply }),
+  );
   return (
     <div
       data-session-drop={session.id}
@@ -522,12 +529,14 @@ function FloatingConversation({
           hotkeys
           busy={session.busy}
           voiceReply={voiceReply}
+          voiceAsk={voiceAsk}
           focusToken={focus}
-          onSubmit={async (text, attachments) => {
+          onSubmit={async (text, attachments, meta) => {
             const accepted = await action({
               kind: "submit",
               text,
               attachments: floatingIrgatAttachments(attachments),
+              ...(meta?.readAloud ? { readAloud: true } : {}),
             });
             // Only bytes/paths cross into the owner; its renderer never owns
             // these composer preview URLs.
