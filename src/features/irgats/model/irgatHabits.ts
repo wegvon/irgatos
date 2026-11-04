@@ -811,6 +811,7 @@ ${habit.readOnly ? READ_ONLY_RUN_NOTE : ""}Do the work now with your tools and t
 }
 
 const READ_ONLY_RUN_NOTE = `This habit only looks. Read, search and research as much as you need, but change nothing: no file edits, no shell commands other than reading app CLI calls, no messages, drafts, sessions or notes. Anything that would change something is refused; if something needs doing, say so in your report and let the user decide.
+Run each app CLI call as a command of its own, one call per command, with its JSON in --json '...': no pipes, &&, ;, loops, heredocs, --input - or output redirects (2>&1 and 2>/dev/null are fine). Anything chained to a call is refused along with it; read the JSON it prints yourself. App access is already on for this run: never ask the user for /operator. If a call is refused, report what you could not check rather than blaming access.
 `;
 
 /**
@@ -857,6 +858,12 @@ export function appCliAction(command: string): string | undefined {
 const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
 
 /**
+ * Quieting or merging error output changes nothing, and agents add it out
+ * of habit; it is taken off before looking for anything chained.
+ */
+const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
+
+/**
  * How a look-only run's step is answered: reading and searching go ahead,
  * a shell command only when it is nothing but one reading app CLI call, the
  * rest is refused.
@@ -871,7 +878,7 @@ export function readOnlyStepDecision(block: Block): "allow" | "deny" {
       preview?.kind === "shell" && preview.title
         ? preview.title
         : block.tool?.title || block.text;
-    if (SHELL_CHAINING.test(command)) return "deny";
+    if (SHELL_CHAINING.test(command.replace(HARMLESS_REDIRECT, ""))) return "deny";
     const action = appCliAction(command);
     return action && READ_ONLY_APP_ACTIONS.has(action) ? "allow" : "deny";
   }

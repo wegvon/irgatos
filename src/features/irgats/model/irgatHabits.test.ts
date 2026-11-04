@@ -463,6 +463,19 @@ describe("look-only habits", () => {
     ])
       expect(readOnlyStepDecision(step("execute", command))).toBe("deny");
     expect(readOnlyStepDecision(step("shell", "irgatos app sessions.list"))).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("execute", "irgatos app sessions.list --json '{}' 2>/dev/null")),
+    ).toBe("allow");
+    expect(readOnlyStepDecision(step("execute", "irgatos app projects.list 2>&1"))).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("execute", "irgatos app projects.list 2>/dev/null; rm -rf x")),
+    ).toBe("deny");
+    expect(readOnlyStepDecision(step("execute", "irgatos app projects.list > out.json"))).toBe(
+      "deny",
+    );
+    expect(readOnlyStepDecision(step("execute", "irgatos app projects.list 2>&1 | head"))).toBe(
+      "deny",
+    );
     expect(readOnlyUnsupported("fx")).toContain("fx does not");
     expect(readOnlyUnsupported("claude")).toBeNull();
   });
