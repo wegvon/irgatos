@@ -1,5 +1,6 @@
 import {
   MAIN_IRGAT_EXCHANGE_LIMIT,
+  MAIN_IRGAT_RECIPIENT_LIMIT,
   mainIrgatId,
 } from "../../irgats/model/mainIrgat";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
@@ -105,7 +106,9 @@ import {
 } from "../../irgats/model/irgatMemory";
 import {
   assertAgentExchangeAllowed,
+  assertRecipientAllowed,
   AGENT_EXCHANGE_LIMIT,
+  IRGAT_RECIPIENT_LIMIT,
   resolveIrgatContact,
   type IrgatContact,
 } from "../../irgats/model/irgatDirectMessages";
@@ -456,6 +459,14 @@ function requireProject(
 }
 
 /** A Irgat's chat lives outside its projects; project access follows its roster. */
+
+/**
+ * The main Irgat hands parts of one job to several Irgats, so it may ask
+ * more of them per message from the user.
+ */
+function recipientLimit(irgatId: string): number {
+  return irgatId === mainIrgatId() ? MAIN_IRGAT_RECIPIENT_LIMIT : IRGAT_RECIPIENT_LIMIT;
+}
 
 /** The main Irgat coordinates others, so it may exchange more messages. */
 function exchangeLimit(irgatId: string | undefined): number {
@@ -1258,6 +1269,7 @@ export async function handleAgentApp(
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
       throw new Error("Invalid request ID");
     assertAgentExchangeAllowed(source, exchangeLimit(self.id));
+    assertRecipientAllowed(source, target, contacts, recipientLimit(self.id));
     const result = await host.messageIrgat(
       target.id,
       message,

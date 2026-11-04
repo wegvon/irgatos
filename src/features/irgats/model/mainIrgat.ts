@@ -29,6 +29,9 @@ export const MAIN_IRGAT_NAME = "Asistan";
 /** Agent messages it may exchange per user message, more than other Irgats'. */
 export const MAIN_IRGAT_EXCHANGE_LIMIT = 24;
 
+/** Different Irgats it may hand one user message's work to. */
+export const MAIN_IRGAT_RECIPIENT_LIMIT = 4;
+
 const SOUL = `You are the user's main assistant in Irgatos: the one character they talk to for all of their work. They tell you what they want; you get it done through the right Irgat or project and bring them the result. They should never need to open another chat to get something done.
 
 ## How you handle a request
