@@ -1,4 +1,11 @@
-import { habitSchedule, type HabitSchedule } from "./irgatHabits";
+import type { Block, Session } from "../../sessions/model/session";
+import {
+  HABIT_EVENT_MATCH_MAX,
+  habitSchedule,
+  isHabitScheduleKind,
+  normalizeHabitEvents,
+  type HabitSchedule,
+} from "./irgatHabits";
 
 /**
  * Cards a Irgat puts in its chat beside its words, with the app CLI's
@@ -116,6 +123,106 @@ export function parseCard(input: Record<string, unknown>): IrgatCard {
     default:
       throw new Error("type must be pr, session, choices or habit");
   }
+}
+
+/** Cards per turn; more than this is noise, not help. */
+export const IRGAT_CARDS_PER_TURN = 6;
+
+function cardKey(card: IrgatCard): string {
+  return JSON.stringify(card);
+}
+
+/**
+ * Puts the card on the turn it was made in, after any already there; the
+ * same card posted again (a CLI retry) is kept once.
+ */
+export function recordIrgatCard(
+  session: Session,
+  turnId: string,
+  card: IrgatCard,
+): Session {
+  return {
+    ...session,
+    blocks: session.blocks.map((block) => {
+      if (block.id !== turnId) return block;
+      const cards = (block.irgatCards ?? []).filter(
+        (entry) => cardKey(entry) !== cardKey(card),
+      );
+      if (cards.length >= IRGAT_CARDS_PER_TURN)
+        throw new Error(`At most ${IRGAT_CARDS_PER_TURN} cards go with one reply`);
+      return { ...block, irgatCards: [...cards, card] };
+    }),
+  };
+}
+
+/** Every card a turn's blocks carry, in order, each once. */
+export function irgatCardsOf(blocks: readonly Block[]): IrgatCard[] {
+  const cards = new Map<string, IrgatCard>();
+  for (const block of blocks)
+    for (const card of block.irgatCards ?? []) cards.set(cardKey(card), card);
+  return [...cards.values()];
+}
+
+const isText = (value: unknown, max: number): value is string =>
+  typeof value === "string" && !!value.trim() && value.length <= max;
+const isInt = (value: unknown, min: number, max: number): value is number =>
+  Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+
+function storedSchedule(value: unknown): HabitSchedule | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const entry = value as Record<string, unknown>;
+  const kind = entry.scheduleKind;
+  if (typeof kind !== "string" || !isHabitScheduleKind(kind)) return undefined;
+  if (typeof entry.time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(entry.time))
+    return undefined;
+  if (!isInt(entry.minute, 0, 59) || !isInt(entry.dayOfWeek, 0, 6)) return undefined;
+  if (kind === "once" && !(typeof entry.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)))
+    return undefined;
+  const events = kind === "event" ? normalizeHabitEvents(entry.events) : [];
+  if (kind === "event" && !events.length) return undefined;
+  const match =
+    kind === "event" && typeof entry.match === "string"
+      ? entry.match.trim().slice(0, HABIT_EVENT_MATCH_MAX)
+      : "";
+  return {
+    scheduleKind: kind,
+    time: entry.time,
+    minute: entry.minute,
+    dayOfWeek: entry.dayOfWeek,
+    ...(kind === "once" ? { date: entry.date as string } : {}),
+    ...(kind === "event" ? { events, ...(match ? { match } : {}) } : {}),
+  };
+}
+
+/** Cards as saved with a chat: each checked, anything malformed dropped. */
+export function sanitizeIrgatCards(value: unknown): IrgatCard[] {
+  if (!Array.isArray(value)) return [];
+  const cards: IrgatCard[] = [];
+  for (const raw of value.slice(0, IRGAT_CARDS_PER_TURN)) {
+    if (!raw || typeof raw !== "object") continue;
+    const card = raw as Record<string, unknown>;
+    const note = isText(card.note, 280) ? { note: card.note } : {};
+    if (card.type === "pr" && isInt(card.number, 1, Number.MAX_SAFE_INTEGER))
+      cards.push({
+        type: "pr",
+        number: card.number,
+        ...(isText(card.repo, 140) && /^[\w.-]+\/[\w.-]+$/.test(card.repo)
+          ? { repo: card.repo }
+          : {}),
+        ...note,
+      });
+    else if (card.type === "session" && isText(card.sessionId, 256))
+      cards.push({ type: "session", sessionId: card.sessionId, ...note });
+    else if (card.type === "choices" && Array.isArray(card.options)) {
+      const options = card.options.filter((option) => isText(option, 80)).slice(0, MAX_CHOICES);
+      if (options.length) cards.push({ type: "choices", options });
+    } else if (card.type === "habit" && isText(card.name, 80) && isText(card.instructions, 4_000)) {
+      const schedule = storedSchedule(card.schedule);
+      if (schedule)
+        cards.push({ type: "habit", name: card.name, instructions: card.instructions, schedule });
+    }
+  }
+  return cards;
 }
 
 /* Cards a habit's hidden run makes go out with its report, or not at all. */

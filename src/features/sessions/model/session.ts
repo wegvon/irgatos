@@ -434,8 +434,8 @@ export type Block = {
    * typed turn hands it over. See `features/voice/live/liveTranscript`.
    */
   liveVoice?: { at: number; interrupted?: boolean };
-  /** A card a Irgat put in its chat; see `features/irgats/model/irgatCards`. */
-  irgatCard?: import("../../irgats/model/irgatCards").IrgatCard;
+  /** Cards a Irgat put in its chat in this turn; see `features/irgats/model/irgatCards`. */
+  irgatCards?: import("../../irgats/model/irgatCards").IrgatCard[];
   /**
    * The emoji a Irgat answered this user message with. Drawn from its reply
    * when the chat renders; see `features/irgats/model/irgatReaction`.

@@ -61,6 +61,8 @@ import { SecondOpinionCard } from "./SecondOpinionCard";
 import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
 import { ArtifactCard } from "../../artifacts/ui/ArtifactCard";
 import { artifactCards } from "../../artifacts/artifacts";
+import { irgatCardsOf } from "../../irgats/model/irgatCards";
+import { IrgatChatCards } from "../../irgats/ui/IrgatChatCards";
 
 import { TerminalSpinner } from "./TerminalSpinner";
 import { Popover } from "../../../shared/ui/Popover";
@@ -216,6 +218,10 @@ type Props = {
   cwd?: string;
   /** Who the turns are by, in place of the model: a Irgat's name. */
   agentName?: string;
+  /** The Irgat whose chat this is, for the habit cards it posts. */
+  cardIrgatId?: string;
+  /** Sends a reply the user tapped on a Irgat's choices card. */
+  onCardReply?: (text: string) => void;
   /** A Irgat's mascot and color, in place of the provider's mark. */
   agentMascot?: Pick<IrgatLook, "mascot" | "color">;
   /** Keeps short conversations at the bottom and skips prompt-to-top anchoring. */
@@ -296,6 +302,8 @@ function AgentTranscriptComponent({
   busy,
   cwd,
   agentName,
+  cardIrgatId,
+  onCardReply,
   agentMascot,
   bottomAligned = false,
   inlineWork = false,
@@ -1143,6 +1151,7 @@ function AgentTranscriptComponent({
           );
           const proposals = turn.filter((block) => block.orchestration);
           const artifacts = artifactCards(turn);
+          const chatCards = irgatCardsOf(turn);
           // Proposals are turn results, like the changes card. Keep them out
           // of the live work and append them after all of the lead's output.
           const items = turnCache.turnItems(turn, settled, {
@@ -1637,6 +1646,14 @@ function AgentTranscriptComponent({
                     />
                   ))}
                 </div>
+              ) : null}
+              {settled && chatCards.length > 0 ? (
+                <IrgatChatCards
+                  cards={chatCards}
+                  turnId={turnId}
+                  irgatId={cardIrgatId}
+                  onReply={isLastTurn && !busy ? onCardReply : undefined}
+                />
               ) : null}
               {/* The accessory keeps the pane's props, which go stale once parked. */}
               {isLastTurn && latestTurnAccessory && !parked

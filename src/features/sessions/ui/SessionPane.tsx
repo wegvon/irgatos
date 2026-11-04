@@ -1236,6 +1236,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       visible={visible}
                       cwd={workCwd}
                       agentName={agent?.name}
+                      cardIrgatId={irgat?.id}
+                      onCardReply={
+                        irgat ? (text) => onSubmit(session.id, text, []) : undefined
+                      }
                       onOpenArtifact={
                         onOpenArtifact
                           ? (id) => onOpenArtifact(session.id, id)

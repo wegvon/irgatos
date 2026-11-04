@@ -451,6 +451,10 @@ function FloatingConversation({
           cwd={sessionWorkCwd(session)}
           agentName={irgat.name}
           agentMascot={irgat}
+          cardIrgatId={irgat.id}
+          onCardReply={(text) =>
+            void action({ kind: "submit", text, attachments: [] })
+          }
           bottomAligned
           inlineWork
           daySeparators

@@ -18,6 +18,10 @@ import {
   type ArtifactCard,
 } from "../../features/artifacts/artifacts";
 import {
+  irgatCardsOf,
+  type IrgatCard,
+} from "../../features/irgats/model/irgatCards";
+import {
   afterRun,
   claimHabit,
   clearHabitRun,
@@ -81,6 +85,7 @@ export type IrgatHabitHost = {
     text: string,
     title: string,
     artifacts?: ArtifactCard[],
+    cards?: IrgatCard[],
   ): void;
   /** Puts an approval the run is waiting on to the user, in the Irgat's chat. */
   askApproval(
@@ -384,6 +389,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       const ranSession = host.sessions().find((s) => s.id === run.id);
       const reply = finalReply(ranSession) || outcome.text;
       const artifacts = artifactCards(ranSession?.blocks ?? []);
+      const cards = irgatCardsOf(ranSession?.blocks ?? []);
       const hitLimit =
         outcome.status !== "completed" ? ranSession?.usageLimit : undefined;
       host.endApprovals(run.id);
@@ -408,7 +414,8 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
 
       const report =
         outcome.status === "completed" ? habitReport(reply) : undefined;
-      if (report) host.post(irgatSessionId, habit, report, look.name, artifacts);
+      if (report)
+        host.post(irgatSessionId, habit, report, look.name, artifacts, cards);
       // Stopped by the user: not a failure, just a run that did not go on.
       const stoppedByUser =
         outcome.status === "cancelled" &&

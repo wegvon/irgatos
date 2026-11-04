@@ -1361,7 +1361,7 @@ export async function handleAgentApp(
     return {
       posted: card.type,
       note: host.isIrgat(source.id)
-        ? "It shows in the chat where you are in your reply."
+        ? "It shows under your reply once you finish it; keep your words in the reply too."
         : "It goes out with your report, after its text; if you stay quiet, it is dropped.",
     };
   }

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isIrgatSession } from "../../irgats/model/irgat";
+import { sanitizeIrgatCards } from "../../irgats/model/irgatCards";
 import { sanitizeIrgatSpawnedSessions } from "../../irgats/model/irgatSpawnedSessions";
 import {
   isWeakToolTitle,
@@ -1337,6 +1338,10 @@ function sanitizeBlock(
       ];
     });
     if (cards.length) next.artifactCards = cards;
+  }
+  if (Array.isArray(block.irgatCards)) {
+    const cards = sanitizeIrgatCards(block.irgatCards);
+    if (cards.length) next.irgatCards = cards;
   }
   if (
     block.role === "user" &&

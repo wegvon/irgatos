@@ -158,6 +158,7 @@ import {
 } from "../features/irgats/model/irgatSpawnedSessions";
 import { groupIrgatTurns } from "../features/sessions/model/transcriptActivity";
 import { approveProjectAccess, projectAccessBlock } from "../features/irgats/model/irgatProjectAccess";
+import { publishCardSessions, recordIrgatCard } from "../features/irgats/model/irgatCards";
 import {
   approveIrgatProposal,
   irgatProposalBlock,
@@ -9781,7 +9782,7 @@ function Workspace({
       );
       setSessions(sessionsRef.current);
     },
-    post: (irgatId, habit, text, name, artifacts) =>
+    post: (irgatId, habit, text, name, artifacts, cards) =>
       appendToIrgat(
         irgatId,
         {
@@ -9790,6 +9791,7 @@ function Workspace({
           text,
           irgatHabit: { id: habit.id, name: habit.name, at: Date.now() },
           ...(artifacts?.length ? { artifactCards: artifacts } : {}),
+          ...(cards?.length ? { irgatCards: cards } : {}),
         },
         (posted) => {
           irgatReplies.noteReply(irgatId);
@@ -13170,6 +13172,30 @@ function Workspace({
               setSessions(sessionsRef.current);
               if (!isHabitRun(sessionId)) await upsertSession(updated);
             },
+            postCard: (sessionId, card) => {
+              const latest = sessionsRef.current.find(
+                (session) => session.id === sessionId,
+              );
+              const anchor =
+                sourceTurnId ??
+                latest?.blocks
+                  .slice()
+                  .reverse()
+                  .find((block) => block.role === "user")?.id;
+              if (
+                !latest ||
+                !anchor ||
+                !latest.blocks.some((block) => block.id === anchor)
+              )
+                throw new Error("The card's conversation turn is no longer available");
+              const updated = recordIrgatCard(latest, anchor, card);
+              sessionsRef.current = sessionsRef.current.map((session) =>
+                session.id === sessionId ? updated : session,
+              );
+              setSessions(sessionsRef.current);
+              // A habit run's cards go out with its report; the run is not kept.
+              if (!isHabitRun(sessionId)) persistSession(updated);
+            },
             isIrgat: (id) => isIrgatSession(id),
             irgats: () =>
               listIrgats().map((irgat) => ({
@@ -14665,6 +14691,42 @@ function Workspace({
     },
     [ensureOpenSession, onSelectHistorySession, openFreeChat],
   );
+
+  // Session cards in Irgat chats show each session's current state, at most
+  // once a second rather than on every streamed word.
+  const cardSessionsPublishedAt = useRef(0);
+  useEffect(() => {
+    const publish = () => {
+      cardSessionsPublishedAt.current = Date.now();
+      publishCardSessions(
+        promptableSessions.map((session) => {
+          const said = session.blocks
+            .slice()
+            .reverse()
+            .find((block) => block.role === "assistant" && block.text.trim());
+          const line = said?.text.trim().split("\n")[0].trim() ?? "";
+          return {
+            id: session.id,
+            title: sessionDisplayTitle(session.title, session.harness),
+            harness: session.harness,
+            busy: !!session.busy,
+            needsInput: sessionNeedsInput(session),
+            ...(line
+              ? { lastLine: line.length > 140 ? `${line.slice(0, 139)}…` : line }
+              : {}),
+          };
+        }),
+        (sessionId) => void onOpenAutomationSession(sessionId).catch(() => undefined),
+      );
+    };
+    const wait = 1_000 - (Date.now() - cardSessionsPublishedAt.current);
+    if (wait <= 0) {
+      publish();
+      return;
+    }
+    const timer = window.setTimeout(publish, wait);
+    return () => window.clearTimeout(timer);
+  }, [onOpenAutomationSession, promptableSessions]);
 
   const openSettings = useCallback(
     (section?: SettingsSectionId, anchor?: SettingsAnchor) => {
