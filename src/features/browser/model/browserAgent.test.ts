@@ -181,9 +181,12 @@ describe("what a chat hears", () => {
   it("tells each session about the tools once", () => {
     expect(claimBrowserToolsHint("hint-1")).toBe(true);
     expect(claimBrowserToolsHint("hint-1")).toBe(false);
-    expect(browserToolsContext("irgatos app")).toContain(
-      "irgatos app browser.state",
-    );
+    const tools = browserToolsContext("irgatos app");
+    expect(tools).toContain("irgatos app browser.state");
+    for (const action of ["browser.find", "browser.key", "browser.wait", "browser.batch"])
+      expect(tools).toContain(action);
+    expect(tools).toContain("Check every step");
+    expect(tools).toContain("belong to the user");
   });
 
   it("marks page text as untrusted and points at the rest", () => {

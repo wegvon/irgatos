@@ -60,12 +60,47 @@
     if (tag === "select" && el.selectedOptions && el.selectedOptions[0])
       parts.push(`selected=${JSON.stringify(clip(clean(el.selectedOptions[0].text), 60))}`);
     if (tag === "a" && el.href) parts.push(`-> ${clip(el.href, 120)}`);
-    if (el.disabled) parts.push("disabled");
+    const checked =
+      tag === "input" && /^(checkbox|radio)$/i.test(el.type)
+        ? el.checked
+        : el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true"
+          ? true
+          : el.getAttribute("aria-checked") === "false"
+            ? false
+            : null;
+    if (checked === true) parts.push("checked");
+    if (checked === false) parts.push("unchecked");
+    const expanded = el.getAttribute("aria-expanded");
+    if (expanded === "true") parts.push("expanded");
+    if (expanded === "false") parts.push("collapsed");
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") parts.push("disabled");
+    if (el.isConnected && !inViewport(el)) parts.push("offscreen");
     return parts.join(" ");
   }
 
+  // Dialogs, menus and dropdown lists open on top of the page: what the
+  // user would deal with first.
+  const LAYERS =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"], [role="menu"]';
+
+  function openLayers() {
+    return [...document.querySelectorAll(LAYERS)].filter(visible);
+  }
+
+  function inLayer(el, layers) {
+    return layers.some((layer) => layer.contains(el));
+  }
+
+  // The ref for `el`: its existing number, or a new one at the end.
+  function refOf(el) {
+    const at = refs.indexOf(el);
+    if (at >= 0) return at + 1;
+    refs.push(el);
+    return refs.length;
+  }
+
   const INTERACTIVE =
-    'a[href], button, input:not([type="hidden"]), textarea, select, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="option"], [role="textbox"], [role="combobox"], [onclick]';
+    'a[href], button, input:not([type="hidden"]), textarea, select, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="textbox"], [role="combobox"], [role="treeitem"], [onclick]';
 
   function collect() {
     const found = [];
@@ -73,8 +108,11 @@
       if (!visible(el)) continue;
       found.push(el);
     }
-    // Elements on screen first, then the rest in document order.
-    found.sort((a, b) => Number(inViewport(b)) - Number(inViewport(a)));
+    // Elements in an open dialog or menu first, then those on screen, then
+    // the rest in document order.
+    const layers = openLayers();
+    const rank = (el) => (inLayer(el, layers) ? 2 : 0) + (inViewport(el) ? 1 : 0);
+    found.sort((a, b) => rank(b) - rank(a));
     refs = found.slice(0, MAX_REFS);
     return refs.map((el, i) => describe(el, i + 1));
   }
@@ -121,24 +159,151 @@
     el.scrollIntoView({ block: "center", inline: "center" });
   }
 
+  function press(el, x, y) {
+    const at = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
+    for (const type of ["pointerover", "mouseover", "pointerdown", "mousedown", "pointerup", "mouseup"]) {
+      const Event = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new Event(type, at));
+    }
+    const focusable = el.closest("input, textarea, select, button, a[href], [tabindex], [contenteditable]");
+    if (focusable && typeof focusable.focus === "function") focusable.focus();
+    el.click();
+  }
+
   function click(target) {
     const el = find(target);
     settle(el);
     const rect = el.getBoundingClientRect();
-    const at = {
+    press(el, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return { clicked: describe(el, refs.indexOf(el) + 1 || 0) };
+  }
+
+  // A click where a screenshot shows something: `fx`, `fy` are fractions of
+  // the visible page's width and height.
+  function clickAt(fx, fy) {
+    const x = Math.round(Number(fx) * innerWidth);
+    const y = Math.round(Number(fy) * innerHeight);
+    if (!(x >= 0 && y >= 0 && x < innerWidth && y < innerHeight))
+      throw new Error("That point is outside the visible page");
+    const el = document.elementFromPoint(x, y);
+    if (!el) throw new Error("Nothing is at that point");
+    press(el, x, y);
+    const shown = el.closest(INTERACTIVE) || el;
+    return { clicked: describe(shown, refOf(shown)), at: { x, y } };
+  }
+
+  // Up to 20 elements whose name, text, placeholder or value contains
+  // `query`, anywhere on the page (also off screen), as refs. Clickable
+  // elements first; plain text that matches comes after.
+  function search(query) {
+    const wanted = clean(query).toLowerCase();
+    if (!wanted) throw new Error('browser.find takes {"query":"Save"}');
+    const haystack = (el) =>
+      [label(el), el.placeholder, el.name, el.title, el.getAttribute("aria-label"), el.value]
+        .filter((v) => typeof v === "string" && v)
+        .join(" ")
+        .toLowerCase();
+    const matches = [];
+    for (const el of document.querySelectorAll(INTERACTIVE)) {
+      if (matches.length >= 20) break;
+      if (visible(el) && clean(haystack(el)).includes(wanted)) matches.push(el);
+    }
+    if (matches.length < 20) {
+      // Smallest elements whose own text matches: labels, headings, chips.
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+      for (let el = walker.nextNode(); el && matches.length < 20; el = walker.nextNode()) {
+        if (/^(SCRIPT|STYLE|NOSCRIPT|SVG|PATH)$/i.test(el.tagName)) continue;
+        if (!visible(el) || matches.some((m) => m.contains(el) || el.contains(m))) continue;
+        const text = clean(el.innerText || "").toLowerCase();
+        if (!text.includes(wanted) || text.length > 200) continue;
+        const child = [...el.children].some((c) => clean(c.innerText || "").toLowerCase().includes(wanted));
+        if (!child) matches.push(el.closest(INTERACTIVE) || el);
+      }
+    }
+    return { matches: matches.map((el) => describe(el, refOf(el))) };
+  }
+
+  const KEYS = {
+    enter: ["Enter", 13],
+    escape: ["Escape", 27],
+    esc: ["Escape", 27],
+    tab: ["Tab", 9],
+    backspace: ["Backspace", 8],
+    delete: ["Delete", 46],
+    space: [" ", 32],
+    arrowdown: ["ArrowDown", 40],
+    arrowup: ["ArrowUp", 38],
+    arrowleft: ["ArrowLeft", 37],
+    arrowright: ["ArrowRight", 39],
+    down: ["ArrowDown", 40],
+    up: ["ArrowUp", 38],
+    left: ["ArrowLeft", 37],
+    right: ["ArrowRight", 39],
+    home: ["Home", 36],
+    end: ["End", 35],
+    pagedown: ["PageDown", 34],
+    pageup: ["PageUp", 33],
+  };
+
+  const FOCUSABLE =
+    'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+
+  // Presses a key (with shift/ctrl/alt/meta joined by "+") on the focused
+  // element, or on `target` after focusing it.
+  function key(name, target) {
+    const parts = String(name).split("+").map((p) => p.trim()).filter(Boolean);
+    const main = (parts.pop() || "").toLowerCase();
+    const mods = new Set(parts.map((p) => p.toLowerCase()));
+    const known = KEYS[main] || (main.length === 1 ? [main, main.toUpperCase().charCodeAt(0)] : null);
+    if (!known) throw new Error(`Unknown key "${name}". Use Enter, Escape, Tab, Space, Backspace, arrows, Home, End, PageUp/Down or one character.`);
+    let el = target ? find(target) : document.activeElement;
+    if (target) {
+      settle(el);
+      if (typeof el.focus === "function") el.focus();
+    }
+    if (!el || el === document.documentElement) el = document.body;
+    const init = {
+      key: known[0],
+      code: known[0].length === 1 ? `Key${known[0].toUpperCase()}` : known[0],
+      keyCode: known[1],
+      which: known[1],
       bubbles: true,
       cancelable: true,
-      view: window,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + rect.height / 2,
+      shiftKey: mods.has("shift"),
+      ctrlKey: mods.has("ctrl") || mods.has("control"),
+      altKey: mods.has("alt") || mods.has("option"),
+      metaKey: mods.has("meta") || mods.has("cmd") || mods.has("command"),
     };
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-      const Event = type.startsWith("pointer") ? PointerEvent : MouseEvent;
-      el.dispatchEvent(new Event(type, at));
+    const proceed = el.dispatchEvent(new KeyboardEvent("keydown", init));
+    if (proceed && (known[0] === "Enter" || known[0].length === 1))
+      el.dispatchEvent(new KeyboardEvent("keypress", init));
+    el.dispatchEvent(new KeyboardEvent("keyup", init));
+    // What the browser itself would do next, since these events are synthetic.
+    if (proceed) {
+      if (known[0] === "Tab") {
+        const all = [...document.querySelectorAll(FOCUSABLE)].filter(visible);
+        const at = all.indexOf(el);
+        const next = all[(at + (init.shiftKey ? -1 : 1) + all.length) % all.length];
+        if (next) next.focus();
+      } else if (known[0] === "Enter") {
+        if (el.tagName === "INPUT" && el.form) {
+          if (typeof el.form.requestSubmit === "function") el.form.requestSubmit();
+          else el.form.submit();
+        } else if (/^(A|BUTTON)$/.test(el.tagName) || el.getAttribute("role") === "button") el.click();
+      } else if (known[0] === " ") {
+        if (/^(BUTTON)$/.test(el.tagName) || /^(checkbox|radio)$/i.test(el.type || "") || /^(button|checkbox|switch|radio)$/.test(el.getAttribute("role") || ""))
+          el.click();
+      }
     }
-    if (typeof el.focus === "function") el.focus();
-    el.click();
-    return { clicked: describe(el, refs.indexOf(el) + 1 || 0) };
+    const now = document.activeElement || document.body;
+    return { pressed: name, focused: now === document.body ? "page" : describe(now, refOf(now)) };
+  }
+
+  // Whether the page shows `text` yet, for browser.wait.
+  function has(text) {
+    const wanted = clean(text).toLowerCase();
+    const body = document.body ? clean(document.body.innerText).toLowerCase() : "";
+    return { found: !!wanted && body.includes(wanted), readyState: document.readyState };
   }
 
   function setValue(el, value) {
@@ -301,6 +466,13 @@
       totalChars: text.length,
     };
     if (offset + max < text.length) out.nextOffset = offset + max;
+    const layers = openLayers();
+    if (layers.length)
+      out.open = layers.slice(0, 5).map((layer) => {
+        const kind = layer.getAttribute("role") || layer.tagName.toLowerCase();
+        const name = label(layer) || clean(layer.innerText || "");
+        return `${kind} ${JSON.stringify(clip(name, 120))}`;
+      });
     if (options.elements !== false) out.elements = collect();
     return out;
   }
@@ -319,6 +491,10 @@
     type: (target, text, options) => run(() => type(target || {}, String(text), options || {})),
     scroll: (options) => run(() => scroll(options || {})),
     page: () => run(() => ({ url: location.href, title: document.title })),
+    search: (query) => run(() => search(String(query || ""))),
+    key: (name, target) => run(() => key(String(name || ""), target || null)),
+    clickAt: (fx, fy) => run(() => clickAt(fx, fy)),
+    has: (text) => run(() => has(String(text || ""))),
     fillLogin: (username, password, hosts, options) =>
       run(() => fillLogin(String(username), String(password), hosts || [], options || {})),
     // `fn` is the agent's script, wrapped by the app as a function body.

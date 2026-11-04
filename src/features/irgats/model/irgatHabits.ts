@@ -822,6 +822,8 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "code.search",
   "browser.state",
   "browser.read",
+  "browser.find",
+  "browser.wait",
   "browser.tabs",
   "browser.screenshot",
   "mail.read",

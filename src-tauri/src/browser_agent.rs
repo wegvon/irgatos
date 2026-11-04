@@ -38,10 +38,19 @@ const MAX_REPLY_BYTES: usize = 512 * 1024;
 const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 const SCREENSHOT_EDGE: u32 = 1600;
 const NO_PAGE: &str = "The Browser has no page open. Open one with browser.open {\"url\":\"...\"}.";
+/// Steps one browser.batch may run.
+const MAX_BATCH_STEPS: usize = 15;
+/// The longest browser.wait, in seconds.
+const MAX_WAIT_SECS: u64 = 30;
+const WAIT_POLL: Duration = Duration::from_millis(400);
 
-pub const AGENT_ACTIONS: [&str; 13] = [
+pub const AGENT_ACTIONS: [&str; 17] = [
     "browser.state",
     "browser.read",
+    "browser.find",
+    "browser.key",
+    "browser.wait",
+    "browser.batch",
     "browser.open",
     "browser.back",
     "browser.forward",
@@ -67,6 +76,13 @@ thread_local! {
 fn active_views() -> &'static Mutex<HashMap<String, String>> {
     static ACTIVE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     ACTIVE.get_or_init(Default::default)
+}
+
+/// The size of each window's latest browser.screenshot, so browser.click
+/// can take a point in it.
+fn last_shots() -> &'static Mutex<HashMap<String, (u32, u32)>> {
+    static SHOTS: OnceLock<Mutex<HashMap<String, (u32, u32)>>> = OnceLock::new();
+    SHOTS.get_or_init(Default::default)
 }
 
 /// Windows whose user took the Browser over: agents' actions are refused.
@@ -153,6 +169,9 @@ pub fn window_closed(label: &str) {
     }
     if let Ok(mut set) = held().lock() {
         set.remove(label);
+    }
+    if let Ok(mut shots) = last_shots().lock() {
+        shots.remove(label);
     }
 }
 
@@ -272,11 +291,42 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
             });
             run_page(window, format!("read({options})")).await
         }
+        "browser.find" => {
+            let query = input
+                .get("query")
+                .or_else(|| input.get("text"))
+                .and_then(Value::as_str)
+                .filter(|q| !q.trim().is_empty())
+                .ok_or("browser.find takes {\"query\":\"Save\"}")?;
+            run_page(window, format!("search({})", json!(query))).await
+        }
         "browser.click" => {
-            let target = target_of(input)?;
-            let result = run_page(window.clone(), format!("click({target})")).await?;
+            let call = match point_of(input)? {
+                Some((x, y)) => {
+                    let shot = last_shots()
+                        .lock()
+                        .ok()
+                        .and_then(|shots| shots.get(window.label()).copied());
+                    let (fx, fy) = point_fraction(x, y, shot)?;
+                    format!("clickAt({fx}, {fy})")
+                }
+                None => format!("click({})", target_of(input)?),
+            };
+            let result = run_page(window.clone(), call).await?;
             settled(window, result).await
         }
+        "browser.key" => {
+            let key = input
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|k| !k.trim().is_empty() && k.len() <= 40)
+                .ok_or("browser.key takes {\"key\":\"Escape\"} (optionally with a ref, selector or text to focus first)")?;
+            let target = target_of(input).unwrap_or(Value::Null);
+            let result = run_page(window.clone(), format!("key({}, {target})", json!(key))).await?;
+            settled(window, result).await
+        }
+        "browser.wait" => wait(window, input).await,
+        "browser.batch" => batch(window, input).await,
         "browser.type" => {
             let target = target_of(input)?;
             let text = input
@@ -335,6 +385,127 @@ async fn dispatch(window: WebviewWindow, action: &str, input: &Value) -> Result<
         }
         _ => Err(format!("Unknown browser action {action}")),
     }
+}
+
+/// `x` and `y` when the input gives a point instead of an element.
+fn point_of(input: &Value) -> Result<Option<(f64, f64)>, String> {
+    match (input.get("x"), input.get("y")) {
+        (None, None) => Ok(None),
+        (Some(x), Some(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => Ok(Some((x, y))),
+            _ => Err("x and y are numbers: pixels in the latest browser.screenshot".into()),
+        },
+        _ => Err("Give both x and y".into()),
+    }
+}
+
+/// A screenshot pixel as fractions of the visible page.
+fn point_fraction(x: f64, y: f64, shot: Option<(u32, u32)>) -> Result<(f64, f64), String> {
+    let (width, height) = shot.ok_or(
+        "Take browser.screenshot first: x and y are pixels in it. Prefer a ref from browser.read or browser.find.",
+    )?;
+    if x < 0.0 || y < 0.0 || x >= f64::from(width) || y >= f64::from(height) {
+        return Err(format!(
+            "That point is outside the latest screenshot ({width}x{height})"
+        ));
+    }
+    Ok((x / f64::from(width), y / f64::from(height)))
+}
+
+/// Waits `seconds`, or until the page shows `text` (or stops showing it with
+/// `gone`), then reports where the page is.
+async fn wait(window: WebviewWindow, input: &Value) -> Result<Value, String> {
+    let text = input
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let gone = input.get("gone").and_then(Value::as_bool).unwrap_or(false);
+    let default = if text.is_some() { 10 } else { 2 };
+    let seconds = input
+        .get("seconds")
+        .and_then(Value::as_f64)
+        .map_or(default, |s| s.ceil().max(1.0) as u64)
+        .min(MAX_WAIT_SECS);
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_secs(seconds);
+    let Some(text) = text else {
+        tauri::async_runtime::spawn_blocking(move || std::thread::sleep(deadline))
+            .await
+            .map_err(|e| e.to_string())?;
+        return settled(window, json!({ "waited": seconds })).await;
+    };
+    loop {
+        // A page mid-navigation may not answer; that is not the end of the wait.
+        if let Ok(state) = run_page(window.clone(), format!("has({})", json!(text))).await {
+            let found = state.get("found").and_then(Value::as_bool).unwrap_or(false);
+            if found != gone {
+                let waited = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
+                return settled(window, json!({ "seen": !gone, "text": text, "waited": waited })).await;
+            }
+        }
+        if started.elapsed() >= deadline {
+            return Err(format!(
+                "\"{text}\" {} within {seconds} s. Check the page with browser.read.",
+                if gone { "was still there" } else { "did not appear" }
+            ));
+        }
+        tauri::async_runtime::spawn_blocking(|| std::thread::sleep(WAIT_POLL))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+}
+
+/// The steps of a browser.batch: other browser actions, at most 15.
+fn batch_steps(input: &Value) -> Result<Vec<(String, Value)>, String> {
+    let steps = input
+        .get("steps")
+        .and_then(Value::as_array)
+        .filter(|steps| !steps.is_empty())
+        .ok_or("browser.batch takes {\"steps\":[{\"action\":\"browser.click\",\"input\":{\"ref\":3}}, ...]}")?;
+    if steps.len() > MAX_BATCH_STEPS {
+        return Err(format!("A batch runs at most {MAX_BATCH_STEPS} steps"));
+    }
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let action = step
+                .get("action")
+                .and_then(Value::as_str)
+                .map(|a| if a.starts_with("browser.") { a.to_string() } else { format!("browser.{a}") })
+                .ok_or(format!("Step {} has no action", i + 1))?;
+            if action == "browser.batch" || !AGENT_ACTIONS.contains(&action.as_str()) {
+                return Err(format!("Step {}: {action} cannot run in a batch", i + 1));
+            }
+            let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
+            Ok((action, input))
+        })
+        .collect()
+}
+
+/// Runs browser actions one after another and stops at the first failure.
+async fn batch(window: WebviewWindow, input: &Value) -> Result<Value, String> {
+    let steps = batch_steps(input)?;
+    let mut results = Vec::new();
+    for (i, (action, step_input)) in steps.iter().enumerate() {
+        if is_held(window.label()) {
+            return Err(TAKEN_OVER.into());
+        }
+        match Box::pin(dispatch(window.clone(), action, step_input)).await {
+            Ok(result) => results.push(json!({ "action": action, "result": result })),
+            Err(error) => {
+                return Ok(json!({
+                    "completed": i,
+                    "failed": { "step": i + 1, "action": action, "error": error },
+                    "results": results,
+                    "note": "Later steps did not run. Check the page before going on.",
+                }))
+            }
+        }
+    }
+    Ok(json!({ "completed": steps.len(), "results": results }))
 }
 
 /// `ref`, `selector` or `text` from the input, as the page script's target.
@@ -449,6 +620,7 @@ fn relay(window: &WebviewWindow, action: &str, input: &Value) -> Result<Value, S
 
 /// A PNG of the visible page, written to a temp file the agent can open.
 async fn screenshot(window: WebviewWindow) -> Result<Value, String> {
+    let label = window.label().to_string();
     let rx = on_main(window, move |window| {
         let (tx, rx) = mpsc::channel();
         with_active_view(&window, move |view| {
@@ -466,6 +638,9 @@ async fn screenshot(window: WebviewWindow) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let image = shrink(image, SCREENSHOT_EDGE);
         let (width, height) = (image.width, image.height);
+        if let Ok(mut shots) = last_shots().lock() {
+            shots.insert(label, (width, height));
+        }
         let png = encode_png(&image)?;
         let dir = std::env::temp_dir().join("irgatos-browser-shots");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -476,6 +651,7 @@ async fn screenshot(window: WebviewWindow) -> Result<Value, String> {
             "path": path.to_string_lossy(),
             "width": width,
             "height": height,
+            "note": "browser.click {\"x\":..,\"y\":..} takes a point in this image's pixels.",
         }))
     })
     .await
@@ -539,6 +715,34 @@ mod tests {
         assert!(!is_held("other-window"));
         held().lock().unwrap().remove("hold-test");
         assert!(!is_held("hold-test"));
+    }
+
+    #[test]
+    fn points_are_fractions_of_the_latest_screenshot() {
+        assert_eq!(point_of(&json!({"ref": 2})).unwrap(), None);
+        assert_eq!(point_of(&json!({"x": 10, "y": 20.5})).unwrap(), Some((10.0, 20.5)));
+        assert!(point_of(&json!({"x": 10})).is_err());
+        assert!(point_of(&json!({"x": "a", "y": 1})).is_err());
+        assert_eq!(point_fraction(400.0, 150.0, Some((800, 600))).unwrap(), (0.5, 0.25));
+        assert!(point_fraction(800.0, 10.0, Some((800, 600))).is_err());
+        assert!(point_fraction(1.0, 1.0, None).is_err());
+    }
+
+    #[test]
+    fn batches_take_other_browser_actions_only() {
+        let steps = batch_steps(&json!({"steps": [
+            {"action": "browser.click", "input": {"ref": 3}},
+            {"action": "key", "input": {"key": "Escape"}},
+            {"action": "browser.read"}
+        ]}))
+        .unwrap();
+        assert_eq!(steps[1], ("browser.key".to_string(), json!({"key": "Escape"})));
+        assert_eq!(steps[2].1, json!({}));
+        assert!(batch_steps(&json!({"steps": [{"action": "browser.batch"}]})).is_err());
+        assert!(batch_steps(&json!({"steps": [{"action": "mail.read"}]})).is_err());
+        assert!(batch_steps(&json!({"steps": []})).is_err());
+        let many: Vec<Value> = (0..16).map(|_| json!({"action": "browser.read"})).collect();
+        assert!(batch_steps(&json!({ "steps": many })).is_err());
     }
 
     #[test]
