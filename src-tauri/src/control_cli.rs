@@ -265,6 +265,8 @@ Actions:
                   after focusing it): Enter, Escape, Tab, Space, Backspace,
                   Delete, arrows, Home, End, PageUp, PageDown or one
                   character. Closes menus, confirms chip fields, moves focus.
+                  Enter in a text field does not submit its form; pick
+                  suggestions by clicking them.
   browser.wait  {"text":"Saved","seconds":10} or {"text":"Loading","gone":true} or {"seconds":2}
                   Wait until the page shows (or, with gone, stops showing) a
                   text, at most 30 s, or just wait. Use it after actions on

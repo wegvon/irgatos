@@ -286,17 +286,20 @@
         const next = all[(at + (init.shiftKey ? -1 : 1) + all.length) % all.length];
         if (next) next.focus();
       } else if (known[0] === "Enter") {
-        if (el.tagName === "INPUT" && el.form) {
-          if (typeof el.form.requestSubmit === "function") el.form.requestSubmit();
-          else el.form.submit();
-        } else if (/^(A|BUTTON)$/.test(el.tagName) || el.getAttribute("role") === "button") el.click();
+        // Enter in a text field never submits its form here: sending a form
+        // is a step the user agrees to, done with an explicit click or
+        // browser.type submit. The page's own Enter handlers still run.
+        if (/^(A|BUTTON)$/.test(el.tagName) || el.getAttribute("role") === "button") el.click();
       } else if (known[0] === " ") {
         if (/^(BUTTON)$/.test(el.tagName) || /^(checkbox|radio)$/i.test(el.type || "") || /^(button|checkbox|switch|radio)$/.test(el.getAttribute("role") || ""))
           el.click();
       }
     }
     const now = document.activeElement || document.body;
-    return { pressed: name, focused: now === document.body ? "page" : describe(now, refOf(now)) };
+    const out = { pressed: name, focused: now === document.body ? "page" : describe(now, refOf(now)) };
+    if (known[0] === "Enter" && el.tagName === "INPUT" && el.form)
+      out.note = "Enter did not submit the form. To pick from a suggestion list, click the option instead.";
+    return out;
   }
 
   // Whether the page shows `text` yet, for browser.wait.
