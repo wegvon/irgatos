@@ -427,6 +427,8 @@ export type Block = {
   secretApproval?: import("../../secrets/model/secrets").SecretApproval;
   /** User approval to permanently assign a registered project to this Irgat. */
   irgatProjectAccess?: { irgatId: string; project: string; userTurnId?: string };
+  /** A new Irgat another one asked the user to set up; see `irgatProposal`. */
+  irgatProposal?: import("../../irgats/model/irgatProposal").IrgatProposal;
   /**
    * Said out loud in a Live voice call, outside any harness turn; the next
    * typed turn hands it over. See `features/voice/live/liveTranscript`.

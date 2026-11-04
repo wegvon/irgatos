@@ -13,7 +13,7 @@ import type { Note } from "../../notes";
 import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, canReadAgentAppSession, type AgentAppHost } from "./agentApp";
-import { createIrgat, irgatKnownProjects, irgatLook, findIrgat, saveIrgatSessionId } from "../../irgats/model/irgat";
+import { createIrgat, irgatKnownProjects, irgatLook, findIrgat, listIrgats, saveIrgatAbilities, saveIrgatSessionId } from "../../irgats/model/irgat";
 import { approveProjectAccess, projectAccessBlock } from "../../irgats/model/irgatProjectAccess";
 import { rememberProject } from "../../projects/model/recents";
 
@@ -978,6 +978,73 @@ describe("agent app commands", () => {
     expect(messageIrgat).toHaveBeenCalledWith(
       "local", "What is rem's LAN IP?", `app-${source.id}-ask`, source.id,
     );
+  });
+
+  it("lists each Irgat's abilities and projects, and lets a Irgat set its own", async () => {
+    const { source, host } = fixture();
+    const me = createIrgat();
+    const other = createIrgat(["/code/site"]);
+    saveIrgatAbilities(other.id, ["publish the website", "  fix broken links "]);
+    host.irgats = () => [
+      { id: me.id, name: "Me", busy: false },
+      { id: other.id, name: "Webmaster", busy: true },
+    ];
+    host.messageIrgat = vi.fn(async () => ({ alreadySubmitted: false }));
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: me.id, projects: [] });
+    expect(await handleAgentApp(source, "list", "irgats.list", {}, host)).toEqual({
+      irgats: [
+        {
+          id: other.id,
+          name: "Webmaster",
+          busy: true,
+          abilities: ["publish the website", "fix broken links"],
+          projects: ["site"],
+        },
+      ],
+    });
+    await expect(handleAgentApp(source, "bad", "irgats.abilities", { abilities: "mail" }, host))
+      .rejects.toThrow("list of short phrases");
+    expect(await handleAgentApp(source, "set", "irgats.abilities", {
+      abilities: ["summarize mail", "Summarize mail", "", "- plan the week"],
+    }, host)).toMatchObject({ abilities: ["summarize mail", "plan the week"] });
+    expect(findIrgat(me.id)?.abilities).toEqual(["summarize mail", "plan the week"]);
+    expect(await handleAgentApp(source, "clear", "irgats.abilities", { abilities: [] }, host))
+      .toMatchObject({ abilities: [] });
+    expect(findIrgat(me.id)?.abilities).toBeUndefined();
+  });
+
+  it("only asks the user to create a proposed Irgat", async () => {
+    const { source, host } = fixture();
+    const propose = vi.fn();
+    host.irgats = () => [{ id: "local", name: "LocalAI", busy: false }];
+    host.projects = () => [{ path: "/code/books", name: "books" }];
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "asistan", projects: [] });
+    await expect(handleAgentApp(source, "none", "irgats.propose", {
+      name: "Accountant", abilities: ["check invoices"], instructions: "You keep the books.",
+    }, host)).rejects.toThrow("Only a Irgat's chat can propose");
+    host.proposeIrgat = propose;
+    await expect(handleAgentApp(source, "taken", "irgats.propose", {
+      name: "localai", abilities: ["x"], instructions: "y",
+    }, host)).rejects.toThrow("already exists");
+    await expect(handleAgentApp(source, "noAbilities", "irgats.propose", {
+      name: "Accountant", abilities: [], instructions: "y",
+    }, host)).rejects.toThrow("at least one ability");
+    await expect(handleAgentApp(source, "badProject", "irgats.propose", {
+      name: "Accountant", abilities: ["x"], instructions: "y", projects: ["/code/private"],
+    }, host)).rejects.toThrow("not a registered project");
+    expect(await handleAgentApp(source, "ok", "irgats.propose", {
+      name: "Accountant", abilities: ["check invoices"], instructions: "You keep the books.",
+      projects: ["books"],
+    }, host)).toMatchObject({ name: "Accountant", pending: true });
+    expect(propose).toHaveBeenCalledWith(source.id, "asistan", {
+      name: "Accountant",
+      abilities: ["check invoices"],
+      instructions: "You keep the books.",
+      projects: ["/code/books"],
+    });
+    expect(listIrgats().some((irgat) => irgat.name === "Accountant")).toBe(false);
   });
 
   it("stops Irgats that keep messaging agents without the user", async () => {

@@ -112,6 +112,8 @@ const APP_ACTIONS: [&str; 68] = [
     "projects.requestAccess",
     "irgats.list",
     "irgats.send",
+    "irgats.abilities",
+    "irgats.propose",
     "claude.list",
     "claude.send",
     "models.list",
@@ -298,7 +300,19 @@ Actions:
                   Returns pending immediately; end your turn and wait. Do not
                   access the project or substitute provider-native subagents.
                   Approval saves access and resumes the request automatically.
-  irgats.list   {} Irgat only. The other Irgats: id, name and whether busy.
+  irgats.list   {} Irgat only. The other Irgats: id, name, whether busy, their
+                  projects and their abilities (what each says it can do).
+                  Pick who gets a job by its abilities first.
+  irgats.abilities {"abilities":["summarize mail","deploy the website"]}
+                  Irgat only. Replace your own abilities: up to 12 short
+                  phrases of what you do, shown to the others in irgats.list.
+  irgats.propose {"name":"Accountant","abilities":["check invoices"],
+                  "instructions":"Who it is and how it works","projects":[]}
+                  Irgat only. When no Irgat's abilities fit a job that will
+                  come back, ask the user to create a new Irgat for it. Shows
+                  an approval in your chat and returns pending; end your turn.
+                  On approval it exists with that soul and those abilities,
+                  and you are told to send it the job with irgats.send.
   irgats.send   {"irgat":"<name or id>","message":"..."}
                   Irgat only. Ask another Irgat something; no project access
                   needed. The message shows in its own chat, labeled as yours;
@@ -454,7 +468,13 @@ Actions:
                   hourly (with "minute"), daily, weekdays, weekly (with
                   "dayOfWeek", 0 = Sunday) or once (with "date":
                   "YYYY-MM-DD", for a one-off that runs once and is then
-                  done); time is local 24-hour HH:MM.
+                  done); time is local 24-hour HH:MM. kind event runs it
+                  only when something happens on the board instead:
+                  {"kind":"event","events":["card_done"],"match":"site"}
+                  with events from card_added, card_done, work_finished
+                  (the agent on a card finished) and work_failed; match is
+                  optional text the card's title or project must contain.
+                  The run is told what happened.
                   Each run is a hidden session that posts to this chat only
                   when it has something worth saying.
                   Optional guards on add or update: "requestApproval":true

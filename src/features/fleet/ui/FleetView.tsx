@@ -863,7 +863,9 @@ function HabitApprovalCard({
   const trigger =
     habit.trigger?.source === "webhook"
       ? "Started by its trigger"
-      : "Due on its schedule";
+      : habit.trigger?.source === "event"
+        ? "Started by a board event"
+        : "Due on its schedule";
   return (
     <article
       data-fleet-habit={habit.id}

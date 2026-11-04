@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { listIrgats, subscribeIrgats } from "../../features/irgats/model/irgat";
+import { useHabitEvents } from "./useHabitEvents";
 import { subscribeIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import { loadHabits } from "../../features/irgats/model/irgatHabits";
 import {
@@ -18,6 +19,8 @@ const RESYNC_MS = 60_000;
  * URL, and turns each hit into a requested run the scheduler picks up.
  */
 export function useHabitWebhooks(enabled = true) {
+  // Habits can also run when something happens on the board.
+  useHabitEvents(enabled);
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;

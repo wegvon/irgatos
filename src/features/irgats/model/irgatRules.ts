@@ -191,7 +191,7 @@ export function ruledApprovals(
   const ruled: { block: Block; decision: "allow" | "handoff" }[] = [];
   for (const block of session.blocks) {
     if (!block.approval || block.approval.decided) continue;
-    if (block.irgatProjectAccess || block.irgatHabit) continue;
+    if (block.irgatProjectAccess || block.irgatProposal || block.irgatHabit) continue;
     const decision = ruleDecision(rules, block);
     if (decision !== "ask") ruled.push({ block, decision });
   }

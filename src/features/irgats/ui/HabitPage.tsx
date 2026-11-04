@@ -15,6 +15,7 @@ import {
 } from "../model/habitGuards";
 import { HabitGuardsSection, HabitTriggerSection } from "./HabitGuardsSection";
 import {
+  HABIT_NEVER_DUE,
   habitAwaitingApproval,
   habitQuotaHeld,
   habitRunningSince,
@@ -43,6 +44,8 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 });
 
 export function when(at: number, now = Date.now()): string {
+  // An event habit is never due on its own.
+  if (at >= HABIT_NEVER_DUE) return "When it happens";
   const date = new Date(at);
   const today = new Date(now);
   if (date.toDateString() === today.toDateString())

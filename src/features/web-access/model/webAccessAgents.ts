@@ -346,7 +346,9 @@ function webHabits(habits: readonly Habit[], now: number): WebIrgatHabit[] {
         name: habit.name,
         schedule: habitScheduleLabel(habit.schedule),
         state,
-        ...(state === "scheduled" ? { nextRunAt: habit.nextRunAt } : {}),
+        ...(state === "scheduled" && habit.schedule.scheduleKind !== "event"
+          ? { nextRunAt: habit.nextRunAt }
+          : {}),
         ...(habit.finishedAt != null ? { finishedAt: habit.finishedAt } : {}),
         ...(last
           ? {

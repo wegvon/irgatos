@@ -2432,6 +2432,15 @@ const TranscriptBlock = memo(function TranscriptBlock({
         </p>}
       </div>
     );
+    if (block.irgatProposal) return (
+      <div className={`${embedded ? "" : "px-4"} py-2`}>
+        <p className="whitespace-pre-wrap break-words text-sm">{block.text}</p>
+        <ApprovalControls block={block} onApproval={onApproval} />
+        {block.approval?.decided && <p className="mt-1 text-xs text-content/50">
+          {block.approval.decided === "allow" ? `${block.irgatProposal.name} kuruldu` : block.approval.decided === "deny" ? "Kurulmadı" : "İstek iptal edildi"}
+        </p>}
+      </div>
+    );
     return (
       <ToolCall
         block={block}
@@ -5092,7 +5101,9 @@ function ApprovalControls({
   const approval = block.approval;
   if (!approval || approval.decided || !onApproval) return null;
   const brief =
-    explain && !block.irgatProjectAccess ? approvalBrief(block, { cwd }) : undefined;
+    explain && !block.irgatProjectAccess && !block.irgatProposal
+      ? approvalBrief(block, { cwd })
+      : undefined;
   return (
     <>
     {brief ? (
@@ -5110,14 +5121,14 @@ function ApprovalControls({
         className="rounded-md bg-content px-2.5 py-0.5 text-[11px] hover:bg-content/80     text-background-base"
         onClick={() => onApproval(approval.requestId, "allow")}
       >
-        {block.irgatProjectAccess ? "İzin ver" : "Allow"}
+        {block.irgatProposal ? "Kur" : block.irgatProjectAccess ? "İzin ver" : "Allow"}
       </button>
       <button
         type="button"
         className="rounded-md bg-content/10 px-2.5 py-0.5 text-[11px] text-content/70 hover:bg-content/20"
         onClick={() => onApproval(approval.requestId, "deny")}
       >
-        {block.irgatProjectAccess ? "Reddet" : "Deny"}
+        {block.irgatProposal ? "Vazgeç" : block.irgatProjectAccess ? "Reddet" : "Deny"}
       </button>
     </div>
     </>

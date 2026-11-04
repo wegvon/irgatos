@@ -17,6 +17,8 @@ import { PixelMascot } from "../../projects/ui/PixelMascot";
 import {
   defaultIrgatName,
   findIrgat,
+  normalizeAbilities,
+  saveIrgatAbilities,
   saveIrgatMascot,
   saveIrgatName,
   subscribeIrgats,
@@ -107,6 +109,14 @@ export function IrgatSettings({
         <LookButton irgatId={irgatId} agent={agent} />
         <NameField key={irgatId} irgatId={irgatId} fallback={agent.mascot} />
       </div>
+
+      <GroupHeading
+        title="What it can do"
+        description="The other Irgats, and Asistan, pick who gets a job from this list. It keeps the list current itself; you can change it."
+      />
+      <SettingGroup>
+        <AbilitiesField key={irgatId} irgatId={irgatId} />
+      </SettingGroup>
 
       <GroupHeading title="Model" />
       <SettingGroup>
@@ -484,6 +494,47 @@ function LookButton({ irgatId, agent }: { irgatId: string; agent: IrgatLook }) {
         </Popover>
       ) : null}
     </>
+  );
+}
+
+/** Its abilities, one per line, saved when the field loses focus. */
+function AbilitiesField({ irgatId }: { irgatId: string }) {
+  const saved = () => findIrgat(irgatId)?.abilities ?? [];
+  const [draft, setDraft] = useState(() => saved().join("\n"));
+  const editing = useRef(false);
+  // The Irgat updates its own list while the settings are open.
+  useEffect(
+    () =>
+      subscribeIrgats(() => {
+        if (!editing.current) setDraft(saved().join("\n"));
+      }),
+    [irgatId],
+  );
+  const commit = () => {
+    const next = normalizeAbilities(draft.split("\n"));
+    if (next.join("\n") !== saved().join("\n")) saveIrgatAbilities(irgatId, next);
+    setDraft(next.join("\n"));
+  };
+  return (
+    <label className="flex flex-col gap-1.5 px-3 py-2.5">
+      <span className="text-[12px] leading-5 text-content/40">
+        One per line, like “summarize my mail” or “publish the website”.
+        Empty means it has not said yet.
+      </span>
+      <textarea
+        aria-label="What it can do"
+        value={draft}
+        rows={4}
+        placeholder="It fills this in the next time you talk to it."
+        onChange={(event) => setDraft(event.target.value)}
+        onFocus={() => (editing.current = true)}
+        onBlur={() => {
+          editing.current = false;
+          commit();
+        }}
+        className="mt-1 w-full resize-y rounded-md border border-stroke bg-transparent px-2 py-1.5 text-[12.5px] leading-5 text-content outline-none placeholder:text-content/35 focus:bg-content/5"
+      />
+    </label>
   );
 }
 

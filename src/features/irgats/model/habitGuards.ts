@@ -375,7 +375,7 @@ export type HabitExpressionContext = {
     date: string;
   };
   trigger: {
-    source: "schedule" | "webhook" | "manual";
+    source: "schedule" | "webhook" | "manual" | "event";
     payload: string | null;
     /** The payload parsed, when it is a JSON object or array. */
     json: unknown;

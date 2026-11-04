@@ -51,7 +51,16 @@ import {
   parseCard,
   type IrgatCard,
 } from "../../irgats/model/irgatCards";
-import { findIrgat } from "../../irgats/model/irgat";
+import {
+  findIrgat,
+  irgatLook,
+  normalizeAbilities,
+  saveIrgatAbilities,
+} from "../../irgats/model/irgat";
+import {
+  parseIrgatProposal,
+  type IrgatProposalInput,
+} from "../../irgats/model/irgatProposal";
 import {
   handleKanbanAgent,
   isKanbanAgentAction,
@@ -188,6 +197,11 @@ export type AgentAppHost = {
     requestId: string,
     notifyIrgatId: string,
   ): Promise<{ alreadySubmitted: boolean }>;
+  /**
+   * Asks the user, in the calling Irgat's chat, to set up the proposed Irgat.
+   * The answer comes back to that chat as an internal message.
+   */
+  proposeIrgat?(sessionId: string, irgatId: string, proposal: IrgatProposalInput): void;
   /** Claude Code sessions running outside Irgatos, for claude.list and claude.send. */
   externalClaudeSessions?(): Promise<ExternalClaudeSession[]>;
   /**
@@ -238,6 +252,8 @@ const FIELDS = new Map<string, readonly string[]>([
   ["projects.requestAccess", ["project"]],
   ["irgats.list", []],
   ["irgats.send", ["irgat", "message"]],
+  ["irgats.abilities", ["abilities"]],
+  ["irgats.propose", ["name", "abilities", "instructions", "projects"]],
   ["claude.list", []],
   ["claude.send", ["session", "message"]],
   ["models.list", []],
@@ -819,7 +835,10 @@ function habitView(habit: Habit) {
     instructions: habit.instructions,
     schedule: habitScheduleLabel(habit.schedule),
     enabled: habit.enabled,
-    nextRun: habit.enabled ? new Date(habit.nextRunAt).toLocaleString() : null,
+    nextRun:
+      habit.enabled && habit.schedule.scheduleKind !== "event"
+        ? new Date(habit.nextRunAt).toLocaleString()
+        : null,
     ...(habit.finishedAt != null
       ? { finished: new Date(habit.finishedAt).toLocaleString() }
       : {}),
@@ -1208,7 +1227,20 @@ export async function handleAgentApp(
       throw new Error("Only a Irgat's chat can message other Irgats");
     const contacts = host.irgats();
     if (action === "irgats.list")
-      return { irgats: contacts.filter((contact) => contact.id !== self.id) };
+      return {
+        irgats: contacts
+          .filter((contact) => contact.id !== self.id)
+          .map((contact) => {
+            const irgat = findIrgat(contact.id);
+            if (!irgat) return contact;
+            const look = irgatLook(irgat);
+            return {
+              ...contact,
+              abilities: look.abilities ?? [],
+              projects: look.projects.map((project) => project.name),
+            };
+          }),
+      };
     const target = resolveIrgatContact(
       contacts,
       requiredString(input.irgat, "irgat", 256),
@@ -1233,6 +1265,34 @@ export async function handleAgentApp(
       ...result,
       notifyOnComplete: true,
       note: `${target.name} answers in its own chat. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
+    };
+  }
+  if (action === "irgats.abilities") {
+    const self = host.isIrgat(source.id) ? host.irgatOf?.(source.id) : undefined;
+    if (!self) throw new Error("Only a Irgat's chat can set its abilities");
+    if (!Array.isArray(input.abilities))
+      throw new Error("abilities must be a list of short phrases");
+    const saved = saveIrgatAbilities(self.id, normalizeAbilities(input.abilities));
+    if (!saved) throw new Error("This Irgat is no longer available");
+    return {
+      abilities: saved.abilities ?? [],
+      note: "Saved. The other Irgats see these in irgats.list.",
+    };
+  }
+  if (action === "irgats.propose") {
+    const self = host.isIrgat(source.id) ? host.irgatOf?.(source.id) : undefined;
+    if (!self || !host.proposeIrgat || !host.irgats)
+      throw new Error("Only a Irgat's chat can propose a new Irgat");
+    const proposal = parseIrgatProposal(
+      input,
+      host.projects?.() ?? [],
+      host.irgats().map((contact) => contact.name),
+    );
+    host.proposeIrgat(source.id, self.id, proposal);
+    return {
+      name: proposal.name,
+      pending: true,
+      note: "The user must approve in your chat. End your turn and wait; Irgatos tells you the answer and then you continue the request.",
     };
   }
   if (action === "claude.list" || action === "claude.send") {

@@ -8,6 +8,7 @@ import {
   type RuntimeMode,
 } from "../../sessions/model/session";
 import { IrgatSettings } from "./IrgatSettings";
+import { createIrgat, findIrgat, saveIrgatAbilities } from "../model/irgat";
 
 vi.mock("../../sessions/ui/ModelPicker", () => ({
   ModelPicker: () => null,
@@ -190,4 +191,43 @@ it("explains when permissions take effect while the Irgat is working", async () 
   expect(document.querySelector("[data-access-picker]")?.textContent).toContain(
     "Access changes apply to the next turn. Stop and resend to apply them now.",
   );
+});
+
+it("edits what the Irgat can do, one per line, and follows its own updates", async () => {
+  const irgat = createIrgat();
+  saveIrgatAbilities(irgat.id, ["summarize mail"]);
+  await act(async () =>
+    root.render(
+      createElement(IrgatSettings, {
+        irgatId: irgat.id,
+        agent: { name: "Mail", mascot: "cat", color: "#9c9", projects: [] },
+        files: undefined,
+        onOpenPage,
+        cwd: "/home",
+        harness: "codex",
+        model: "codex:gpt-5.4",
+        modelSettings: {},
+        runtimeMode: "auto",
+        onModelChange: vi.fn(),
+        onModelSettingsChange: vi.fn(),
+        onRuntimeModeChange,
+      }),
+    ),
+  );
+  const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="What it can do"]')!;
+  expect(field.value).toBe("summarize mail");
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    field.focus();
+    setValue.call(field, "summarize mail\n\n- plan my week\nSummarize mail");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => field.blur());
+  expect(findIrgat(irgat.id)?.abilities).toEqual(["summarize mail", "plan my week"]);
+  expect(field.value).toBe("summarize mail\nplan my week");
+  // The Irgat changes its own list while the settings are open.
+  act(() => {
+    saveIrgatAbilities(irgat.id, ["answer mail"]);
+  });
+  expect(field.value).toBe("answer mail");
 });

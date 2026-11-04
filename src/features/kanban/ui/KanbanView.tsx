@@ -86,6 +86,8 @@ import { useTerminalAgents } from "../../terminal/hooks/useTerminalAgents";
 import { AllProjectsBoard } from "./AllProjectsBoard";
 import { CardQuickActions, type CardQuickHandlers } from "./CardQuickActions";
 import { CardDialog } from "./CardDialog";
+import { CardTrace } from "./CardTrace";
+import type { Session } from "../../sessions/model/session";
 import { CardApprovalActions, CardSessionSection, SessionChip } from "./CardSession";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
 import { KanbanCardItem } from "./KanbanCardItem";
@@ -101,6 +103,8 @@ export type KanbanFocusRequest = { project: string; cardId: string; token: numbe
 type SessionProps = {
   /** Loaded sessions linked from cards, keyed by session id. */
   liveSessions?: ReadonlyMap<string, LiveCardSession>;
+  /** Every loaded session, for the story of the work behind a card. */
+  traceSessions?: readonly Session[];
   onStartSession?: (card: KanbanCard, project: string) => void;
   /** Rejects when the session can't be opened; the board says so and stays put. */
   onOpenSession?: (sessionId: string) => void | Promise<void>;
@@ -360,6 +364,7 @@ function KanbanBoardContent({
   onApproval,
   onSendToSession,
   onAskMainIrgat,
+  traceSessions,
 }: ContentProps) {
   const chatsBoard = isFreeChatCwd(project);
   const [board, setBoard] = useState<KanbanBoard | null>(() => peekKanbanBoard(project));
@@ -1166,6 +1171,20 @@ function KanbanBoardContent({
             }
             onLink={(session) => linkCard(openCard.card.id, session)}
           />
+          {openCard.card.session && traceSessions ? (
+            <CardTrace
+              sessionId={openCard.card.session.id}
+              sessions={traceSessions}
+              onOpen={
+                openSession
+                  ? (sessionId) => {
+                      setOpenCardId(null);
+                      openSession(sessionId);
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
         </CardDialog>
       ) : null}
       <BoardToast notice={notice} onUndo={runUndo} onDismiss={() => setNotice(null)} />

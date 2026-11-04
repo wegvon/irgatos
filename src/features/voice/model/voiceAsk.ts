@@ -164,11 +164,12 @@ function words(list: string[]): RegExp {
 
 const YES = words([
   "evet", "olur", "tamam", "onayla", "onaylıyorum", "izin ver", "ver", "devam",
-  "devam et", "yap", "kabul", "yes", "yeah", "yep", "ok", "okay", "allow",
+  "devam et", "yap", "kabul", "kur", "yes", "yeah", "yep", "ok", "okay", "allow",
   "approve", "go ahead", "sure",
 ]);
 const NO = words([
   "hayır", "yok", "olmaz", "reddet", "iptal", "dur", "durdur", "yapma", "verme",
+  "kurma", "vazgeç",
   "istemiyorum", "no", "nope", "deny", "stop", "cancel", "don't",
 ]);
 
@@ -190,8 +191,10 @@ export function approvalAsk(
   const what = short(block.tool?.title || block.text || "", 160);
   return {
     id: `approval:${block.approval?.requestId}:${block.id}`,
-    text:
-      lang === "tr"
+    // A proposed Irgat's question is already worded to be asked.
+    text: block.irgatProposal
+      ? `${short(block.text, 400)} ${lang === "tr" ? "Evet ya da hayır de." : "Say yes or no."}`
+      : lang === "tr"
         ? `${agent} bir adım için iznini bekliyor: ${what}. İzin vereyim mi? Evet ya da hayır de.`
         : `${agent} is waiting for your permission to: ${what}. Allow it? Say yes or no.`,
     answer: (spoken) => {

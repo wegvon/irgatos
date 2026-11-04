@@ -162,6 +162,28 @@ export function isPersistableId(value: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(value);
 }
 
+/** A proposed Irgat as saved: its fields checked, nothing else kept. */
+function sanitizeIrgatProposal(value: unknown): Block["irgatProposal"] {
+  if (!value || typeof value !== "object") return undefined;
+  const entry = value as Record<string, unknown>;
+  const strings = (list: unknown) =>
+    Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+  if (
+    typeof entry.proposerId !== "string" || !entry.proposerId.trim() ||
+    typeof entry.name !== "string" || !entry.name.trim() ||
+    typeof entry.instructions !== "string"
+  )
+    return undefined;
+  return {
+    proposerId: entry.proposerId,
+    name: entry.name,
+    abilities: strings(entry.abilities),
+    instructions: entry.instructions,
+    projects: strings(entry.projects),
+    ...(typeof entry.userTurnId === "string" ? { userTurnId: entry.userTurnId } : {}),
+  };
+}
+
 function persistableMeta(
   session: Session,
   includeQueue = true,
@@ -1251,6 +1273,12 @@ function sanitizeBlock(
       ...(typeof projectAccess.userTurnId === "string" ? { userTurnId: projectAccess.userTurnId } : {}),
     };
     next.approval = { ...block.approval };
+  } else if (block.role === "approval" && block.irgatProposal &&
+      typeof block.approval?.requestId === "number" && Number.isFinite(block.approval.requestId)) {
+    const proposal = sanitizeIrgatProposal(block.irgatProposal);
+    if (proposal) next.irgatProposal = proposal;
+    if (proposal || block.approval.decided) next.approval = { ...block.approval };
+    else return null;
   } else if (block.approval?.decided) {
     next.approval = {
       requestId: block.approval.requestId,

@@ -4,6 +4,9 @@ import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
 import { AUTOMATION_WEEKDAYS } from "../../automations/model/automations";
 import {
   addHabit,
+  HABIT_EVENT_KINDS,
+  HABIT_EVENT_LABEL,
+  HABIT_EVENT_MATCH_MAX,
   nextHabitRunAt,
   type HabitSchedule,
 } from "../model/irgatHabits";
@@ -16,6 +19,7 @@ const KINDS = [
   { value: "weekdays", label: "Weekdays" },
   { value: "weekly", label: "Weekly" },
   { value: "hourly", label: "Hourly" },
+  { value: "event", label: "When something happens" },
 ] as const;
 
 /** Today's local date, "YYYY-MM-DD", where a one-off starts. */
@@ -64,7 +68,11 @@ export function NewHabitPage({
   // The page mounts offscreen to slide in; autoFocus would scroll the panel
   // over to it first, so the slide would jump.
   useEffect(() => nameRef.current?.focus({ preventScroll: true }), []);
-  const ready = !!name.trim() && !!instructions.trim() && !saving;
+  const ready =
+    !!name.trim() &&
+    !!instructions.trim() &&
+    !saving &&
+    (schedule.scheduleKind !== "event" || !!schedule.events?.length);
 
   const create = () => {
     if (!ready || creating.current) return;
@@ -163,15 +171,19 @@ function ScheduleFields({
         variant="pill"
         searchable={false}
         onChange={(value) => {
-          const { date, ...rest } = schedule;
+          const { date, events, match, ...rest } = schedule;
           onChange({
             ...rest,
             scheduleKind: value as HabitSchedule["scheduleKind"],
-            // Only a one-off has a date.
+            // Only a one-off has a date, and only an event habit events.
             ...(value === "once" ? { date: date ?? today() } : {}),
+            ...(value === "event"
+              ? { events: events?.length ? events : ["card_done"], ...(match ? { match } : {}) }
+              : {}),
           });
         }}
       />
+      {kind === "event" ? <EventFields schedule={schedule} onChange={onChange} /> : null}
       {kind === "once" ? (
         <>
           <span className="text-content/45">on</span>
@@ -204,8 +216,8 @@ function ScheduleFields({
           />
         </>
       ) : null}
-      <span className="text-content/45">at</span>
-      {kind === "hourly" ? (
+      {kind === "event" ? null : <span className="text-content/45">at</span>}
+      {kind === "event" ? null : kind === "hourly" ? (
         <SearchableSelect
           label="Minute"
           value={String(schedule.minute)}
@@ -227,6 +239,61 @@ function ScheduleFields({
           className="h-7 rounded-md bg-content/10 px-2 text-[12px] text-content outline-none hover:bg-content/[0.14] focus-visible:bg-content/[0.14]"
         />
       )}
+    </span>
+  );
+}
+
+/** What starts an event habit, and which cards count. */
+function EventFields({
+  schedule,
+  onChange,
+}: {
+  schedule: HabitSchedule;
+  onChange: (schedule: HabitSchedule) => void;
+}) {
+  const chosen = new Set(schedule.events ?? []);
+  return (
+    <span className="flex basis-full flex-col gap-1.5 pt-1">
+      <span className="flex flex-wrap gap-1.5" role="group" aria-label="Runs when">
+        {HABIT_EVENT_KINDS.map((kind) => {
+          const on = chosen.has(kind);
+          return (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={on}
+              onClick={() => {
+                const next = new Set(chosen);
+                if (on) next.delete(kind);
+                else next.add(kind);
+                onChange({
+                  ...schedule,
+                  events: HABIT_EVENT_KINDS.filter((item) => next.has(item)),
+                });
+              }}
+              className={`h-7 rounded-md px-2 text-[12px] ${
+                on
+                  ? "bg-accent/15 text-accent"
+                  : "bg-content/10 text-content/70 hover:bg-content/[0.14]"
+              }`}
+            >
+              {HABIT_EVENT_LABEL[kind]}
+            </button>
+          );
+        })}
+      </span>
+      <input
+        aria-label="Only cards with"
+        value={schedule.match ?? ""}
+        maxLength={HABIT_EVENT_MATCH_MAX}
+        placeholder="Only cards or projects with… (optional)"
+        onChange={(event) => {
+          const { match: _, ...rest } = schedule;
+          const match = event.target.value;
+          onChange(match ? { ...rest, match } : rest);
+        }}
+        className="h-7 w-full rounded-md bg-content/10 px-2 text-[12px] text-content outline-none placeholder:text-content/40 hover:bg-content/[0.14] focus-visible:bg-content/[0.14]"
+      />
     </span>
   );
 }

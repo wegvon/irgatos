@@ -159,6 +159,11 @@ import {
 import { groupIrgatTurns } from "../features/sessions/model/transcriptActivity";
 import { approveProjectAccess, projectAccessBlock } from "../features/irgats/model/irgatProjectAccess";
 import {
+  approveIrgatProposal,
+  irgatProposalBlock,
+  irgatProposalOutcome,
+} from "../features/irgats/model/irgatProposal";
+import {
   resolveIrgatActivity,
   type IrgatActivitySelection,
 } from "../features/irgats/model/irgatActivity";
@@ -11926,6 +11931,51 @@ function Workspace({
         }
         return;
       }
+      const proposalRequest = session.blocks.find(
+        (block) => block.irgatProposal && block.approval?.requestId === requestId,
+      );
+      if (proposalRequest) {
+        if (proposalRequest.approval?.decided) return;
+        const request = proposalRequest.irgatProposal!;
+        const created =
+          decision === "allow"
+            ? approveIrgatProposal(session, proposalRequest)
+            : undefined;
+        decideIrgatBlockRef.current(
+          sessionId,
+          proposalRequest.id,
+          created ? "allow" : decision === "deny" ? "deny" : "cancelled",
+        );
+        appendLiveRef.current(
+          sessionId,
+          {
+            id: crypto.randomUUID(),
+            role: "system",
+            text: created
+              ? `${request.name} kuruldu; Irgat listesinde.`
+              : decision === "allow"
+                ? `${request.name} kurulamadı: bu adda bir Irgat zaten var ya da istek geçersiz.`
+                : `${request.name} kurulmadı.`,
+          },
+          (latest) => {
+            // A newer user request supersedes the work this proposal was for.
+            if (
+              latest.blocks
+                .slice()
+                .reverse()
+                .find((block) => block.role === "user")?.id !== request.userTurnId
+            )
+              return;
+            void submitSessionRef.current(
+              sessionId,
+              irgatProposalOutcome(request, !!created),
+              [],
+              { internal: true },
+            );
+          },
+        );
+        return;
+      }
       // An approval a habit's hidden run asked for, put to the user in the
       // Irgat's chat: answer the run, and settle the question in the chat.
       if (isIrgatSession(sessionId)) {
@@ -13253,6 +13303,17 @@ function Workspace({
               if (!session || irgatForSession(sessionId)?.id !== irgatId)
                 throw new Error("The Irgat chat is no longer available");
               const block = projectAccessBlock(session, irgatId, project);
+              if (session.blocks.some((item) => item.id === block.id)) return;
+              const updated = { ...session, blocks: [...session.blocks, block] };
+              sessionsRef.current = sessionsRef.current.map((item) => item.id === sessionId ? updated : item);
+              setSessions(sessionsRef.current);
+              persistSession(updated);
+            },
+            proposeIrgat: (sessionId, irgatId, proposal) => {
+              const session = sessionsRef.current.find((item) => item.id === sessionId);
+              if (!session || irgatForSession(sessionId)?.id !== irgatId)
+                throw new Error("The Irgat chat is no longer available");
+              const block = irgatProposalBlock(session, irgatId, proposal);
               if (session.blocks.some((item) => item.id === block.id)) return;
               const updated = { ...session, blocks: [...session.blocks, block] };
               sessionsRef.current = sessionsRef.current.map((item) => item.id === sessionId ? updated : item);
@@ -16881,6 +16942,7 @@ function Workspace({
                   focusRequest={kanbanFocus}
                   chatBoard={freeChatDir}
                   liveSessions={kanbanSessions.live}
+                  traceSessions={promptableSessions}
                   onApproval={onApproval}
                   onOpenTerminal={onShowTerminal}
                   onStartSession={onStartCardSession}

@@ -43,6 +43,11 @@ export type Irgat = {
   chatsCollapsed?: boolean;
   /** Replaces the mascot's own name. */
   name?: string;
+  /**
+   * What it can do, in short phrases ("summarize mail", "deploy the site"):
+   * its entry in the catalog other Irgats pick from when they hand work on.
+   */
+  abilities?: string[];
   mascot: string;
   color: string;
   /** Project folders it works on, in the order they were added. */
@@ -160,6 +165,40 @@ function withRules(rules: IrgatRules | undefined): { rules?: IrgatRules } {
   return rules ? { rules } : {};
 }
 
+/** At most this many abilities, each a short phrase. */
+export const IRGAT_ABILITIES_MAX = 12;
+export const IRGAT_ABILITY_MAX_CHARS = 80;
+
+/**
+ * Abilities as they are kept: one line each, trimmed, without repeats or
+ * empties, and no more than the catalog shows.
+ */
+export function normalizeAbilities(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const ability = item
+      .replace(/\s+/g, " ")
+      .replace(/^[-*•]\s*/, "")
+      .trim()
+      .slice(0, IRGAT_ABILITY_MAX_CHARS)
+      .trim();
+    const key = ability.toLowerCase();
+    if (!ability || seen.has(key)) continue;
+    seen.add(key);
+    result.push(ability);
+    if (result.length >= IRGAT_ABILITIES_MAX) break;
+  }
+  return result;
+}
+
+function withAbilities(value: unknown): { abilities?: string[] } {
+  const abilities = normalizeAbilities(value);
+  return abilities.length ? { abilities } : {};
+}
+
 function parseIrgat(value: unknown): Irgat | undefined {
   const entry = record(value);
   if (typeof entry.id !== "string" || !/^[A-Za-z0-9-]+$/.test(entry.id))
@@ -188,6 +227,7 @@ function parseIrgat(value: unknown): Irgat | undefined {
         }
       : {}),
     ...(name ? { name } : {}),
+    ...withAbilities(entry.abilities),
     ...(typeof entry.chatsCollapsed === "boolean"
       ? { chatsCollapsed: entry.chatsCollapsed }
       : {}),
@@ -426,6 +466,17 @@ export function saveIrgatName(irgatId: string, name: string): void {
   updateIrgat(irgatId, (irgat) => ({ ...irgat, name }));
 }
 
+/** Replaces what the Irgat says it can do; an empty list clears it. */
+export function saveIrgatAbilities(
+  irgatId: string,
+  abilities: readonly string[],
+): Irgat | undefined {
+  return updateIrgat(irgatId, ({ abilities: _, ...irgat }) => ({
+    ...irgat,
+    ...withAbilities(abilities),
+  }));
+}
+
 export function saveIrgatMascot(irgatId: string, mascot: string): void {
   updateIrgat(irgatId, (irgat) => ({ ...irgat, mascot }));
 }
@@ -488,6 +539,8 @@ export type IrgatLook = {
   mascot: string;
   color: string;
   projects: IrgatProject[];
+  /** What it says it can do, for the catalog the others pick from. */
+  abilities?: string[];
 };
 
 /** How a Irgat looks, and the projects it works on by their rail labels. */
@@ -501,6 +554,7 @@ export function irgatLook(irgat: Irgat): IrgatLook {
       path,
       name: resolveTabGroupLabel(projectKey(path), labels, projectName(path)),
     })),
+    ...(irgat.abilities?.length ? { abilities: [...irgat.abilities] } : {}),
   };
 }
 
