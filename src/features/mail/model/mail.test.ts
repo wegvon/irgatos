@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   accountLabel,
   connectionName,
+  gogSignInCommand,
+  mailConnected,
   DEFAULT_MAIL_FOLDER,
   executorAccountsUrl,
   isDeleteShortcut,
@@ -153,3 +155,28 @@ describe("deleting a thread", () => {
     expect(isDeleteShortcut(key("a"))).toBe(false);
   });
 });
+
+describe("gog connection", () => {
+  const base = {
+    endpoint: "",
+    hasKey: false,
+    gog: { path: "", accounts: [] },
+  };
+
+  it("is connected only when a backend is in use", () => {
+    expect(mailConnected({ ...base, backend: "" })).toBe(false);
+    expect(mailConnected({ ...base, backend: "gog" })).toBe(true);
+    expect(mailConnected({ ...base, backend: "executor" })).toBe(true);
+    expect(mailConnected(null)).toBe(false);
+  });
+
+  it("knows an expired gog sign-in and how to renew it", () => {
+    expect(
+      needsReconnect("gog: oauth2: invalid_grant: Token has been expired or revoked."),
+    ).toBe(true);
+    expect(gogSignInCommand("work@x.com")).toBe(
+      "gog auth add work@x.com --services gmail --force-consent",
+    );
+  });
+});
+

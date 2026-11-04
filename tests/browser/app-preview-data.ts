@@ -13,10 +13,21 @@ const now = Date.now();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 
-const mailSettings: MailSettings = { endpoint: "https://executor.example", hasKey: true };
+const mailSettings: MailSettings = {
+  endpoint: "",
+  hasKey: false,
+  backend: "gog",
+  gog: {
+    path: "/opt/homebrew/bin/gog",
+    accounts: [
+      { id: "me@example.com", email: "me@example.com" },
+      { id: "me@work.example", email: "me@work.example" },
+    ],
+  },
+};
 const mailAccounts: MailAccount[] = [
-  { id: "t", email: "me@example.com" },
-  { id: "work", email: "me@work.example" },
+  { id: "me@example.com", email: "me@example.com" },
+  { id: "me@work.example", email: "me@work.example" },
 ];
 
 const rows = [
@@ -30,7 +41,7 @@ const rows = [
 const mailList: MailPage = {
   threads: rows.map(([from, subject, snippet, ago, unread, count], i) => ({
     id: `thread-${i}`,
-    account: i % 2 ? "work" : "t",
+    account: i % 2 ? "me@work.example" : "me@example.com",
     subject,
     from,
     snippet,

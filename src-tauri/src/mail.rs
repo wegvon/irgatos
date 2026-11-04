@@ -1,6 +1,8 @@
-//! The Mail page: Gmail threads read and answered through the user's
-//! Executor. The Executor API key stays in the app data folder and never
-//! reaches the webview.
+//! The Mail page: Gmail threads read and answered through gog (gogcli) on
+//! this Mac, which keeps every Google sign-in in the macOS Keychain. When
+//! gog is not set up yet, an Executor connection saved earlier is used
+//! instead; its API key stays in the app data folder and never reaches the
+//! webview.
 //!
 //! A chat started from a thread is linked to it, and only that chat's agent
 //! turns can read the thread or save a reply draft (`mail.read`,
@@ -9,6 +11,7 @@
 
 mod executor;
 mod gmail;
+mod gog;
 mod html_text;
 mod quoted;
 
@@ -43,6 +46,152 @@ struct Config {
 pub struct MailSettings {
     endpoint: String,
     has_key: bool,
+    /// What Mail reads through now: "gog", "executor" or "" when neither
+    /// is set up.
+    backend: &'static str,
+    gog: GogStatus,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GogStatus {
+    /// Where gog is installed; empty when it is not.
+    path: String,
+    /// Google accounts signed in to gog with Gmail.
+    accounts: Vec<Account>,
+    /// Why gog's accounts could not be read.
+    error: Option<String>,
+}
+
+/// Where Mail reads and writes Gmail.
+enum Conn {
+    Gog(gog::Gog),
+    Executor(Executor),
+}
+
+fn gog_status() -> (Option<gog::Gog>, GogStatus) {
+    let Some(gog) = gog::find() else {
+        return (None, GogStatus::default());
+    };
+    let mut status = GogStatus {
+        path: gog.path(),
+        ..GogStatus::default()
+    };
+    match gog.accounts() {
+        Ok(accounts) => status.accounts = accounts,
+        Err(error) => status.error = Some(error),
+    }
+    (Some(gog), status)
+}
+
+impl Conn {
+    fn accounts(&self) -> Result<Vec<Account>, String> {
+        match self {
+            Conn::Gog(gog) => gog.accounts(),
+            Conn::Executor(executor) => executor.accounts(),
+        }
+    }
+
+    fn account(&self, id: &str) -> Result<String, String> {
+        match self {
+            Conn::Gog(gog) => gog.account(id),
+            Conn::Executor(executor) => executor.account(id),
+        }
+    }
+
+    fn list(
+        &self,
+        query: &str,
+        wanted: &[String],
+        page_tokens: HashMap<String, String>,
+        paged: bool,
+        per_account: usize,
+    ) -> Result<Value, String> {
+        match self {
+            Conn::Gog(gog) => Ok(gog.list(query, wanted, &page_tokens, paged, per_account)),
+            Conn::Executor(executor) => executor.run(
+                executor::LIST,
+                "",
+                json!({
+                    "query": query,
+                    "accounts": wanted,
+                    "pageTokens": page_tokens,
+                    "paged": paged,
+                    "perAccount": per_account,
+                }),
+            ),
+        }
+    }
+
+    /// `{ thread, me, drafts }` with Gmail's own shapes.
+    fn read(&self, account: &str, thread_id: &str) -> Result<Value, String> {
+        match self {
+            Conn::Gog(gog) => gog.read(account, thread_id),
+            Conn::Executor(executor) => {
+                executor.run(executor::READ, account, json!({ "threadId": thread_id }))
+            }
+        }
+    }
+
+    fn save_draft(
+        &self,
+        account: &str,
+        thread_id: &str,
+        draft_id: Option<String>,
+        mime: &str,
+    ) -> Result<Value, String> {
+        match self {
+            Conn::Gog(gog) => gog.save_draft(account, thread_id, draft_id.as_deref(), mime),
+            Conn::Executor(executor) => {
+                use base64::Engine;
+                let raw = base64::engine::general_purpose::URL_SAFE.encode(mime.as_bytes());
+                executor.run(
+                    executor::SAVE_DRAFT,
+                    account,
+                    json!({ "threadId": thread_id, "draftId": draft_id, "raw": raw }),
+                )
+            }
+        }
+    }
+
+    fn send_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
+        match self {
+            Conn::Gog(gog) => gog.send_draft(account, draft_id),
+            Conn::Executor(executor) => {
+                executor.run(executor::SEND_DRAFT, account, json!({ "draftId": draft_id }))?;
+                Ok(())
+            }
+        }
+    }
+
+    fn modify(&self, account: &str, thread_id: &str, action: &str) -> Result<(), String> {
+        match self {
+            Conn::Gog(gog) => gog.modify(account, thread_id, action),
+            Conn::Executor(executor) => {
+                let (script, input) = modify_script(action, thread_id)?;
+                executor.run(script, account, input)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// The account a thread link belongs to. Links saved while Mail used
+    /// Executor name an Executor connection, which gog does not know; then
+    /// the account that has the thread is the one.
+    fn link_account(&self, link: &MailLink) -> Result<String, String> {
+        match self.account(&link.account) {
+            Ok(account) => Ok(account),
+            Err(error) if matches!(self, Conn::Gog(_)) && !link.account.contains('@') => {
+                for account in self.accounts()? {
+                    if self.read(&account.id, &link.thread_id).is_ok() {
+                        return Ok(account.id);
+                    }
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,16 +240,38 @@ fn load_config(dir: &Path) -> Config {
 }
 
 fn settings(dir: &Path) -> Result<MailSettings, String> {
+    let endpoint = load_config(dir).endpoint;
+    let has_key = crate::voice::read_secret(&dir.join(KEY_FILE))?.is_some();
+    let (_, gog) = gog_status();
+    let backend = if !gog.accounts.is_empty() {
+        "gog"
+    } else if !endpoint.is_empty() && has_key {
+        "executor"
+    } else {
+        ""
+    };
     Ok(MailSettings {
-        endpoint: load_config(dir).endpoint,
-        has_key: crate::voice::read_secret(&dir.join(KEY_FILE))?.is_some(),
+        endpoint,
+        has_key,
+        backend,
+        gog,
     })
 }
 
-/// The Executor URL once Mail is set up, for the service status chip.
-pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
+/// The saved Executor URL, whether or not Mail uses it now.
+fn executor_endpoint(app: &AppHandle) -> Option<String> {
     let endpoint = load_config(&data_dir(app).ok()?).endpoint;
     (!endpoint.is_empty()).then_some(endpoint)
+}
+
+/// The Executor URL while Mail reads through it, for the service status
+/// chip. None once gog has an account: gog runs on this Mac, so there is
+/// no server to watch.
+pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
+    if !gog_status().1.accounts.is_empty() {
+        return None;
+    }
+    executor_endpoint(app)
 }
 
 /// The Executor API key Mail signs in with, for the shared MCP server that
@@ -111,17 +282,22 @@ pub(crate) fn executor_key(app: &AppHandle) -> Result<Option<String>, String> {
 
 /// Executor's MCP endpoint once Mail is connected.
 pub(crate) fn executor_mcp_url(app: &AppHandle) -> Option<String> {
-    let endpoint = status_endpoint(app)?;
+    let endpoint = executor_endpoint(app)?;
     executor_key(app).ok().flatten()?;
     Some(format!("{}/mcp", endpoint.trim_end_matches('/')))
 }
 
-fn connect(dir: &Path) -> Result<Executor, String> {
+/// gog once it has a Gmail account; until then the Executor saved earlier.
+fn connect(dir: &Path) -> Result<Conn, String> {
+    let (gog, status) = gog_status();
+    if let (Some(gog), false) = (gog, status.accounts.is_empty()) {
+        return Ok(Conn::Gog(gog));
+    }
     let endpoint = load_config(dir).endpoint;
     let key = crate::voice::read_secret(&dir.join(KEY_FILE))?;
     match (endpoint.is_empty(), key) {
-        (false, Some(key)) => Ok(Executor { endpoint, key }),
-        _ => Err("Connect Executor on the Mail page first".into()),
+        (false, Some(key)) => Ok(Conn::Executor(Executor { endpoint, key })),
+        _ => Err("Set up gog on the Mail page first".into()),
     }
 }
 
@@ -136,8 +312,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub fn mail_settings(app: AppHandle) -> Result<MailSettings, String> {
-    settings(&data_dir(&app)?)
+pub async fn mail_settings(app: AppHandle, fresh: Option<bool>) -> Result<MailSettings, String> {
+    if fresh.unwrap_or(false) {
+        gog::forget();
+    }
+    blocking(app, |dir| settings(dir)).await
 }
 
 /// `key`: None keeps the stored key, "" removes it. With both an endpoint
@@ -175,6 +354,7 @@ pub async fn mail_save_settings(
 pub async fn mail_accounts(app: AppHandle, fresh: bool) -> Result<Vec<Account>, String> {
     if fresh {
         executor::forget_connection();
+        gog::forget();
     }
     blocking(app, move |dir| connect(dir)?.accounts()).await
 }
@@ -195,27 +375,24 @@ pub async fn mail_list(
         ));
     }
     blocking(app, move |dir| {
-        let executor = connect(dir)?;
-        let known = executor.accounts()?;
+        let conn = connect(dir)?;
+        let known = conn.accounts()?;
         let wanted: Vec<String> = if accounts.is_empty() {
             known.iter().map(|a| a.id.clone()).collect()
         } else {
             accounts
                 .iter()
-                .map(|id| executor.account(id))
+                .map(|id| conn.account(id))
                 .collect::<Result<_, _>>()?
         };
         let paged = page_tokens.is_some();
-        let answer = executor.run(
-            executor::LIST,
-            "",
-            json!({
-                "query": query,
-                "accounts": wanted,
-                "pageTokens": page_tokens.unwrap_or_default(),
-                "paged": paged,
-                "perAccount": if wanted.len() > 1 { 15 } else { 25 },
-            }),
+        let per_account = if wanted.len() > 1 { 15 } else { 25 };
+        let answer = conn.list(
+            &query,
+            &wanted,
+            page_tokens.unwrap_or_default(),
+            paged,
+            per_account,
         )?;
         Ok(merge_pages(&answer))
     })
@@ -263,8 +440,8 @@ fn merge_pages(answer: &Value) -> MailPage {
     page
 }
 
-fn read_thread(executor: &Executor, account: &str, thread_id: &str) -> Result<Thread, String> {
-    let answer = executor.run(executor::READ, account, json!({ "threadId": thread_id }))?;
+fn read_thread(conn: &Conn, account: &str, thread_id: &str) -> Result<Thread, String> {
+    let answer = conn.read(account, thread_id)?;
     let mut drafts: Vec<Draft> = answer
         .get("drafts")
         .and_then(Value::as_array)
@@ -299,9 +476,9 @@ pub async fn mail_thread(
 ) -> Result<Thread, String> {
     let thread_id = valid_id(&thread_id)?;
     blocking(app, move |dir| {
-        let executor = connect(dir)?;
-        let account = executor.account(&account)?;
-        read_thread(&executor, &account, &thread_id)
+        let conn = connect(dir)?;
+        let account = conn.account(&account)?;
+        read_thread(&conn, &account, &thread_id)
     })
     .await
 }
@@ -309,7 +486,7 @@ pub async fn mail_thread(
 /// Writes `body` into the thread's latest draft, or a new one. The recipient
 /// is always derived from the thread, never taken from the caller.
 fn save_draft(
-    executor: &Executor,
+    conn: &Conn,
     account: &str,
     thread_id: &str,
     body: &str,
@@ -322,17 +499,14 @@ fn save_draft(
             "The reply is longer than {MAX_DRAFT_CHARS} characters"
         ));
     }
-    let thread = read_thread(executor, account, thread_id)?;
+    let thread = read_thread(conn, account, thread_id)?;
     let to = gmail::reply_recipient(&thread.messages, &thread.me);
-    let raw = gmail::reply_raw(&thread, &to, body)?;
-    let saved = executor.run(
-        executor::SAVE_DRAFT,
+    let mime = gmail::reply_mime(&thread, &to, body)?;
+    let saved = conn.save_draft(
         account,
-        json!({
-            "threadId": thread_id,
-            "draftId": thread.drafts.last().map(|d| d.id.clone()),
-            "raw": raw,
-        }),
+        thread_id,
+        thread.drafts.last().map(|d| d.id.clone()),
+        &mime,
     )?;
     gmail::draft(&saved).ok_or_else(|| "Gmail did not return the draft".into())
 }
@@ -346,9 +520,9 @@ pub async fn mail_save_draft(
 ) -> Result<Draft, String> {
     let thread_id = valid_id(&thread_id)?;
     blocking(app, move |dir| {
-        let executor = connect(dir)?;
-        let account = executor.account(&account)?;
-        save_draft(&executor, &account, &thread_id, &body)
+        let conn = connect(dir)?;
+        let account = conn.account(&account)?;
+        save_draft(&conn, &account, &thread_id, &body)
     })
     .await
 }
@@ -363,14 +537,9 @@ pub async fn mail_send_draft(
 ) -> Result<(), String> {
     let draft_id = valid_id(&draft_id)?;
     blocking(app, move |dir| {
-        let executor = connect(dir)?;
-        let account = executor.account(&account)?;
-        executor.run(
-            executor::SEND_DRAFT,
-            &account,
-            json!({ "draftId": draft_id }),
-        )?;
-        Ok(())
+        let conn = connect(dir)?;
+        let account = conn.account(&account)?;
+        conn.send_draft(&account, &draft_id)
     })
     .await
 }
@@ -398,12 +567,12 @@ pub async fn mail_modify(
     action: String,
 ) -> Result<(), String> {
     let thread_id = valid_id(&thread_id)?;
-    let (script, input) = modify_script(&action, &thread_id)?;
+    // Unknown actions fail before anything runs.
+    modify_script(&action, &thread_id)?;
     blocking(app, move |dir| {
-        let executor = connect(dir)?;
-        let account = executor.account(&account)?;
-        executor.run(script, &account, input)?;
-        Ok(())
+        let conn = connect(dir)?;
+        let account = conn.account(&account)?;
+        conn.modify(&account, &thread_id, &action)
     })
     .await
 }
@@ -469,7 +638,11 @@ pub fn mail_thread_sessions(
     Ok(load_links(&data_dir(&app)?)
         .into_iter()
         .filter(|(_, link)| {
-            link.thread_id == thread_id && (link.account.is_empty() || link.account == account)
+            link.thread_id == thread_id
+                && (link.account.is_empty()
+                    || link.account.eq_ignore_ascii_case(&account)
+                    // Saved while Mail used Executor: any account.
+                    || !link.account.contains('@'))
         })
         .map(|(session, _)| session)
         .collect())
@@ -494,20 +667,20 @@ pub(crate) fn agent_action(
     let dir = data_dir(app)?;
     let link = link_of(&dir, session_id)
         .ok_or("mail.* works only in a chat started from a thread on the Mail page")?;
-    let executor = connect(&dir)?;
-    let account = executor.account(&link.account)?;
+    let conn = connect(&dir)?;
+    let account = conn.link_account(&link)?;
     match action {
         "mail.read" => {
             if input.as_object().is_some_and(|o| !o.is_empty()) {
                 return Err("mail.read takes {}".into());
             }
-            let thread = read_thread(&executor, &account, &link.thread_id)?;
+            let thread = read_thread(&conn, &account, &link.thread_id)?;
             Ok(agent_view(&thread))
         }
         "mail.draft" => {
             let input: DraftInput = serde_json::from_value(input.clone())
                 .map_err(|e| format!("mail.draft takes {{\"body\":\"...\"}}: {e}"))?;
-            let draft = save_draft(&executor, &account, &link.thread_id, &input.body)?;
+            let draft = save_draft(&conn, &account, &link.thread_id, &input.body)?;
             Ok(json!({
                 "saved": true,
                 "to": draft.to,

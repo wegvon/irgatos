@@ -350,7 +350,13 @@ pub fn reply_subject(subject: &str) -> String {
 }
 
 /// The RFC 822 reply to `thread`, base64url-encoded for `message.raw`.
+/// The reply as Gmail's `raw` field: the RFC 822 message, base64url.
 pub fn reply_raw(thread: &Thread, to: &str, body: &str) -> Result<String, String> {
+    Ok(URL_SAFE.encode(reply_mime(thread, to, body)?.as_bytes()))
+}
+
+/// The reply as an RFC 822 message from the mailbox's own address.
+pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, String> {
     let to = to.replace(['\r', '\n'], " ");
     if to.trim().is_empty() {
         return Err("This thread has no one to reply to".into());
@@ -370,6 +376,10 @@ pub fn reply_raw(thread: &Thread, to: &str, body: &str) -> Result<String, String
         })
         .unwrap_or_default();
     let mut mime = String::new();
+    let me = thread.me.replace(['\r', '\n'], " ");
+    if !me.trim().is_empty() {
+        mime.push_str(&format!("From: {}\r\n", me.trim()));
+    }
     mime.push_str(&format!("To: {}\r\n", to.trim()));
     mime.push_str(&format!(
         "Subject: {}\r\n",
@@ -392,7 +402,7 @@ pub fn reply_raw(thread: &Thread, to: &str, body: &str) -> Result<String, String
         mime.push_str(std::str::from_utf8(chunk).unwrap_or_default());
         mime.push_str("\r\n");
     }
-    Ok(URL_SAFE.encode(mime.as_bytes()))
+    Ok(mime)
 }
 
 #[cfg(test)]
@@ -521,7 +531,7 @@ mod tests {
         let t = thread(&sample_thread(), vec![], "turel@example.com").unwrap();
         let raw = reply_raw(&t, "muhasebe@example.com", "Tamam,\ngönderiyorum.").unwrap();
         let mime = String::from_utf8(URL_SAFE.decode(raw).unwrap()).unwrap();
-        assert!(mime.contains("To: muhasebe@example.com\r\n"));
+        assert!(mime.starts_with("From: turel@example.com\r\nTo: muhasebe@example.com\r\n"));
         assert!(mime.contains("Subject: Re: Fatura\r\n"));
         assert!(mime.contains("In-Reply-To: <a2@example.com>\r\n"));
         assert!(mime.contains("References: <a1@example.com> <a2@example.com>\r\n"));

@@ -25,13 +25,16 @@ import {
   DEFAULT_MAIL_FOLDER,
   MAIL_FOLDERS,
   accountLabel,
+  GOG_SETUP_STEPS,
   executorAccountsUrl,
+  gogSignInCommand,
   isDeleteShortcut,
   isFromMe,
   listMail,
   loadMailAccounts,
   loadMailSettings,
   loadMailThread,
+  mailConnected,
   mailQuery,
   mailThreadSessions,
   modifyMailThread,
@@ -154,7 +157,7 @@ export function MailView({
   const listRequest = useRef(0);
   const listLock = useLockOverscroll<HTMLDivElement>();
 
-  const connected = !!settings?.endpoint && settings.hasKey;
+  const connected = mailConnected(settings);
 
   useEffect(() => {
     loadMailSettings()
@@ -400,7 +403,7 @@ export function MailView({
             />
           </IconAction>
           <IconAction
-            label="Executor connection"
+            label="Mail connection"
             active={editingSettings}
             onClick={() => setEditingSettings((open) => !open)}
           >
@@ -432,7 +435,7 @@ export function MailView({
             setEditingSettings(false);
             setError(null);
             setSelected(null);
-            if (next.endpoint && next.hasKey) void loadAccounts(true);
+            if (mailConnected(next)) void loadAccounts(true);
           }}
           onCancel={connected ? () => setEditingSettings(false) : undefined}
         />
@@ -517,8 +520,13 @@ export function MailView({
                 name={emailOf(e.account) || "An account"}
                 message={e.message}
                 reconnectUrl={
-                  needsReconnect(e.message)
+                  needsReconnect(e.message) && settings.backend === "executor"
                     ? executorAccountsUrl(settings.endpoint, e.account)
+                    : ""
+                }
+                signInCommand={
+                  needsReconnect(e.message) && settings.backend === "gog"
+                    ? gogSignInCommand(emailOf(e.account))
                     : ""
                 }
               />
@@ -623,11 +631,14 @@ function AccountNotice({
   name,
   message,
   reconnectUrl,
+  signInCommand,
 }: {
   name: string;
   message: string;
   /** Executor's page for the account, when signing in again fixes it. */
   reconnectUrl: string;
+  /** The gog command that signs the account in again, when that fixes it. */
+  signInCommand: string;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -647,6 +658,11 @@ function AccountNotice({
                 Gmail access for <span className="font-medium">{name}</span>{" "}
                 expired. Sign in again in Executor.
               </>
+            ) : signInCommand ? (
+              <>
+                Gmail access for <span className="font-medium">{name}</span>{" "}
+                expired. Run this in Terminal to sign in again:
+              </>
             ) : (
               <>
                 Could not load mail for{" "}
@@ -654,6 +670,7 @@ function AccountNotice({
               </>
             )}
           </p>
+          {signInCommand ? <CommandLine command={signInCommand} /> : null}
           <div className="mt-1 flex items-center gap-3 text-content/60">
             {reconnectUrl ? (
               <button
@@ -777,6 +794,38 @@ function IconAction({
   );
 }
 
+/** A Terminal command with a Copy button. */
+function CommandLine({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-1 flex items-center gap-2 rounded-md bg-content/5 px-2 py-1.5 font-mono text-[11px]">
+      <code className="min-w-0 flex-1 select-text break-all text-content">
+        {command}
+      </code>
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard
+            .writeText(command)
+            .then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            })
+            .catch(() => undefined);
+        }}
+        className="shrink-0 font-sans text-[11px] text-content/60 hover:text-content"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * How Mail reaches Gmail: gog on this Mac, set up with three Terminal
+ * steps. An Executor connection saved earlier stays usable until gog is
+ * ready and can be forgotten here.
+ */
 function ConnectionForm({
   settings,
   onSaved,
@@ -786,21 +835,142 @@ function ConnectionForm({
   onSaved: (settings: MailSettings) => void;
   onCancel?: () => void;
 }) {
-  const [endpoint, setEndpoint] = useState(settings.endpoint);
-  const [key, setKey] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const gog = settings.gog;
+  const ready = gog.accounts.length > 0;
+
+  const recheck = async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      onSaved(await loadMailSettings(true));
+    } catch (err: unknown) {
+      setError(message(err));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto mt-10 mb-10 flex w-full max-w-lg flex-col gap-4 px-4 text-[13px]">
+        <div>
+          <h2 className="text-[15px] font-semibold">Connect Gmail with gog</h2>
+          <p className="mt-1 text-[12px] leading-relaxed text-content/55">
+            Irgatos reads and answers Gmail through gog, a small Google tool on
+            this Mac. Your Google sign-ins stay in the Mac's Keychain and mail
+            goes straight between this Mac and Gmail. Every account you sign in
+            shows up here. Agents can only read a thread and save a reply
+            draft; mail is sent only when you press Send.
+          </p>
+        </div>
+
+        {ready ? (
+          <div className="rounded-md border border-stroke px-3 py-2 text-[12px]">
+            <p className="font-medium text-content">Connected accounts</p>
+            <ul className="mt-1 text-content/70">
+              {gog.accounts.map((a) => (
+                <li key={a.id}>{a.email}</li>
+              ))}
+            </ul>
+            <p className="mt-2 text-content/50">
+              To add another account, run step 3 again with its address, then
+              press Check again.
+            </p>
+          </div>
+        ) : (
+          <p className="rounded-md bg-amber-500/10 px-3 py-2 text-[12px] text-content">
+            {!gog.path
+              ? "gog is not installed on this Mac yet."
+              : gog.error && !/no Google account/i.test(gog.error)
+                ? `gog is installed but could not list accounts: ${gog.error}`
+                : "gog is installed; no Gmail account is signed in yet."}
+          </p>
+        )}
+
+        <ol className="flex flex-col gap-3">
+          {GOG_SETUP_STEPS.map((step, index) => (
+            <li key={step.title} className="text-[12px]">
+              <p className="font-medium text-content">
+                {index + 1}. {step.title}
+              </p>
+              {"detail" in step ? (
+                <p className="mt-0.5 leading-relaxed text-content/55">
+                  {step.detail}
+                  {"link" in step ? (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openUrl(step.link).catch(() => undefined)
+                        }
+                        className="inline-flex items-center gap-0.5 text-content hover:underline"
+                      >
+                        Open Google Cloud
+                        <ExternalLink className="size-3" strokeWidth={1.75} />
+                      </button>
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              <CommandLine command={step.command} />
+            </li>
+          ))}
+        </ol>
+
+        {error ? <p className="text-[12px] text-red-400">{error}</p> : null}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void recheck()}
+            className="rounded-md bg-content px-3 py-1.5 text-[12px] font-medium text-background-base disabled:opacity-40"
+          >
+            {checking ? "Checking…" : "Check again"}
+          </button>
+          {onCancel ? (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-md px-3 py-1.5 text-[12px] text-content/60 hover:bg-content/5 hover:text-content"
+            >
+              Close
+            </button>
+          ) : null}
+        </div>
+
+        {settings.hasKey || settings.endpoint ? (
+          <ExecutorConnection
+            settings={settings}
+            inUse={settings.backend === "executor"}
+            onSaved={onSaved}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The older Executor connection: kept until gog is ready, then forgettable. */
+function ExecutorConnection({
+  settings,
+  inUse,
+  onSaved,
+}: {
+  settings: MailSettings;
+  inUse: boolean;
+  onSaved: (settings: MailSettings) => void;
+}) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const save = async (removeKey = false) => {
+  const forget = async () => {
     setSaving(true);
     setError(null);
     try {
-      onSaved(
-        await saveMailSettings(
-          removeKey ? "" : endpoint,
-          removeKey ? "" : key.trim() || undefined,
-        ),
-      );
+      onSaved(await saveMailSettings("", ""));
     } catch (err: unknown) {
       setError(message(err));
     } finally {
@@ -809,86 +979,29 @@ function ConnectionForm({
   };
 
   return (
-    <form
-      className="mx-auto mt-10 flex w-full max-w-md flex-col gap-3 px-4 text-[13px]"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <div>
-        <h2 className="text-[15px] font-semibold">
-          Connect Gmail through Executor
-        </h2>
-        <p className="mt-1 text-[12px] leading-relaxed text-content/55">
-          Irgatos reads and answers Gmail through your Executor, so your Google
-          sign-in stays there. Connect Gmail in Executor, create an API key
-          there, and paste both here. Agents can only read a thread and save a
-          reply draft; mail is sent only when you press Send.
-        </p>
-      </div>
-      <label className="flex flex-col gap-1">
-        <span className="text-[12px] text-content/60">Executor URL</span>
-        <input
-          value={endpoint}
-          onChange={(event) => setEndpoint(event.target.value)}
-          placeholder="https://executor.example.com"
-          className="rounded-md border border-stroke bg-transparent px-2 py-1.5 outline-none focus:border-content/40"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="text-[12px] text-content/60">API key</span>
-        <input
-          type="password"
-          value={key}
-          onChange={(event) => setKey(event.target.value)}
-          placeholder={
-            settings.hasKey
-              ? "Saved; leave empty to keep it"
-              : "Executor API key"
+    <div className="mt-2 border-t border-stroke pt-3 text-[12px]">
+      <p className="font-medium text-content">Older connection: Executor</p>
+      <p className="mt-0.5 leading-relaxed text-content/55">
+        {inUse
+          ? `Mail still reads through Executor (${settings.endpoint}) until gog has an account.`
+          : `Executor (${settings.endpoint}) is no longer used for Mail now that gog is ready.`}{" "}
+        Forgetting it removes the Executor key from Irgatos; shared MCP tools
+        that use this Executor stop working too.
+      </p>
+      {error ? <p className="mt-1 text-red-400">{error}</p> : null}
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => {
+          if (window.confirm("Forget the Executor connection and its key?")) {
+            void forget();
           }
-          autoComplete="off"
-          className="rounded-md border border-stroke bg-transparent px-2 py-1.5 outline-none focus:border-content/40"
-        />
-      </label>
-      {error ? <p className="text-[12px] text-red-400">{error}</p> : null}
-      <div className="flex items-center gap-2">
-        <button
-          type="submit"
-          disabled={
-            saving || !endpoint.trim() || (!settings.hasKey && !key.trim())
-          }
-          className="rounded-md bg-content px-3 py-1.5 text-[12px] font-medium text-background-base disabled:opacity-40"
-        >
-          {saving ? "Checking…" : "Save and connect"}
-        </button>
-        {onCancel ? (
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-md px-3 py-1.5 text-[12px] text-content/60 hover:bg-content/5 hover:text-content"
-          >
-            Cancel
-          </button>
-        ) : null}
-        {settings.hasKey ? (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => {
-              if (
-                window.confirm("Disconnect Mail and forget the Executor key?")
-              ) {
-                void save(true);
-              }
-            }}
-            className="ml-auto rounded-md px-3 py-1.5 text-[12px] text-red-400 hover:bg-content/5"
-          >
-            Disconnect
-          </button>
-        ) : null}
-      </div>
-    </form>
+        }}
+        className="mt-2 rounded-md px-3 py-1.5 text-red-400 hover:bg-content/5"
+      >
+        {saving ? "Forgetting…" : "Forget Executor"}
+      </button>
+    </div>
   );
 }
 

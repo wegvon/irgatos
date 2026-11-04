@@ -46,6 +46,7 @@ import {
   listMail,
   loadMailAccounts,
   loadMailSettings,
+  mailConnected,
   loadMailThread,
   mailQuery,
   modifyMailThread,
@@ -247,7 +248,7 @@ export type WebAccessDeps = {
     remove: (id: string) => Promise<unknown>;
   };
   services: () => Promise<ServiceStatus[]>;
-  /** Gmail through Executor, read only: nothing here sends or deletes. */
+  /** Gmail through the Mac (gog), read only: nothing here sends or deletes. */
   mail: {
     configured: () => Promise<boolean>;
     accounts: () => Promise<MailAccount[]>;
@@ -334,10 +335,7 @@ export const webAccessDefaults: Omit<
   },
   services: () => checkServices(serviceIds(loadVoiceSettings())),
   mail: {
-    configured: () =>
-      loadMailSettings().then(
-        (settings) => !!settings.endpoint && settings.hasKey,
-      ),
+    configured: () => loadMailSettings().then(mailConnected),
     accounts: () => loadMailAccounts(),
     list: listMail,
     thread: loadMailThread,

@@ -162,8 +162,7 @@ export function MailList({
             }
             title="Mail is not set up"
           >
-            Connect your Executor in Mail on your Mac, then read your mail from
-            here.
+            Set up Mail on your Mac, then read your mail from here.
           </Empty>
         </div>
       ) : (

@@ -592,7 +592,8 @@ export type WebArtifact = WebArtifactRow & {
   stale?: string;
 };
 
-/** One Gmail account on the Mac; `id` is its Executor connection. */
+/** One Gmail account on the Mac; `id` is its address (or, on an older
+ *  Executor connection, that connection's name). */
 export type WebMailAccount = { id: string; email: string };
 
 export type WebMailRow = {

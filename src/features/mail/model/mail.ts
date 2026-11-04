@@ -1,10 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 
-/** Gmail through the user's Executor; see src-tauri/src/mail.rs. */
+/** Gmail through gog on this Mac (or an older Executor connection); see
+ *  src-tauri/src/mail.rs. */
 
 export type MailSettings = {
+  /** The older Executor connection, used only until gog is ready. */
   endpoint: string;
   hasKey: boolean;
+  /** What Mail reads through now; "" when nothing is set up. */
+  backend: "gog" | "executor" | "";
+  gog: {
+    /** Where gog is installed; "" when it is not. */
+    path: string;
+    /** Google accounts signed in to gog with Gmail. */
+    accounts: MailAccount[];
+    error?: string | null;
+  };
 };
 
 export type MailThreadSummary = {
@@ -60,7 +71,8 @@ export type MailThread = {
   me: string;
 };
 
-/** One Gmail connection in Executor; `id` is its tool prefix. */
+/** One Gmail account: with gog `id` is the address, with Executor its
+ *  connection's tool prefix. */
 export type MailAccount = { id: string; email: string };
 
 /** A thread in a list, with the account it belongs to. */
@@ -95,7 +107,37 @@ export function mailQuery(folder: MailFolderId, search: string): string {
   return [base, search.trim()].filter(Boolean).join(" ");
 }
 
-export const loadMailSettings = () => invoke<MailSettings>("mail_settings");
+/** `fresh` looks for gog and its accounts again. */
+export const loadMailSettings = (fresh = false) =>
+  invoke<MailSettings>("mail_settings", { fresh });
+
+/** Whether Mail can read mail now. */
+export const mailConnected = (settings: MailSettings | null | undefined) =>
+  !!settings?.backend;
+
+/** The Terminal steps that set gog up for Mail, in order. */
+export const GOG_SETUP_STEPS = [
+  {
+    title: "Install gog",
+    command: "brew install openclaw/tap/gogcli",
+  },
+  {
+    title: "Give gog your Google sign-in app",
+    detail:
+      "In Google Cloud, turn on the Gmail API, create an OAuth client of type Desktop app and download its JSON file. Set the consent screen to In production so sign-ins do not expire every week. Then:",
+    command: "gog auth credentials set ~/Downloads/client_secret_*.json",
+    link: "https://console.cloud.google.com/auth/clients",
+  },
+  {
+    title: "Sign in each Gmail account",
+    detail: "Run once per account; a browser window asks you to allow it.",
+    command: "gog auth add you@gmail.com --services gmail",
+  },
+] as const;
+
+/** The command that renews one account's Google sign-in in gog. */
+export const gogSignInCommand = (email: string) =>
+  `gog auth add ${email || "you@gmail.com"} --services gmail --force-consent`;
 
 /** `key`: undefined keeps the stored key, "" removes it. */
 export const saveMailSettings = (endpoint: string, key?: string) =>
@@ -223,7 +265,9 @@ export const accountLabel = (account: MailAccount) =>
  * which only reconnecting the account in Executor fixes.
  */
 export const needsReconnect = (message: string) =>
-  /requires reauthorization|invalid_grant|oauth_reauth_required/i.test(message);
+  /requires reauthorization|invalid_grant|oauth_reauth_required|no token|not authorized|token (has been )?expired/i.test(
+    message,
+  );
 
 /**
  * Executor's page for the account's integration, where its Reconnect item
