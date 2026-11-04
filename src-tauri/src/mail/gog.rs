@@ -271,7 +271,9 @@ impl Gog {
     fn page(&self, account: &str, query: &str, max: usize, page_token: Option<&str>) -> Value {
         let query = if query.trim().is_empty() { ALL_MAIL } else { query.trim() };
         let max = max.to_string();
-        let mut args = vec!["gmail", "search", "--ids-only", "--max", max.as_str()];
+        // Only the ids are used. `--ids-only` would skip gog's own detail
+        // fetch, but released gog (0.47.1) does not have it yet.
+        let mut args = vec!["gmail", "search", "--max", max.as_str()];
         if let Some(token) = page_token {
             args.extend(["--page", token]);
         }
