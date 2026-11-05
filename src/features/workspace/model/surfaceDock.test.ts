@@ -9,6 +9,9 @@ import {
   resizeDockColumn,
   shiftDockBoundary,
   undockSurface,
+  chatDockItem,
+  dockKindsFromKey,
+  dockedChatId,
   type DockLayout,
 } from "./surfaceDock";
 
@@ -158,5 +161,37 @@ describe("shiftDockBoundary", () => {
     expect(next[0]).toBeCloseTo(0.88);
     expect(next[1]).toBeCloseTo(0.12);
     expect(shiftDockBoundary([0.5, 0.5], 1, 0.1)).toEqual([0.5, 0.5]);
+  });
+});
+
+describe("chat panels", () => {
+  it("docks several chats side by side, each once", () => {
+    let layout = dockSurface(EMPTY_DOCK_LAYOUT, chatDockItem("a"), {
+      type: "side",
+      side: "right",
+    });
+    layout = dockSurface(layout, chatDockItem("b"), {
+      type: "side",
+      side: "right",
+    });
+    layout = dockSurface(layout, chatDockItem("a"), {
+      type: "stack",
+      columnId: layout.right[0].id,
+      position: 1,
+    });
+    expect(shape(layout).right).toEqual([["chat:b", "chat:a"]]);
+  });
+
+  it("keeps chat panels across a reload and reads their chat id", () => {
+    const layout = normalizeDockLayout({
+      right: [{ items: ["chat:abc-1", "chat:", "notes"], width: 500 }],
+    });
+    expect(shape(layout).right).toEqual([["chat:abc-1", "notes"]]);
+    expect(dockedChatId("chat:abc-1")).toBe("abc-1");
+    expect(dockedChatId("notes")).toBeUndefined();
+    expect([...dockKindsFromKey("chat:x\nnotes\nbogus")]).toEqual([
+      "chat:x",
+      "notes",
+    ]);
   });
 });

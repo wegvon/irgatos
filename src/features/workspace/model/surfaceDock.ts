@@ -22,6 +22,21 @@ export const DOCK_KINDS = [
 
 export type DockKind = (typeof DOCK_KINDS)[number];
 
+/**
+ * What a dock slot holds: a sidebar view, or one chat of its own
+ * (`chat:<session id>`), so several chats can stand side by side.
+ */
+export type DockItem = DockKind | `chat:${string}`;
+
+export function chatDockItem(sessionId: string): DockItem {
+  return `chat:${sessionId}`;
+}
+
+/** The chat a `chat:<id>` slot shows, or undefined for a sidebar view. */
+export function dockedChatId(item: DockItem): string | undefined {
+  return item.startsWith("chat:") ? item.slice(5) : undefined;
+}
+
 export const DOCK_LABELS: Record<DockKind, string> = {
   search: "Search",
   inbox: "Inbox",
@@ -42,7 +57,7 @@ export type DockColumn = {
   /** Width in CSS pixels. */
   width: number;
   /** Views top to bottom. */
-  items: DockKind[];
+  items: DockItem[];
   /** Height shares of `items`; they add to 1. */
   sizes: number[];
 };
@@ -71,6 +86,13 @@ function isDockKind(value: unknown): value is DockKind {
   return (
     typeof value === "string" &&
     (DOCK_KINDS as readonly string[]).includes(value)
+  );
+}
+
+export function isDockItem(value: unknown): value is DockItem {
+  return (
+    isDockKind(value) ||
+    (typeof value === "string" && /^chat:\S+$/.test(value))
   );
 }
 
@@ -103,18 +125,18 @@ function normalizeSizes(sizes: unknown, count: number): number[] {
 
 /** Drops unknown views, duplicates and empty columns from stored data. */
 export function normalizeDockLayout(raw: unknown): DockLayout {
-  const seen = new Set<DockKind>();
+  const seen = new Set<DockItem>();
   const side = (value: unknown): DockColumn[] => {
     if (!Array.isArray(value)) return [];
     const columns: DockColumn[] = [];
     for (const entry of value) {
       if (!entry || typeof entry !== "object") continue;
       const column = entry as Partial<DockColumn>;
-      const items: DockKind[] = [];
+      const items: DockItem[] = [];
       const keptSizes: number[] = [];
       const rawItems = Array.isArray(column.items) ? column.items : [];
       rawItems.forEach((item, index) => {
-        if (!isDockKind(item) || seen.has(item)) return;
+        if (!isDockItem(item) || seen.has(item)) return;
         seen.add(item);
         items.push(item);
         const size = Array.isArray(column.sizes)
@@ -142,11 +164,11 @@ export function normalizeDockLayout(raw: unknown): DockLayout {
   return { left: side(value.left), right: side(value.right) };
 }
 
-export function dockedKinds(layout: DockLayout): DockKind[] {
+export function dockedKinds(layout: DockLayout): DockItem[] {
   return [...layout.left, ...layout.right].flatMap((column) => column.items);
 }
 
-export function isDocked(layout: DockLayout, kind: DockKind): boolean {
+export function isDocked(layout: DockLayout, kind: DockItem): boolean {
   return dockedKinds(layout).includes(kind);
 }
 
@@ -163,7 +185,7 @@ function pruneEmpty(layout: DockLayout): DockLayout {
   return { left: keep(layout.left), right: keep(layout.right) };
 }
 
-function withoutKind(column: DockColumn, kind: DockKind): DockColumn {
+function withoutKind(column: DockColumn, kind: DockItem): DockColumn {
   const index = column.items.indexOf(kind);
   if (index < 0) return column;
   const items = column.items.filter((item) => item !== kind);
@@ -172,7 +194,7 @@ function withoutKind(column: DockColumn, kind: DockKind): DockColumn {
   return { ...column, items, sizes: normalizeSizes(sizes, items.length) };
 }
 
-export function undockSurface(layout: DockLayout, kind: DockKind): DockLayout {
+export function undockSurface(layout: DockLayout, kind: DockItem): DockLayout {
   if (!isDocked(layout, kind)) return layout;
   return pruneEmpty(mapColumns(layout, (column) => withoutKind(column, kind)));
 }
@@ -194,7 +216,7 @@ function findColumn(
  */
 export function dockSurface(
   layout: DockLayout,
-  kind: DockKind,
+  kind: DockItem,
   drop: DockDrop,
   width = DEFAULT_DOCK_WIDTH,
 ): DockLayout {
@@ -337,7 +359,7 @@ export function useDockLayout(): DockLayout {
 }
 
 function dockedKey(): string {
-  return dockedKinds(getDockLayout()).sort().join(",");
+  return dockedKinds(getDockLayout()).sort().join("\n");
 }
 
 /**
@@ -348,25 +370,37 @@ export function useDockedKindsKey(): string {
   return useSyncExternalStore(subscribeDockLayout, dockedKey, () => "");
 }
 
-export function dockKindsFromKey(key: string): Set<DockKind> {
-  return new Set(key.split(",").filter(isDockKind));
+export function dockKindsFromKey(key: string): Set<DockItem> {
+  return new Set(key.split("\n").filter(isDockItem));
 }
 
-export function dockSurfaceNow(kind: DockKind, drop: DockDrop) {
+export function dockSurfaceNow(kind: DockItem, drop: DockDrop) {
   setDockLayout(dockSurface(getDockLayout(), kind, drop));
 }
 
-export function undockSurfaceNow(kind: DockKind) {
+/**
+ * Docks `item` without a drag: a view already docked is only highlighted,
+ * otherwise it gets a new column right of the workspace.
+ */
+export function openInDock(item: DockItem) {
+  if (isDocked(getDockLayout(), item)) {
+    revealDockedSurface(item);
+    return;
+  }
+  dockSurfaceNow(item, { type: "side", side: "right" });
+}
+
+export function undockSurfaceNow(kind: DockItem) {
   setDockLayout(undockSurface(getDockLayout(), kind));
 }
 
 // ------------------------------------------------------------ reveal -------
 
-let reveal: { kind: DockKind; at: number } | null = null;
+let reveal: { kind: DockItem; at: number } | null = null;
 const revealListeners = new Set<() => void>();
 
 /** Briefly highlights a docked view, e.g. when its sidebar icon is clicked. */
-export function revealDockedSurface(kind: DockKind) {
+export function revealDockedSurface(kind: DockItem) {
   reveal = { kind, at: Date.now() };
   for (const listener of revealListeners) listener();
 }
@@ -387,7 +421,7 @@ export function useDockReveal() {
 // -------------------------------------------------------------- drag -------
 
 export type DockDrag = {
-  kind: DockKind;
+  kind: DockItem;
   x: number;
   y: number;
   drop: DockDrop | null;
@@ -395,7 +429,7 @@ export type DockDrag = {
 
 let drag: DockDrag | null = null;
 const dragListeners = new Set<() => void>();
-let suppressClick: { kind: DockKind; until: number } | null = null;
+let suppressClick: { kind: DockItem; until: number } | null = null;
 
 export function setDockDrag(next: DockDrag | null) {
   drag = next;
@@ -416,13 +450,13 @@ export function useDockDrag(): DockDrag | null {
 }
 
 /** True right after `kind` was dragged, so that press does not also click. */
-export function dockDragJustEnded(kind: DockKind): boolean {
+export function dockDragJustEnded(kind: DockItem): boolean {
   return (
     suppressClick?.kind === kind && performance.now() < suppressClick.until
   );
 }
 
-export function markDockDragEnded(kind: DockKind) {
+export function markDockDragEnded(kind: DockItem) {
   suppressClick = { kind, until: performance.now() + 400 };
 }
 

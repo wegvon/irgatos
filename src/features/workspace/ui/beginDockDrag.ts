@@ -5,7 +5,7 @@ import {
   dockSurfaceNow,
   markDockDragEnded,
   setDockDrag,
-  type DockKind,
+  type DockItem,
 } from "../model/surfaceDock";
 
 /**
@@ -15,7 +15,7 @@ import {
  */
 export function beginDockDrag(
   event: ReactPointerEvent<HTMLElement>,
-  kind: DockKind,
+  kind: DockItem,
 ) {
   if (event.button !== 0) return;
   const handle = event.currentTarget;

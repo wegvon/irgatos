@@ -949,14 +949,21 @@ import { SessionSurface } from "../features/sessions/ui/SessionSurface";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { DockHostSlot } from "../features/terminal/ui/DockHostSlot";
 import { lazySurface } from "../shared/ui/lazySurface";
-import { SurfaceDockFrame } from "../features/workspace/ui/SurfaceDocks";
 import {
+  SurfaceDockFrame,
+  defaultDockLabel,
+} from "../features/workspace/ui/SurfaceDocks";
+import {
+  chatDockItem,
   dockKindsFromKey,
+  dockedChatId,
   getDockLayout,
   isDocked as isSurfaceDocked,
+  openInDock,
   revealDockedSurface,
   undockSurfaceNow,
   useDockedKindsKey,
+  type DockItem,
   type DockKind,
 } from "../features/workspace/model/surfaceDock";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
@@ -14733,11 +14740,45 @@ function Workspace({
     onOpenChat,
   ]);
   const onExpandDockedSurface = useCallback(
-    (kind: DockKind) => {
-      undockSurfaceNow(kind);
-      openSurfacePage[kind]();
+    (item: DockItem) => {
+      undockSurfaceNow(item);
+      const chatId = dockedChatId(item);
+      if (chatId) openFreeChat(chatId);
+      else openSurfacePage[item as DockKind]();
     },
-    [openSurfacePage],
+    [openSurfacePage, openFreeChat],
+  );
+  const onOpenChatInPanel = useCallback((id: string) => {
+    openInDock(chatDockItem(id));
+  }, []);
+  // Chats pinned in panels of their own: load each one, and let a panel
+  // whose chat no longer exists go.
+  const dockedChatIds = useMemo(
+    () =>
+      [...dockedSurfaces]
+        .map(dockedChatId)
+        .filter((id): id is string => !!id),
+    [dockedSurfaces],
+  );
+  useEffect(() => {
+    for (const id of dockedChatIds) {
+      if (sessionsRef.current.some((session) => session.id === id)) continue;
+      void ensureOpenSession(id).then((session) => {
+        if (!session) undockSurfaceNow(chatDockItem(id));
+      });
+    }
+  }, [dockedChatIds, ensureOpenSession]);
+  const dockedChatLabel = useCallback(
+    (item: DockItem) => {
+      const chatId = dockedChatId(item);
+      if (!chatId) return defaultDockLabel(item);
+      return (
+        freeChatList.find((row) => row.id === chatId)?.title ||
+        sessions.find((session) => session.id === chatId)?.title ||
+        "Chat"
+      );
+    },
+    [freeChatList, sessions],
   );
 
   /** Opens a fresh chat on the Chat page, or `beside` the one open there. */
@@ -14804,6 +14845,7 @@ function Workspace({
       if (!confirmed) return;
       const removed = await onRemoveHistorySession(id, "delete", true);
       if (!removed) return;
+      undockSurfaceNow(chatDockItem(id));
       if (freeChatIdRef.current === id) setFreeChatId(undefined);
       void refreshFreeChats();
     },
@@ -16688,6 +16730,7 @@ function Workspace({
                   onOpenBeside: sidePaneKey
                     ? (id) => void onOpenBeside(id)
                     : undefined,
+                  onOpenInPanel: onOpenChatInPanel,
                 }}
               fleetNeedsYou={fleetNeedsYouCount}
               onSessionBoard={onSessionBoard}
@@ -16721,7 +16764,33 @@ function Workspace({
 
             <SurfaceDockFrame
               onExpand={onExpandDockedSurface}
+              labelFor={dockedChatLabel}
+              leadingInset={!(projectRailOpen || compactProjectRail)}
               render={(kind, dockFocused) => {
+                const panelChatId = dockedChatId(kind);
+                if (panelChatId) {
+                  const chat = sessions.find(
+                    (session) => session.id === panelChatId,
+                  );
+                  return chat ? (
+                    <SessionPane
+                      {...sessionPaneProps}
+                      key={chat.id}
+                      session={chat}
+                      visible
+                      focused={dockFocused}
+                      inSplit={false}
+                      composerFocused={dockFocused}
+                      composerFocusToken={composerFocusToken}
+                      onSecondOpinion={undefined}
+                      onHandoff={undefined}
+                    />
+                  ) : (
+                    <div className="grid flex-1 place-items-center text-[12px] text-content/45">
+                      Loading chat…
+                    </div>
+                  );
+                }
                 // A docked view closes from its own header; Escape or a
                 // view's back action inside it should not drop it.
                 const close = () => {};
@@ -16875,7 +16944,14 @@ function Workspace({
                         rows={freeChatList}
                         activeId={freeChatId}
                         pane={
-                          freeChat ? (
+                          freeChat &&
+                          dockedSurfaces.has(chatDockItem(freeChat.id)) ? (
+                            <ChatInPanelNotice
+                              onShow={() =>
+                                revealDockedSurface(chatDockItem(freeChat.id))
+                              }
+                            />
+                          ) : freeChat ? (
                             <SessionPane
                               {...sessionPaneProps}
                               key={freeChat.id}
@@ -16906,6 +16982,7 @@ function Workspace({
                         onPin={(id, pinned) => void onPinFreeChat(id, pinned)}
                         onDelete={(id) => void onDeleteFreeChat(id)}
                         onBoard={(id) => void onFreeChatBoard(id)}
+                        onOpenInPanel={onOpenChatInPanel}
                       />
                     );
                 }
@@ -17433,7 +17510,14 @@ function Workspace({
                   rows={freeChatList}
                   activeId={freeChatId}
                   pane={
-                    freeChat
+                    freeChat &&
+                    dockedSurfaces.has(chatDockItem(freeChat.id)) ? (
+                      <ChatInPanelNotice
+                        onShow={() =>
+                          revealDockedSurface(chatDockItem(freeChat.id))
+                        }
+                      />
+                    ) : freeChat
                       ? withSidePanes(
                           <SessionPane
                             {...sessionPaneProps}
@@ -17506,6 +17590,7 @@ function Workspace({
                   onDelete={(id) => void onDeleteFreeChat(id)}
                   onBoard={(id) => void onFreeChatBoard(id)}
                   onOpenBeside={(id) => void onOpenBeside(id)}
+                  onOpenInPanel={onOpenChatInPanel}
                   onNewChatBeside={onNewChatBeside}
                 />
               ) : null}
@@ -18004,4 +18089,22 @@ function sameSettings(
     if (left[key] !== right[key]) return false;
   }
   return true;
+}
+
+/** Stands in for a chat that is already open in a panel of its own. */
+function ChatInPanelNotice({ onShow }: { onShow: () => void }) {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-center p-6 text-center text-[13px] text-content/55">
+      <div className="flex flex-col items-center gap-2">
+        <span>This chat is open in its own panel.</span>
+        <button
+          type="button"
+          onClick={onShow}
+          className="rounded-md px-2 py-1 text-content hover:bg-content/10"
+        >
+          Show panel
+        </button>
+      </div>
+    </div>
+  );
 }

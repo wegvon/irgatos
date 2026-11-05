@@ -22,27 +22,47 @@ import {
   useDockReveal,
   type DockColumn,
   type DockDrag,
-  type DockKind,
+  type DockItem,
   type DockSide,
 } from "../model/surfaceDock";
+import { IS_MAC } from "../../../platform/tauri/platform";
 import { beginDockDrag } from "./beginDockDrag";
 
 type Props = {
   /** The workspace; it keeps its place while columns come and go. */
   children: ReactNode;
   /** Draws a docked view. `focused` is true while the user works in it. */
-  render: (kind: DockKind, focused: boolean) => ReactNode;
+  render: (kind: DockItem, focused: boolean) => ReactNode;
   /** Leaves the dock and opens the view on its own page. */
-  onExpand: (kind: DockKind) => void;
+  onExpand: (kind: DockItem) => void;
+  /** Header title; sidebar views default to their own name. */
+  labelFor?: (kind: DockItem) => string;
+  /**
+   * The window's left edge is not covered by the sidebar, so the leftmost
+   * column's first header leaves room for the Mac window buttons.
+   */
+  leadingInset?: boolean;
 };
+
+export function defaultDockLabel(kind: DockItem): string {
+  return kind in DOCK_LABELS
+    ? DOCK_LABELS[kind as keyof typeof DOCK_LABELS]
+    : "Chat";
+}
 
 /**
  * Fixed columns of docked views left and right of the workspace, plus the
  * drop preview shown while a sidebar icon is being dragged.
  */
-export function SurfaceDockFrame({ children, render, onExpand }: Props) {
+export function SurfaceDockFrame({
+  children,
+  render,
+  onExpand,
+  labelFor = defaultDockLabel,
+  leadingInset = false,
+}: Props) {
   const layout = useDockLayout();
-  const [focusedKind, setFocusedKind] = useState<DockKind | null>(null);
+  const [focusedKind, setFocusedKind] = useState<DockItem | null>(null);
 
   useEffect(() => {
     if (!focusedKind) return;
@@ -55,11 +75,13 @@ export function SurfaceDockFrame({ children, render, onExpand }: Props) {
     return () => window.removeEventListener("pointerdown", onDown, true);
   }, [focusedKind]);
 
-  const column = (side: DockSide, col: DockColumn) => (
+  const column = (side: DockSide, col: DockColumn, first: boolean) => (
     <DockColumnView
       key={col.id}
       side={side}
       column={col}
+      labelFor={labelFor}
+      inset={IS_MAC && leadingInset && first}
       focusedKind={focusedKind}
       onFocusKind={setFocusedKind}
       render={render}
@@ -69,9 +91,9 @@ export function SurfaceDockFrame({ children, render, onExpand }: Props) {
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1" data-dock-frame>
-      {layout.left.map((col) => (
+      {layout.left.map((col, index) => (
         <Fragment key={col.id}>
-          {column("left", col)}
+          {column("left", col, index === 0)}
           <ColumnResizeHandle side="left" columnId={col.id} />
         </Fragment>
       ))}
@@ -84,10 +106,10 @@ export function SurfaceDockFrame({ children, render, onExpand }: Props) {
       {layout.right.map((col) => (
         <Fragment key={col.id}>
           <ColumnResizeHandle side="right" columnId={col.id} />
-          {column("right", col)}
+          {column("right", col, false)}
         </Fragment>
       ))}
-      <DockDropOverlay />
+      <DockDropOverlay labelFor={labelFor} />
     </div>
   );
 }
@@ -95,6 +117,8 @@ export function SurfaceDockFrame({ children, render, onExpand }: Props) {
 function DockColumnView({
   side,
   column,
+  labelFor,
+  inset,
   focusedKind,
   onFocusKind,
   render,
@@ -102,8 +126,10 @@ function DockColumnView({
 }: {
   side: DockSide;
   column: DockColumn;
-  focusedKind: DockKind | null;
-  onFocusKind: (kind: DockKind) => void;
+  labelFor: (kind: DockItem) => string;
+  inset: boolean;
+  focusedKind: DockItem | null;
+  onFocusKind: (kind: DockItem) => void;
   render: Props["render"];
   onExpand: Props["onExpand"];
 }) {
@@ -111,7 +137,7 @@ function DockColumnView({
     <section
       data-dock-column={column.id}
       data-dock-side={side}
-      aria-label={`Docked ${column.items.map((k) => DOCK_LABELS[k]).join(", ")}`}
+      aria-label={`Docked ${column.items.map(labelFor).join(", ")}`}
       style={{ width: column.width }}
       className="body-glass flex min-h-0 min-w-[240px] shrink flex-col overflow-hidden"
     >
@@ -120,30 +146,36 @@ function DockColumnView({
           {index > 0 ? (
             <ItemResizeHandle columnId={column.id} index={index - 1} />
           ) : null}
-          <DockItem
+          <DockedView
             kind={kind}
+            label={labelFor(kind)}
+            inset={inset && index === 0}
             share={column.sizes[index] ?? 1 / column.items.length}
             focused={focusedKind === kind}
             onFocus={() => onFocusKind(kind)}
             onExpand={() => onExpand(kind)}
           >
             {render(kind, focusedKind === kind)}
-          </DockItem>
+          </DockedView>
         </Fragment>
       ))}
     </section>
   );
 }
 
-function DockItem({
+function DockedView({
   kind,
+  label,
+  inset,
   share,
   focused,
   onFocus,
   onExpand,
   children,
 }: {
-  kind: DockKind;
+  kind: DockItem;
+  label: string;
+  inset: boolean;
   share: number;
   focused: boolean;
   onFocus: () => void;
@@ -158,7 +190,6 @@ function DockItem({
     const timer = window.setTimeout(() => setFlash(false), 900);
     return () => window.clearTimeout(timer);
   }, [reveal, kind]);
-  const label = DOCK_LABELS[kind];
   return (
     <div
       data-dock-item={kind}
@@ -170,9 +201,10 @@ function DockItem({
       onFocusCapture={onFocus}
     >
       <div
-        className={`group flex h-7 shrink-0 select-none items-center gap-1 border-b border-stroke pl-1 pr-1 text-[11px] ${
-          focused ? "text-content" : "text-content/55"
-        }`}
+        className={`group flex h-7 shrink-0 select-none items-center gap-1 border-b border-stroke pr-1 text-[11px] ${
+          inset ? "pl-[78px]" : "pl-1"
+        } ${focused ? "text-content" : "text-content/55"}`}
+        data-tauri-drag-region={inset ? "deep" : undefined}
       >
         <div
           role="button"
@@ -395,7 +427,11 @@ function previewBox(drag: DockDrag): Box | null {
   };
 }
 
-function DockDropOverlay() {
+function DockDropOverlay({
+  labelFor,
+}: {
+  labelFor: (kind: DockItem) => string;
+}) {
   const drag = useDockDrag();
   if (!drag) return null;
   const box = previewBox(drag);
@@ -411,7 +447,7 @@ function DockDropOverlay() {
         className="absolute rounded-md border border-stroke bg-background-base px-2 py-1 text-[11px] font-medium text-content shadow-lg"
         style={{ left: drag.x + 14, top: drag.y + 14 }}
       >
-        {DOCK_LABELS[drag.kind]}
+        {labelFor(drag.kind)}
         <span className="ml-1.5 text-content/45">
           {box ? "Release to dock" : "Drag onto the window"}
         </span>

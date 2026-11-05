@@ -43,6 +43,8 @@ type Props = {
   onDelete: (id: string) => void;
   onBoard: (id: string) => void;
   onOpenBeside?: (id: string) => void;
+  /** Pins a chat in a docked panel of its own. */
+  onOpenInPanel?: (id: string) => void;
   /** Starts a new chat next to the open one, in its own pane. */
   onNewChatBeside?: () => void;
 };
@@ -71,6 +73,7 @@ export function FreeChatView({
   onDelete,
   onBoard,
   onOpenBeside,
+  onOpenInPanel,
   onNewChatBeside,
 }: Props) {
   const [query, setQuery] = useState("");
@@ -143,6 +146,7 @@ export function FreeChatView({
         onDelete={onDelete}
         onBoard={onBoard}
         onOpenBeside={activeId ? onOpenBeside : undefined}
+        onOpenInPanel={onOpenInPanel}
       />
     </nav>
   );

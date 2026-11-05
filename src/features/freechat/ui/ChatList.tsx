@@ -11,6 +11,11 @@ import {
 } from "../../files/ui/ExplorerMenu";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import type { FreeChatRow } from "../model/freeChat";
+import { beginDockDrag } from "../../workspace/ui/beginDockDrag";
+import {
+  chatDockItem,
+  dockDragJustEnded,
+} from "../../workspace/model/surfaceDock";
 
 export type ChatListActions = {
   onSelect: (id: string) => void;
@@ -20,6 +25,11 @@ export type ChatListActions = {
   onBoard: (id: string) => void;
   /** Shows the chat next to the one open, in its own pane. */
   onOpenBeside?: (id: string) => void;
+  /**
+   * Pins the chat in a docked panel of its own beside the workspace. Rows
+   * can then also be dragged onto the window.
+   */
+  onOpenInPanel?: (id: string) => void;
 };
 
 export const CHAT_STATE_LABEL: Record<FreeChatRow["state"], string> = {
@@ -45,6 +55,7 @@ export function ChatList({
   onDelete,
   onBoard,
   onOpenBeside,
+  onOpenInPanel,
 }: ChatListActions & {
   rows: readonly FreeChatRow[];
   activeId?: string;
@@ -61,11 +72,12 @@ export function ChatList({
   const menuItems: ExplorerMenuItem[] = menuRow
     ? [
         ...(onOpenBeside
-          ? [
-              { kind: "item" as const, id: "beside", label: "Open beside" },
-              { kind: "sep" as const },
-            ]
+          ? [{ kind: "item" as const, id: "beside", label: "Open beside" }]
           : []),
+        ...(onOpenInPanel
+          ? [{ kind: "item" as const, id: "panel", label: "Open in panel" }]
+          : []),
+        ...(onOpenBeside || onOpenInPanel ? [{ kind: "sep" as const }] : []),
         { kind: "item", id: "rename", label: "Rename" },
         {
           kind: "item",
@@ -86,6 +98,7 @@ export function ChatList({
   const onPick = (action: string) => {
     if (!menuRow) return;
     if (action === "beside") onOpenBeside?.(menuRow.id);
+    else if (action === "panel") onOpenInPanel?.(menuRow.id);
     else if (action === "rename") setRenaming(menuRow.id);
     else if (action === "pin") onPin(menuRow.id, !menuRow.pinned);
     else if (action === "board") onBoard(menuRow.id);
@@ -106,6 +119,7 @@ export function ChatList({
               onOpenBeside={
                 onOpenBeside ? () => onOpenBeside(row.id) : undefined
               }
+              dockable={!!onOpenInPanel}
               onMenu={(x, y) => setMenu({ id: row.id, x, y })}
               onRename={(title) => {
                 setRenaming(null);
@@ -137,6 +151,7 @@ function ChatRow({
   renaming,
   onSelect,
   onOpenBeside,
+  dockable = false,
   onMenu,
   onRename,
   onCancelRename,
@@ -146,6 +161,8 @@ function ChatRow({
   renaming: boolean;
   onSelect: () => void;
   onOpenBeside?: () => void;
+  /** The row can be dragged onto the window to open it in a panel. */
+  dockable?: boolean;
   onMenu: (x: number, y: number) => void;
   onRename: (title: string) => void;
   onCancelRename: () => void;
@@ -214,7 +231,14 @@ function ChatRow({
       ) : (
         <button
           type="button"
+          title={dockable ? "Drag onto the window to open in a panel" : undefined}
+          onPointerDown={
+            dockable
+              ? (event) => beginDockDrag(event, chatDockItem(row.id))
+              : undefined
+          }
           onClick={(event) => {
+            if (dockable && dockDragJustEnded(chatDockItem(row.id))) return;
             if (event.altKey && onOpenBeside) onOpenBeside();
             else onSelect();
           }}
