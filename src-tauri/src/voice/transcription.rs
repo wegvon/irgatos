@@ -124,20 +124,49 @@ fn parse_reply(raw: &str) -> Result<String, String> {
 }
 
 fn service_error(status: u16, raw: &str) -> String {
-    #[derive(Deserialize)]
-    struct Body {
-        error: Detail,
+    match error_message(raw) {
+        Some(message) => format!("Transcription failed: {message}"),
+        None => format!("Transcription failed (HTTP {status})"),
     }
-    #[derive(Deserialize)]
-    struct Detail {
-        message: String,
+}
+
+/// Reads the reason from the error shapes services use: OpenAI's
+/// `{"error":{"message"}}`, Mistral's `{"message"}`, and validation errors
+/// as `{"detail":"…"}` or `{"detail":[{"loc":[…],"msg":"…"}]}`.
+fn error_message(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let text = |v: &serde_json::Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    if let Some(message) = value.pointer("/error/message").and_then(text) {
+        return Some(message);
     }
-    match serde_json::from_str::<Body>(raw) {
-        Ok(body) if !body.error.message.trim().is_empty() => {
-            format!("Transcription failed: {}", body.error.message.trim())
-        }
-        _ => format!("Transcription failed (HTTP {status})"),
+    if let Some(message) = value.get("error").and_then(text) {
+        return Some(message);
     }
+    if let Some(message) = value.get("message").and_then(|m| {
+        text(m).or_else(|| m.as_object().map(|_| m.to_string()))
+    }) {
+        return Some(message);
+    }
+    let detail = value.get("detail")?;
+    if let Some(message) = text(detail) {
+        return Some(message);
+    }
+    let parts: Vec<String> = detail
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let msg = item.get("msg").and_then(text)?;
+            let field = item
+                .get("loc")
+                .and_then(|loc| loc.as_array())
+                .and_then(|loc| loc.last())
+                .and_then(|last| last.as_str())
+                .map(|f| format!("{f}: "))
+                .unwrap_or_default();
+            Some(format!("{field}{msg}"))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 #[cfg(test)]
@@ -179,6 +208,14 @@ mod tests {
         assert_eq!(
             service_error(400, r#"{"error":{"message":"Invalid file format."}}"#),
             "Transcription failed: Invalid file format."
+        );
+        assert_eq!(
+            service_error(400, r#"{"object":"error","message":"Invalid model: x","type":"invalid_model"}"#),
+            "Transcription failed: Invalid model: x"
+        );
+        assert_eq!(
+            service_error(422, r#"{"detail":[{"loc":["body","response_format"],"msg":"Extra inputs are not permitted"}]}"#),
+            "Transcription failed: response_format: Extra inputs are not permitted"
         );
         assert_eq!(
             service_error(502, "Bad gateway"),
