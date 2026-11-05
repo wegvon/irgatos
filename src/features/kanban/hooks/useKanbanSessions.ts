@@ -2,6 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { irgatSessionIds as allIrgatSessionIds, listIrgats } from "../../irgats/model/irgat";
 import type { Session } from "../../sessions/model/session";
 import {
+  REMOTE_AGENT_SESSIONS_CHANGED,
+  remoteAgentSessionProject,
+} from "../../connections/model/remoteAgentSessions";
+import {
+  remoteBoardStatus,
+  useRemoteAgentSessionStates,
+} from "../../connections/model/remoteAgentSessionStates";
+import {
   loadKanbanSessionLinks,
   subscribeKanban,
   syncKanbanSessions,
@@ -62,6 +70,24 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
   const linkedIds = useMemo(() => new Set(links.keys()), [links]);
 
   const sessionIdsKey = sessions.map((session) => session.id).join("\u0000");
+  // A card linked to a session on another machine follows it from there.
+  const [remoteKnown, setRemoteKnown] = useState(0);
+  useEffect(() => {
+    const changed = () => setRemoteKnown((value) => value + 1);
+    window.addEventListener(REMOTE_AGENT_SESSIONS_CHANGED, changed);
+    return () =>
+      window.removeEventListener(REMOTE_AGENT_SESSIONS_CHANGED, changed);
+  }, []);
+  const remoteLinked = useMemo(() => {
+    const local = new Set(sessionIdsKey.split("\u0000"));
+    return [...links.values()].flatMap((link) => {
+      const cwd = local.has(link.sessionId)
+        ? undefined
+        : remoteAgentSessionProject(link.sessionId);
+      return cwd ? [{ sessionId: link.sessionId, cwd, project: link.project }] : [];
+    });
+  }, [links, sessionIdsKey, remoteKnown]);
+  const remoteStates = useRemoteAgentSessionStates(remoteLinked);
   // The roster only changes alongside the set of loaded sessions.
   const irgatSessionIds = useMemo(
     () => new Set(listIrgats().flatMap(allIrgatSessionIds)),
@@ -75,10 +101,22 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
         map.set(session.id, { ...liveCardSession(session), fileable: false });
       }
     }
+    // Only cards already linked to one follow it, on their own board.
+    for (const { sessionId, project } of remoteLinked) {
+      const summary = remoteStates.get(sessionId);
+      if (!summary || map.has(sessionId)) continue;
+      map.set(sessionId, {
+        status: remoteBoardStatus(summary),
+        title: summary.title,
+        harness: summary.harness,
+        project,
+        fileable: false,
+      });
+    }
     const key = liveSessionsKey(map);
     if (key !== liveRef.current.key) liveRef.current = { key, map };
     return liveRef.current.map;
-  }, [irgatSessionIds, linkedIds, sessions]);
+  }, [irgatSessionIds, linkedIds, remoteLinked, remoteStates, sessions]);
 
   useEffect(() => {
     for (const [project, batch] of boardSyncBatches(live, linkedIds, sent.current)) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LIST_PAGE_SIZE, listWindowSize } from "../../../shared/lib/listWindow";
 import { projectName } from "../../../shared/lib/paths";
 import { IconButton } from "../../../app/shell/TitleBar";
@@ -29,6 +29,7 @@ import {
   type SessionSidebarFilters,
 } from "../../sessions/model/sessionFilters";
 import { fuzzyMatch } from "../../../shared/lib/fuzzy";
+import { useRemoteAgentSessionStates } from "../../connections/model/remoteAgentSessionStates";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 import {
   hasPendingApproval,
@@ -103,6 +104,13 @@ export function IrgatSessionList({
   actions?: IrgatSessionActions;
 }) {
   const [renaming, setRenaming] = useState<string>();
+  // Sessions on another machine report their state from there.
+  const remoteStates = useRemoteAgentSessionStates(
+    useMemo(
+      () => launches.filter((launch) => isRemoteProjectPath(launch.cwd)),
+      [launches],
+    ),
+  );
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const launchesKey = JSON.stringify(
     launches.map((entry) => [entry.sessionId, entry.cwd]),
@@ -477,6 +485,7 @@ export function IrgatSessionList({
     const failed = !unavailable && stored.failed.has(launch.cwd);
     // One on another machine is listed by its host: open it there.
     const remote = isRemoteProjectPath(launch.cwd);
+    const remoteState = remote ? remoteStates.get(launch.sessionId) : undefined;
     const loading = !unavailable && !failed && !remote;
     return (
       <div
@@ -498,7 +507,7 @@ export function IrgatSessionList({
             harness: launch.harness,
             model: launch.model,
             runtimeMode: "auto",
-            title: launch.title,
+            title: remoteState?.title || launch.title,
             createdAt: 0,
             updatedAt: 0,
           }}
@@ -514,10 +523,10 @@ export function IrgatSessionList({
           }
           isActive={false}
           isSelected={false}
-          busy={false}
+          busy={remoteState?.status === "running"}
           done={false}
           linkedUpdate={false}
-          needsApproval={false}
+          needsApproval={!!remoteState?.needsInput}
           project={projectLabel(launch.cwd)}
           now={0}
           onSelect={(id, event) => {

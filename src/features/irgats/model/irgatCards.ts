@@ -251,6 +251,8 @@ export type CardSession = {
 
 type SessionIndex = {
   sessions: Map<string, CardSession>;
+  /** Sessions on other machines, read from there. */
+  remote?: Map<string, CardSession>;
   open?: (sessionId: string) => void;
 };
 
@@ -268,7 +270,13 @@ export function publishCardSessions(
 }
 
 export function cardSession(sessionId: string): CardSession | undefined {
-  return index.sessions.get(sessionId);
+  return index.sessions.get(sessionId) ?? index.remote?.get(sessionId);
+}
+
+/** Session cards for sessions on other machines; local ones take priority. */
+export function publishRemoteCardSessions(sessions: CardSession[]): void {
+  index.remote = new Map(sessions.map((session) => [session.id, session]));
+  window.dispatchEvent(new CustomEvent(INDEX_CHANGED));
 }
 
 export function openCardSession(sessionId: string): void {

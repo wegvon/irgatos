@@ -55,13 +55,18 @@ import {
 import { irgatMessagePrompt } from "../features/irgats/model/irgatDirectMessages";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { launchRemoteSession } from "../features/connections/model/remoteAgentLaunch";
-import { waitForRemoteTurn } from "../features/connections/model/remoteCompletion";
-import { loadRemoteSession } from "../features/connections/model/connections";
 import {
+  createRemoteAgentWorktree,
+  draftRemoteAgentSession,
+  followRemoteAgentTurn,
   listRemoteAgentSessions,
   loadRemoteAgentSession,
   noteRemoteAgentSession,
   remoteAgentSessionProject,
+  remoteAgentWorktrees,
+  removeRemoteAgentSession,
+  sendRemoteAgentSession,
+  stopRemoteAgentSession,
 } from "../features/connections/model/remoteAgentSessions";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
@@ -164,7 +169,15 @@ import {
 } from "../features/irgats/model/irgatSpawnedSessions";
 import { groupIrgatTurns } from "../features/sessions/model/transcriptActivity";
 import { approveProjectAccess, projectAccessBlock } from "../features/irgats/model/irgatProjectAccess";
-import { publishCardSessions, recordIrgatCard } from "../features/irgats/model/irgatCards";
+import {
+  publishCardSessions,
+  publishRemoteCardSessions,
+  recordIrgatCard,
+} from "../features/irgats/model/irgatCards";
+import {
+  remoteLaunchedState,
+  useRemoteAgentSessionStates,
+} from "../features/connections/model/remoteAgentSessionStates";
 import {
   approveIrgatProposal,
   irgatProposalBlock,
@@ -12923,23 +12936,54 @@ function Workspace({
             ),
           );
         };
-        // A session on another machine is read from that machine: one the
-        // CLI listed or started, or one an Irgat chat launched before.
-        const remoteAppSession = async (id: string) => {
+        // A session on another machine lives there: every command for it
+        // goes to that machine. Its project is the one the CLI listed or
+        // started it in, or the one an Irgat chat recorded launching it in.
+        const remoteSessionProject = (id: string) => {
+          if (sessionsRef.current.some((session) => session.id === id))
+            return undefined;
+          const known = remoteAgentSessionProject(id);
+          if (known) return known;
           const ownChats = sourceIrgat
             ? allIrgatSessionIds(sourceIrgat)
             : [source.id];
-          const project =
-            remoteAgentSessionProject(id) ??
-            sessionsRef.current
-              .filter((session) => ownChats.includes(session.id))
-              .flatMap((session) => irgatSpawnedSessions(session.blocks))
-              .find(
-                (launch) =>
-                  launch.sessionId === id && isRemoteProjectPath(launch.cwd),
-              )?.cwd;
-          if (!project) return null;
-          return loadRemoteAgentSession(project, id).catch(() => null);
+          const launched = sessionsRef.current
+            .filter((session) => ownChats.includes(session.id))
+            .flatMap((session) => irgatSpawnedSessions(session.blocks))
+            .find(
+              (launch) =>
+                launch.sessionId === id && isRemoteProjectPath(launch.cwd),
+            )?.cwd;
+          if (launched) noteRemoteAgentSession(id, launched);
+          return launched;
+        };
+        const remoteAppSession = async (id: string) =>
+          remoteSessionProject(id)
+            ? loadRemoteAgentSession(id).catch(() => null)
+            : null;
+        const remoteSessionCwd = (id: string) => {
+          const cwd = remoteSessionProject(id);
+          if (cwd && !canAccessProject(cwd))
+            throw new Error("Session is unavailable in this project");
+          return cwd;
+        };
+        const followRemote = (
+          notifyIrgatId: string,
+          machineId: string,
+          sessionId: string,
+          requestId: string,
+          cwd: string,
+          prompt: string,
+        ) => {
+          const settle = monitorCompletion(
+            notifyIrgatId,
+            sessionId,
+            requestId,
+            cwd,
+            prompt,
+          );
+          settle.accept();
+          void followRemoteAgentTurn(machineId, sessionId).then(settle);
         };
         const promise = handleAgentApp(
           source,
@@ -12960,22 +13004,18 @@ function Workspace({
                   harness: launch.harness,
                   model: resolveModel(launch.harness, launch.model).id,
                 });
+                noteRemoteAgentSession(remote.sessionId, launch.cwd);
                 // The host runs it, so its finish is read from the host and
                 // reported to the Irgat as a session here would be.
-                if (notifyIrgatId) {
-                  const settle = monitorCompletion(
+                if (notifyIrgatId)
+                  followRemote(
                     notifyIrgatId,
+                    remote.machineId,
                     remote.sessionId,
                     id,
                     launch.cwd,
                     launch.prompt,
                   );
-                  settle.accept();
-                  void waitForRemoteTurn((known) =>
-                    loadRemoteSession(remote.machineId, remote.sessionId, known),
-                  ).then(settle);
-                }
-                noteRemoteAgentSession(remote.sessionId, launch.cwd);
                 return remote.sessionId;
               }
               const rememberLaunch = () => {
@@ -13105,6 +13145,28 @@ function Workspace({
                 ? readIrgatConversation(target, options)
                 : sessionConversationPage(target, options),
             send: async (id, prompt, requestId, notifyIrgatId) => {
+              const remoteCwd = remoteSessionCwd(id);
+              if (remoteCwd) {
+                const sent = await sendRemoteAgentSession(id, prompt, requestId);
+                const current = await remoteAppSession(id);
+                rememberSession({
+                  sessionId: id,
+                  cwd: remoteCwd,
+                  title: current?.title ?? prompt.trim().slice(0, 300),
+                  harness: current?.harness ?? "claude",
+                  model: current?.model ?? "",
+                });
+                if (notifyIrgatId && !sent.alreadySubmitted)
+                  followRemote(
+                    notifyIrgatId,
+                    sent.machineId,
+                    id,
+                    requestId,
+                    remoteCwd,
+                    prompt,
+                  );
+                return { alreadySubmitted: sent.alreadySubmitted };
+              }
               const target = await ensureOpenSessionRef.current(id);
               if (
                 !target ||
@@ -13176,6 +13238,8 @@ function Workspace({
               return { alreadySubmitted: false };
             },
             draft: async (id, prompt, requestId) => {
+              if (remoteSessionCwd(id))
+                return draftRemoteAgentSession(id, prompt, requestId);
               const target = await ensureOpenSessionRef.current(id);
               if (
                 !target ||
@@ -13207,6 +13271,11 @@ function Workspace({
               return { alreadySaved: false, draft: true };
             },
             stop: async (id) => {
+              if (remoteSessionCwd(id)) {
+                await stopRemoteAgentSession(id);
+                dismissCompletion(id);
+                return;
+              }
               if (
                 removingSessionIds.current.has(id) ||
                 switchingWorktrees.current.has(id)
@@ -13233,6 +13302,11 @@ function Workspace({
               dismissCompletion(id);
             },
             remove: async (id, mode) => {
+              if (remoteSessionCwd(id)) {
+                await removeRemoteAgentSession(id, mode);
+                dismissCompletion(id);
+                return;
+              }
               const target = await ensureOpenSessionRef.current(id);
               if (
                 !target ||
@@ -13254,9 +13328,14 @@ function Workspace({
                 );
               dismissCompletion(id);
             },
-            worktrees: (cwd) => listWorktrees(cwd),
+            worktrees: (cwd) =>
+              isRemoteProjectPath(cwd)
+                ? remoteAgentWorktrees(cwd)
+                : listWorktrees(cwd),
             createWorktree: (cwd, branch, base, existing) =>
-              createWorktree(cwd, branch, base, existing),
+              isRemoteProjectPath(cwd)
+                ? createRemoteAgentWorktree(cwd, branch, base, existing)
+                : createWorktree(cwd, branch, base, existing),
             notes: () => invoke("notes_list"),
             note: (id) => invoke("notes_get", { id }),
             saveNote: async (note) => {
@@ -14961,6 +15040,20 @@ function Workspace({
 
   const onOpenAutomationSession = useCallback(
     async (sessionId: string) => {
+      // One on another machine opens in that project's remote tab.
+      const remoteCwd = sessionsRef.current.some(
+        (session) => session.id === sessionId,
+      )
+        ? undefined
+        : remoteAgentSessionProject(sessionId);
+      if (remoteCwd) {
+        closeIrgatView();
+        setSidebarTab("sessions", remoteCwd);
+        setProjectCwd(remoteCwd);
+        setRecents(rememberProject(remoteCwd));
+        onSelectRemoteSession(remoteCwd, sessionId);
+        return;
+      }
       const session = await ensureOpenSession(sessionId);
       if (!session)
         throw new Error("This conversation is no longer available.");
@@ -14981,7 +15074,13 @@ function Workspace({
       setRecents(rememberProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
-    [ensureOpenSession, onSelectHistorySession, openFreeChat],
+    [
+      closeIrgatView,
+      ensureOpenSession,
+      onSelectHistorySession,
+      onSelectRemoteSession,
+      openFreeChat,
+    ],
   );
 
   // Session cards in Irgat chats show each session's current state, at most
@@ -16101,12 +16200,39 @@ function Workspace({
       current = false;
     };
   }, [unopenedLaunchesKey]);
+  // A session the Irgat started on another machine reads its state from
+  // there, for its card here and for the chat's session cards.
+  const remoteLaunchStates = useRemoteAgentSessionStates(
+    useMemo(
+      () =>
+        irgatLaunches.filter(
+          (launch) =>
+            isRemoteProjectPath(launch.cwd) &&
+            !sessions.some((entry) => entry.id === launch.sessionId),
+        ),
+      [irgatLaunches, sessions],
+    ),
+  );
+  useEffect(() => {
+    publishRemoteCardSessions(
+      [...remoteLaunchStates.values()].map((summary) => ({
+        id: summary.id,
+        title: sessionDisplayTitle(summary.title, summary.harness),
+        harness: summary.harness,
+        busy: summary.status === "running",
+        needsInput: !!summary.needsInput,
+      })),
+    );
+  }, [remoteLaunchStates]);
   const irgatLaunchesKey = JSON.stringify(
     irgatLaunches.map((launch) => {
       const live = sessions.find((entry) => entry.id === launch.sessionId);
+      const remote = remoteLaunchStates.get(launch.sessionId);
       return live
         ? [launch.sessionId, launchedSessionState(live), live.title]
-        : [
+        : remote
+          ? [launch.sessionId, remoteLaunchedState(remote), remote.title]
+          : [
             launch.sessionId,
             "done",
             storedLaunchTitles.get(launch.sessionId) || launch.title,
