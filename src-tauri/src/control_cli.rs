@@ -323,6 +323,9 @@ Actions:
                   takes text; scroll takes direction/amount/by; press_key takes
                   key; hotkey takes keys. Desktop targets and arbitrary paths
                   are rejected. Only the user can share or enable control.
+                  Undelivered input is retried once in the foreground by
+                  Irgatos; follow any irgatos.note in the result and never
+                  repeat an unconfirmed send, submit or delete unchecked.
   projects.list {} Registered projects, paths and whether this Irgat has access.
   projects.requestAccess {"project":"<registered path or unique name>"}
                   Ask the user once to assign this project to this Irgat.
