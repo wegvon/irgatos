@@ -57,6 +57,12 @@ import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { launchRemoteSession } from "../features/connections/model/remoteAgentLaunch";
 import { waitForRemoteTurn } from "../features/connections/model/remoteCompletion";
 import { loadRemoteSession } from "../features/connections/model/connections";
+import {
+  listRemoteAgentSessions,
+  loadRemoteAgentSession,
+  noteRemoteAgentSession,
+  remoteAgentSessionProject,
+} from "../features/connections/model/remoteAgentSessions";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
@@ -12897,6 +12903,24 @@ function Workspace({
             ),
           );
         };
+        // A session on another machine is read from that machine: one the
+        // CLI listed or started, or one an Irgat chat launched before.
+        const remoteAppSession = async (id: string) => {
+          const ownChats = sourceIrgat
+            ? allIrgatSessionIds(sourceIrgat)
+            : [source.id];
+          const project =
+            remoteAgentSessionProject(id) ??
+            sessionsRef.current
+              .filter((session) => ownChats.includes(session.id))
+              .flatMap((session) => irgatSpawnedSessions(session.blocks))
+              .find(
+                (launch) =>
+                  launch.sessionId === id && isRemoteProjectPath(launch.cwd),
+              )?.cwd;
+          if (!project) return null;
+          return loadRemoteAgentSession(project, id).catch(() => null);
+        };
         const promise = handleAgentApp(
           source,
           payload.requestId,
@@ -12931,7 +12955,8 @@ function Workspace({
                     loadRemoteSession(remote.machineId, remote.sessionId, known),
                   ).then(settle);
                 }
-                return;
+                noteRemoteAgentSession(remote.sessionId, launch.cwd);
+                return remote.sessionId;
               }
               const rememberLaunch = () => {
                 const created =
@@ -13003,6 +13028,9 @@ function Workspace({
               }
             },
             sessions: async (cwd): Promise<AppSessionListing[]> => {
+              // A project on another machine keeps its sessions there.
+              if (isRemoteProjectPath(cwd))
+                return listRemoteAgentSessions(cwd);
               const stored = await listSessionsByProject(cwd);
               const byId = new Map<string, AppSessionListing>();
               for (const session of stored) {
@@ -13039,7 +13067,8 @@ function Workspace({
             session: async (id) => {
               const target =
                 sessionsRef.current.find((session) => session.id === id) ??
-                (await getSession(id));
+                (await getSession(id)) ??
+                (await remoteAppSession(id));
               return target &&
                 !target.orchestrationLeadId &&
                 canReadAgentAppSession(

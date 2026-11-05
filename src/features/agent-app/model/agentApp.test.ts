@@ -205,6 +205,16 @@ describe("agent app commands", () => {
     ]);
   });
 
+  it("returns the ID the machine running the session gave it", async () => {
+    const { source, host } = fixture();
+    vi.mocked(host.start).mockResolvedValueOnce("host-session-1");
+    const result = await handleAgentApp(source, "remote", "sessions.start", {
+      prompt: "Review the open pull requests",
+      notifyOnComplete: false,
+    }, host);
+    expect(result).toEqual(expect.objectContaining({ id: "host-session-1" }));
+  });
+
   it("leaves a hidden Irgat session out of its folder", async () => {
     const { source, host } = fixture();
     host.isIrgat = () => true;

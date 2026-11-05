@@ -140,7 +140,7 @@ export type AgentAppHost = {
     id: string,
     placement?: AppSessionPlacement,
     notifyIrgatId?: string,
-  ): Promise<void>;
+  ): Promise<string | void>;
   sessions(cwd: string): Promise<AppSessionListing[]>;
   session(id: string): Promise<Session | null>;
   readConversation?(session: Session, options: SessionReadOptions): Promise<ReturnType<typeof sessionConversationPage>>;
@@ -1509,11 +1509,9 @@ export async function handleAgentApp(
           "request ID must use letters, digits, underscores or hyphens",
         );
       const launch = startLaunch(source, input, host);
-      // Completion reports follow local sessions only; a session on another
-      // machine is followed from that project's Sessions sidebar.
-      const notifyIrgatId = isRemoteProjectPath(launch.cwd)
-        ? undefined
-        : completionRecipient(source, input, host, true);
+      // A session on another machine reports back too: its finish is read
+      // from the machine that runs it.
+      const notifyIrgatId = completionRecipient(source, input, host, true);
       if (input.worktreeCwd !== undefined) {
         const chosen = (await host.worktrees(launch.cwd)).worktrees.find(
           (tree) =>
@@ -1541,21 +1539,26 @@ export async function handleAgentApp(
           ? undefined
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
             (host.isIrgat(source.id) ? undefined : source.id));
-      const id = `app-${source.id}-${requestId}`;
-      if (besideSessionId)
-        await host.start(
-          launch,
-          id,
-          { direction: placement as SplitDir, besideSessionId },
-          ...(notifyIrgatId ? [notifyIrgatId] : []),
-        );
-      else if (notifyIrgatId) await host.start(launch, id, undefined, notifyIrgatId);
-      else await host.start(launch, id);
+      const requestedId = `app-${source.id}-${requestId}`;
+      // The machine that runs a remote session names it, so the ID it
+      // returns is the one to read, follow up and report on.
+      const started = besideSessionId
+        ? await host.start(
+            launch,
+            requestedId,
+            { direction: placement as SplitDir, besideSessionId },
+            ...(notifyIrgatId ? [notifyIrgatId] : []),
+          )
+        : notifyIrgatId
+          ? await host.start(launch, requestedId, undefined, notifyIrgatId)
+          : await host.start(launch, requestedId);
+      const id = typeof started === "string" && started ? started : requestedId;
       const folder = host.irgatOf?.(source.id)?.folder;
       if (folder && !launch.sidebarHidden)
         fileInIrgatFolder(launch.cwd, id, folder);
       return {
         id,
+        ...(isRemoteProjectPath(launch.cwd) ? { onAnotherMachine: true } : {}),
         cwd: launch.cwd,
         harness: launch.harness,
         model: launch.model,
