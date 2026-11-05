@@ -609,6 +609,7 @@ pub fn run() {
             shared_mcp::shared_mcp_executor_url,
             shared_mcp::shared_mcp_test,
             computer_use::computer_use_status,
+            computer_use::computer_use_update,
             computer_use::computer_use_disable_telemetry,
             computer_use::computer_use_grant_permissions,
             computer_use::computer_use_windows,

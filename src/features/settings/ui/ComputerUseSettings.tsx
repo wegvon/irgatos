@@ -22,12 +22,23 @@ import {
   computerUseServerConfig,
   permissionState,
   permissionsReady,
+  describeDriverUpdate,
+  latestDriverUpdate,
+  loadDriverAutoUpdate,
+  runDriverUpdate,
+  saveDriverAutoUpdate,
   type ComputerUseProvider,
   type ComputerUseStatus,
 } from "../model/computerUse";
 import { MCP_PROVIDER_LABELS, type McpConnection } from "../model/mcp";
 
-type Busy = "status" | "enable" | "telemetry" | "grant" | ComputerUseProvider;
+type Busy =
+  | "status"
+  | "enable"
+  | "telemetry"
+  | "grant"
+  | "update"
+  | ComputerUseProvider;
 
 const PERMISSION_LABELS = {
   granted: "Granted",
@@ -164,6 +175,8 @@ export function ComputerUseSettings({
     (provider) => !activeProviders.has(provider),
   );
   const pending = selected.filter((provider) => inactive.includes(provider));
+  const [autoUpdate, setAutoUpdate] = useState(loadDriverAutoUpdate);
+  const [lastUpdate, setLastUpdate] = useState(latestDriverUpdate);
 
   const setStatus = useCallback((next: ComputerUseStatus) => {
     cachedStatus = next;
@@ -255,6 +268,20 @@ export function ComputerUseSettings({
       setError(String(cause));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function updateNow() {
+    setBusy("update");
+    setError("");
+    try {
+      const update = await runDriverUpdate(invoke, true);
+      setLastUpdate(latestDriverUpdate());
+      if (update.outcome === "updated") await check();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy((current) => (current === "update" ? null : current));
     }
   }
 
@@ -447,6 +474,34 @@ export function ComputerUseSettings({
               ) : null}
             </div>
           ) : null}
+
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+              <label className="flex items-center gap-2 text-content/65">
+                <input
+                  type="checkbox"
+                  checked={autoUpdate}
+                  onChange={(event) => {
+                    saveDriverAutoUpdate(event.target.checked);
+                    setAutoUpdate(event.target.checked);
+                  }}
+                />
+                Keep Cua Driver up to date
+              </label>
+              <SecondaryButton
+                disabled={busy !== null}
+                onClick={() => void updateNow()}
+              >
+                <RefreshCw className="size-3.5" />
+                {busy === "update" ? "Checking…" : "Check now"}
+              </SecondaryButton>
+            </div>
+            <p className="text-[11px] text-content/40">
+              {lastUpdate && describeDriverUpdate(lastUpdate.update)
+                ? `${describeDriverUpdate(lastUpdate.update)} Checked ${new Date(lastUpdate.at).toLocaleString()}.`
+                : "Irgatos checks about once a day and installs new releases with the driver's own updater. It waits while a window is shared; macOS keeps CuaDriver's permissions."}
+            </p>
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
             <span className="text-content/65">

@@ -819,6 +819,7 @@ import {
 } from "../features/irgats/model/irgatGroups";
 import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
 import { useLightpandaAutostart } from "./hooks/useLightpandaAutostart";
+import { useCuaDriverAutoUpdate } from "./hooks/useCuaDriverAutoUpdate";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
 import {
   dropRelays,
@@ -9787,6 +9788,7 @@ function Workspace({
   }, [projectCwd, recents]);
 
   useLightpandaAutostart();
+  useCuaDriverAutoUpdate();
   useHabitWebhooks();
   useIrgatHabits({
     sessions: () => sessionsRef.current,
