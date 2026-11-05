@@ -12,6 +12,7 @@ mod chat_semantic;
 mod check_command;
 mod checkpoint;
 mod codex_irgat_store;
+mod commit_guard;
 mod computer_use;
 mod control;
 pub mod control_cli;
@@ -46,6 +47,7 @@ mod link_preview;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_background;
+mod mac_tools;
 mod mail;
 mod mcp;
 mod menu;
@@ -295,6 +297,7 @@ pub fn run() {
             automations::init(app.handle());
             control::init(app.handle())?;
             secrets::init(app.handle());
+            commit_guard::init(app.handle());
             shared_mcp::init(app.handle())?;
             web_access::init(app.handle())?;
             reminders::init(app.handle());
@@ -490,6 +493,8 @@ pub fn run() {
             browser_agent::browser_agent_reply,
             browser_agent::browser_page_excerpt,
             browser_agent::agent_browser_settings,
+            mac_tools::mac_tools_status,
+            commit_guard::commit_guard_set,
             browser_agent::agent_browser_set_surface,
             browser_agent::agent_browser_open_chrome,
             browser_agent::agent_browser_close_chrome,

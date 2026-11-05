@@ -76,6 +76,7 @@ import {
   type SemanticSearchSettings,
 } from "../model/semanticSearch";
 import { AgentBrowserSettings } from "./AgentBrowserSettings";
+import { MacToolsSettings } from "./MacToolsSettings";
 import { LightpandaSettings } from "./LightpandaSettings";
 import { AgentQuotaSettings } from "./AgentQuotaSettings";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
@@ -5335,6 +5336,13 @@ function IrgatsPage() {
         className="pt-8"
       >
         <AgentBrowserSettings />
+      </section>
+      <section
+        id={settingDomId("irgat-mac-tools")}
+        data-setting-id="irgat-mac-tools"
+        className="pt-8"
+      >
+        <MacToolsSettings />
       </section>
       <section
         id={settingDomId("irgat-lightpanda")}

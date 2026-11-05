@@ -1,0 +1,90 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** One tool as Settings and the agents' note see it; see mac_tools.rs. */
+export type MacTool = {
+  id: string;
+  label: string;
+  what: string;
+  installed: boolean;
+  /** Undefined until checked; whether its sign-in check passed. */
+  ready?: boolean | null;
+  detail?: string | null;
+};
+
+export type MacToolsStatus = {
+  tools: MacTool[];
+  commitGuard: { enabled: boolean; gitleaksInstalled: boolean };
+};
+
+/** Tools agents read with through tools.run. */
+export const READ_TOOL_IDS = [
+  "coolify",
+  "dokploy",
+  "wrangler",
+  "cloudflared",
+  "tailscale",
+  "stripe",
+  "treg",
+  "gh",
+] as const;
+
+export function loadMacTools(check = false): Promise<MacToolsStatus> {
+  return invoke<MacToolsStatus>("mac_tools_status", { check });
+}
+
+let installedOnce: Promise<Set<string>> | null = null;
+
+/** Installed tool ids, looked up once per app run. */
+export function installedMacTools(): Promise<Set<string>> {
+  installedOnce ??= loadMacTools(false)
+    .then(
+      (status) =>
+        new Set(status.tools.filter((tool) => tool.installed).map((tool) => tool.id)),
+    )
+    .catch(() => {
+      installedOnce = null;
+      return new Set<string>();
+    });
+  return installedOnce;
+}
+
+const hinted = new Set<string>();
+
+/** True the first time a session takes a turn during this app run. */
+export function claimMacToolsHint(sessionId: string): boolean {
+  if (hinted.has(sessionId)) return false;
+  hinted.add(sessionId);
+  return true;
+}
+
+/**
+ * What an agent hears once about the user's own command-line tools, only
+ * naming what is installed. Empty when nothing useful is.
+ */
+export function macToolsContext(cli: string, installed: ReadonlySet<string>): string {
+  const readers = READ_TOOL_IDS.filter((id) => installed.has(id));
+  const lines: string[] = [];
+  if (readers.length) {
+    lines.push(
+      `The user's own command-line tools are signed in on this Mac and Irgatos lets you read with them safely: ${readers.join(", ")}. \`${cli} tools.list\` shows what each covers; \`${cli} tools.run --json '{"tool":"${readers[0]}","args":[...]}'\` runs one with arguments that only read (list, get, logs, status). \`${cli} servers.check\` checks websites (status, speed, certificate days left) and \`${cli} servers.health\` a server's disk, memory and containers over SSH. Use these for questions about the user's servers, sites, deployments and payments before anything else. Changes (restart, deploy, DNS, settings, refunds) are refused there: ask the user in this chat, naming the exact step, and do it in your own shell only after their yes.`,
+    );
+  }
+  if (installed.has("stripe"))
+    lines.push(
+      "- Stripe: add --live to see real payments; without it Stripe answers from test mode. Never create, refund, cancel or change anything in Stripe.",
+    );
+  if (installed.has("treg"))
+    lines.push(
+      `- treg is the user's tools registry (treg.to): it reaches third-party APIs with keys kept on its server, so prefer it to asking the user for a new API key. Find tools with \`${cli} tools.run --json '{"tool":"treg","args":["catalog","search","<task>"]}'\` and see a tool's price with catalog get. \`treg call\` is billed per call: before the first paid call in a chat, tell the user the tool and its price and wait for their yes; then run it in your own shell.`,
+    );
+  if (installed.has("op"))
+    lines.push(
+      `- Sign-ins: when a site in the browser needs signing in for work the user asked for, open its sign-in page and run \`${cli} secrets.login --json '{"onePassword":true}'\`. It fills the user's 1Password login saved for that site; 1Password asks the user to allow it and you never see the values.`,
+    );
+  if (installed.has("gitleaks"))
+    lines.push(
+      "- Your commits are checked by gitleaks for passwords and keys. If one is stopped, take the secret out of the files (into the Irgatos Vault or an ignored .env) and commit again; never bypass the check with --no-verify.",
+    );
+  if (!lines.length) return "";
+  return `<irgatos_tools>\n${lines.join("\n")}\n</irgatos_tools>`;
+}

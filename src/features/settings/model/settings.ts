@@ -301,6 +301,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "browser chrome irgatos chrome google sign in login passkey panel agents web",
   },
   {
+    id: "irgat-mac-tools",
+    section: "irgats",
+    label: "Mac tools",
+    keywords:
+      "coolify dokploy cloudflare wrangler cloudflared tailscale stripe treg github gh 1password op gitleaks commit secret cli tools servers",
+  },
+  {
     id: "irgat-lightpanda",
     section: "irgats",
     label: "Headless browser for Irgats",

@@ -185,7 +185,8 @@ fn request_grant(host: &Inner, namespace: &str, token: &str) -> Result<Grant, St
 /// the same way, scoped to the thread the chat was started for, and so are
 /// `feed.*`, which only read the user's interests and add posts to the Feed,
 /// and `browser.*`, which work in the browser of the turn's own window, and
-/// `secrets.*`, which never hand a value to the agent.
+/// `secrets.*`, which never hand a value to the agent, and `tools.*` and
+/// `servers.*`, which only read with the user's own command-line tools.
 const READ_ONLY_APP_ACTIONS: [&str; 1] = ["code.search"];
 
 /// The session and folder an app action answered by the app itself is scoped
@@ -267,7 +268,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 || crate::mail::AGENT_ACTIONS.contains(&action)
                 || crate::feed::AGENT_ACTIONS.contains(&action)
                 || crate::browser_agent::AGENT_ACTIONS.contains(&action)
-                || crate::secrets::AGENT_ACTIONS.contains(&action))
+                || crate::secrets::AGENT_ACTIONS.contains(&action)
+                || crate::mac_tools::AGENT_ACTIONS.contains(&action))
         {
             let (session, cwd, window) = {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
@@ -279,6 +281,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 crate::browser_agent::agent_action(app, &session, &window, action, &request.input)?
             } else if action.starts_with("secrets.") {
                 crate::secrets::agent_action(app, &session, &window, &cwd, action, &request.input)?
+            } else if action.starts_with("tools.") || action.starts_with("servers.") {
+                crate::mac_tools::agent_action(app, &cwd, action, &request.input)?
             } else if action.starts_with("feed.") {
                 crate::feed::agent_action(app, &session, action, &request.input)?
             } else {

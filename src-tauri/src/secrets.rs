@@ -19,6 +19,7 @@
 //! the rest of that chat.
 
 mod http;
+mod one_password;
 mod redact;
 mod run;
 mod vault;
@@ -690,9 +691,18 @@ pub(crate) fn agent_action(
                 "note": "The user sees a masked input card in this chat. End your turn now and do not ask them to paste the value in chat. When they save it Irgatos continues your request; then use the placeholder in app secrets.http. You will never see the value.",
             }))
         }
-        "secrets.list" => with_existing(app, list_core_empty(), |loaded| {
-            Ok(list_core(loaded, session_id))
-        }),
+        "secrets.list" => {
+            let mut listed = with_existing(app, list_core_empty(), |loaded| {
+                Ok(list_core(loaded, session_id))
+            })?;
+            if one_password::installed() {
+                listed["onePassword"] = json!({
+                    "available": true,
+                    "note": "The user's 1Password logins can be filled too: open the site's sign-in page, then secrets.login {\"onePassword\":true}. 1Password asks the user to allow it; you never see the values.",
+                });
+            }
+            Ok(listed)
+        }
         "secrets.http" => {
             let checked = with_existing(app, None, |loaded| {
                 http_prepare(loaded, session_id, input, now()).map(Some)
@@ -745,8 +755,16 @@ pub(crate) fn agent_action(
                 .map_err(|e| format!("secrets.login: {e}"))?;
             let url = crate::browser_agent::page_url(app, window)?;
             let target = page_target(&url)?;
+            if let Some(choice) = &input.one_password {
+                return one_password_login(app, window, &target, choice, input.submit.unwrap_or(true));
+            }
+            let name = input
+                .name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .ok_or("secrets.login takes the vault login's \"name\", or \"onePassword\":true for the user's 1Password login for this page")?;
             let checked = with_existing(app, None, |loaded| {
-                login_prepare(loaded, session_id, &input.name, &target, input.purpose.as_deref(), now()).map(Some)
+                login_prepare(loaded, session_id, &name, &target, input.purpose.as_deref(), now()).map(Some)
             })?
             .ok_or("No secrets are saved. The user can add a login in Settings > Vault.")?;
             let login = match checked {
@@ -790,11 +808,54 @@ pub(crate) fn agent_action(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct LoginInput {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    /// true for the 1Password login whose sites include the page, or an
+    /// item's title or id.
+    #[serde(default)]
+    one_password: Option<Value>,
     #[serde(default)]
     submit: Option<bool>,
     #[serde(default)]
     purpose: Option<String>,
+}
+
+/// `secrets.login` from the user's 1Password. 1Password asks the user to
+/// allow access; the values go into the page and are scrubbed from the reply.
+fn one_password_login(
+    app: &AppHandle,
+    window: &str,
+    target: &http::Target,
+    choice: &Value,
+    submit: bool,
+) -> Result<Value, String> {
+    let choice = match choice {
+        Value::Bool(true) => None,
+        Value::String(text) if !text.trim().is_empty() => Some(text.as_str()),
+        _ => return Err("onePassword is true, or a 1Password item's title or id".into()),
+    };
+    let login = one_password::login(choice, target)?;
+    let filled = crate::browser_agent::fill_login(
+        app,
+        window,
+        &login.username,
+        &login.password,
+        &login.item.hosts,
+        submit,
+    );
+    let secret_values = scrub_values(app);
+    let mut plain: Vec<&str> = secret_values.iter().map(|v| v.as_str()).collect();
+    plain.push(login.password.as_str());
+    let scrub = |text: &str| redact::all(text, &plain);
+    let mut result = filled.map_err(|error| scrub(&error))?;
+    redact::json(&mut result, &scrub);
+    if let Value::Object(map) = &mut result {
+        map.insert(
+            "onePassword".into(),
+            json!({ "item": login.item.title, "vault": login.item.vault }),
+        );
+    }
+    Ok(result)
 }
 
 /// The Browser page a login would go to, as a host to check.

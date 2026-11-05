@@ -800,6 +800,12 @@ import {
 } from "../features/irgats/model/irgatFiles";
 import { useIrgatHabits } from "./hooks/useIrgatHabits";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
+import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
+import {
+  claimMacToolsHint,
+  installedMacTools,
+  macToolsContext,
+} from "../features/macTools/model/macTools";
 import { useIrgatApprovalRules } from "./hooks/useIrgatApprovalRules";
 import {
   irgatIntroductionPrompt,
@@ -9413,6 +9419,15 @@ function Workspace({
               appContext.push(browserPageContext(browserPage, excerpt));
             }
           }
+          // Any chat can read with the user's own command-line tools; it
+          // hears which are installed, once.
+          if (!rawCommand && !orchestrator.forSession(sessionId) && claimMacToolsHint(sessionId)) {
+            const tools = macToolsContext(
+              `${shellPath(await invoke<string>("app_cli_path"))} app`,
+              await installedMacTools(),
+            );
+            if (tools) appContext.push(tools);
+          }
           // A chat started from the Mail page hears about its thread once.
           const mailLink =
             rawCommand || orchestrator.forSession(sessionId)
@@ -9804,6 +9819,11 @@ function Workspace({
   useEffect(() => {
     void ensureMainIrgat(projectCwd).catch(() => undefined);
   }, [projectCwd, recents]);
+
+  // The watch Irgat keeps an eye on servers and sites; set up once.
+  useEffect(() => {
+    void ensureWatchIrgat().catch(() => undefined);
+  }, []);
 
   useLightpandaAutostart();
   useCuaDriverAutoUpdate();

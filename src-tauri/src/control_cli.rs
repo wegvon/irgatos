@@ -82,13 +82,17 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 74] = [
+const APP_ACTIONS: [&str; 78] = [
     "code.search",
     "secrets.request",
     "secrets.list",
     "secrets.http",
     "secrets.run",
     "secrets.login",
+    "tools.list",
+    "tools.run",
+    "servers.check",
+    "servers.health",
     "browser.state",
     "browser.read",
     "browser.find",
@@ -159,9 +163,9 @@ const APP_ACTIONS: [&str; 74] = [
     "chat.card",
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
-code.search, browser.*, mail.*, feed.* and secrets.* are the exceptions: they
-work during any agent turn started in Irgatos (mail.* only in a chat started
-from the Mail page).
+code.search, browser.*, mail.*, feed.*, secrets.*, tools.* and servers.* are
+the exceptions: they work during any agent turn started in Irgatos (mail.*
+only in a chat started from the Mail page).
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -222,14 +226,44 @@ Actions:
                   commands). No shell and no input. Returns exitCode,
                   timedOut, stdout and stderr, scrubbed like secrets.http.
   secrets.login {"name":"GITHUB_LOGIN","submit":true,"purpose":"deploy"}
+                  or {"onePassword":true} or {"onePassword":"<item title or id>"}
                   Fill a vault login (username and password) into the login
                   form of the page open in the Irgatos Browser, and submit it
-                  (submit defaults to true). Only on HTTPS pages of the
+                  (submit defaults to true). With onePassword the login comes
+                  from the user's 1Password: the item whose saved websites
+                  include the page (several fits come back as a list to ask
+                  the user about). 1Password asks the user to allow it; you
+                  get the item's title, never the values. Only on HTTPS pages of the
                   login's sites; refused, and nothing is filled, anywhere
                   else. A username-only step fills the username; call again
                   on the password step. Returns what was filled, never the
                   values. browser.eval pauses for 2 minutes afterwards. Placeholders mean nothing anywhere
                   else: your own shell and tools get the literal text.
+  tools.list    {} The user's command-line tools Irgatos can read with
+                  (coolify, dokploy, wrangler, cloudflared, tailscale, stripe,
+                  treg, gh): whether each is installed, what it covers, the
+                  words that count as reading, and an example.
+  tools.run     {"tool":"coolify","args":["app","list","--format","json"],
+                  "timeoutSeconds":30,"maxChars":20000}  (timeout 1-35 s)
+                  Run one of those tools with arguments that only read: list,
+                  get, logs, status and the like. Irgatos runs it without a
+                  shell, as the user's own sign-in, and scrubs secrets from
+                  the output. Anything that changes, deploys, restarts, pays,
+                  calls a paid API or shows a secret (env, tokens, config) is
+                  refused and nothing runs. Stripe reads test mode unless
+                  args include --live. Returns exitCode, timedOut, stdout,
+                  stderr.
+  servers.check {"urls":["idealhosting.net","https://panel.example.com"],
+                  "certificates":true}
+                  Whether 1-20 websites answer: status, response time in ms,
+                  the address it ended at, and the days left on its HTTPS
+                  certificate. "down" counts the ones that failed.
+  servers.health {"host":"<ssh name or user@host>"}
+                  A fixed read-only look at a server over SSH with the user's
+                  keys: uptime and load, disk, memory, running and stopped
+                  Docker containers, failed services. Never asks for a
+                  password; a server that needs one returns a note to tell
+                  the user.
   browser.state {} The Irgatos Browser the user sees beside this chat: whether
                   it is open and shown, the active page's url, title and
                   loading state, and its tabs.
