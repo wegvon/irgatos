@@ -957,6 +957,11 @@ import {
   chatDockItem,
   dockKindsFromKey,
   dockedChatId,
+  dockedIrgatId,
+  dockedProjectPath,
+  irgatDockItem,
+  setDockedProjectChat,
+  useDockedProjectChats,
   getDockLayout,
   isDocked as isSurfaceDocked,
   openInDock,
@@ -14743,10 +14748,17 @@ function Workspace({
     (item: DockItem) => {
       undockSurfaceNow(item);
       const chatId = dockedChatId(item);
-      if (chatId) openFreeChat(chatId);
+      const irgatId = dockedIrgatId(item);
+      const projectPath = dockedProjectPath(item);
+      if (chatId) {
+        if (isFreeChatSession(sessionsRef.current.find((s) => s.id === chatId)))
+          openFreeChat(chatId);
+        else void onSelectHistorySession(chatId);
+      } else if (irgatId) void onOpenIrgat(irgatId);
+      else if (projectPath) onSelectProject(projectPath);
       else openSurfacePage[item as DockKind]();
     },
-    [openSurfacePage, openFreeChat],
+    [openSurfacePage, openFreeChat, onOpenIrgat, onSelectProject, onSelectHistorySession],
   );
   const onOpenChatInPanel = useCallback((id: string) => {
     openInDock(chatDockItem(id));
@@ -14768,8 +14780,47 @@ function Workspace({
       });
     }
   }, [dockedChatIds, ensureOpenSession]);
+  // Irgats pinned in panels: load each one's main chat (making it, as
+  // opening the Irgat would); a panel whose Irgat is gone goes too.
+  const dockedIrgatIds = useMemo(
+    () =>
+      [...dockedSurfaces]
+        .map(dockedIrgatId)
+        .filter((id): id is string => !!id),
+    [dockedSurfaces],
+  );
+  useEffect(() => {
+    for (const irgatId of dockedIrgatIds) {
+      const sessionId = findIrgat(irgatId)?.sessionId;
+      if (
+        sessionId &&
+        sessionsRef.current.some((session) => session.id === sessionId)
+      )
+        continue;
+      void ensureIrgatSession(irgatId, {
+        home: homeDir,
+        load: ensureOpenSession,
+        create: (path) => newDefaultSession(path),
+        add: (created) => {
+          sessionsRef.current = [...sessionsRef.current, created];
+          setSessions(sessionsRef.current);
+        },
+      }).then((session) => {
+        if (!session && !findIrgat(irgatId))
+          undockSurfaceNow(irgatDockItem(irgatId));
+      });
+    }
+  }, [dockedIrgatIds, ensureOpenSession, irgatsSnap]);
+  const dockedProjectChats = useDockedProjectChats();
   const dockedChatLabel = useCallback(
     (item: DockItem) => {
+      const irgatId = dockedIrgatId(item);
+      if (irgatId) {
+        const irgat = findIrgat(irgatId);
+        return irgat ? irgatLook(irgat).name : "Irgat";
+      }
+      const projectPath = dockedProjectPath(item);
+      if (projectPath) return projectName(projectPath);
       const chatId = dockedChatId(item);
       if (!chatId) return defaultDockLabel(item);
       return (
@@ -14778,7 +14829,7 @@ function Workspace({
         "Chat"
       );
     },
-    [freeChatList, sessions],
+    [freeChatList, sessions, irgatsSnap],
   );
 
   /** Opens a fresh chat on the Chat page, or `beside` the one open there. */
@@ -16767,11 +16818,118 @@ function Workspace({
               labelFor={dockedChatLabel}
               leadingInset={!(projectRailOpen || compactProjectRail)}
               render={(kind, dockFocused) => {
+                // A chat already in front in the main area is not drawn a
+                // second time in a panel.
+                const pageOpen =
+                  searchViewOpen ||
+                  settingsOpen ||
+                  inboxViewOpen ||
+                  notesViewOpen ||
+                  automationsViewOpen ||
+                  kanbanViewOpen ||
+                  fleetViewOpen ||
+                  mailViewOpen ||
+                  ideasViewOpen ||
+                  feedViewOpen ||
+                  chatViewOpen;
+                const inMainArea = (sessionId: string) =>
+                  !pageOpen &&
+                  (irgatViewId
+                    ? irgatViewId === sessionId
+                    : !!activeTab &&
+                      leafIds(activeTab.layout).includes(sessionId));
+                const dockedPane = (session: Session) =>
+                  inMainArea(session.id) ? (
+                    <DockedElsewhereNotice />
+                  ) : (
+                    <SessionPane
+                      {...sessionPaneProps}
+                      key={session.id}
+                      session={session}
+                      visible
+                      focused={dockFocused}
+                      inSplit={false}
+                      addToChatTarget={false}
+                      composerFocused={dockFocused}
+                      composerFocusToken={composerFocusToken}
+                      onSecondOpinion={undefined}
+                      onHandoff={undefined}
+                    />
+                  );
+                const loading = (
+                  <div className="grid flex-1 place-items-center text-[12px] text-content/45">
+                    Loading chat…
+                  </div>
+                );
+                const panelIrgatId = dockedIrgatId(kind);
+                if (panelIrgatId) {
+                  const sessionId = findIrgat(panelIrgatId)?.sessionId;
+                  const irgatSession = sessionId
+                    ? sessions.find((session) => session.id === sessionId)
+                    : undefined;
+                  return irgatSession ? dockedPane(irgatSession) : loading;
+                }
+                const panelProject = dockedProjectPath(kind);
+                if (panelProject) {
+                  const choices = sessions.filter(
+                    (session) =>
+                      sameProjectPath(session.cwd, panelProject) &&
+                      !session.inboxAsk &&
+                      !session.ephemeral &&
+                      !isIrgatSession(session.id) &&
+                      !isFreeChatSession(session),
+                  );
+                  const chosen =
+                    choices.find(
+                      (session) =>
+                        session.id === dockedProjectChats[panelProject],
+                    ) ??
+                    choices.find((session) => session.busy) ??
+                    choices[choices.length - 1];
+                  return (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                      {choices.length > 1 ? (
+                        <div className="flex h-8 shrink-0 items-center gap-2 border-b border-stroke px-2">
+                          <select
+                            aria-label="Chat shown in this panel"
+                            value={chosen?.id ?? ""}
+                            onChange={(event) =>
+                              setDockedProjectChat(
+                                panelProject,
+                                event.target.value,
+                              )
+                            }
+                            className="min-w-0 flex-1 truncate rounded bg-transparent text-[12px] text-content/80 outline-none hover:bg-content/5"
+                          >
+                            {choices.map((session) => (
+                              <option key={session.id} value={session.id}>
+                                {(session.busy ? "● " : "") +
+                                  sessionDisplayTitle(
+                                    session.title,
+                                    session.harness,
+                                  )}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
+                      {chosen ? (
+                        dockedPane(chosen)
+                      ) : (
+                        <div className="grid flex-1 place-items-center p-6 text-center text-[12px] text-content/50">
+                          No open chats in this project yet. Open one from the
+                          sidebar and it shows here.
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
                 const panelChatId = dockedChatId(kind);
                 if (panelChatId) {
                   const chat = sessions.find(
                     (session) => session.id === panelChatId,
                   );
+                  if (chat && !isFreeChatSession(chat)) return dockedPane(chat);
                   return chat ? (
                     <SessionPane
                       {...sessionPaneProps}
@@ -18105,6 +18263,15 @@ function ChatInPanelNotice({ onShow }: { onShow: () => void }) {
           Show panel
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Stands in for a chat already in front in the main area. */
+function DockedElsewhereNotice() {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-center p-6 text-center text-[12px] text-content/50">
+      Open in the main area right now.
     </div>
   );
 }

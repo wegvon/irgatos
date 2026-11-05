@@ -23,18 +23,45 @@ export const DOCK_KINDS = [
 export type DockKind = (typeof DOCK_KINDS)[number];
 
 /**
- * What a dock slot holds: a sidebar view, or one chat of its own
- * (`chat:<session id>`), so several chats can stand side by side.
+ * What a dock slot holds: a sidebar view, one chat of its own
+ * (`chat:<session id>`), an Irgat's main chat (`irgat:<irgat id>`) or a
+ * project (`project:<path>`), so any of them can stand side by side.
  */
-export type DockItem = DockKind | `chat:${string}`;
+export type DockItem =
+  | DockKind
+  | `chat:${string}`
+  | `irgat:${string}`
+  | `project:${string}`;
 
 export function chatDockItem(sessionId: string): DockItem {
   return `chat:${sessionId}`;
 }
 
-/** The chat a `chat:<id>` slot shows, or undefined for a sidebar view. */
+export function irgatDockItem(irgatId: string): DockItem {
+  return `irgat:${irgatId}`;
+}
+
+export function projectDockItem(path: string): DockItem {
+  return `project:${path}`;
+}
+
+function afterPrefix(item: string, prefix: string): string | undefined {
+  return item.startsWith(prefix) ? item.slice(prefix.length) : undefined;
+}
+
+/** The chat a `chat:<id>` slot shows, or undefined for anything else. */
 export function dockedChatId(item: DockItem): string | undefined {
-  return item.startsWith("chat:") ? item.slice(5) : undefined;
+  return afterPrefix(item, "chat:");
+}
+
+/** The Irgat an `irgat:<id>` slot shows, or undefined for anything else. */
+export function dockedIrgatId(item: DockItem): string | undefined {
+  return afterPrefix(item, "irgat:");
+}
+
+/** The project a `project:<path>` slot shows, or undefined for anything else. */
+export function dockedProjectPath(item: DockItem): string | undefined {
+  return afterPrefix(item, "project:");
 }
 
 export const DOCK_LABELS: Record<DockKind, string> = {
@@ -92,7 +119,8 @@ function isDockKind(value: unknown): value is DockKind {
 export function isDockItem(value: unknown): value is DockItem {
   return (
     isDockKind(value) ||
-    (typeof value === "string" && /^chat:\S+$/.test(value))
+    (typeof value === "string" && /^(chat|irgat):\S+$/.test(value)) ||
+    (typeof value === "string" && /^project:[^\n]+$/.test(value))
   );
 }
 
@@ -394,6 +422,57 @@ export function undockSurfaceNow(kind: DockItem) {
   setDockLayout(undockSurface(getDockLayout(), kind));
 }
 
+// ------------------------------------------------- project panel choice ----
+
+const PROJECT_CHOICE_KEY = "irgatos.surfaceDocks.projectChat.v1";
+let projectChoice: Record<string, string> | null = null;
+const choiceListeners = new Set<() => void>();
+
+function getProjectChoices(): Record<string, string> {
+  if (projectChoice) return projectChoice;
+  try {
+    const raw = JSON.parse(
+      window.localStorage.getItem(PROJECT_CHOICE_KEY) ?? "{}",
+    );
+    projectChoice =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? Object.fromEntries(
+            Object.entries(raw).filter(
+              (entry): entry is [string, string] =>
+                typeof entry[1] === "string",
+            ),
+          )
+        : {};
+  } catch {
+    projectChoice = {};
+  }
+  return projectChoice;
+}
+
+/** Which chat a docked project shows, chosen in its panel. */
+export function setDockedProjectChat(path: string, sessionId: string) {
+  projectChoice = { ...getProjectChoices(), [path]: sessionId };
+  try {
+    window.localStorage.setItem(PROJECT_CHOICE_KEY, JSON.stringify(projectChoice));
+  } catch {
+    /* storage unavailable */
+  }
+  for (const listener of choiceListeners) listener();
+}
+
+export function useDockedProjectChats(): Record<string, string> {
+  return useSyncExternalStore(
+    (listener) => {
+      choiceListeners.add(listener);
+      return () => {
+        choiceListeners.delete(listener);
+      };
+    },
+    getProjectChoices,
+    () => ({}),
+  );
+}
+
 // ------------------------------------------------------------ reveal -------
 
 let reveal: { kind: DockItem; at: number } | null = null;
@@ -460,6 +539,39 @@ export function markDockDragEnded(kind: DockItem) {
   suppressClick = { kind, until: performance.now() + 400 };
 }
 
+/**
+ * Lets a list that already reorders by dragging (Irgats, projects) also
+ * dock an item: past the list, over the window, the drag becomes a dock
+ * drag; back over the list it reorders again.
+ */
+export function dockReorderDrop(toItem: (id: string) => DockItem) {
+  // Only the docks and the workspace answer; over the sidebar the list
+  // keeps reordering.
+  const over = (_id: string, event: PointerEvent): DockDrop | null =>
+    dockDropFromPoint(event.clientX, event.clientY);
+  return {
+    onMove(id: string, event: PointerEvent) {
+      const drop = over(id, event);
+      setDockDrag(
+        drop
+          ? { kind: toItem(id), x: event.clientX, y: event.clientY, drop }
+          : null,
+      );
+      return drop !== null;
+    },
+    onDrop(id: string, event: PointerEvent) {
+      const drop = over(id, event);
+      setDockDrag(null);
+      if (!drop) return false;
+      dockSurfaceNow(toItem(id), drop);
+      return true;
+    },
+    onEnd() {
+      setDockDrag(null);
+    },
+  };
+}
+
 /** Share of a column's width, from either edge, that drops beside it. */
 const COLUMN_EDGE_SHARE = 0.22;
 
@@ -510,4 +622,13 @@ export function viewOwnsKey(event: Event, kind: DockKind): boolean {
   const target = event.target;
   if (!(target instanceof Element)) return false;
   return target.closest(`[data-dock-item="${kind}"]`) !== null;
+}
+
+/**
+ * Like dockDropFromPoint, but only over docked columns: for drags whose
+ * own targets (workspace panes) fill the middle.
+ */
+export function dockColumnDropFromPoint(x: number, y: number): DockDrop | null {
+  const drop = dockDropFromPoint(x, y);
+  return drop && drop.type !== "side" ? drop : null;
 }

@@ -3,6 +3,7 @@ import {
   AppWindow,
   Archive,
   BellOff,
+  Columns,
   FolderOpen,
   FolderTree,
   ImagePlus,
@@ -19,6 +20,10 @@ import {
   type ExternalEditor,
 } from "../../platform/tauri/fs";
 import { IS_MAC, IS_WIN } from "../../platform/tauri/platform";
+import {
+  openInDock,
+  projectDockItem,
+} from "../../features/workspace/model/surfaceDock";
 import { projectKey, projectName } from "../../shared/lib/paths";
 import {
   loadPinnedProjects,
@@ -110,6 +115,7 @@ function projectMenuExtraItems(
     },
   ];
   const items: TabGroupMenuExtraItem[] = [
+    { id: "dock-panel", label: "Open in panel", icon: Columns },
     {
       id: "background",
       label: "Background image",
@@ -372,6 +378,8 @@ export function useProjectMenu({
       onOpenNotificationSettings?.(path);
     } else if (action === "pin" || action === "unpin") {
       toggleProjectPin(path);
+    } else if (action === "dock-panel") {
+      openInDock(projectDockItem(path));
     } else if (action === "background") {
       setBackgroundProject({
         project: key,

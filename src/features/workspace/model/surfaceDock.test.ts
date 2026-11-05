@@ -12,6 +12,10 @@ import {
   chatDockItem,
   dockKindsFromKey,
   dockedChatId,
+  dockedIrgatId,
+  dockedProjectPath,
+  irgatDockItem,
+  projectDockItem,
   type DockLayout,
 } from "./surfaceDock";
 
@@ -193,5 +197,18 @@ describe("chat panels", () => {
       "chat:x",
       "notes",
     ]);
+  });
+});
+
+describe("Irgat and project panels", () => {
+  it("keeps Irgats and projects, paths with spaces included", () => {
+    const project = projectDockItem("/Users/t/My Projects/site");
+    const layout = normalizeDockLayout({
+      left: [{ items: [irgatDockItem("i1"), project, "irgat:", "project:"] }],
+    });
+    expect(shape(layout).left).toEqual([["irgat:i1", project]]);
+    expect(dockedIrgatId("irgat:i1")).toBe("i1");
+    expect(dockedProjectPath(project)).toBe("/Users/t/My Projects/site");
+    expect(dockedProjectPath("irgat:i1")).toBeUndefined();
   });
 });

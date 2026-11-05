@@ -25,6 +25,13 @@ import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
 import { useProjectDiffStats } from "../../features/source-control/hooks/useProjectDiffStats";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
+import {
+  dockReorderDrop,
+  projectDockItem,
+} from "../../features/workspace/model/surfaceDock";
+
+/** Dragged past the rail, a project docks beside the workspace instead. */
+const PROJECT_DOCK_DROP = dockReorderDrop(projectDockItem);
 import { useTabGroupLogos } from "../../features/projects/hooks/useTabGroupLogos";
 import {
   loadProjectRailWidth,
@@ -409,8 +416,18 @@ export function ProjectRail({
     !!irgats?.activeId;
   const pinnedIds = sections.pinned.map((item) => item.path);
   const projectIds = groupedProjectSections.ungrouped.map((item) => item.path);
-  const pinnedSortable = useAnimatedReorder(pinnedIds, onReorderPinned, "y");
-  const projectSortable = useAnimatedReorder(projectIds, onReorderProjects, "y");
+  const pinnedSortable = useAnimatedReorder(
+    pinnedIds,
+    onReorderPinned,
+    "y",
+    PROJECT_DOCK_DROP,
+  );
+  const projectSortable = useAnimatedReorder(
+    projectIds,
+    onReorderProjects,
+    "y",
+    PROJECT_DOCK_DROP,
+  );
   return (
     <ProjectAlertsContext.Provider value={projectAlerts}>
     <nav
@@ -905,6 +922,7 @@ function ProjectGroupSection({
     items.map((item) => item.path),
     onReorder,
     "y",
+    PROJECT_DOCK_DROP,
   );
   const countLabel = `${items.length} ${items.length === 1 ? "project" : "projects"}`;
   const expanded = !group.collapsed;

@@ -188,6 +188,12 @@ import {
 } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { DevModeSlot, IconButton, TabVisitNav } from "./TitleBar";
+import {
+  chatDockItem,
+  dockColumnDropFromPoint,
+  dockSurfaceNow,
+  setDockDrag,
+} from "../../features/workspace/model/surfaceDock";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
 import { Popover } from "../../shared/ui/Popover";
 import { uiFontBump } from "../../shared/ui/uiFontBump";
@@ -3891,6 +3897,26 @@ export const SessionCard = memo(function SessionCard({
           : null,
       );
       if (!onPlaceOnPane) return;
+      // Over a docked column the chat opens in a panel of its own there.
+      const dockDrop = dockColumnDropFromPoint(ev.clientX, ev.clientY);
+      setDockDrag(
+        dockDrop
+          ? {
+              kind: chatDockItem(session.id),
+              x: ev.clientX,
+              y: ev.clientY,
+              drop: dockDrop,
+            }
+          : null,
+      );
+      if (dockDrop) {
+        setExternalPaneDrop({
+          fromId: session.id,
+          overId: null,
+          edge: "left",
+        });
+        return;
+      }
       const over = paneDropFromPoint(ev.clientX, ev.clientY);
       if (!over || over.id === session.id) {
         setExternalPaneDrop({
@@ -3922,6 +3948,7 @@ export const SessionCard = memo(function SessionCard({
       restoreSelection();
       setDragging(false);
       setExternalPaneDrop(null);
+      setDockDrag(null);
       setListTarget(null);
       try {
         handle.releasePointerCapture(pointerId);
@@ -3936,6 +3963,13 @@ export const SessionCard = memo(function SessionCard({
         : null;
       if (listOver) {
         onListDrop?.(session.id, listOver);
+        return;
+      }
+      const dockDrop = onPlaceOnPane
+        ? dockColumnDropFromPoint(lastX, lastY)
+        : null;
+      if (dockDrop) {
+        dockSurfaceNow(chatDockItem(session.id), dockDrop);
         return;
       }
       const over = paneDropFromPoint(lastX, lastY);

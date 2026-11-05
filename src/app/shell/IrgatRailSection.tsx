@@ -21,6 +21,11 @@ import {
 import { Popover, type PopoverAnchor } from "../../shared/ui/Popover";
 import { Shimmer } from "../../shared/ui/Shimmer";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
+import {
+  dockReorderDrop,
+  irgatDockItem,
+  openInDock,
+} from "../../features/workspace/model/surfaceDock";
 import { IrgatRailMascot } from "../../features/irgats/ui/IrgatRailMascot";
 import { IrgatIntroPopover } from "../../features/irgats/ui/IrgatIntro";
 import { ProjectBackgroundDialog } from "../../features/projects/ui/ProjectBackgroundDialog";
@@ -176,7 +181,9 @@ export function IrgatRailSection({
   const showIntro =
     introAvailable && irgats.length === 0 && !irgatIntroDismissed();
   const ids = irgats.map((irgat) => irgat.id);
-  const sortable = useAnimatedReorder(ids, reorderIrgats, "y");
+  // Dragged past the rail, an Irgat docks beside the workspace instead.
+  const dockDrop = useMemo(() => dockReorderDrop(irgatDockItem), []);
+  const sortable = useAnimatedReorder(ids, reorderIrgats, "y", dockDrop);
   const [menu, setMenu] = useState<{ id: string; anchor: PopoverAnchor }>();
   const [chatMenu, setChatMenu] = useState<{
     irgatId: string;
@@ -559,6 +566,10 @@ export function IrgatRailSection({
             setMenu(undefined);
             setBackground(menu.id);
           }}
+          onOpenInPanel={() => {
+            setMenu(undefined);
+            openInDock(irgatDockItem(menu.id));
+          }}
           onDelete={() => {
             setMenu(undefined);
             onDelete(menu.id);
@@ -661,6 +672,10 @@ export function IrgatContextMenu({
       irgatId={irgatId}
       anchor={anchor}
       onBackground={() => setBackground(true)}
+      onOpenInPanel={() => {
+        onClose();
+        openInDock(irgatDockItem(irgatId));
+      }}
       onDelete={() => {
         onClose();
         onDelete(irgatId);
@@ -678,12 +693,14 @@ function IrgatMenu({
   irgatId,
   anchor,
   onBackground,
+  onOpenInPanel,
   onDelete,
   onClose,
 }: {
   irgatId: string;
   anchor: PopoverAnchor;
   onBackground: () => void;
+  onOpenInPanel: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -752,6 +769,18 @@ function IrgatMenu({
         />
       </div>
       <div role="separator" className="my-1 h-px bg-content/10" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          commitName();
+          onOpenInPanel();
+        }}
+        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-content/85 hover:bg-content/8"
+      >
+        <Columns className="size-3.5 shrink-0" strokeWidth={1.75} />
+        Open in panel
+      </button>
       <button
         type="button"
         role="menuitem"
