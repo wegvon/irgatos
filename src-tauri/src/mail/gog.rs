@@ -327,6 +327,19 @@ impl Gog {
         Value::Array(parts)
     }
 
+    /// The user's own labels (Gmail's folders) of several accounts, by name.
+    /// An account that cannot be read adds none.
+    pub fn labels(&self, accounts: &[String]) -> Vec<String> {
+        parallel(accounts, accounts.len(), |account| {
+            self.run(Some(account), &["gmail", "labels", "list"], false)
+                .map(|listed| user_labels(&listed))
+                .unwrap_or_default()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// The thread, the mailbox address and the drafts that belong to it.
     pub fn read(&self, account: &str, thread_id: &str) -> Result<Value, String> {
         let thread = self.thread(account, thread_id)?;
@@ -402,6 +415,18 @@ impl Gog {
     }
 }
 
+/// Names of the user's own labels in a `labels list` answer.
+pub fn user_labels(listed: &Value) -> Vec<String> {
+    listed
+        .get("labels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|l| l.get("type").and_then(Value::as_str) == Some("user"))
+        .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
 fn draft_id_or(saved: &Value, fallback: Option<&str>) -> Option<String> {
     draft_id(saved).or_else(|| fallback.map(str::to_string))
 }
@@ -442,6 +467,17 @@ mod tests {
         assert_eq!(draft_id(&json!({"draftId": "r1"})).as_deref(), Some("r1"));
         assert_eq!(draft_id(&json!({"result": {"draftId": "r2"}})).as_deref(), Some("r2"));
         assert_eq!(draft_id_or(&json!({}), Some("old")).as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn keeps_only_the_users_own_labels() {
+        let listed = json!({"labels": [
+            {"id": "INBOX", "name": "INBOX", "type": "system"},
+            {"id": "Label_1", "name": "Faturalar", "type": "user"},
+            {"id": "Label_2", "name": "İş/Müşteriler", "type": "user"}
+        ]});
+        assert_eq!(user_labels(&listed), ["Faturalar", "İş/Müşteriler"]);
+        assert!(user_labels(&json!({})).is_empty());
     }
 
     #[test]

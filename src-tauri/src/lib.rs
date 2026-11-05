@@ -582,6 +582,7 @@ pub fn run() {
             mail::mail_accounts,
             mail::mail_save_settings,
             mail::mail_list,
+            mail::mail_labels,
             mail::mail_thread,
             mail::mail_save_draft,
             mail::mail_send_draft,

@@ -33,6 +33,7 @@ import {
   isFromMe,
   listMail,
   loadMailAccounts,
+  loadMailLabels,
   loadMailSettings,
   loadMailThread,
   mailConnected,
@@ -112,6 +113,8 @@ type TrashNotice =
 const shortAddress = (email: string) => email.split("@")[0] || email;
 
 let rememberedFolder: MailFolderId = DEFAULT_MAIL_FOLDER;
+/** "" lists every folder; otherwise a Gmail label's name. */
+let rememberedLabel = "";
 /** "" shows every account. */
 let rememberedAccount = "";
 let rememberedSelection: Selection | null = null;
@@ -131,6 +134,8 @@ export function MailView({
   const [settings, setSettings] = useState<MailSettings | null>(null);
   const [editingSettings, setEditingSettings] = useState(false);
   const [folder, setFolder] = useState<MailFolderId>(rememberedFolder);
+  const [label, setLabel] = useState(rememberedLabel);
+  const [labels, setLabels] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [accounts, setAccounts] = useState<MailAccount[] | null>(null);
@@ -168,9 +173,29 @@ export function MailView({
 
   useEffect(() => {
     rememberedFolder = folder;
+    rememberedLabel = label;
     rememberedAccount = account;
     rememberedSelection = selected;
-  }, [folder, account, selected]);
+  }, [folder, label, account, selected]);
+
+  // The labels of the account in view (all accounts' when none is picked).
+  useEffect(() => {
+    if (!connected || !accounts) return;
+    let current = true;
+    loadMailLabels(account ? [account] : [])
+      .then((found) => {
+        if (!current) return;
+        setLabels(found);
+        // A label this account does not have shows every folder again.
+        setLabel((picked) => (picked && !found.includes(picked) ? "" : picked));
+      })
+      .catch(() => {
+        if (current) setLabels([]);
+      });
+    return () => {
+      current = false;
+    };
+  }, [connected, accounts, account]);
 
   const loadAccounts = useCallback(async (fresh = false) => {
     try {
@@ -243,7 +268,7 @@ export function MailView({
       setLoading(true);
       try {
         const page = await listMail(
-          mailQuery(folder, appliedSearch),
+          mailQuery(folder, appliedSearch, label),
           account ? [account] : [],
           more ? nextPages : null,
         );
@@ -267,14 +292,14 @@ export function MailView({
         if (request === listRequest.current) setLoading(false);
       }
     },
-    [folder, appliedSearch, account, accounts, nextPages],
+    [folder, appliedSearch, label, account, accounts, nextPages],
   );
   const loadRef = useRef(load);
   loadRef.current = load;
 
   useEffect(() => {
     if (connected && accounts) void loadRef.current();
-  }, [connected, accounts, folder, appliedSearch, account]);
+  }, [connected, accounts, folder, appliedSearch, label, account]);
 
   const onThreadChanged = useCallback(
     (target: Selection, change: Partial<MailThreadSummary> | "removed") => {
@@ -311,7 +336,7 @@ export function MailView({
   }, []);
 
   /** Which list is on screen, so Undo only puts a row back into its own. */
-  const listKey = `${folder}\n${account}\n${appliedSearch}`;
+  const listKey = `${folder}\n${label}\n${account}\n${appliedSearch}`;
   const listKeyRef = useRef(listKey);
   listKeyRef.current = listKey;
 
@@ -470,8 +495,9 @@ export function MailView({
               </button>
             ))}
           </div>
-          {accounts && accounts.length > 1 ? (
-            <div className="shrink-0 px-3 pt-2">
+          {(accounts && accounts.length > 1) || labels.length ? (
+            <div className="flex shrink-0 gap-2 px-3 pt-2">
+              {accounts && accounts.length > 1 ? (
               <select
                 value={account}
                 onChange={(event) => setAccount(event.target.value)}
@@ -487,6 +513,22 @@ export function MailView({
                   </option>
                 ))}
               </select>
+              ) : null}
+              {labels.length ? (
+                <select
+                  value={label}
+                  onChange={(event) => setLabel(event.target.value)}
+                  aria-label="Mail folder"
+                  className="w-full min-w-0 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+                >
+                  <option value="">All folders</option>
+                  {labels.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
             </div>
           ) : null}
           <form

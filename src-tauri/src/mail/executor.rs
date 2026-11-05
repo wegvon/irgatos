@@ -298,6 +298,21 @@ return Promise.all(
 );
 "#;
 
+/// The user's own labels (Gmail's folders) of several accounts, by name.
+pub const LABELS: &str = r#"
+const lists = await Promise.all(
+  INPUT.accounts.map(async (account) => {
+    try {
+      const listed = await call(account, "users.labels.list", { userId: "me" });
+      return ((listed && listed.labels) || []).filter((l) => l.type === "user").map((l) => l.name);
+    } catch (error) {
+      return [];
+    }
+  })
+);
+return lists.flat();
+"#;
+
 /// The thread, the mailbox address and the drafts that belong to it.
 pub const READ: &str = r#"
 const [thread, profile, drafts] = await Promise.all([

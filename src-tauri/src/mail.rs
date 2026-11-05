@@ -164,6 +164,21 @@ impl Conn {
         }
     }
 
+    fn labels(&self, accounts: &[String]) -> Result<Vec<String>, String> {
+        match self {
+            Conn::Gog(gog) => Ok(gog.labels(accounts)),
+            Conn::Executor(executor) => {
+                let found = executor.run(executor::LABELS, "", json!({ "accounts": accounts }))?;
+                Ok(found
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect())
+            }
+        }
+    }
+
     fn modify(&self, account: &str, thread_id: &str, action: &str) -> Result<(), String> {
         match self {
             Conn::Gog(gog) => gog.modify(account, thread_id, action),
@@ -397,6 +412,36 @@ pub async fn mail_list(
         Ok(merge_pages(&answer))
     })
     .await
+}
+
+/// The labels (Gmail's folders) of `accounts`, all when empty: each name
+/// once, sorted.
+#[tauri::command]
+pub async fn mail_labels(app: AppHandle, accounts: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(app, move |dir| {
+        let conn = connect(dir)?;
+        let wanted: Vec<String> = if accounts.is_empty() {
+            conn.accounts()?.into_iter().map(|a| a.id).collect()
+        } else {
+            accounts
+                .iter()
+                .map(|id| conn.account(id))
+                .collect::<Result<_, _>>()?
+        };
+        Ok(unique_labels(conn.labels(&wanted)?))
+    })
+    .await
+}
+
+fn unique_labels(names: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .into_iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
 }
 
 /// One newest-first list from each account's page.
@@ -746,6 +791,17 @@ mod tests {
         assert_eq!(input["remove"], json!(["INBOX"]));
         // Never a permanent delete.
         assert!(modify_script("delete", "t1").is_err());
+    }
+
+    #[test]
+    fn labels_are_listed_once_in_order() {
+        let names = vec![
+            "Faturalar".to_string(),
+            "arşiv".to_string(),
+            "faturalar".to_string(),
+            " ".to_string(),
+        ];
+        assert_eq!(unique_labels(names), ["arşiv", "Faturalar"]);
     }
 
     #[test]

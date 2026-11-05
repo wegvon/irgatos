@@ -101,11 +101,34 @@ export type MailFolderId = (typeof MAIL_FOLDERS)[number]["id"];
 
 export const DEFAULT_MAIL_FOLDER: MailFolderId = MAIL_FOLDERS[0].id;
 
-/** The folder's Gmail query narrowed by what the user typed. */
-export function mailQuery(folder: MailFolderId, search: string): string {
-  const base = MAIL_FOLDERS.find((f) => f.id === folder)?.query ?? "";
-  return [base, search.trim()].filter(Boolean).join(" ");
+/** Gmail's search term for a label: its name with spaces, slashes and
+ *  other separators as dashes, as Gmail writes it (`İş/Müşteriler` →
+ *  `label:İş-Müşteriler`). */
+export function labelQuery(name: string): string {
+  const term = name.trim().replace(/[^\p{L}\p{N}_.-]+/gu, "-");
+  return term ? `label:${term}` : "";
 }
+
+/**
+ * The folder's Gmail query narrowed by what the user typed. With a label,
+ * the tab no longer means the Inbox: Unread is the label's unread mail, Sent
+ * its sent mail, Inbox and All mail the whole label.
+ */
+export function mailQuery(
+  folder: MailFolderId,
+  search: string,
+  label = "",
+): string {
+  const base = MAIL_FOLDERS.find((f) => f.id === folder)?.query ?? "";
+  const scoped = label
+    ? [base.replace(/\bin:inbox\b/g, "").trim(), labelQuery(label)]
+    : [base];
+  return [...scoped, search.trim()].filter(Boolean).join(" ");
+}
+
+/** The user's own Gmail labels of `accounts` (all when empty), by name. */
+export const loadMailLabels = (accounts: string[]) =>
+  invoke<string[]>("mail_labels", { accounts });
 
 /** `fresh` looks for gog and its accounts again. */
 export const loadMailSettings = (fresh = false) =>

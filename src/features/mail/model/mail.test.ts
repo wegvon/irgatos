@@ -8,6 +8,7 @@ import {
   executorAccountsUrl,
   isDeleteShortcut,
   isFromMe,
+  labelQuery,
   MAIL_FOLDERS,
   mailContext,
   mailQuery,
@@ -180,3 +181,22 @@ describe("gog connection", () => {
   });
 });
 
+describe("label folders", () => {
+  it("writes labels the way Gmail searches them", () => {
+    expect(labelQuery("Faturalar")).toBe("label:Faturalar");
+    expect(labelQuery("İş/Müşteriler 2026")).toBe("label:İş-Müşteriler-2026");
+    expect(labelQuery("Ödeme & Fatura")).toBe("label:Ödeme-Fatura");
+    expect(labelQuery("  ")).toBe("");
+  });
+
+  it("drops the inbox when a label is picked", () => {
+    expect(mailQuery("unread", "", "Faturalar")).toBe(
+      "is:unread label:Faturalar",
+    );
+    expect(mailQuery("inbox", "fatura", "Faturalar")).toBe(
+      "label:Faturalar fatura",
+    );
+    expect(mailQuery("sent", "", "İş")).toBe("in:sent label:İş");
+    expect(mailQuery("unread", "")).toBe("in:inbox is:unread");
+  });
+});
