@@ -35,7 +35,10 @@ export {
  * We only ever check whether the binary exists, never whether it is
  * authenticated, so the hint must not blame a login.
  */
-const CLI: Record<HarnessId, { name: string; install?: string }> = {
+const CLI: Record<
+  HarnessId,
+  { name: string; install?: string; note?: string }
+> = {
   claude: { name: "Claude Code CLI" },
   codex: { name: "Codex CLI" },
   cursor: { name: "Cursor CLI" },
@@ -52,7 +55,11 @@ const CLI: Record<HarnessId, { name: string; install?: string }> = {
     install:
       "Install from hermes-agent.nousresearch.com, then run hermes model",
   },
-  antigravity: { name: "Antigravity ACP server (agy_acp_server.par)" },
+  antigravity: {
+    name: "Antigravity ACP server (agy_acp_server.par)",
+    // Not a shell command: the archive name depends on platform and version.
+    note: "separate from the agy CLI: unzip the antigravity-acp archive from the ACP Registry into ~/.local/share/agy-acp",
+  },
   devin: {
     name: "Devin CLI",
     install: IS_WIN
@@ -72,8 +79,8 @@ let inflight: Promise<void> | null = null;
 const PROBE_TTL_MS = 30_000;
 
 export function harnessUnavailableHint(id: HarnessId): string {
-  const { name, install } = CLI[id];
-  const how = install ? ` (\`${install}\`)` : "";
+  const { name, install, note } = CLI[id];
+  const how = install ? ` (\`${install}\`)` : note ? ` (${note})` : "";
   return `${name} not found${how}. Install it, or restart Irgatos if it is already installed.`;
 }
 

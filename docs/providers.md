@@ -9,7 +9,15 @@ Follow each provider’s linked installation guide for platform requirements and
 - [Cursor CLI](https://cursor.com/cli) - `agent login`
 - [Grok Build](https://docs.x.ai/build/overview) - `curl -fsSL https://x.ai/cli/install.sh | bash` then `grok login`
 - [OpenCode](https://opencode.ai) - `opencode auth login`
-- [Antigravity](https://antigravity.google/docs/cli-install) (macOS/Linux) - `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once to sign in
+- [Antigravity](https://antigravity.google/docs/cli-install) (macOS/Linux) - `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once to sign in. Irgatos talks to Antigravity through its separate ACP server (`agy_acp_server.par`), which the CLI installer does not include. Download the archive for your platform from the [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) (entry `antigravity-acp`) and unzip it into `~/.local/share/agy-acp`, keeping `localharness_external` next to `agy_acp_server.par`. For example, on an Apple Silicon Mac with version 1.4.5:
+
+  ```bash
+  mkdir -p ~/.local/share/agy-acp && cd ~/.local/share/agy-acp
+  curl -fLO https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.4.5-darwin-arm64.zip
+  unzip -o agy-acp-server-1.4.5-darwin-arm64.zip && rm agy-acp-server-1.4.5-darwin-arm64.zip
+  ```
+
+  Use `darwin-x86_64` on an Intel Mac, or the `linux-x86_64` / `linux-arm64` archive under `releases/linux/` on Linux, and check the registry for the current version. Restart Irgatos afterwards.
 - [Pi](https://pi.dev/) - `npm install -g @earendil-works/pi-coding-agent`
 - [omp](https://omp.sh) - `curl -fsSL https://omp.sh/install | sh`
 - [fx](https://fx.sh) - `curl -fsSL https://fx.sh/setup.sh | bash` then `fx login`

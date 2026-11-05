@@ -894,7 +894,7 @@ pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
             args: antigravity_args(),
         })
         .ok_or_else(|| {
-            "Antigravity ACP server (agy_acp_server.par) not found. Install Antigravity and run `agy` once in Terminal.".into()
+            "Antigravity ACP server (agy_acp_server.par) not found. The agy CLI does not include it: download the antigravity-acp archive from the ACP Registry, unzip it into ~/.local/share/agy-acp, then run `agy` once in Terminal to sign in.".into()
         })
 }
 
