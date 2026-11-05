@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import type { IconComponent } from "../../shared/ui/icons";
 import { FleetNeedsYouCount } from "./RailAction";
+import { beginDockDrag } from "../../features/workspace/ui/beginDockDrag";
+import {
+  dockDragJustEnded,
+  type DockKind,
+} from "../../features/workspace/model/surfaceDock";
 
 /** A square icon button for the narrow rails; the label shows as its tooltip. */
 export function CompactRailAction({
@@ -13,6 +18,7 @@ export function CompactRailAction({
   badge,
   onClick,
   onOpenContextMenu,
+  dockKind,
 }: {
   label: string;
   icon: IconComponent;
@@ -24,17 +30,32 @@ export function CompactRailAction({
   badge?: ReactNode;
   onClick?: () => void;
   onOpenContextMenu?: (x: number, y: number) => void;
+  /** Lets the icon be dragged onto the window to dock its view. */
+  dockKind?: DockKind;
 }) {
   return (
     <button
       type="button"
       role={tab ? "tab" : undefined}
-      title={label}
+      title={dockKind ? `${label} (drag to dock)` : label}
       aria-label={label}
       aria-selected={tab ? active : undefined}
       aria-pressed={tab ? undefined : active}
       disabled={!onClick}
-      onClick={onClick}
+      data-tauri-drag-region="false"
+      onPointerDown={
+        dockKind && onClick
+          ? (event) => beginDockDrag(event, dockKind)
+          : undefined
+      }
+      onClick={
+        onClick
+          ? () => {
+              if (dockKind && dockDragJustEnded(dockKind)) return;
+              onClick();
+            }
+          : undefined
+      }
       onContextMenu={
         onOpenContextMenu
           ? (event) => {

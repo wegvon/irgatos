@@ -2666,6 +2666,7 @@ function SidebarProjectPicker({
         {onSearch ? (
           <IconButton
             label={`Search (${MOD}K)`}
+            dockKind="search"
             active={searchActive}
             onClick={onSearch}
           >
@@ -2675,6 +2676,7 @@ function SidebarProjectPicker({
         {onOpenInbox ? (
           <IconButton
             label={inboxUnseen ? "Inbox, new items" : "Inbox"}
+            dockKind="inbox"
             active={inboxActive}
             onClick={onOpenInbox}
             onOpenContextMenu={(x, y) => {
@@ -2697,17 +2699,17 @@ function SidebarProjectPicker({
           </IconButton>
         ) : null}
         {onOpenMail ? (
-          <IconButton label="Mail" active={mailActive} onClick={onOpenMail}>
+          <IconButton dockKind="mail" label="Mail" active={mailActive} onClick={onOpenMail}>
             <Mail className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
         {onOpenIdeas ? (
-          <IconButton label="Ideas" active={ideasActive} onClick={onOpenIdeas}>
+          <IconButton dockKind="ideas" label="Ideas" active={ideasActive} onClick={onOpenIdeas}>
             <Idea className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
         {onOpenFeed ? (
-          <IconButton label="Feed" active={feedActive} onClick={onOpenFeed}>
+          <IconButton dockKind="feed" label="Feed" active={feedActive} onClick={onOpenFeed}>
             <Feed className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
@@ -2718,6 +2720,7 @@ function SidebarProjectPicker({
                 ? `${chatLabel(chatIndicator)} (${chatShortcut})`
                 : chatLabel(chatIndicator)
             }
+            dockKind="chat"
             active={chatActive}
             onClick={onOpenChat}
           >
@@ -2731,13 +2734,14 @@ function SidebarProjectPicker({
           </IconButton>
         ) : null}
         {onOpenNotes ? (
-          <IconButton label="Notes" active={notesActive} onClick={onOpenNotes}>
+          <IconButton dockKind="notes" label="Notes" active={notesActive} onClick={onOpenNotes}>
             <StickyNote className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
         {onOpenAutomations ? (
           <IconButton
             label="Automations"
+            dockKind="automations"
             active={automationsActive}
             onClick={onOpenAutomations}
           >
@@ -2745,13 +2749,14 @@ function SidebarProjectPicker({
           </IconButton>
         ) : null}
         {onOpenKanban ? (
-          <IconButton label="Board" active={kanbanActive} onClick={onOpenKanban}>
+          <IconButton dockKind="kanban" label="Board" active={kanbanActive} onClick={onOpenKanban}>
             <Kanban className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
         {onOpenFleet ? (
           <IconButton
             label={fleetLabel(fleetNeedsYou)}
+            dockKind="fleet"
             active={fleetActive}
             onClick={onOpenFleet}
           >
@@ -3049,6 +3054,7 @@ function CompactProjectRail({
         </div>
         <CompactRailAction
           label={`Search (${MOD}K)`}
+          dockKind="search"
           icon={Search}
           active={searchActive}
           onClick={action(searchActive, onSearch)}
@@ -3056,6 +3062,7 @@ function CompactProjectRail({
         {onOpenInbox ? (
           <CompactRailAction
             label={inboxUnseen ? "Inbox, new items" : "Inbox"}
+            dockKind="inbox"
             icon={Inbox}
             active={inboxActive}
             dot={inboxUnseen}
@@ -3072,6 +3079,7 @@ function CompactProjectRail({
         {onOpenMail ? (
           <CompactRailAction
             label="Mail"
+            dockKind="mail"
             icon={Mail}
             active={mailActive}
             onClick={action(mailActive, onOpenMail)}
@@ -3080,6 +3088,7 @@ function CompactProjectRail({
         {onOpenIdeas ? (
           <CompactRailAction
             label="Ideas"
+            dockKind="ideas"
             icon={Idea}
             active={ideasActive}
             onClick={action(ideasActive, onOpenIdeas)}
@@ -3088,6 +3097,7 @@ function CompactProjectRail({
         {onOpenFeed ? (
           <CompactRailAction
             label="Feed"
+            dockKind="feed"
             icon={Feed}
             active={feedActive}
             onClick={action(feedActive, onOpenFeed)}
@@ -3096,6 +3106,7 @@ function CompactProjectRail({
         {onOpenChat ? (
           <CompactRailAction
             label={chatLabel(chatIndicator)}
+            dockKind="chat"
             icon={MessageSquare}
             active={chatActive}
             onClick={action(chatActive, onOpenChat)}
@@ -3110,6 +3121,7 @@ function CompactProjectRail({
         {onOpenNotes ? (
           <CompactRailAction
             label="Notes"
+            dockKind="notes"
             icon={StickyNote}
             active={notesActive}
             onClick={action(notesActive, onOpenNotes)}
@@ -3117,6 +3129,7 @@ function CompactProjectRail({
         ) : null}
         <CompactRailAction
           label="Automations"
+          dockKind="automations"
           icon={Zap}
           active={automationsActive}
           onClick={action(automationsActive, onOpenAutomations)}
@@ -3124,6 +3137,7 @@ function CompactProjectRail({
         {onOpenKanban ? (
           <CompactRailAction
             label="Board"
+            dockKind="kanban"
             icon={Kanban}
             active={kanbanActive}
             onClick={action(kanbanActive, onOpenKanban)}
@@ -3132,6 +3146,7 @@ function CompactProjectRail({
         {onOpenFleet ? (
           <CompactRailAction
             label={fleetLabel(fleetNeedsYou)}
+            dockKind="fleet"
             icon={Radar}
             active={fleetActive}
             count={fleetNeedsYou}

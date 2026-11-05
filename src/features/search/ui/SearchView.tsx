@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import {
   Folder,
   LoaderCircle,
@@ -156,6 +157,7 @@ export function SearchView({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "search")) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();

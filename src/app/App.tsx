@@ -948,6 +948,16 @@ import { SessionSurface } from "../features/sessions/ui/SessionSurface";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { DockHostSlot } from "../features/terminal/ui/DockHostSlot";
 import { lazySurface } from "../shared/ui/lazySurface";
+import { SurfaceDockFrame } from "../features/workspace/ui/SurfaceDocks";
+import {
+  dockKindsFromKey,
+  getDockLayout,
+  isDocked as isSurfaceDocked,
+  revealDockedSurface,
+  undockSurfaceNow,
+  useDockedKindsKey,
+  type DockKind,
+} from "../features/workspace/model/surfaceDock";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
 import { publishLiveSessions } from "../features/sessions/data/sessionReferenceDirectory";
@@ -1722,6 +1732,12 @@ function Workspace({
   );
   const [freeChatId, setFreeChatId] = useState<string | undefined>(
     () => loadFreeChatView().activeId,
+  );
+  // Views docked beside the workspace; see SurfaceDockFrame.
+  const dockedKindsKey = useDockedKindsKey();
+  const dockedSurfaces = useMemo(
+    () => dockKindsFromKey(dockedKindsKey),
+    [dockedKindsKey],
   );
   // Every navigation that leaves for another view closes Fleet, so Chat and
   // Mail, the other cross-project pages, ride on the same setter.
@@ -14584,14 +14600,14 @@ function Workspace({
   // Reopen the chat that was in front before a restart; a blank one was
   // never saved, so it is simply forgotten.
   useEffect(() => {
-    if (!chatViewOpen || !freeChatId) return;
+    if ((!chatViewOpen && !dockedSurfaces.has("chat")) || !freeChatId) return;
     if (sessionsRef.current.some((session) => session.id === freeChatId))
       return;
     const id = freeChatId;
     void ensureOpenSession(id).then((session) => {
       if (!session && freeChatIdRef.current === id) setFreeChatId(undefined);
     });
-  }, [chatViewOpen, freeChatId, ensureOpenSession]);
+  }, [chatViewOpen, dockedSurfaces, freeChatId, ensureOpenSession]);
   const freeChatUsage = useMemo(() => {
     if (!freeChat) return undefined;
     return {
@@ -14630,6 +14646,97 @@ function Workspace({
     if (chatViewOpenRef.current) return;
     openFreeChat();
   }, [openFreeChat]);
+
+  // Views docked beside the workspace (dragged there from the sidebar).
+  // A docked view never also opens as a page: its sidebar icon highlights
+  // the docked copy, and anything that opens the page lands in the dock.
+  useLayoutEffect(() => {
+    if (dockedSurfaces.size === 0) return;
+    if (dockedSurfaces.has("search")) setSearchViewOpen(false);
+    if (dockedSurfaces.has("inbox")) setInboxViewOpen(false);
+    if (dockedSurfaces.has("notes")) setNotesViewOpen(false);
+    if (dockedSurfaces.has("automations")) setAutomationsViewOpen(false);
+    if (dockedSurfaces.has("kanban")) setKanbanViewOpen(false);
+    if (dockedSurfaces.has("fleet")) setFleetViewOpenState(false);
+    if (dockedSurfaces.has("mail")) setMailViewOpen(false);
+    if (dockedSurfaces.has("ideas")) setIdeasViewOpen(false);
+    if (dockedSurfaces.has("feed")) setFeedViewOpen(false);
+    if (dockedSurfaces.has("chat")) setChatViewOpen(false);
+  }, [
+    dockedSurfaces,
+    searchViewOpen,
+    inboxViewOpen,
+    notesViewOpen,
+    automationsViewOpen,
+    kanbanViewOpen,
+    fleetViewOpen,
+    mailViewOpen,
+    ideasViewOpen,
+    feedViewOpen,
+    chatViewOpen,
+  ]);
+  const openSurfacePage = useMemo<Record<DockKind, () => void>>(
+    () => ({
+      search: onOpenSearch,
+      inbox: onOpenInbox,
+      notes: onOpenNotes,
+      automations: onOpenAutomations,
+      kanban: onOpenKanban,
+      fleet: onOpenFleet,
+      mail: onOpenMail,
+      ideas: onOpenIdeas,
+      feed: onOpenFeed,
+      chat: () => openFreeChat(),
+    }),
+    [
+      onOpenSearch,
+      onOpenInbox,
+      onOpenNotes,
+      onOpenAutomations,
+      onOpenKanban,
+      onOpenFleet,
+      onOpenMail,
+      onOpenIdeas,
+      onOpenFeed,
+      openFreeChat,
+    ],
+  );
+  const openSurface = useMemo(() => {
+    const wrap = (kind: DockKind, open: () => void) => () => {
+      if (isSurfaceDocked(getDockLayout(), kind)) revealDockedSurface(kind);
+      else open();
+    };
+    return {
+      search: wrap("search", onOpenSearch),
+      inbox: wrap("inbox", onOpenInbox),
+      notes: wrap("notes", onOpenNotes),
+      automations: wrap("automations", onOpenAutomations),
+      kanban: wrap("kanban", onOpenKanban),
+      fleet: wrap("fleet", onOpenFleet),
+      mail: wrap("mail", onOpenMail),
+      ideas: wrap("ideas", onOpenIdeas),
+      feed: wrap("feed", onOpenFeed),
+      chat: wrap("chat", onOpenChat),
+    };
+  }, [
+    onOpenSearch,
+    onOpenInbox,
+    onOpenNotes,
+    onOpenAutomations,
+    onOpenKanban,
+    onOpenFleet,
+    onOpenMail,
+    onOpenIdeas,
+    onOpenFeed,
+    onOpenChat,
+  ]);
+  const onExpandDockedSurface = useCallback(
+    (kind: DockKind) => {
+      undockSurfaceNow(kind);
+      openSurfacePage[kind]();
+    },
+    [openSurfacePage],
+  );
 
   /** Opens a fresh chat on the Chat page, or `beside` the one open there. */
   const onNewChat = useCallback(async (beside = false) => {
@@ -16530,12 +16637,12 @@ function Workspace({
               onNew={onNew}
               openSessions={openProjectSessions}
               onNewTerminal={onNewTerminal}
-              onSearch={onOpenSearch}
-              onOpenInbox={onOpenInbox}
+              onSearch={openSurface.search}
+              onOpenInbox={openSurface.inbox}
               onOpenInboxItem={onOpenLinkedWorkItem}
-              onOpenNotes={notesEnabled ? onOpenNotes : undefined}
-              onOpenAutomations={onOpenAutomations}
-              onOpenKanban={onOpenKanban}
+              onOpenNotes={notesEnabled ? openSurface.notes : undefined}
+              onOpenAutomations={openSurface.automations}
+              onOpenKanban={openSurface.kanban}
               fleetPanel={
                 <FleetView
                   sidebar
@@ -16555,14 +16662,14 @@ function Workspace({
                   }
                 />
               }
-              onOpenFleet={onOpenFleet}
-              onOpenMail={onOpenMail}
+              onOpenFleet={openSurface.fleet}
+              onOpenMail={openSurface.mail}
               mailActive={mailViewOpen}
-              onOpenIdeas={onOpenIdeas}
+              onOpenIdeas={openSurface.ideas}
               ideasActive={ideasViewOpen}
-              onOpenFeed={onOpenFeed}
+              onOpenFeed={openSurface.feed}
               feedActive={feedViewOpen}
-              onOpenChat={onOpenChat}
+              onOpenChat={openSurface.chat}
               chatActive={chatViewOpen}
               chatIndicator={freeChatIndicator}
               chatShortcut={NEW_CHAT_SHORTCUT}
@@ -16610,6 +16717,198 @@ function Workspace({
               onDismissUpdate={onDismissUpdate}
             />
 
+            <SurfaceDockFrame
+              onExpand={onExpandDockedSurface}
+              render={(kind, dockFocused) => {
+                // A docked view closes from its own header; Escape or a
+                // view's back action inside it should not drop it.
+                const close = () => {};
+                switch (kind) {
+                  case "search":
+                    return (
+                      <SearchView
+                        open
+                        cwd={gitCwd}
+                        recents={recents}
+                        history={projectHistory}
+                        sessions={sessions.filter(
+                          (session) => !session.inboxAsk,
+                        )}
+                        focusToken={searchViewFocusToken}
+                        besideRail
+                        onClose={close}
+                        onOpenFile={onOpenFile}
+                        onOpenSession={(sessionId, blockId, query) => {
+                          if (blockId)
+                            requestTranscriptJump(sessionId, blockId, query);
+                          void onSelectHistorySession(sessionId);
+                        }}
+                        onOpenProject={onSelectProject}
+                      />
+                    );
+                  case "inbox":
+                    return (
+                      <InboxView
+                        cwd={sidebarCwd}
+                        recents={recents}
+                        besideRail
+                        onClose={close}
+                        onStart={onStartInboxItem}
+                        onAsk={onAskInboxItem}
+                        onAskRestart={onRestartInboxAsk}
+                        onAskMount={setInboxAskPortal}
+                        sessions={inboxRelatedSessions}
+                        repairSessions={repairSessions}
+                        onRepairChecks={onRepairChecks}
+                        onOpenSession={onOpenInboxSession}
+                        onOpenIntegrations={onOpenInboxIntegrations}
+                      />
+                    );
+                  case "notes":
+                    return notesEnabled ? (
+                      <NotesView
+                        besideRail
+                        cwd={projectCwd}
+                        chatTargets={noteChatTargets}
+                        recents={recents}
+                        onClose={close}
+                      />
+                    ) : null;
+                  case "automations":
+                    return (
+                      <AutomationsView
+                        besideRail
+                        cwd={projectCwd}
+                        recents={recents}
+                        onClose={close}
+                        onLaunch={(automation, run) =>
+                          launchAutomation(automation, run, true)
+                        }
+                        onOpenSession={onOpenAutomationSession}
+                      />
+                    );
+                  case "kanban":
+                    return (
+                      <KanbanView
+                        besideRail
+                        cwd={boardCwd}
+                        recents={recents}
+                        focusRequest={kanbanFocus}
+                        chatBoard={freeChatDir}
+                        liveSessions={kanbanSessions.live}
+                        traceSessions={promptableSessions}
+                        onApproval={onApproval}
+                        onOpenTerminal={onShowTerminal}
+                        onStartSession={onStartCardSession}
+                        onOpenSession={onOpenAutomationSession}
+                        onSendToSession={onSendToCardSession}
+                        onAskMainIrgat={onAskMainIrgat}
+                        openOnAllProjects
+                        onClose={close}
+                      />
+                    );
+                  case "fleet":
+                    return (
+                      <FleetView
+                        sessions={promptableSessions}
+                        unseenFinishedIds={unseenFinishedIds}
+                        interruptedSessionIds={interruptedSessionIds}
+                        actions={fleetActions}
+                        besideRail
+                        onClose={close}
+                        onOpenSession={onOpenFleetSession}
+                        onRetryAgent={onRetryAgent}
+                        onNewGoalChat={onNewGoalChat}
+                        onOpenGoalChanges={onOpenGoalChanges}
+                        orchestrationRuns={orchestrationRuns}
+                        onResumeGoalSession={(sessionId, cause) =>
+                          cause === "limit"
+                            ? onUsageLimitResume(sessionId)
+                            : onResumeInterrupted(sessionId)
+                        }
+                        onResumeGoalAtReset={onUsageLimitResumeAtReset}
+                        focusGoalId={fleetGoalFocus}
+                        onApproval={onApproval}
+                        onQuestionReply={onQuestionReply}
+                        onQuestionInteraction={onQuestionInteraction}
+                        habitApprovals={habitApprovals}
+                        onHabitApproval={(entry, decision) =>
+                          void decideHabitApproval(
+                            entry.irgatId,
+                            entry.habit.id,
+                            decision,
+                          ).catch((error) =>
+                            console.warn("Could not answer the habit", error),
+                          )
+                        }
+                      />
+                    );
+                  case "feed":
+                    return <FeedView besideRail onClose={close} />;
+                  case "mail":
+                    return (
+                      <MailView
+                        besideRail
+                        describeChat={describeMailChat}
+                        onLoadChat={onLoadMailChat}
+                        onAsk={onAskMail}
+                        onOpenSession={onOpenFleetSession}
+                        onClose={close}
+                      />
+                    );
+                  case "ideas":
+                    return (
+                      <IdeasView
+                        besideRail
+                        recents={recents}
+                        onOpenSettings={() =>
+                          openSettings("providers", "semantic-search-service")
+                        }
+                        onClose={close}
+                      />
+                    );
+                  case "chat":
+                    return (
+                      <FreeChatView
+                        rows={freeChatList}
+                        activeId={freeChatId}
+                        pane={
+                          freeChat ? (
+                            <SessionPane
+                              {...sessionPaneProps}
+                              key={freeChat.id}
+                              session={freeChat}
+                              visible
+                              focused={dockFocused}
+                              inSplit={false}
+                              composerFocused={dockFocused}
+                              composerFocusToken={composerFocusToken}
+                              onSecondOpinion={undefined}
+                              onHandoff={undefined}
+                            />
+                          ) : undefined
+                        }
+                        loading={freeChatLoad.loading}
+                        error={freeChatLoad.error}
+                        onRetry={() => void refreshFreeChats()}
+                        boardIds={kanbanSessions.linkedIds}
+                        shortcut={NEW_CHAT_SHORTCUT}
+                        besideRail
+                        onClose={close}
+                        onNewChat={() => void onNewChat()}
+                        onSelect={(id) => setFreeChatId(id)}
+                        onShowList={() => setFreeChatId(undefined)}
+                        onRename={(id, title) =>
+                          void onRenameFreeChat(id, title)
+                        }
+                        onPin={(id, pinned) => void onPinFreeChat(id, pinned)}
+                        onDelete={(id) => void onDeleteFreeChat(id)}
+                        onBoard={(id) => void onFreeChatBoard(id)}
+                      />
+                    );
+                }
+              }}
+            >
             <div className="body-glass flex min-h-0 min-w-0 flex-1 flex-col">
               <div
                 className={
@@ -16946,7 +17245,7 @@ function Workspace({
                   {irgatCovers ? irgatActivityPanel : null}
                 </div>
               </div>
-              {searchViewOpen ? (
+              {searchViewOpen && !dockedSurfaces.has("search") ? (
                 <SearchView
                   open
                   cwd={gitCwd}
@@ -16973,7 +17272,8 @@ function Workspace({
                   .filter((session) => session.inboxAsk)
                   .map((session) => {
                     const visible =
-                      inboxViewOpen && inboxAskPortal?.sessionId === session.id;
+                      (inboxViewOpen || dockedSurfaces.has("inbox")) &&
+                      inboxAskPortal?.sessionId === session.id;
                     return (
                       <SessionSurface
                         key={session.id}
@@ -16992,7 +17292,7 @@ function Workspace({
                     );
                   })}
               </div>
-              {inboxViewOpen ? (
+              {inboxViewOpen && !dockedSurfaces.has("inbox") ? (
                 <InboxView
                   cwd={sidebarCwd}
                   recents={recents}
@@ -17011,7 +17311,7 @@ function Workspace({
                   onOpenIntegrations={onOpenInboxIntegrations}
                 />
               ) : null}
-              {notesViewOpen ? (
+              {notesViewOpen && !dockedSurfaces.has("notes") ? (
                 <NotesView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17022,7 +17322,7 @@ function Workspace({
                   onToggleSidebar={onToggleSidebar}
                 />
               ) : null}
-              {automationsViewOpen ? (
+              {automationsViewOpen && !dockedSurfaces.has("automations") ? (
                 <AutomationsView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17036,7 +17336,7 @@ function Workspace({
                   onOpenSession={onOpenAutomationSession}
                 />
               ) : null}
-              {kanbanViewOpen ? (
+              {kanbanViewOpen && !dockedSurfaces.has("kanban") ? (
                 <KanbanView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17057,7 +17357,7 @@ function Workspace({
                   onToggleSidebar={onToggleSidebar}
                 />
               ) : null}
-              {fleetViewOpen ? (
+              {fleetViewOpen && !dockedSurfaces.has("fleet") ? (
                 <FleetView
                   sessions={promptableSessions}
                   unseenFinishedIds={unseenFinishedIds}
@@ -17094,7 +17394,7 @@ function Workspace({
                   }
                 />
               ) : null}
-              {feedViewOpen ? (
+              {feedViewOpen && !dockedSurfaces.has("feed") ? (
                 <FeedView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17102,7 +17402,7 @@ function Workspace({
                   onToggleSidebar={onToggleSidebar}
                 />
               ) : null}
-              {mailViewOpen ? (
+              {mailViewOpen && !dockedSurfaces.has("mail") ? (
                 <MailView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17114,7 +17414,7 @@ function Workspace({
                   onToggleSidebar={onToggleSidebar}
                 />
               ) : null}
-              {ideasViewOpen ? (
+              {ideasViewOpen && !dockedSurfaces.has("ideas") ? (
                 <IdeasView
                   besideRail={projectRailOpen || compactProjectRail}
                   compactRail={compactRailActive}
@@ -17126,7 +17426,7 @@ function Workspace({
                   onToggleSidebar={onToggleSidebar}
                 />
               ) : null}
-              {chatViewOpen && !settingsOpen ? (
+              {chatViewOpen && !settingsOpen && !dockedSurfaces.has("chat") ? (
                 <FreeChatView
                   rows={freeChatList}
                   activeId={freeChatId}
@@ -17313,6 +17613,7 @@ function Workspace({
                 />
               )}
             </div>
+            </SurfaceDockFrame>
           </div>
 
           {filePickerOpen ? (

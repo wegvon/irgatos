@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import { useGithubPrChecks } from "../hooks/useGithubPrChecks";
 import { summarizePrChecks } from "../model/githubPrChecks";
 import type { CiRepairRequest } from "../model/ciRepair";
@@ -543,6 +544,7 @@ export function InboxView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "inbox")) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
@@ -1364,6 +1366,7 @@ export function LinkedWorkItemPanel({
   useEffect(() => {
     if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "inbox")) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();

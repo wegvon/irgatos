@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import {
   ChevronDown,
   LoaderCircle,
@@ -181,6 +182,7 @@ export function NotesView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "notes")) return;
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();

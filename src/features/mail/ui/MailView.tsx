@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -202,6 +203,7 @@ export function MailView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "mail")) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']"))
         return;

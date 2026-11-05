@@ -444,6 +444,7 @@ export function ProjectRail({
           {onOpenInbox ? (
             <CompactRailAction
               label={inboxUnseen ? "Inbox, new items" : "Inbox"}
+              dockKind="inbox"
               icon={Inbox}
               active={inboxActive}
               dot={inboxUnseen}
@@ -461,6 +462,7 @@ export function ProjectRail({
           {onOpenMail ? (
             <CompactRailAction
               label="Mail"
+              dockKind="mail"
               icon={Mail}
               active={mailActive}
               onClick={onOpenMail}
@@ -469,6 +471,7 @@ export function ProjectRail({
           {onOpenIdeas ? (
             <CompactRailAction
               label="Ideas"
+              dockKind="ideas"
               icon={Idea}
               active={ideasActive}
               onClick={onOpenIdeas}
@@ -477,6 +480,7 @@ export function ProjectRail({
           {onOpenFeed ? (
             <CompactRailAction
               label="Feed"
+              dockKind="feed"
               icon={Feed}
               active={feedActive}
               onClick={onOpenFeed}
@@ -485,6 +489,7 @@ export function ProjectRail({
           {notesEnabled ? (
             <CompactRailAction
               label="Notes"
+              dockKind="notes"
               icon={File}
               active={notesActive}
               onClick={onOpenNotes}
@@ -492,6 +497,7 @@ export function ProjectRail({
           ) : null}
           <CompactRailAction
             label="Automations"
+            dockKind="automations"
             icon={Zap}
             active={automationsActive}
             onClick={onOpenAutomations}
@@ -499,6 +505,7 @@ export function ProjectRail({
           {onOpenKanban ? (
             <CompactRailAction
               label="Board"
+              dockKind="kanban"
               icon={Kanban}
               active={kanbanActive}
               onClick={onOpenKanban}

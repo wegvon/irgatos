@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -202,6 +203,7 @@ export function FeedView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "feed")) return;
       if (event.key !== "Escape") return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select")) return;

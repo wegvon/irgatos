@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import {
   useCallback,
   useEffect,
@@ -152,6 +153,7 @@ export function IdeasView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "ideas")) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [role=dialog]")) return;

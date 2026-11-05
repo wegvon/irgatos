@@ -1,3 +1,4 @@
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import { LoaderCircle } from "../../../shared/ui/icons";
@@ -107,6 +108,7 @@ export function AllProjectsBoard({
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "kanban")) return;
       if (
         event.key.toLowerCase() !== "z" ||
         !(event.metaKey || event.ctrlKey) ||

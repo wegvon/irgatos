@@ -53,6 +53,11 @@ import {
   ExplorerMenu,
   type ExplorerMenuItem,
 } from "../../features/files/ui/ExplorerMenu";
+import { beginDockDrag } from "../../features/workspace/ui/beginDockDrag";
+import {
+  dockDragJustEnded,
+  type DockKind,
+} from "../../features/workspace/model/surfaceDock";
 import {
   paneDropFromPoint,
   setExternalPaneDrop,
@@ -466,6 +471,7 @@ export function IconButton({
   disabled,
   onClick,
   onOpenContextMenu,
+  dockKind,
   children,
 }: {
   label: string;
@@ -474,18 +480,26 @@ export function IconButton({
   disabled?: boolean;
   onClick?: () => void;
   onOpenContextMenu?: (x: number, y: number) => void;
+  /** Lets the icon be dragged onto the window to dock its view. */
+  dockKind?: DockKind;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
-      title={label}
+      title={dockKind ? `${label} (drag to dock)` : label}
       aria-label={label}
       aria-pressed={active || accent}
       aria-disabled={disabled}
       data-tauri-drag-region="false"
+      onPointerDown={
+        dockKind && !disabled
+          ? (event) => beginDockDrag(event, dockKind)
+          : undefined
+      }
       onClick={() => {
         if (disabled) return;
+        if (dockKind && dockDragJustEnded(dockKind)) return;
         onClick?.();
       }}
       onContextMenu={
