@@ -1,4 +1,4 @@
-import { projectName } from "../../../shared/lib/paths";
+import { projectKey, projectName } from "../../../shared/lib/paths";
 import type { KanbanBoard, StoredSessionStatus } from "../../kanban/model/kanban";
 import { doneColumn } from "../../kanban/model/kanbanAgent";
 import { triggerHabit } from "./habitGuards";
@@ -163,18 +163,38 @@ type Deps = {
   now: () => number;
 };
 
+/** An Irgat as the events see it: who it is and the projects it works on. */
+export type EventIrgat = { id: string; projects: readonly string[] };
+
 /**
- * Starts the event habits these events concern, across the given Irgats.
- * Returns how many habits were asked to run.
+ * The events on the Irgat's own projects. An Irgat hears only about work it
+ * has been given; one that heard about every board would be woken by work
+ * it cannot even read.
+ */
+export function eventsForIrgat(
+  irgat: EventIrgat,
+  events: readonly AppEvent[],
+): AppEvent[] {
+  const own = new Set(irgat.projects.map(projectKey));
+  return events.filter((event) => own.has(projectKey(event.project)));
+}
+
+/**
+ * Starts the event habits these events concern, across the given Irgats,
+ * each told only about its own projects. Returns how many habits were asked
+ * to run.
  */
 export async function fireHabitEvents(
-  events: readonly AppEvent[],
-  irgatIds: readonly string[],
+  allEvents: readonly AppEvent[],
+  irgats: readonly EventIrgat[],
   deps: Deps = { loadHabits, updateHabits, checkHabitsNow, now: Date.now },
 ): Promise<number> {
-  if (!events.length) return 0;
+  if (!allEvents.length) return 0;
   let fired = 0;
-  for (const irgatId of irgatIds) {
+  for (const irgat of irgats) {
+    const irgatId = irgat.id;
+    const events = eventsForIrgat(irgat, allEvents);
+    if (!events.length) continue;
     const habits = await deps.loadHabits(irgatId).catch(() => [] as Habit[]);
     if (!habits.some((habit) => events.some((event) => habitWantsEvent(habit, event))))
       continue;

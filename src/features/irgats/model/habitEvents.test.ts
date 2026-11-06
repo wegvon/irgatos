@@ -4,6 +4,7 @@ import {
   boardEvents,
   boardState,
   EVENT_RUNS_PER_HOUR,
+  eventsForIrgat,
   fireHabitEvents,
   habitForEvents,
   habitWantsEvent,
@@ -126,6 +127,8 @@ it("starts a habit only for the events and cards it wants, gathering a burst", (
   expect(both.trigger?.payload).not.toContain("Unrelated");
 });
 
+const irgat = { id: "irgat", projects: ["/code/site", "/code/deploy-tools"] };
+
 it("fires across Irgats and stops a habit that keeps being set off", async () => {
   let stored: Habit[] = [eventHabit(["card_done"])];
   const deps = {
@@ -138,13 +141,13 @@ it("fires across Irgats and stops a habit that keeps being set off", async () =>
     checkHabitsNow: vi.fn(),
     now: () => 1_000,
   };
-  expect(await fireHabitEvents([], ["irgat"], deps)).toBe(0);
+  expect(await fireHabitEvents([], [irgat], deps)).toBe(0);
   for (let run = 0; run < EVENT_RUNS_PER_HOUR; run++) {
-    expect(await fireHabitEvents([done(`Job ${run}`)], ["irgat"], deps)).toBe(1);
+    expect(await fireHabitEvents([done(`Job ${run}`)], [irgat], deps)).toBe(1);
     // The scheduler picks the run up and clears the request.
     stored = stored.map(({ runRequested: _, trigger: __, ...habit }) => habit);
   }
-  expect(await fireHabitEvents([done("One too many")], ["irgat"], deps)).toBe(0);
+  expect(await fireHabitEvents([done("One too many")], [irgat], deps)).toBe(0);
   expect(deps.checkHabitsNow).toHaveBeenCalledTimes(EVENT_RUNS_PER_HOUR);
 });
 
@@ -159,4 +162,26 @@ it("keeps events that arrive while a run works for the next run", () => {
   const used = afterRun(before, 900, { kind: "quiet", startedAt: 100 });
   expect(used.runRequested).toBeUndefined();
   expect(used.trigger).toBeUndefined();
+});
+
+it("tells an Irgat only about its own projects", async () => {
+  const elsewhere = done("Security Findings Triage", "/code/subnetpanel");
+  expect(eventsForIrgat(irgat, [elsewhere, done("Deploy")])).toEqual([done("Deploy")]);
+  expect(eventsForIrgat({ id: "x", projects: ["/code/site/"] }, [done("Deploy")])).toHaveLength(1);
+  let stored: Habit[] = [eventHabit(["card_done"])];
+  const deps = {
+    loadHabits: vi.fn(async () => stored),
+    updateHabits: vi.fn(async <T>(_id: string, change: (habits: Habit[]) => { habits: Habit[]; result: T }) => {
+      const { habits, result } = change(stored);
+      stored = habits;
+      return result;
+    }),
+    checkHabitsNow: vi.fn(),
+    now: () => 1_000,
+  };
+  expect(await fireHabitEvents([elsewhere], [irgat], deps)).toBe(0);
+  expect(deps.loadHabits).not.toHaveBeenCalled();
+  expect(await fireHabitEvents([elsewhere, done("Deploy")], [irgat], deps)).toBe(1);
+  expect(stored[0].trigger?.payload).toContain("Deploy");
+  expect(stored[0].trigger?.payload).not.toContain("subnetpanel");
 });

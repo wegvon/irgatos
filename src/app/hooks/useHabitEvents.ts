@@ -36,9 +36,7 @@ export function useHabitEvents(enabled = true) {
         await fireHabitEvents(
           events,
           // A paused Irgat's habits wait, like its schedule does.
-          listIrgats()
-            .filter(({ paused }) => !paused)
-            .map(({ id }) => id),
+          listIrgats().filter(({ paused }) => !paused),
         ).catch((error) => console.warn("[habit-events]", error));
       });
       looking.set(key, run);
