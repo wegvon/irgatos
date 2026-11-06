@@ -10,6 +10,7 @@ import omp from "../../../assets/providers/omp.svg";
 import opencode from "../../../assets/providers/opencode.svg";
 import pi from "../../../assets/providers/pi.svg";
 import antigravity from "../../../assets/providers/antigravity.svg";
+import vibe from "../../../assets/providers/vibe.svg";
 import type { HarnessId } from "../model/session";
 
 export const HARNESS_ICONS: Record<HarnessId, string> = {
@@ -24,6 +25,7 @@ export const HARNESS_ICONS: Record<HarnessId, string> = {
   hermes,
   antigravity,
   devin,
+  vibe,
 };
 
 /** White marks that must follow `currentColor` so they stay visible in light mode. */
@@ -35,6 +37,7 @@ export const MONOCHROME_HARNESSES = new Set<HarnessId>([
   "fx",
   "hermes",
   "devin",
+  "vibe",
 ]);
 
 function IrgatIcon({
@@ -82,7 +85,7 @@ export function HarnessIcon({
       </IrgatIcon>
     );
   }
-  if (harness === "hermes" || harness === "devin") {
+  if (harness === "hermes" || harness === "devin" || harness === "vibe") {
     const mark = HARNESS_ICONS[harness];
     return (
       <span

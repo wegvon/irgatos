@@ -7,6 +7,7 @@ import * as pi from "../src/integrations/harness/providers/pi/pi";
 import * as omp from "../src/integrations/harness/providers/omp/omp";
 import * as fx from "../src/integrations/harness/providers/fx/fx";
 import * as hermes from "../src/integrations/harness/providers/hermes/hermes";
+import * as vibe from "../src/integrations/harness/providers/vibe/vibe";
 import * as antigravity from "../src/integrations/harness/providers/antigravity/antigravity";
 import * as devin from "../src/integrations/harness/providers/devin/devin";
 import type {
@@ -130,6 +131,14 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     stop: fx.forgetFxSession,
     bind: fx.bindFxSession,
     approve: fx.respondFxApproval,
+    answer: unsupportedQuestion,
+  },
+  vibe: {
+    send: vibe.sendVibeTurn,
+    cancel: vibe.cancelVibeTurn,
+    stop: vibe.forgetVibeSession,
+    bind: vibe.bindVibeSession,
+    approve: vibe.respondVibeApproval,
     answer: unsupportedQuestion,
   },
   hermes: {

@@ -12,6 +12,7 @@ import {
   resolveOmpBinary,
   resolveOpenCodeBinary,
   resolvePiBinary,
+  resolveVibeBinary,
 } from "./child";
 import { isLiveHarness } from "./registry";
 import { IS_WIN } from "../../../platform/tauri/platform";
@@ -65,6 +66,10 @@ const CLI: Record<
     install: IS_WIN
       ? "irm https://static.devin.ai/cli/setup.ps1 | iex"
       : "curl -fsSL https://cli.devin.ai/install.sh | bash",
+  },
+  vibe: {
+    name: "Mistral Vibe (vibe-acp)",
+    install: "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
   },
 };
 
@@ -178,6 +183,14 @@ export function probeHarnessAvailability(
       if (id === "devin") {
         try {
           await resolveDevinBinary();
+          return [id, true] as const;
+        } catch {
+          return [id, false] as const;
+        }
+      }
+      if (id === "vibe") {
+        try {
+          await resolveVibeBinary();
           return [id, true] as const;
         } catch {
           return [id, false] as const;

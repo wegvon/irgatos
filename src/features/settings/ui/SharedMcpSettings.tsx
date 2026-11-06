@@ -138,7 +138,7 @@ export function SharedMcpSettings() {
             </h3>
             <p className="mt-0.5 text-[12px] text-content/55">
               Add a server once and sign in once. Claude Code, Codex, Cursor,
-              OpenCode, Devin, Grok, Hermes and Antigravity chats you start in
+              OpenCode, Devin, Grok, Hermes, Antigravity and Mistral Vibe chats you start in
               Irgatos all get it. The key stays in Irgatos; agents never see it.
             </p>
           </div>

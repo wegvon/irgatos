@@ -423,6 +423,7 @@ async function resolveHarnessBinary(
     hermes: "harness_resolve_hermes",
     antigravity: "harness_resolve_antigravity",
     devin: "harness_resolve_devin",
+    vibe: "harness_resolve_vibe",
   };
   return invoke(command[provider]);
 }
@@ -485,6 +486,12 @@ export function resolveDevinBinary(
   binaryPath?: string | null,
 ): Promise<{ path: string }> {
   return resolveHarnessBinary("devin", binaryPath);
+}
+
+export function resolveVibeBinary(
+  binaryPath?: string | null,
+): Promise<{ path: string }> {
+  return resolveHarnessBinary("vibe", binaryPath);
 }
 
 export function resolveAntigravityBinary(

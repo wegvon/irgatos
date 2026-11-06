@@ -204,6 +204,12 @@ export const MODELS: AgentModel[] = [
     name: "Adaptive",
     nativeId: "adaptive",
   },
+  {
+    id: "vibe:default",
+    harness: "vibe",
+    name: "Configured model",
+    nativeId: "",
+  },
 ];
 
 export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
@@ -218,6 +224,7 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   hermes: "hermes:default",
   antigravity: "antigravity:gemini-3.8-flash-high",
   devin: "devin:adaptive",
+  vibe: "vibe:default",
 };
 
 const FAVORITES_KEY = "irgat.favoriteModels";
@@ -248,6 +255,7 @@ const HARNESS_ORDER: HarnessId[] = [
   "hermes",
   "antigravity",
   "devin",
+  "vibe",
 ];
 
 const EMPTY_MODELS: AgentModel[] = [];

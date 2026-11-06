@@ -22,6 +22,7 @@ const binaryNames: Record<RemoteProvider, string[]> = {
   hermes: ["hermes"],
   antigravity: ["agy_acp_server.par"],
   devin: ["devin"],
+  vibe: ["vibe-acp"],
 };
 
 const providerDirectories = (provider: RemoteProvider): string[] => {
@@ -39,6 +40,7 @@ const providerDirectories = (provider: RemoteProvider): string[] => {
       join(home, ".hermes", "hermes-agent", ".venv", "bin"),
     ],
     antigravity: [join(home, ".local", "share", "agy-acp")],
+    vibe: [join(home, ".local", "share", "uv", "tools", "mistral-vibe", "bin")],
     devin: [
       process.platform === "win32"
         ? join(

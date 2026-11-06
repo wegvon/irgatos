@@ -49,6 +49,7 @@ import { discoverOpenCodeModels } from "../src/integrations/harness/providers/op
 import { discoverPiModels, discoverOmpModels } from "../src/integrations/harness/providers/pi/piCatalog";
 import { discoverFxModels } from "../src/integrations/harness/providers/fx/fxCatalog";
 import { discoverHermesModels } from "../src/integrations/harness/providers/hermes/hermesCatalog";
+import { discoverVibeModels } from "../src/integrations/harness/providers/vibe/vibeCatalog";
 import { discoverAntigravityModels } from "../src/integrations/harness/providers/antigravity/antigravityCatalog";
 import { discoverDevinModels } from "../src/integrations/harness/providers/devin/devinCatalog";
 import { setHarnessModels, type AgentModel } from "../src/features/sessions/model/models";
@@ -64,6 +65,7 @@ import {
   resolveOmpBinary,
   resolveOpenCodeBinary,
   resolvePiBinary,
+  resolveVibeBinary,
 } from "../src/integrations/harness/core/child";
 
 const exec = promisify(execFile);
@@ -81,6 +83,7 @@ const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
   hermes: () => resolveHermesBinary(),
   antigravity: () => resolveAntigravityBinary(),
   devin: () => resolveDevinBinary(),
+  vibe: () => resolveVibeBinary(),
 };
 // A 1 MiB text file can expand to 6 MiB when JSON escapes control characters.
 // Existing files.write sends both the original and replacement contents.
@@ -97,6 +100,7 @@ const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel
   hermes: discoverHermesModels,
   antigravity: discoverAntigravityModels,
   devin: discoverDevinModels,
+  vibe: discoverVibeModels,
 };
 
 async function body(

@@ -11,7 +11,7 @@ description: Create an Irgatos skill as a SKILL.md in .agents/skills. Use when t
 
 # Create an Irgatos skill
 
-Write a portable Agent Skill so every harness (Claude, Cursor, Codex, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent, Devin) can load it.
+Write a portable Agent Skill so every harness (Claude, Cursor, Codex, Grok Build, OpenCode, Pi, omp, fx, Hermes Agent, Devin, Mistral Vibe) can load it.
 
 ## Storage (required)
 
@@ -20,7 +20,7 @@ Write a portable Agent Skill so every harness (Claude, Cursor, Codex, Grok Build
 | This project | \`.agents/skills/<name>/SKILL.md\` |
 | Personal (all projects) | \`~/.agents/skills/<name>/SKILL.md\` |
 
-Never write skills to \`.claude/skills\`, \`.cursor/skills\`, \`~/.cursor/skills-cursor\`, \`.fx/skills\`, \`~/.hermes/skills\`, \`.devin/skills\`, or any other harness-only folder. One copy under \`.agents/skills\` is enough.
+Never write skills to \`.claude/skills\`, \`.cursor/skills\`, \`~/.cursor/skills-cursor\`, \`.fx/skills\`, \`~/.hermes/skills\`, \`.devin/skills\`, \`.vibe/skills\`, or any other harness-only folder. One copy under \`.agents/skills\` is enough.
 
 Ask where it should live if the user did not say. Default to the project when a project folder is open.
 

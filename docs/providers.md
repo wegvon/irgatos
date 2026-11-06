@@ -24,6 +24,8 @@ Follow each provider’s linked installation guide for platform requirements and
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) - macOS/Linux: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`; Windows PowerShell: `iex (irm https://hermes-agent.nousresearch.com/install.ps1)`; then run `hermes model`
 - [Devin CLI](https://docs.devin.ai/cli) - macOS/Linux: `curl -fsSL https://cli.devin.ai/install.sh | bash` (or `brew install --cask devin-cli`); Windows PowerShell: `irm https://static.devin.ai/cli/setup.ps1 | iex`; then run `devin auth login` (Irgatos reuses that login)
 
+- [Mistral Vibe](https://github.com/mistralai/mistral-vibe) - macOS/Linux: `curl -LsSf https://mistral.ai/vibe/install.sh | bash` (or `uv tool install mistral-vibe`); then run `vibe` once to sign in with your Mistral account, or `vibe --setup` to save a Mistral API key. Irgatos runs its ACP server, `vibe-acp`, which the installer adds next to `vibe`. Your Irgatos access level picks Vibe's mode: supervised runs as Ask, auto-accept edits as Accept Edits, full access as Auto Approve.
+
 One provider is enough. Irgatos probes for each CLI at startup and disables the ones it can’t find, with a hint about how to install them, so a missing Codex doesn’t stop you from working on anything else.
 
 Once a provider is installed and signed in, open a project folder in Irgatos, choose that agent, and send a message. For sessions on another machine, install and authenticate the providers on the host as described in [remote access](remote-access.md).

@@ -169,6 +169,8 @@ pub(crate) fn list_skills_from(
             "devin",
         );
         add_root(project.join(".devin/skills"), "project", "devin");
+        add_root(home.join(".vibe/skills"), "user", "vibe");
+        add_root(project.join(".vibe/skills"), "project", "vibe");
         for (root, scope, namespace) in claude_plugin_skill_roots(home, project) {
             add_namespaced_root(
                 &mut by_name,

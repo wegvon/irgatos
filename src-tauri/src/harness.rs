@@ -872,6 +872,19 @@ pub fn harness_resolve_hermes() -> Result<CursorBinary, String> {
         })
 }
 
+/// Resolve Mistral Vibe's ACP server (`vibe-acp`), installed with the `vibe` CLI.
+#[tauri::command(async)]
+pub fn harness_resolve_vibe() -> Result<CursorBinary, String> {
+    resolve_vibe()
+        .map(|path| CursorBinary {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .ok_or_else(|| {
+            "Mistral Vibe not found. Install it with `curl -LsSf https://mistral.ai/vibe/install.sh | bash`, run `vibe` once to sign in, then retry."
+                .into()
+        })
+}
+
 /// Resolve Cognition's Devin CLI (`devin`).
 #[tauri::command(async)]
 pub fn harness_resolve_devin() -> Result<CursorBinary, String> {
@@ -1895,6 +1908,7 @@ fn is_harness_argv_token(part: &str) -> bool {
             | "fx"
             | "hermes"
             | "devin"
+            | "vibe-acp"
             | "agy_acp_server.par"
             | "pi"
             | "worker-server"
@@ -2136,6 +2150,7 @@ fn resolve_harness_binary_default(provider: &str) -> Option<PathBuf> {
         "hermes" => resolve_hermes(),
         "antigravity" => resolve_antigravity(),
         "devin" => resolve_devin(),
+        "vibe" => resolve_vibe(),
         _ => None,
     }
 }
@@ -2182,6 +2197,7 @@ fn resolve_harness_binary_override(provider: &str, binary_path: &str) -> Result<
         "hermes" => &["hermes"],
         "antigravity" => &["agy_acp_server.par"],
         "devin" => &["devin"],
+        "vibe" => &["vibe-acp"],
         _ => {
             return Err(format!(
                 "Unsupported configured harness provider: {provider}"
@@ -2255,6 +2271,7 @@ fn validate_harness_binary_version(provider: &str, path: &Path) -> Result<(), St
         "codex" => lower.contains("codex"),
         "hermes" => lower.contains("hermes"),
         "devin" => lower.contains("devin"),
+        "vibe" => lower.contains("vibe"),
         _ => true,
     };
     if has_version && provider_marker {
@@ -2516,6 +2533,32 @@ fn resolve_grok() -> Option<PathBuf> {
     }
 
     first_binary_matching(candidates, is_grok_agent)
+}
+
+fn resolve_vibe() -> Option<PathBuf> {
+    let home = dirs_home().map(PathBuf::from);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(home) = &home {
+        // The official installer runs `uv tool install mistral-vibe`, which
+        // links the entry points into ~/.local/bin.
+        candidates.push(home.join(".local/bin/vibe-acp"));
+        candidates.push(home.join(".local/share/uv/tools/mistral-vibe/bin/vibe-acp"));
+        candidates.push(home.join(".npm-global/bin/vibe-acp"));
+    }
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        candidates.push(profile.join(".local/bin/vibe-acp.exe"));
+    }
+    #[cfg(target_os = "macos")]
+    candidates.push(PathBuf::from("/opt/homebrew/bin/vibe-acp"));
+    candidates.push(PathBuf::from("/usr/local/bin/vibe-acp"));
+    candidates.push(PathBuf::from("/usr/bin/vibe-acp"));
+    if let Some(from_shell) = which_via_login_shell("vibe-acp") {
+        candidates.push(from_shell);
+    }
+
+    first_binary(candidates)
 }
 
 fn resolve_hermes() -> Option<PathBuf> {

@@ -171,6 +171,7 @@ export type DiscoveredSkill = {
     | "hermes"
     | "antigravity"
     | "devin"
+    | "vibe"
     | "irgat";
 };
 

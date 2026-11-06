@@ -671,7 +671,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "providers",
     label: "Agent CLIs",
     keywords:
-      "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
+      "codex opencode cursor grok pi omp fx hermes antigravity devin vibe mistral binary path",
   },
   {
     id: "provider-accounts",
