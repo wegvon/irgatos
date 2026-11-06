@@ -12,6 +12,7 @@ mod client;
 mod documents;
 mod index;
 mod query;
+mod source;
 mod store;
 
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use index::Progress;
+use source::{folder_key, is_remote, Folder};
 use store::{Store, CODE};
 
 const CONFIG_FILE: &str = "semantic-index.json";
@@ -34,6 +36,9 @@ const DB_FILE: &str = "semantic-index.db";
 const DIMS: usize = 768;
 pub const EVENT: &str = "semantic-index:progress";
 const REFRESH_AFTER: Duration = Duration::from_secs(10 * 60);
+/// A pass over a project on another machine reads every file through its
+/// host, so it runs less often.
+const REMOTE_REFRESH_AFTER: Duration = Duration::from_secs(30 * 60);
 const MAX_QUERY_CHARS: usize = 500;
 const MAX_GREP_TERMS: usize = 6;
 
@@ -116,17 +121,6 @@ pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
     (config.enabled && !config.endpoint.trim().is_empty()).then_some(config.endpoint)
 }
 
-/// Projects are keyed by their canonical path, so a symlinked checkout and
-/// its target share one index.
-fn scope_of(root: &str) -> Result<PathBuf, String> {
-    let root = crate::fs::expand_home(root);
-    std::fs::canonicalize(&root).map_err(|e| format!("{}: {e}", root.display()))
-}
-
-fn scope_key(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
 #[tauri::command]
 pub fn semantic_index_settings(app: AppHandle) -> Result<Settings, String> {
     settings(&data_dir(&app)?)
@@ -177,9 +171,7 @@ pub async fn semantic_index_status(
         roots
             .into_iter()
             .map(|root| {
-                let scope = scope_of(&root)
-                    .map(|p| scope_key(&p))
-                    .unwrap_or(root.clone());
+                let scope = folder_key(&root).unwrap_or(root.clone());
                 status(&store, &root, &scope)
             })
             .collect()
@@ -219,12 +211,12 @@ fn status(store: &Store, root: &str, scope: &str) -> Result<ProjectStatus, Strin
 /// Starts (or rebuilds) a project's index in the background.
 #[tauri::command]
 pub fn semantic_index_build(app: AppHandle, root: String, rebuild: bool) -> Result<(), String> {
-    start(&app, &scope_of(&root)?, rebuild).map(|_| ())
+    start(&app, &folder_key(&root)?, rebuild).map(|_| ())
 }
 
 #[tauri::command]
 pub fn semantic_index_cancel(root: String) -> Result<(), String> {
-    if let Some(job) = job(&scope_key(&scope_of(&root)?)) {
+    if let Some(job) = job(&folder_key(&root)?) {
         job.cancel.store(true, Ordering::Release);
     }
     Ok(())
@@ -234,7 +226,7 @@ pub fn semantic_index_cancel(root: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn semantic_index_remove(app: AppHandle, root: String) -> Result<(), String> {
     let dir = data_dir(&app)?;
-    let scope = scope_key(&scope_of(&root)?);
+    let scope = folder_key(&root)?;
     if let Some(job) = job(&scope) {
         job.cancel.store(true, Ordering::Release);
     }
@@ -255,13 +247,14 @@ pub async fn semantic_index_remove(app: AppHandle, root: String) -> Result<(), S
     .map_err(|e| e.to_string())?
 }
 
-/// Starts a pass unless one is already running. Returns whether it started.
-fn start(app: &AppHandle, root: &Path, rebuild: bool) -> Result<bool, String> {
+/// Starts a pass over the project indexed as `scope` (a `folder_key`) unless
+/// one is already running. Returns whether it started.
+fn start(app: &AppHandle, scope: &str, rebuild: bool) -> Result<bool, String> {
     let dir = data_dir(app)?;
     let (endpoint, key) = active(&dir)?
         .ok_or("Turn on semantic search with an endpoint and API key in Settings first")?;
     let embedder = client::Client::new(&endpoint, &key, DIMS)?;
-    let scope = scope_key(root);
+    let scope = scope.to_string();
     let job = Arc::new(Job {
         cancel: AtomicBool::new(false),
         progress: Mutex::new(Progress::default()),
@@ -280,9 +273,8 @@ fn start(app: &AppHandle, root: &Path, rebuild: bool) -> Result<bool, String> {
             .insert(scope.clone(), Instant::now());
     }
     let app = app.clone();
-    let root = root.to_path_buf();
     std::thread::spawn(move || {
-        let result = run_pass(&app, &dir, &root, &scope, &embedder, &job, rebuild);
+        let result = run_pass(&app, &dir, &scope, &embedder, &job, rebuild);
         if let Ok(mut jobs) = JOBS.lock() {
             if let Some(jobs) = jobs.as_mut() {
                 jobs.remove(&scope);
@@ -303,7 +295,6 @@ fn start(app: &AppHandle, root: &Path, rebuild: bool) -> Result<bool, String> {
 fn run_pass(
     app: &AppHandle,
     dir: &Path,
-    root: &Path,
     scope: &str,
     embedder: &client::Client,
     job: &Job,
@@ -316,17 +307,14 @@ fn run_pass(
     if store.scope_status(CODE, scope)?.is_none() {
         store.set_scope_state(CODE, scope, false, None)?;
     }
-    let files: Vec<String> =
-        crate::fs::list_project_files_sync_cancellable(&scope_key(root), Some(&job.cancel))?
-            .into_iter()
-            .map(|file| file.relative.replace('\\', "/"))
-            .collect();
+    let folder = Folder::open(app, scope, Some(scope))?;
+    let files = folder.files(&job.cancel)?;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let outcome = index::index_scope(
         &mut store,
         embedder,
         scope,
-        root,
+        &folder,
         &files,
         DIMS,
         &job.cancel,
@@ -352,10 +340,16 @@ struct SearchInput {
     query: String,
     #[serde(default)]
     limit: Option<usize>,
+    /// Another indexed project to search instead of the turn's folder: its
+    /// path (on this Mac or `remote://`) or its folder name.
+    #[serde(default)]
+    project: Option<String>,
 }
 
 /// `code.search` for an agent: read-only, scoped to the folder its turn runs
-/// in. Works without an index (grep only) and on a partial one.
+/// in, or to another project the user has indexed (`project`), which may be
+/// on a connected machine. Works without an index (grep only) and on a
+/// partial one.
 pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result<Value, String> {
     let input: SearchInput = serde_json::from_value(input.clone())
         .map_err(|e| format!("code.search takes {{\"query\":\"...\",\"limit\":8}}: {e}"))?;
@@ -367,10 +361,13 @@ pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result
         return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
     }
     let limit = input.limit.unwrap_or(8).clamp(1, 20);
-    let cwd = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
     let dir = data_dir(app)?;
     let active = active(&dir)?;
     let store = Store::open(&dir.join(DB_FILE))?;
+    let cwd = match input.project.as_deref().map(str::trim) {
+        Some(project) if !project.is_empty() => indexed_project(&store, project)?,
+        _ => source::local_key(&std::fs::canonicalize(cwd).map_err(|e| e.to_string())?),
+    };
 
     let embed = active.as_ref().map(|(endpoint, key)| {
         move |text: &str| {
@@ -384,6 +381,7 @@ pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result
         scope,
         mut note,
     } = search_folder(
+        app,
         &store,
         embed
             .as_ref()
@@ -399,7 +397,7 @@ pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result
         Some(scope) => {
             let status = status(&store, scope, scope)?;
             if active.is_some() && job(scope).is_none() && refresh_due(scope) {
-                let _ = start(app, Path::new(scope), false);
+                let _ = start(app, scope, false);
             }
             if note.is_none() && active.is_none() {
                 note = Some(OFF.into());
@@ -438,12 +436,42 @@ struct Found {
     note: Option<String>,
 }
 
-/// The hybrid search itself. `embed` turns the query into a vector; without
-/// it, or without an index for `cwd`, only grep contributes.
+/// An indexed project named by path or by folder name, as its index key.
+fn indexed_project(store: &Store, project: &str) -> Result<String, String> {
+    let scopes = store.scopes(CODE)?;
+    if let Ok(key) = folder_key(project) {
+        if scopes
+            .iter()
+            .any(|scope| key == *scope || key.starts_with(&format!("{scope}/")))
+        {
+            return Ok(key);
+        }
+    }
+    let named: Vec<&String> = scopes
+        .iter()
+        .filter(|scope| last_path_segment(scope).eq_ignore_ascii_case(project))
+        .collect();
+    match named.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!(
+            "{project} has no semantic index. Indexed projects: {}",
+            scopes.join(", ")
+        )),
+        _ => Err(format!(
+            "More than one indexed project is called {project}; pass its path: {}",
+            named.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// The hybrid search itself over the folder indexed as or under `cwd` (a
+/// `folder_key`). `embed` turns the query into a vector; without it, or
+/// without an index for `cwd`, only grep contributes.
 fn search_folder(
+    app: &AppHandle,
     store: &Store,
     embed: Option<EmbedQuery<'_>>,
-    cwd: &Path,
+    cwd: &str,
     query: &str,
     limit: usize,
 ) -> Result<Found, String> {
@@ -471,25 +499,16 @@ fn search_folder(
         .map(|c| c.item.strip_prefix(&prefix).map(str::to_string))
         .collect();
 
+    let folder = Folder::open(app, cwd, scope.as_deref())?;
     let terms = query::terms(query);
     let terms = &terms[..terms.len().min(MAX_GREP_TERMS)];
     let cancel = AtomicBool::new(false);
     let mut matches = Vec::new();
     for (index, term) in terms.iter().enumerate() {
-        let options = crate::search::SearchOptions {
-            cwd: scope_key(cwd),
-            query: term.clone(),
-            case_sensitive: false,
-            whole_word: false,
-            regex: false,
-            include: None,
-            exclude: None,
-            search_id: String::new(),
-        };
-        let found = crate::search::search_project_sync(cwd, &options, &cancel)?;
-        matches.extend(found.matches.into_iter().map(|m| query::LineMatch {
+        let found = folder.grep(term, &cancel)?;
+        matches.extend(found.into_iter().map(|m| query::LineMatch {
             path: m.relative,
-            line: m.line as usize,
+            line: m.line,
             term: index,
             preview: query::clip_line(&m.preview, 160),
         }));
@@ -505,7 +524,8 @@ fn search_folder(
         },
         limit,
         |path, start, end| {
-            std::fs::read_to_string(cwd.join(path))
+            folder
+                .text(path)
                 .map(|text| query::preview_lines(&text, start, end))
                 .unwrap_or_default()
         },
@@ -515,12 +535,11 @@ fn search_folder(
 
 /// The deepest indexed project that holds `cwd`, and `cwd`'s path inside
 /// it as a prefix of item paths ("" at the root, else ending in "/").
-fn scope_for(store: &Store, cwd: &Path) -> Result<Option<(String, String)>, String> {
-    let cwd_key = scope_key(cwd);
+fn scope_for(store: &Store, cwd_key: &str) -> Result<Option<(String, String)>, String> {
     Ok(store
         .scopes(CODE)?
         .into_iter()
-        .filter(|scope| cwd_key == *scope || cwd_key.starts_with(&format!("{scope}/")))
+        .filter(|scope| cwd_key == scope || cwd_key.starts_with(&format!("{scope}/")))
         .max_by_key(String::len)
         .map(|scope| {
             let rest = cwd_key[scope.len()..].trim_start_matches('/');
@@ -538,12 +557,16 @@ fn refresh_due(scope: &str) -> bool {
         return false;
     };
     let refreshed = refreshed.get_or_insert_with(HashMap::new);
-    refreshed
-        .get(scope)
-        .is_none_or(|at| at.elapsed() >= REFRESH_AFTER)
+    let after = if is_remote(scope) {
+        REMOTE_REFRESH_AFTER
+    } else {
+        REFRESH_AFTER
+    };
+    refreshed.get(scope).is_none_or(|at| at.elapsed() >= after)
 }
 
-/// Whether `cwd` sits in a project with an index, for the agent hint.
+/// Whether `cwd` sits in a project with an index, for the agent hint. Agents
+/// running on another machine cannot reach the app, so never there.
 #[tauri::command]
 pub async fn semantic_index_available(app: AppHandle, cwd: String) -> Result<bool, String> {
     let dir = data_dir(&app)?;
@@ -551,10 +574,12 @@ pub async fn semantic_index_available(app: AppHandle, cwd: String) -> Result<boo
         if active(&dir)?.is_none() {
             return Ok(false);
         }
-        let Ok(cwd) = scope_of(&cwd) else {
+        if is_remote(&cwd) {
+            return Ok(false);
+        }
+        let Ok(cwd) = folder_key(&cwd) else {
             return Ok(false);
         };
-        let cwd = scope_key(&cwd);
         let store = Store::open(&dir.join(DB_FILE))?;
         Ok(store
             .scopes(CODE)?
@@ -764,7 +789,7 @@ pub async fn semantic_code_search(
         if query.is_empty() || active(&dir)?.is_none() {
             return Ok(result("off", None, None));
         }
-        let Ok(cwd) = scope_of(&cwd) else {
+        let Ok(cwd) = folder_key(&cwd) else {
             return Ok(result("none", None, None));
         };
         let store = Store::open(&dir.join(DB_FILE))?;
@@ -772,7 +797,7 @@ pub async fn semantic_code_search(
             return Ok(result("none", None, None));
         };
         if job(&scope).is_none() && refresh_due(&scope) {
-            let _ = start(&app, Path::new(&scope), false);
+            let _ = start(&app, &scope, false);
         }
         let index = Some(status(&store, &scope, &scope)?.state);
         let vector = match embed_code_query(&app, query) {
@@ -786,8 +811,18 @@ pub async fn semantic_code_search(
             }
         };
         let chunks = store.chunks(CODE, &scope, &prefix)?;
+        let folder = match Folder::open(&app, &cwd, Some(&scope)) {
+            Ok(folder) => folder,
+            Err(error) => {
+                return Ok(result(
+                    "unavailable",
+                    Some(format!("Search by meaning is unavailable ({error}).")),
+                    index,
+                ))
+            }
+        };
         Ok(CodeMeaningResult {
-            hits: code_meaning(&chunks, &vector, &prefix, &cwd, limit),
+            hits: code_meaning(&chunks, &vector, &prefix, &folder, limit),
             semantic: "on",
             note: None,
             index,
@@ -801,7 +836,7 @@ fn code_meaning(
     chunks: &[store::StoredChunk],
     vector: &[f32],
     prefix: &str,
-    cwd: &Path,
+    folder: &Folder,
     limit: usize,
 ) -> Vec<CodeMeaningHit> {
     let mut files = std::collections::HashSet::new();
@@ -821,12 +856,12 @@ fn code_meaning(
         if !files.insert(relative.to_string()) {
             continue;
         }
-        let path = cwd.join(relative);
-        let preview = std::fs::read_to_string(&path)
+        let preview = folder
+            .text(relative)
             .map(|text| query::preview_lines(&text, chunk.start_line, chunk.end_line))
             .unwrap_or_default();
         hits.push(CodeMeaningHit {
-            path: path.to_string_lossy().into_owned(),
+            path: folder.display_path(relative),
             relative: relative.to_string(),
             start_line: chunk.start_line,
             end_line: chunk.end_line,
@@ -866,16 +901,40 @@ mod code_meaning_tests {
             chunk("other/x.rs", 1, vec![1.0, 0.0]),
             chunk("app/src/noise.rs", 1, vec![0.1, 0.9]),
         ];
-        let hits = code_meaning(&chunks, &[1.0, 0.0], "app/", &dir, 5);
+        let folder = Folder::Local(dir.clone());
+        let hits = code_meaning(&chunks, &[1.0, 0.0], "app/", &folder, 5);
         let got: Vec<(&str, usize)> = hits
             .iter()
             .map(|h| (h.relative.as_str(), h.start_line))
             .collect();
         assert_eq!(got, [("src/mail.rs", 1), ("src/feed.rs", 1)]);
         assert_eq!(hits[0].preview, "fn parse_mail()");
-        assert_eq!(code_meaning(&chunks, &[1.0, 0.0], "app/", &dir, 1).len(), 1);
+        assert_eq!(code_meaning(&chunks, &[1.0, 0.0], "app/", &folder, 1).len(), 1);
         // Nothing clears the floor for an unrelated query.
-        assert!(code_meaning(&chunks, &[0.6, -0.8], "app/", &dir, 5).is_empty());
+        assert!(code_meaning(&chunks, &[0.6, -0.8], "app/", &folder, 5).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agents_name_another_indexed_project_by_path_or_folder_name() {
+        let store = Store::open_in_memory().unwrap();
+        for scope in [
+            "remote://env/home/boss/Documents/GitHub/penduses",
+            "/Users/me/code/app",
+            "remote://env/home/boss/app",
+        ] {
+            store.set_scope_state(CODE, scope, true, None).unwrap();
+        }
+        assert_eq!(
+            indexed_project(&store, "penduses").unwrap(),
+            "remote://env/home/boss/Documents/GitHub/penduses"
+        );
+        assert_eq!(
+            indexed_project(&store, "remote://env/home/boss/Documents/GitHub/penduses/web/").unwrap(),
+            "remote://env/home/boss/Documents/GitHub/penduses/web"
+        );
+        assert!(indexed_project(&store, "app").unwrap_err().contains("More than one"));
+        assert!(indexed_project(&store, "remote://env/home/boss/other").is_err());
+        assert!(indexed_project(&store, "nothing").unwrap_err().contains("no semantic index"));
     }
 }

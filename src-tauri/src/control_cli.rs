@@ -184,6 +184,10 @@ Actions:
                   (1-20) results, plus the index state. Without an index, or
                   while it is still being built, results come partly or only
                   from grep and "note" says so. Read-only.
+                  Add "project":"<path or folder name>" to search another
+                  project the user has indexed instead, including one on a
+                  connected machine (a remote:// path); paths are then
+                  relative to that project.
   secrets.request {"name":"STRIPE_KEY","label":"Stripe secret key",
                   "description":"To list your recent charges",
                   "hosts":["api.stripe.com"],"allowIn":["header"],

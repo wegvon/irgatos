@@ -315,12 +315,24 @@ pub fn remote_request(
     if !supported_remote_method(&method) {
         return Err("Unsupported remote operation".into());
     }
+    request(&app, &state, &machine_id, &method, params)
+}
+
+/// One host request on behalf of the desktop itself, through the machine's
+/// tunnel when it has one.
+fn request(
+    app: &AppHandle,
+    state: &RemoteConnections,
+    machine_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     let machine = {
         let _guard = state
             .store
             .lock()
             .map_err(|_| "Connection store is locked")?;
-        read(&store_path(&app)?)?
+        read(&store_path(app)?)?
             .into_iter()
             .find(|m| m.id == machine_id)
             .ok_or("Machine is no longer connected")?
@@ -338,7 +350,7 @@ pub fn remote_request(
         endpoint,
         &machine.token,
         Some(&machine.environment_id),
-        &method,
+        method,
         params,
     );
     if response
@@ -358,6 +370,99 @@ pub fn remote_request(
         return Err("Host identity changed. Add this machine again before continuing.".into());
     }
     Ok(result)
+}
+
+/// Paths on a connected machine, as the desktop addresses them.
+pub(crate) const REMOTE_PREFIX: &str = "remote://";
+
+/// The machine and host path behind a `remote://<environment>/<path>` path.
+pub(crate) fn split_remote_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix(REMOTE_PREFIX)?.replace('\\', "/");
+    let (environment, host) = rest.split_once('/')?;
+    let host = host.trim_end_matches('/');
+    if environment.is_empty() || host.is_empty() {
+        return None;
+    }
+    // Windows hosts keep their drive letter and UNC prefix; POSIX paths regain their root.
+    let bytes = host.as_bytes();
+    let drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/');
+    let host = if drive || host.starts_with('/') {
+        host.to_string()
+    } else {
+        format!("/{host}")
+    };
+    Some((environment.to_string(), host))
+}
+
+/// A project folder on a connected machine, for work the desktop does there
+/// on its own (the semantic index reads and searches its files).
+#[derive(Clone)]
+pub(crate) struct RemoteProject {
+    app: AppHandle,
+    machine_id: String,
+    project_id: String,
+}
+
+impl RemoteProject {
+    /// A host request scoped to this project.
+    pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let mut params = match params {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        params.insert("projectId".into(), Value::String(self.project_id.clone()));
+        let state = self.app.state::<RemoteConnections>();
+        request(&self.app, &state, &self.machine_id, method, Value::Object(params))
+    }
+}
+
+fn same_host_path(a: &str, b: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    norm(a) == norm(b)
+}
+
+/// The host project for a `remote://` folder; the host adds it if it has
+/// not seen the folder yet, as opening it from the desktop would.
+pub(crate) fn open_remote_project(app: &AppHandle, path: &str) -> Result<RemoteProject, String> {
+    let (environment, host_path) =
+        split_remote_path(path).ok_or_else(|| format!("{path} is not a path on a machine"))?;
+    let state = app.state::<RemoteConnections>();
+    let machine = {
+        let _guard = state
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        read(&store_path(app)?)?
+            .into_iter()
+            .find(|m| m.environment_id == environment)
+            .ok_or("The machine this project is on is not connected")?
+    };
+    let listed = request(app, &state, &machine.id, "projects.list", json!({}))?;
+    let found = listed.as_array().and_then(|projects| {
+        projects.iter().find(|project| {
+            project
+                .get("cwd")
+                .and_then(Value::as_str)
+                .is_some_and(|cwd| same_host_path(cwd, &host_path))
+        })
+    });
+    let project = match found {
+        Some(project) => project.clone(),
+        None => request(app, &state, &machine.id, "projects.open", json!({"cwd": host_path}))?,
+    };
+    let project_id = project
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("Invalid host response")?
+        .to_string();
+    Ok(RemoteProject {
+        app: app.clone(),
+        machine_id: machine.id,
+        project_id,
+    })
 }
 
 fn supported_remote_method(method: &str) -> bool {
@@ -674,6 +779,21 @@ mod tests {
             panic!("Expected a refused connection")
         };
         assert!(connection_refused(&error));
+    }
+
+    #[test]
+    fn remote_paths_split_into_machine_and_host_path() {
+        assert_eq!(
+            split_remote_path("remote://env/home/boss/Documents/GitHub/penduses/"),
+            Some(("env".into(), "/home/boss/Documents/GitHub/penduses".into()))
+        );
+        assert_eq!(
+            split_remote_path("remote://env/C:/code/app"),
+            Some(("env".into(), "C:/code/app".into()))
+        );
+        assert_eq!(split_remote_path("remote://env/"), None);
+        assert_eq!(split_remote_path("/home/boss/app"), None);
+        assert!(same_host_path("/home/boss/app/", "/home/boss/app"));
     }
 
     #[test]

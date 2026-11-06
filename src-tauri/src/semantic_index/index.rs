@@ -1,7 +1,6 @@
 //! One incremental pass over a project: embed what changed, drop what is gone.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
@@ -10,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::chunk::{self, Chunk};
 use super::client::{self, Task};
+use super::source::Folder;
 use super::store::{NewChunk, Store, CODE};
 
 pub trait Embed {
@@ -45,7 +45,7 @@ struct Pending {
     chunks: Vec<Chunk>,
 }
 
-/// Embeds `files` (project-relative) under `root` into `scope`. Unchanged
+/// Embeds `files` (relative to `folder`) into `scope`. Unchanged
 /// files are skipped by content hash; recently edited files go first, so a
 /// partial index already covers what is being worked on.
 #[allow(clippy::too_many_arguments)]
@@ -53,7 +53,7 @@ pub fn index_scope(
     store: &mut Store,
     embedder: &dyn Embed,
     scope: &str,
-    root: &Path,
+    folder: &Folder,
     files: &[String],
     dims: usize,
     cancel: &AtomicBool,
@@ -70,16 +70,10 @@ pub fn index_scope(
         if !chunk::indexable_path(item) {
             continue;
         }
-        let path = root.join(item);
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Some(file) = folder.read(item) else {
             continue;
         };
-        if !meta.is_file() || meta.len() > chunk::MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
+        let bytes = file.bytes;
         let Some(text) = chunk::indexable_text(&bytes) else {
             continue;
         };
@@ -91,7 +85,7 @@ pub fn index_scope(
         pending.push(Pending {
             item: item.clone(),
             hash,
-            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            modified: file.modified,
             chunks: chunk::chunks(item, text),
         });
     }
@@ -197,6 +191,7 @@ mod tests {
     use crate::semantic_index::client::normalize;
     use crate::semantic_index::client::tests::fake_vector;
     use std::cell::RefCell;
+    use std::path::Path;
 
     struct Fake {
         calls: RefCell<Vec<usize>>,
@@ -238,7 +233,7 @@ mod tests {
             store,
             embedder,
             "scope",
-            root,
+            &Folder::Local(root.to_path_buf()),
             &files,
             8,
             &AtomicBool::new(false),
@@ -324,7 +319,7 @@ mod tests {
             &mut store,
             &failing,
             "scope",
-            dir.path(),
+            &Folder::Local(dir.path().to_path_buf()),
             &files,
             8,
             &AtomicBool::new(false),
@@ -339,7 +334,7 @@ mod tests {
             &mut store,
             &embedder,
             "scope",
-            dir.path(),
+            &Folder::Local(dir.path().to_path_buf()),
             &files,
             8,
             &AtomicBool::new(true),
