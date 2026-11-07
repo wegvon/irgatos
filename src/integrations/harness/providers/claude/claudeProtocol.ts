@@ -74,6 +74,8 @@ export type ClaudeCliSettings = {
   fastMode?: boolean;
   ultracode?: boolean;
   disableAllHooks?: boolean;
+  /** Merged with the user's own rules; only ever adds read access. */
+  permissions?: { allow?: string[] };
 };
 
 export function asRecord(value: unknown): Record<string, unknown> | null {

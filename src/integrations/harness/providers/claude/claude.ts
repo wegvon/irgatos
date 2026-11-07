@@ -11,6 +11,7 @@ import type {
   TaskListMeta,
 } from "../../../../features/sessions/model/session";
 import { loadClaudeHooks } from "../../../../features/settings/model/settings";
+import { handoffTranscriptAllowRules } from "../../../../features/sessions/data/handoffTranscriptFile";
 import {
   killChild,
   resolveClaudeBinary,
@@ -1843,6 +1844,12 @@ function launchOptions(
   }
   if (!loadClaudeHooks()) {
     settings.disableAllHooks = true;
+  }
+  // A chat handed over from another agent points at its full transcript in
+  // the temp folder; let Claude read it there without an approval prompt.
+  const transcriptRules = handoffTranscriptAllowRules();
+  if (transcriptRules.length > 0) {
+    settings.permissions = { allow: transcriptRules };
   }
   return {
     model: resolveClaudeApiModelId(native, context),

@@ -28,6 +28,7 @@ mod free_chat;
 mod fs;
 mod gitlab;
 mod habit_webhook;
+mod handoff_transcript;
 mod harness;
 mod harness_updates;
 mod ideas;
@@ -297,6 +298,7 @@ pub fn run() {
             automations::init(app.handle());
             control::init(app.handle())?;
             secrets::init(app.handle());
+            handoff_transcript::clear();
             commit_guard::init(app.handle());
             shared_mcp::init(app.handle())?;
             web_access::init(app.handle())?;
@@ -537,6 +539,7 @@ pub fn run() {
             fs::read_binary_file,
             fs::allow_video_stream,
             fs::write_attachment,
+            handoff_transcript::write_handoff_transcript,
             fs::save_generated_image,
             fs::delete_generated_images,
             fs::read_text_file,
@@ -884,6 +887,7 @@ pub fn run() {
         tauri::RunEvent::Exit => {
             handle.state::<remote::RemoteConnections>().shutdown();
             reap_harness_children(handle);
+            handoff_transcript::clear();
         }
         _ => {}
     });

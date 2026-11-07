@@ -12,6 +12,11 @@ import {
   type SecondOpinionMeta,
   type Session,
 } from "./session";
+import {
+  formatHandoffInsights,
+  handoffInsights,
+  handoffTranscriptNote,
+} from "./handoffTranscript";
 
 export const HANDOFF_TITLE = "Handoff";
 
@@ -55,6 +60,8 @@ const USER_LINE_LIMIT = 240;
 const ASSISTANT_LIMIT = 500;
 const PLAN_LIMIT = 400;
 const BRIEF_LIMIT = 1_800;
+/** "Tried and did not work" and "Open questions" ride on top of the recap. */
+const INSIGHTS_LIMIT = 700;
 const REQUEST_LIMIT = 1_500;
 const MAX_PRIOR_USERS = 2;
 const MIN_AGENT_BRIEF = 40;
@@ -242,6 +249,7 @@ export function chooseHandoffBrief(
   return formatHandoffBrief(
     agent.length >= MIN_AGENT_BRIEF ? agent : stripGoalSections(fallback.brief),
     fallback.ciContext,
+    fallback.insights,
   );
 }
 
@@ -290,15 +298,15 @@ export function buildDeterministicHandoff(
   request?: string,
   cwd = session.cwd,
 ): string {
-  const { brief, ciContext } = handoffParts(session, request, cwd);
-  return formatHandoffBrief(brief, ciContext);
+  const { brief, ciContext, insights } = handoffParts(session, request, cwd);
+  return formatHandoffBrief(brief, ciContext, insights);
 }
 
 function handoffParts(
   session: Session,
   request: string | undefined,
   cwd: string,
-): { brief: string; ciContext: string } {
+): { brief: string; ciContext: string; insights: string } {
   const current = request?.trim() ?? "";
   const users: Block[] = [];
   let lastAssistant = "";
@@ -382,13 +390,24 @@ function handoffParts(
     sections.push(`## Current tasks\n${limitSection(lastTasks, PLAN_LIMIT)}`);
   }
 
-  return { brief: sections.join("\n\n").trim(), ciContext };
+  return {
+    brief: sections.join("\n\n").trim(),
+    ciContext,
+    insights: limitSection(
+      formatHandoffInsights(handoffInsights(session)),
+      INSIGHTS_LIMIT,
+    ),
+  };
 }
 
-function formatHandoffBrief(brief: string, ciContext: string): string {
-  const recap = limitSection(
-    brief,
-    ciContext ? BRIEF_LIMIT - 400 : BRIEF_LIMIT,
+function formatHandoffBrief(
+  brief: string,
+  ciContext: string,
+  insights = "",
+): string {
+  const recap = withInsights(
+    limitSection(brief, ciContext ? BRIEF_LIMIT - 400 : BRIEF_LIMIT),
+    insights,
   );
   if (!ciContext) return recap;
   const header = `${recap ? "\n\n" : ""}## CI context\n`;
@@ -399,15 +418,32 @@ function formatHandoffBrief(brief: string, ciContext: string): string {
   )}`;
 }
 
+/** An agent's own recap may already cover these; never add them twice. */
+function withInsights(recap: string, insights: string): string {
+  const extra = insights
+    .split(/(?=^## )/m)
+    .filter((section) => {
+      const heading = section.split("\n")[0]?.replace(/^#+\s*/, "").trim();
+      return heading && !new RegExp(`^#{1,6}\\s*${heading}\\b`, "im").test(recap);
+    })
+    .join("")
+    .trim();
+  if (!extra) return recap;
+  return recap ? `${recap}\n\n${extra}` : extra;
+}
+
 export function wrapHandoffPrompt(
   brief: string,
   from: HarnessId,
   userText: string,
   earlierRequests: string[] = [],
+  transcriptPath?: string,
 ): string {
   const fromTitle = HARNESS_TITLE[from];
   const request = userText.trim();
-  const body = stripGoalSections(brief);
+  const recap = stripGoalSections(brief);
+  const note = transcriptPath ? handoffTranscriptNote(transcriptPath) : "";
+  const body = recap && note ? `${recap}\n\n${note}` : recap || note;
   const earlier = earlierRequests.map((text) => text.trim()).filter(Boolean);
   const earlierBlock =
     earlier.length > 0

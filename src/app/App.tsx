@@ -469,6 +469,7 @@ import {
   wrapHandoffPrompt,
 } from "../features/sessions/model/handoff";
 import { requestOutgoingHandoff } from "../features/sessions/model/handoffTurn";
+import { saveHandoffTranscript } from "../features/sessions/data/handoffTranscriptFile";
 import {
   applyBtwHarnessEvent,
   btwTurnHarness,
@@ -9275,6 +9276,17 @@ function Workspace({
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
               onEvent: routeTurnEvent,
             });
+          const handoffTranscript =
+            wrap && !rawCommand
+              ? await saveHandoffTranscript({
+                  session:
+                    sessionsRef.current.find((s) => s.id === sessionId) ??
+                    current,
+                  from: wrap.from,
+                  to: current.harness,
+                  cwd: workCwd,
+                })
+              : undefined;
           let sendText = orchestrator.prompt(
             sessionId,
             inboxAskPrompt(
@@ -9285,6 +9297,7 @@ function Workspace({
                     wrap.from,
                     turnPrompt.trim() || CONTINUE_PROMPT,
                     earlier,
+                    handoffTranscript,
                   )
                 : turnPrompt,
             ),
