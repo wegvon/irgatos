@@ -1,4 +1,9 @@
 import { acpSharedMcpServers } from "../../core/sharedMcp";
+import {
+  choosePermissionOption,
+  permissionShapeNote,
+  readPermissionOptions,
+} from "../../core/acpPermissionOptions";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -723,17 +728,13 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     }
   }
 
-  const options = Array.isArray(rec?.options) ? rec.options : [];
-  const optionIds = options
-    .map((item) => asRecord(item)?.optionId)
-    .filter((value): value is string => typeof value === "string");
+  const options = readPermissionOptions(rec?.options);
+  const optionIds = options.ids;
 
   if (live.planning) {
     const normalized = (preview?.kind ?? kind ?? "").toLowerCase();
     const readOnly = normalized === "read" || normalized === "search";
-    const optionId = readOnly
-      ? pickOption(optionIds, ["allow-once", "allow_once", "allow"])
-      : pickOption(optionIds, ["reject-once", "reject_once", "reject-always"]);
+    const optionId = choosePermissionOption(readOnly ? "allow" : "deny", options);
     await live.acp.respond(id, {
       outcome: {
         outcome: "selected",
@@ -743,12 +744,19 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     return;
   }
 
-  const auto = pickAutoOption(live.runtimeMode, kind, optionIds);
+  const auto = pickAutoOption(live.runtimeMode, kind, optionIds, options.kinds);
   if (auto) {
     await live.acp.respond(id, {
       outcome: { outcome: "selected", optionId: auto },
     });
     return;
+  }
+  if (live.runtimeMode === "full-access") {
+    // Full access should never reach the user; leave the shape Cursor sent.
+    live.onEvent({
+      type: "status",
+      text: permissionShapeNote("Cursor", kind, options),
+    });
   }
 
   live.onEvent({
@@ -766,15 +774,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
   live.approvals.delete(id);
   live.onEvent({ type: "approval.resolved", requestId: id, decision });
 
-  const optionId =
-    decision === "allow"
-      ? pickOption(optionIds, [
-          "allow-once",
-          "allow_once",
-          "allow-always",
-          "allow_always",
-        ])
-      : pickOption(optionIds, ["reject-once", "reject_once", "reject-always"]);
+  const optionId = choosePermissionOption(decision, options);
 
   await live.acp.respond(id, {
     outcome: {
@@ -1260,8 +1260,8 @@ export function pickAutoOption(
   runtimeMode: RuntimeMode,
   kind: string | undefined,
   optionIds: string[],
+  optionKinds: Record<string, string> = {},
 ): string | null {
-  if (optionIds.length === 0) return null;
   const tool = (kind ?? "").toLowerCase();
   if (runtimeMode === "supervised") return null;
   if (runtimeMode === "auto" && !CURSOR_AUTO_KINDS.has(tool)) return null;
@@ -1271,27 +1271,14 @@ export function pickAutoOption(
   ) {
     return null;
   }
+  const options = { ids: optionIds, kinds: optionKinds };
   if (runtimeMode === "full-access") {
-    return pickOption(optionIds, [
-      "allow-always",
-      "allow_always",
-      "allow-once",
-      "allow_once",
-    ]);
+    // With no options at all, answer the way a manual Allow does.
+    if (optionIds.length === 0) return "allow-once";
+    return choosePermissionOption("allow", options, true);
   }
-  return pickOption(optionIds, [
-    "allow-once",
-    "allow_once",
-    "allow-always",
-    "allow_always",
-  ]);
-}
-
-function pickOption(optionIds: string[], preferred: string[]): string | null {
-  for (const id of preferred) {
-    if (optionIds.includes(id)) return id;
-  }
-  return null;
+  if (optionIds.length === 0) return null;
+  return choosePermissionOption("allow", options);
 }
 
 function readConfigOptions(raw: unknown): SessionConfigOption[] {

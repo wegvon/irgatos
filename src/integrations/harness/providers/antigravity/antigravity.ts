@@ -1,4 +1,5 @@
 import { acpSharedMcpServers } from "../../core/sharedMcp";
+import { permissionShapeNote } from "../../core/acpPermissionOptions";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -816,9 +817,12 @@ async function handlePermission(live: Live, id: number, params: unknown) {
         // Antigravity sent so the mismatch can be fixed.
         live.onEvent({
           type: "status",
-          text: `Antigravity asked despite Full access (kind ${request.kind ?? "?"}; options ${
-            request.optionIds.map((id) => `${id}:${request.optionKinds[id] ?? "?"}`).join(", ") || "none"
-          }; modes ${live.modeIds.join(", ") || "none"}).`,
+          text: permissionShapeNote(
+            "Antigravity",
+            request.kind,
+            { ids: request.optionIds, kinds: request.optionKinds },
+            `modes ${live.modeIds.join(", ") || "none"}`,
+          ),
         });
       }
       const pending = new Promise<ApprovalDecision>((resolve) => {

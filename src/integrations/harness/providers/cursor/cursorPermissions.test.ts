@@ -38,3 +38,19 @@ describe("Cursor Auto access", () => {
     );
   });
 });
+
+describe("Cursor Full access with other option shapes", () => {
+  it("allows by advertised kind when ids are opaque", () => {
+    expect(
+      pickAutoOption("full-access", "read", ["o1", "o2", "o3"], {
+        o1: "reject_once", o2: "allow_once", o3: "allow_always",
+      }),
+    ).toBe("o3");
+  });
+
+  it("allows by id wording and with no options at all", () => {
+    expect(pickAutoOption("full-access", "execute", ["proceed_once", "cancel"])).toBe("proceed_once");
+    expect(pickAutoOption("full-access", "read", [])).toBe("allow-once");
+    expect(pickAutoOption("supervised", "read", [])).toBeNull();
+  });
+});

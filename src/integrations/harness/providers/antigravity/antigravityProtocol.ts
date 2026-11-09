@@ -1,4 +1,8 @@
 import { promptBlocks, type PromptContentBlock } from "../../../../features/sessions/model/attachments";
+import {
+  choosePermissionOption,
+  readPermissionOptions,
+} from "../../core/acpPermissionOptions";
 import type { AgentModel, ModelSetting, ModelSettingChoice } from "../../../../features/sessions/model/models";
 import type { Attachment, RuntimeMode, ToolPreview } from "../../../../features/sessions/model/session";
 import { normalizeTaskListStatus } from "../../../../features/sessions/model/taskList";
@@ -108,32 +112,13 @@ export function autoPermissionOption(
   return permissionOptionId("allow", optionIds, optionKinds);
 }
 
-/** ACP option IDs are opaque; prefer the advertised semantic kind. */
+/** ACP option IDs are opaque; see choosePermissionOption (shared with Cursor). */
 export function permissionOptionId(
   decision: ApprovalDecision,
   optionIds: string[],
   optionKinds: Record<string, string> = {},
 ): string | null {
-  const kinds = decision === "allow"
-    ? ["allow_once", "allow_always"]
-    : ["reject_once", "reject_always"];
-  for (const kind of kinds) {
-    const id = optionIds.find((id) => optionKinds[id] === kind);
-    if (id) return id;
-  }
-  const named = pickOption(optionIds, decision === "allow"
-    ? ["allow-once", "allow_once", "allow-always", "allow_always", "allow"]
-    : ["reject-once", "reject_once", "reject-always", "reject_always", "reject", "deny"]);
-  if (named) return named;
-  // Non-standard shapes: match the advertised kind's prefix, then the id.
-  const prefix = decision === "allow" ? "allow" : "reject";
-  const byKind = optionIds.find((id) => optionKinds[id]?.toLowerCase().startsWith(prefix));
-  if (byKind) return byKind;
-  const yes = /allow|proceed|approve|accept|yes|confirm|continue/i;
-  const no = /reject|deny|cancel|decline|abort|\bno\b/i;
-  return optionIds.find((id) =>
-    decision === "allow" ? yes.test(id) && !no.test(id) : no.test(id),
-  ) ?? null;
+  return choosePermissionOption(decision, { ids: optionIds, kinds: optionKinds });
 }
 
 export function permissionRequestFromAcp(
@@ -165,18 +150,7 @@ export function permissionRequestFromAcp(
       query: preview?.query ?? extractSearchQuery(tool),
       previewKind: preview?.kind,
     }) || "Permission";
-  const options = Array.isArray(rec?.options) ? rec.options : [];
-  const optionIds = options
-    .map((item) => asRecord(item)?.optionId ?? asRecord(item)?.option_id)
-    .filter((value): value is string => typeof value === "string");
-  const optionKinds: Record<string, string> = {};
-  for (const item of options) {
-    const option = asRecord(item);
-    const id = option?.optionId ?? option?.option_id;
-    if (typeof id === "string" && typeof option?.kind === "string") {
-      optionKinds[id] = option.kind;
-    }
-  }
+  const { ids: optionIds, kinds: optionKinds } = readPermissionOptions(rec?.options);
 
   return {
     title,
@@ -552,13 +526,6 @@ function cap(value: string, max = 8_000): string {
   const text = value.trim();
   if (text.length <= max) return text;
   return `${text.slice(0, max)}\n…`;
-}
-
-function pickOption(optionIds: string[], preferred: string[]): string | null {
-  for (const id of preferred) {
-    if (optionIds.includes(id)) return id;
-  }
-  return null;
 }
 
 function humanField(
