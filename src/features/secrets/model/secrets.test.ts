@@ -6,6 +6,7 @@ import {
   sanitizeSecretApproval,
   secretApprovalBlock,
   secretApprovalPrompt,
+  isCommandApproval,
   settledSecretApprovals,
   pendingSecretRequest,
   sanitizeSecretRequest,
@@ -112,6 +113,27 @@ describe("vault approvals and search", () => {
     expect(secretApprovalPrompt([approval])).toMatch(/allowed GH_TOKEN for one use.*Retry/);
     expect(secretApprovalPrompt([{ ...approval, state: "chat" }])).toMatch(/rest of this chat/);
     expect(secretApprovalPrompt([{ ...approval, state: "deny" }])).toMatch(/Do not retry/);
+  });
+
+  it("asks before a Cloudflare command and names it to the agent", () => {
+    const command = sanitizeSecretApproval({
+      ...event,
+      secretId: "tool-1",
+      name: "wrangler",
+      label: "Cloudflare (wrangler)",
+      action: "tools.run",
+      method: "",
+      target: "wrangler deploy --env production",
+      callId: "tool-1",
+      state: "once",
+    })!;
+    expect(isCommandApproval(command)).toBe(true);
+    expect(isCommandApproval(event)).toBe(false);
+    expect(secretApprovalPrompt([command])).toMatch(/allowed `wrangler deploy --env production` once.*Retry the same tools.run/);
+    expect(secretApprovalPrompt([{ ...command, state: "chat" }])).toMatch(/every wrangler change/);
+    expect(secretApprovalPrompt([{ ...command, state: "deny" }])).toMatch(/did not allow `wrangler deploy/);
+    const long = "wrangler " + "x".repeat(500);
+    expect(sanitizeSecretApproval({ ...command, target: long })!.target).toBe(long);
   });
 
   it("answers the cards of one call once, after the last", () => {

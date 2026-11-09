@@ -6,22 +6,27 @@
 //!   get, logs, status ...). Irgatos checks the words itself, runs the
 //!   program without a shell, and scrubs what comes back. Anything that
 //!   would change, deploy, pay or reveal a secret is refused here; that work
-//!   goes through the agent's own shell, where the user approves each step;
+//!   goes through the agent's own shell, where the user approves each step.
+//!   The Cloudflare tools (wrangler, cloudflared) are the exception: their
+//!   changes run here too, but only after the user approves the exact
+//!   command on a card in the chat (once, or for that tool in the chat);
 //! - `servers.check`: whether websites answer, how fast, and when their
 //!   HTTPS certificate runs out;
 //! - `servers.health`: a fixed, read-only look at a server over SSH (uptime,
 //!   disk, memory, containers, failed services).
 //!
-//! All four only read, so look-only habits may use them.
+//! Without an approval all four only read, so look-only habits may use them.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 pub const AGENT_ACTIONS: [&str; 4] = [
     "tools.list",
@@ -46,6 +51,21 @@ pub struct Tool {
     /// What Settings runs to see whether the tool is signed in. Only the
     /// exit code and a short error are shown, never the output.
     check: &'static [&'static str],
+    /// Commands that keep running or wait for a browser sign-in, refused even
+    /// with approval. Matched against the first two words before any flag.
+    never: &'static [&'static str],
+    /// Whether a command that changes something may run once the user
+    /// approves it in the chat, instead of being refused.
+    approve: bool,
+}
+
+/// What a command does, as far as tools.run can tell.
+#[derive(Debug, PartialEq)]
+pub enum Access {
+    Read,
+    /// Changes something; runs only after the user approves it. Holds the
+    /// word that made it a change.
+    Write(String),
 }
 
 /// Common words that change things, for tools whose commands are not known
@@ -76,6 +96,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["-s", "--show-sensitive", "--token"],
         example: &["app", "list", "--format", "json"],
         check: &["server", "list", "--format", "json"],
+        never: &[],
+        approve: false,
     },
     Tool {
         id: "dokploy",
@@ -90,12 +112,14 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--token", "--api-key"],
         example: &["project", "list"],
         check: &[],
+        never: &[],
+        approve: false,
     },
     Tool {
         id: "wrangler",
         program: "wrangler",
         label: "Cloudflare (wrangler)",
-        what: "Cloudflare Workers, Pages, D1, KV and R2: deployments and lists.",
+        what: "Cloudflare Workers, Pages, D1, KV and R2. Reads run at once; deploys, secrets, KV/R2/D1 writes and deletes run after the user approves them in the chat.",
         read: &["list", "whoami", "info", "get", "status"],
         blocked: &[
             "deploy", "publish", "delete", "create", "put", "rollback", "secret", "login",
@@ -106,12 +130,14 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--remote-binding-token"],
         example: &["deployments", "list"],
         check: &["whoami"],
+        never: &["login", "logout", "dev", "tail", "init", "setup", "upgrade", "docs", "complete"],
+        approve: true,
     },
     Tool {
         id: "cloudflared",
         program: "cloudflared",
         label: "Cloudflare tunnels",
-        what: "Cloudflare Tunnel list and connection info.",
+        what: "Cloudflare Tunnels. Reads run at once; creating, routing, deleting and tunnel tokens run after the user approves them in the chat. tunnel run does not run here.",
         read: &["list", "info", "version"],
         blocked: &[
             "run", "create", "delete", "route", "login", "cleanup", "token", "service", "update",
@@ -120,6 +146,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--cred-file", "--credentials-file"],
         example: &["tunnel", "list"],
         check: &["tunnel", "list"],
+        never: &["run", "login", "update", "service", "proxy-dns", "access", "tail", "diag"],
+        approve: true,
     },
     Tool {
         id: "tailscale",
@@ -135,6 +163,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--authkey", "--auth-key"],
         example: &["status", "--json"],
         check: &["status"],
+        never: &[],
+        approve: false,
     },
     Tool {
         id: "stripe",
@@ -154,6 +184,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["-d", "--data", "--api-key", "--stripe-account", "-H", "--header"],
         example: &["charges", "list", "--limit", "10", "--live"],
         check: &["get", "/v1/balance"],
+        never: &[],
+        approve: false,
     },
     Tool {
         id: "treg",
@@ -171,6 +203,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--token", "--data", "--file", "--upload"],
         example: &["catalog", "search", "send an SMS"],
         check: &["balance", "--json"],
+        never: &[],
+        approve: false,
     },
     Tool {
         id: "gh",
@@ -189,6 +223,8 @@ pub const TOOLS: &[Tool] = &[
         blocked_flags: &["--web", "-w"],
         example: &["run", "list", "--limit", "5"],
         check: &["auth", "status"],
+        never: &[],
+        approve: false,
     },
 ];
 
@@ -215,13 +251,26 @@ pub fn tool(id: &str) -> Option<&'static Tool> {
 const MAX_ARGS: usize = 32;
 const MAX_ARG_CHARS: usize = 300;
 
-/// Why these arguments are not a read, if they are not.
+/// Why these arguments are not a plain read, if they are not. A change the
+/// user may approve counts too: it does not run without them.
+#[cfg(test)]
 pub fn refusal(tool: &Tool, args: &[String]) -> Option<String> {
+    match access(tool, args) {
+        Ok(Access::Read) => None,
+        Ok(Access::Write(word)) => Some(format!(
+            "\"{word}\" changes something; it runs only after the user approves it in the chat"
+        )),
+        Err(reason) => Some(reason),
+    }
+}
+
+/// Whether these arguments read or change, or why they cannot run at all.
+pub fn access(tool: &Tool, args: &[String]) -> Result<Access, String> {
     if args.len() > MAX_ARGS || args.iter().any(|a| a.chars().count() > MAX_ARG_CHARS) {
-        return Some(format!("At most {MAX_ARGS} arguments of {MAX_ARG_CHARS} characters"));
+        return Err(format!("At most {MAX_ARGS} arguments of {MAX_ARG_CHARS} characters"));
     }
     if args.iter().any(|a| a.chars().any(|c| c == '\0' || c == '\n' || c == '\r')) {
-        return Some("Arguments cannot hold line breaks".into());
+        return Err("Arguments cannot hold line breaks".into());
     }
     let help = args
         .iter()
@@ -229,24 +278,50 @@ pub fn refusal(tool: &Tool, args: &[String]) -> Option<String> {
     for arg in args.iter().filter(|a| a.starts_with('-')) {
         let flag = arg.split('=').next().unwrap_or(arg);
         if tool.blocked_flags.contains(&flag) {
-            return Some(format!("{flag} is not allowed in tools.run"));
+            return Err(format!("{flag} is not allowed in tools.run"));
         }
+    }
+    // The command itself: the words before the first flag, so a flag's
+    // value (`--env dev`) is not taken for a command.
+    let leading: Vec<String> = args
+        .iter()
+        .take_while(|a| !a.starts_with('-'))
+        .take(2)
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
+    if let Some(word) = leading.iter().find(|w| tool.never.contains(&w.as_str())) {
+        return Err(format!(
+            "\"{word}\" keeps running or waits for a browser sign-in, so tools.run never runs it. Ask the user to run it in their own terminal."
+        ));
     }
     let words: Vec<String> = args
         .iter()
         .filter(|a| !a.starts_with('-'))
         .map(|a| a.to_ascii_lowercase())
         .collect();
+    if tool.approve {
+        if help {
+            return Ok(Access::Read);
+        }
+        if let Some(word) = words.iter().find(|w| tool.blocked.contains(&w.as_str())) {
+            return Ok(Access::Write(word.clone()));
+        }
+        if words.iter().any(|w| tool.read.contains(&w.as_str())) {
+            return Ok(Access::Read);
+        }
+        let word = words.first().cloned().unwrap_or_else(|| tool.id.to_string());
+        return Ok(Access::Write(word));
+    }
     if let Some(word) = words.iter().find(|w| tool.blocked.contains(&w.as_str())) {
-        return Some(format!(
+        return Err(format!(
             "\"{word}\" changes something or shows a secret, so tools.run does not run it. tools.run only reads ({}). If the user wants this done, ask them in this chat first and run it in your own shell, where they approve it.",
             tool.read.join(", ")
         ));
     }
     if help || words.iter().any(|w| tool.read.contains(&w.as_str())) {
-        return None;
+        return Ok(Access::Read);
     }
-    Some(format!(
+    Err(format!(
         "tools.run only reads: the command must include one of {}, or --help.",
         tool.read.join(", ")
     ))
@@ -443,6 +518,137 @@ struct RunInput {
     timeout_seconds: Option<u64>,
     #[serde(default)]
     max_chars: Option<usize>,
+    /// What the program reads on stdin, for an approved change only (the
+    /// value of `wrangler secret put`). Never shown on the card or in output.
+    #[serde(default)]
+    input: Option<String>,
+}
+
+/// How long an approved change may run, and how many at once: each holds
+/// one of the control service's few threads.
+const WRITE_TIMEOUT: u64 = 180;
+const MAX_WRITES: usize = 2;
+const MAX_INPUT_CHARS: usize = 16_384;
+/// The command line the card shows; longer ones are refused, so the user
+/// always sees all of what they approve.
+const MAX_SHOWN: usize = 600;
+
+/// The user's answers on change approvals. In memory only, so a restart asks
+/// again.
+#[derive(Default)]
+struct Approvals {
+    /// Open cards: approval id -> (chat, tool, command key).
+    open: HashMap<String, (String, &'static str, String)>,
+    /// One run of exactly this command in this chat: (chat, command key).
+    once: HashSet<(String, String)>,
+    /// Every change by this tool for the rest of the chat: (chat, tool).
+    chat: HashSet<(String, &'static str)>,
+    running: usize,
+}
+
+fn approvals() -> &'static Mutex<Approvals> {
+    static APPROVALS: OnceLock<Mutex<Approvals>> = OnceLock::new();
+    APPROVALS.get_or_init(Default::default)
+}
+
+fn command_key(tool: &Tool, args: &[String], input: Option<&str>) -> String {
+    // The stdin value is part of what was approved, but only as a digest.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&input, &mut hasher);
+    let digest = std::hash::Hasher::finish(&hasher);
+    format!("{}\0{}\0{digest:x}", tool.id, args.join("\0"))
+}
+
+/// The command as the user reads it on the card.
+fn shown(tool: &Tool, args: &[String]) -> String {
+    let mut line = tool.program.to_string();
+    for arg in args {
+        line.push(' ');
+        if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || "'\"\\$`;&|<>(){}*?!#~".contains(c)) {
+            line.push('\'');
+            line.push_str(&arg.replace('\'', "'\\''"));
+            line.push('\'');
+        } else {
+            line.push_str(arg);
+        }
+    }
+    line
+}
+
+enum Gate {
+    Go,
+    Ask { approval_id: String },
+}
+
+/// Takes the user's approval for this change, or opens a card for it.
+fn gate(approvals: &mut Approvals, session: &str, tool: &'static Tool, key: &str) -> Gate {
+    if approvals.chat.contains(&(session.to_string(), tool.id)) {
+        return Gate::Go;
+    }
+    if approvals.once.remove(&(session.to_string(), key.to_string())) {
+        return Gate::Go;
+    }
+    // A retry while the card is still open points at the same card.
+    if let Some((id, _)) = approvals
+        .open
+        .iter()
+        .find(|(_, (s, _, k))| s == session && k == key)
+    {
+        return Gate::Ask { approval_id: id.clone() };
+    }
+    let id = format!("tool-{}", uuid::Uuid::new_v4().simple());
+    approvals
+        .open
+        .insert(id.clone(), (session.to_string(), tool.id, key.to_string()));
+    Gate::Ask { approval_id: id }
+}
+
+/// The user's answer on a change approval card.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ToolApprovalInput {
+    approval_id: String,
+    session_id: String,
+    /// "once", "chat" or "deny".
+    answer: String,
+}
+
+fn approve_core(approvals: &mut Approvals, input: &ToolApprovalInput) -> Result<(), String> {
+    let (session, tool, key) = approvals
+        .open
+        .get(&input.approval_id)
+        .filter(|(session, _, _)| *session == input.session_id)
+        .cloned()
+        .ok_or("This approval is no longer open (Irgatos may have restarted). Ask the agent to try again.")?;
+    match input.answer.as_str() {
+        "once" => {
+            approvals.once.insert((session, key));
+        }
+        "chat" => {
+            approvals.chat.insert((session, tool));
+        }
+        "deny" => {}
+        _ => return Err("answer takes once, chat or deny".into()),
+    }
+    approvals.open.remove(&input.approval_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn tools_approve(input: ToolApprovalInput) -> Result<(), String> {
+    let mut approvals = approvals().lock().map_err(|_| "Approvals unavailable")?;
+    approve_core(&mut approvals, &input)
+}
+
+/// Frees a running change's slot however the run ends.
+struct WriteSlot;
+
+impl Drop for WriteSlot {
+    fn drop(&mut self) {
+        if let Ok(mut approvals) = approvals().lock() {
+            approvals.running = approvals.running.saturating_sub(1);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -469,17 +675,18 @@ fn list() -> Value {
                 "installed": installed(tool.program).is_some(),
                 "what": tool.what,
                 "reads": tool.read,
+                "changesWithApproval": tool.approve,
                 "example": {"tool": tool.id, "args": tool.example},
             })
         })
         .collect();
     json!({
         "tools": tools,
-        "note": "tools.run runs an installed tool with arguments that only read. Signed-in state is the tool's own; if a call says it is not logged in, tell the user which tool to sign in to. servers.check checks websites, servers.health looks at a server over SSH.",
+        "note": "tools.run runs an installed tool with arguments that only read. Tools with changesWithApproval (wrangler, cloudflared) also run changes (deploy, secret put, KV/R2/D1 writes, deletes, tunnel create/route/delete) once the user approves the exact command on a card in the chat: the first call returns approval_pending, you end your turn, and retry the same call after they answer. Signed-in state is the tool's own; if a call says it is not logged in, tell the user which tool to sign in to. servers.check checks websites, servers.health looks at a server over SSH.",
     })
 }
 
-fn run_tool(cwd: &str, input: &Value) -> Result<Value, String> {
+fn run_tool(app: &AppHandle, session: &str, window: &str, cwd: &str, input: &Value) -> Result<Value, String> {
     let input: RunInput =
         serde_json::from_value(input.clone()).map_err(|e| format!("tools.run: {e}"))?;
     let tool = tool(&input.tool).ok_or_else(|| {
@@ -489,24 +696,107 @@ fn run_tool(cwd: &str, input: &Value) -> Result<Value, String> {
             TOOLS.iter().map(|t| t.id).collect::<Vec<_>>().join(", ")
         )
     })?;
-    if let Some(reason) = refusal(tool, &input.args) {
-        return Err(format!("Refused: {reason} Nothing was run."));
-    }
+    let access = access(tool, &input.args).map_err(|reason| format!("Refused: {reason} Nothing was run."))?;
     let program = installed(tool.program).ok_or_else(|| {
         format!("{} ({}) is not installed on this Mac", tool.label, tool.program)
     })?;
-    let timeout = Duration::from_secs(input.timeout_seconds.unwrap_or(30).clamp(1, 35));
     let max = input.max_chars.unwrap_or(20_000).clamp(200, 60_000);
-    let done = capture(&program, &input.args, Some(Path::new(cwd)), None, timeout)?;
-    let (stdout, a) = clip(&done.stdout, max);
-    let (stderr, b) = clip(&done.stderr, max / 4);
-    Ok(json!({
+    let (timeout, stdin, _slot) = match &access {
+        Access::Read => {
+            if input.input.is_some() {
+                return Err("Refused: input is only for a change the user approves. Nothing was run.".into());
+            }
+            (Duration::from_secs(input.timeout_seconds.unwrap_or(30).clamp(1, 35)), None, None)
+        }
+        Access::Write(_) => {
+            let stdin = input.input.as_deref();
+            if stdin.is_some_and(|text| text.chars().count() > MAX_INPUT_CHARS) {
+                return Err(format!("Refused: input holds at most {MAX_INPUT_CHARS} characters. Nothing was run."));
+            }
+            let lower: Vec<String> = input.args.iter().map(|a| a.to_ascii_lowercase()).collect();
+            let has = |word: &str| lower.iter().any(|a| a == word);
+            if tool.id == "wrangler" && has("secret") && has("put") && stdin.is_none_or(str::is_empty) {
+                return Err("Refused: wrangler secret put reads the value from stdin; give it as \"input\". Nothing was run.".into());
+            }
+            let line = shown(tool, &input.args);
+            if line.chars().count() > MAX_SHOWN {
+                return Err(format!("Refused: a change is shown to the user in full, so its command line holds at most {MAX_SHOWN} characters. Nothing was run."));
+            }
+            let key = command_key(tool, &input.args, stdin);
+            let slot = {
+                let mut approvals = approvals().lock().map_err(|_| "Approvals unavailable")?;
+                match gate(&mut approvals, session, tool, &key) {
+                    Gate::Ask { approval_id } => {
+                        drop(approvals);
+                        return ask_approval(app, session, window, tool, &approval_id, &line, stdin);
+                    }
+                    Gate::Go => {
+                        if approvals.running >= MAX_WRITES {
+                            // The approval stands for the retry.
+                            approvals.once.insert((session.to_string(), key));
+                            return Err(format!("{MAX_WRITES} approved changes are already running. Wait for them, then retry this same call. Nothing was run."));
+                        }
+                        approvals.running += 1;
+                        WriteSlot
+                    }
+                }
+            };
+            let seconds = input.timeout_seconds.unwrap_or(120).clamp(1, WRITE_TIMEOUT);
+            (Duration::from_secs(seconds), stdin.map(|t| t.as_bytes().to_vec()), Some(slot))
+        }
+    };
+    let done = capture(&program, &input.args, Some(Path::new(cwd)), stdin, timeout)?;
+    let (mut stdout, a) = clip(&done.stdout, max);
+    let (mut stderr, b) = clip(&done.stderr, max / 4);
+    // The value given on stdin never comes back.
+    if let Some(value) = input.input.as_deref().filter(|v| v.chars().count() >= 4) {
+        stdout = stdout.replace(value, "[REDACTED]");
+        stderr = stderr.replace(value, "[REDACTED]");
+    }
+    let mut out = json!({
         "tool": tool.id,
         "exitCode": done.code,
         "timedOut": done.timed_out,
         "stdout": stdout,
         "stderr": stderr,
         "clipped": a || b,
+    });
+    if let Access::Write(_) = access {
+        out["changed"] = json!(true);
+        out["note"] = json!("This was a change the user approved. Tell them what it did.");
+    }
+    Ok(out)
+}
+
+/// Puts the change on a card in the chat and tells the agent to wait.
+fn ask_approval(
+    app: &AppHandle,
+    session: &str,
+    window: &str,
+    tool: &Tool,
+    approval_id: &str,
+    line: &str,
+    stdin: Option<&str>,
+) -> Result<Value, String> {
+    let method = if stdin.is_some() { "+stdin" } else { "" };
+    let card = json!({
+        "sessionId": session,
+        "requestId": uuid::Uuid::new_v4().simple().to_string(),
+        "secretId": approval_id,
+        "name": tool.id,
+        "label": tool.label,
+        "kind": "key",
+        "action": "tools.run",
+        "method": method,
+        "target": line,
+        "callId": approval_id,
+    });
+    app.emit_to(window, crate::secrets::APPROVAL_EVENT, &card)
+        .map_err(|_| "Irgatos could not show the approval")?;
+    Ok(json!({
+        "status": "approval_pending",
+        "command": line,
+        "note": "This command changes something, so the user approves it first. They see an approval card in this chat now. End your turn; Irgatos continues you once they answer, and then you retry the same call with the same arguments. Nothing was run.",
     }))
 }
 
@@ -649,13 +939,15 @@ fn health(input: &Value) -> Result<Value, String> {
 /// `tools.*` and `servers.*` for any agent turn running in Irgatos.
 pub(crate) fn agent_action(
     app: &AppHandle,
+    session: &str,
+    window: &str,
     cwd: &str,
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
     let mut result = match action {
         "tools.list" => Ok(list()),
-        "tools.run" => run_tool(cwd, input),
+        "tools.run" => run_tool(app, session, window, cwd, input),
         "servers.check" => check(input),
         "servers.health" => health(input),
         _ => Err(format!("Unknown action {action}")),
@@ -859,6 +1151,103 @@ mod tests {
         let (_, _, port, https) = check_target("http://panel.example.com:8000/x").unwrap();
         assert_eq!((port, https), (8000, false));
         assert!(check_target("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn cloudflare_changes_wait_for_approval() {
+        let wrangler = tool("wrangler").unwrap();
+        assert_eq!(access(wrangler, &args(&["deployments", "list"])), Ok(Access::Read));
+        assert_eq!(access(wrangler, &args(&["whoami"])), Ok(Access::Read));
+        assert_eq!(access(wrangler, &args(&["deploy", "--help"])), Ok(Access::Read));
+        assert_eq!(
+            access(wrangler, &args(&["deploy", "--env", "dev"])),
+            Ok(Access::Write("deploy".into()))
+        );
+        assert_eq!(
+            access(wrangler, &args(&["secret", "put", "API_KEY"])),
+            Ok(Access::Write("secret".into()))
+        );
+        assert_eq!(
+            access(wrangler, &args(&["d1", "execute", "db", "--command", "select 1"])),
+            Ok(Access::Write("execute".into()))
+        );
+        assert!(matches!(access(wrangler, &args(&["r2", "object", "delete", "b/k"])), Ok(Access::Write(_))));
+        assert!(matches!(access(wrangler, &args(&["types"])), Ok(Access::Write(_))));
+        assert!(access(wrangler, &args(&["dev"])).is_err());
+        assert!(access(wrangler, &args(&["pages", "dev", "./dist"])).is_err());
+        assert!(access(wrangler, &args(&["tail", "worker"])).is_err());
+        assert!(access(wrangler, &args(&["login"])).is_err());
+        assert!(access(wrangler, &args(&["deploy", "--remote-binding-token=x"])).is_err());
+
+        let cloudflared = tool("cloudflared").unwrap();
+        assert_eq!(access(cloudflared, &args(&["tunnel", "list"])), Ok(Access::Read));
+        assert!(matches!(access(cloudflared, &args(&["tunnel", "route", "dns", "t", "a.example.com"])), Ok(Access::Write(_))));
+        assert!(matches!(access(cloudflared, &args(&["tunnel", "token", "t"])), Ok(Access::Write(_))));
+        assert!(access(cloudflared, &args(&["tunnel", "run", "t"])).is_err());
+        assert!(access(cloudflared, &args(&["service", "install"])).is_err());
+
+        // Tools without approvals still refuse every change.
+        let stripe = tool("stripe").unwrap();
+        assert!(access(stripe, &args(&["refunds", "create"])).is_err());
+    }
+
+    #[test]
+    fn approvals_go_once_or_for_the_chat() {
+        let wrangler = tool("wrangler").unwrap();
+        let deploy = command_key(wrangler, &args(&["deploy"]), None);
+        let other = command_key(wrangler, &args(&["delete"]), None);
+        let mut approvals = Approvals::default();
+
+        let Gate::Ask { approval_id } = gate(&mut approvals, "chat-1", wrangler, &deploy) else {
+            panic!("a first change asks")
+        };
+        // A retry while the card is open reuses it.
+        let Gate::Ask { approval_id: again } = gate(&mut approvals, "chat-1", wrangler, &deploy) else {
+            panic!("still waiting")
+        };
+        assert_eq!(approval_id, again);
+        let answer = |id: &str, session: &str, answer: &str| ToolApprovalInput {
+            approval_id: id.into(),
+            session_id: session.into(),
+            answer: answer.into(),
+        };
+        // Another chat cannot answer it.
+        assert!(approve_core(&mut approvals, &answer(&approval_id, "chat-2", "once")).is_err());
+        approve_core(&mut approvals, &answer(&approval_id, "chat-1", "once")).unwrap();
+        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Go));
+        // Once means once, and only for that command.
+        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Ask { .. }));
+        let Gate::Ask { approval_id: delete_id } = gate(&mut approvals, "chat-1", wrangler, &other) else {
+            panic!("another command asks")
+        };
+        approve_core(&mut approvals, &answer(&delete_id, "chat-1", "chat")).unwrap();
+        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &other), Gate::Go));
+        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Go));
+        assert!(matches!(gate(&mut approvals, "chat-2", wrangler, &deploy), Gate::Ask { .. }));
+        let cloudflared = tool("cloudflared").unwrap();
+        let tunnel = command_key(cloudflared, &args(&["tunnel", "delete", "t"]), None);
+        assert!(matches!(gate(&mut approvals, "chat-1", cloudflared, &tunnel), Gate::Ask { .. }));
+        // A denied card is closed.
+        let Gate::Ask { approval_id: denied } = gate(&mut approvals, "chat-3", wrangler, &deploy) else {
+            panic!("asks")
+        };
+        approve_core(&mut approvals, &answer(&denied, "chat-3", "deny")).unwrap();
+        assert!(approve_core(&mut approvals, &answer(&denied, "chat-3", "once")).is_err());
+        // The stdin value is part of what was approved.
+        assert_ne!(
+            command_key(wrangler, &args(&["secret", "put", "K"]), Some("a")),
+            command_key(wrangler, &args(&["secret", "put", "K"]), Some("b"))
+        );
+    }
+
+    #[test]
+    fn the_card_shows_the_command_as_typed() {
+        let wrangler = tool("wrangler").unwrap();
+        assert_eq!(
+            shown(wrangler, &args(&["d1", "execute", "db", "--command", "select 'x'"])),
+            "wrangler d1 execute db --command 'select '\\''x'\\'''"
+        );
+        assert_eq!(shown(wrangler, &args(&["deploy"])), "wrangler deploy");
     }
 
     #[test]

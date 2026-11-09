@@ -66,9 +66,14 @@ export function macToolsContext(cli: string, installed: ReadonlySet<string>): st
   const lines: string[] = [];
   if (readers.length) {
     lines.push(
-      `The user's own command-line tools are signed in on this Mac and Irgatos lets you read with them safely: ${readers.join(", ")}. \`${cli} tools.list\` shows what each covers; \`${cli} tools.run --json '{"tool":"${readers[0]}","args":[...]}'\` runs one with arguments that only read (list, get, logs, status). \`${cli} servers.check\` checks websites (status, speed, certificate days left) and \`${cli} servers.health\` a server's disk, memory and containers over SSH. Use these for questions about the user's servers, sites, deployments and payments before anything else. Changes (restart, deploy, DNS, settings, refunds) are refused there: ask the user in this chat, naming the exact step, and do it in your own shell only after their yes.`,
+      `The user's own command-line tools are signed in on this Mac and Irgatos lets you read with them safely: ${readers.join(", ")}. \`${cli} tools.list\` shows what each covers; \`${cli} tools.run --json '{"tool":"${readers[0]}","args":[...]}'\` runs one with arguments that only read (list, get, logs, status). \`${cli} servers.check\` checks websites (status, speed, certificate days left) and \`${cli} servers.health\` a server's disk, memory and containers over SSH. Use these for questions about the user's servers, sites, deployments and payments before anything else. Other changes (restart, deploy, DNS, settings, refunds) are refused there, except Cloudflare's below: ask the user in this chat, naming the exact step, and do it in your own shell only after their yes.`,
     );
   }
+  const cloudflare = (["wrangler", "cloudflared"] as const).filter((id) => installed.has(id));
+  if (cloudflare.length)
+    lines.push(
+      `- Cloudflare (${cloudflare.join(", ")}): changes do run through tools.run, after the user approves the exact command on a card in the chat: deploys, secret put (the value goes in "input", for stdin), KV/R2/D1 writes, deletes, tunnel create/route/delete/token. The first call returns approval_pending and runs nothing; end your turn and retry the same call once they answer. Prefer this to your own shell for Cloudflare. dev, tail, login and tunnel run never run there.`,
+    );
   if (installed.has("stripe"))
     lines.push(
       "- Stripe: add --live to see real payments; without it Stripe answers from test mode. Never create, refund, cancel or change anything in Stripe.",

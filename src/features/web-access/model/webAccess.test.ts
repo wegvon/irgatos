@@ -677,6 +677,7 @@ describe("handleWebAccess", () => {
       name: "GH_TOKEN",
       label: "GitHub token",
       target: "api.github.com",
+      action: "secrets.http",
       state: "pending",
     });
     expect(

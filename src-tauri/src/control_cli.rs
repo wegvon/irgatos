@@ -257,6 +257,16 @@ Actions:
                   refused and nothing runs. Stripe reads test mode unless
                   args include --live. Returns exitCode, timedOut, stdout,
                   stderr.
+                  Except wrangler and cloudflared: their changes (deploy,
+                  secret put, KV/R2/D1 writes, deletes, tunnel create/route/
+                  delete/token) run after the user approves the exact
+                  command on a card in the chat. The first call returns
+                  approval_pending and runs nothing: end your turn, then
+                  retry the same call once they answer. A change may take
+                  "timeoutSeconds" up to 180 (default 120; give your shell
+                  a longer timeout) and "input", text for its stdin (the
+                  value of wrangler secret put; never echoed back). dev,
+                  tail, login and tunnel run never run here.
   servers.check {"urls":["idealhosting.net","https://panel.example.com"],
                   "certificates":true}
                   Whether 1-20 websites answer: status, response time in ms,
@@ -737,7 +747,8 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
             ))
         })?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(40)))
+        // An approved Cloudflare change may run for minutes.
+        .set_read_timeout(Some(Duration::from_secs(if action == "tools.run" { 200 } else { 40 })))
         .map_err(|e| unsent(e.to_string()))?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))

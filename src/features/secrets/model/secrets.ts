@@ -128,7 +128,12 @@ export type SecretUpdate = {
   value?: string;
 };
 
-/** An agent wants to use an "ask" value; the chat shows it as a card. */
+/**
+ * An agent wants to use an "ask" value; the chat shows it as a card. The
+ * same card asks before a Cloudflare change through tools.run: then
+ * `action` is "tools.run", `name` the tool, `target` the full command and
+ * `secretId` the approval's id.
+ */
 export type SecretApproval = {
   requestId: string;
   sessionId: string;
@@ -155,10 +160,19 @@ export function updateSecret(input: SecretUpdate) {
   return invoke<SecretMeta>("secrets_update", { input });
 }
 
+/** Whether the card asks before a command that changes something. */
+export function isCommandApproval(approval: Pick<SecretApproval, "action">) {
+  return approval.action === "tools.run";
+}
+
 export function answerSecretApproval(
-  approval: Pick<SecretApproval, "secretId" | "sessionId">,
+  approval: Pick<SecretApproval, "secretId" | "sessionId" | "action">,
   answer: "once" | "chat" | "deny",
 ) {
+  if (isCommandApproval(approval))
+    return invoke<void>("tools_approve", {
+      input: { approvalId: approval.secretId, sessionId: approval.sessionId, answer },
+    });
   return invoke<void>("secrets_approve", {
     input: { secretId: approval.secretId, sessionId: approval.sessionId, answer },
   });
@@ -312,7 +326,7 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
     kind: raw.kind === "login" ? "login" : "key",
     action: text(raw.action, 40),
     method: text(raw.method, 10),
-    target: text(raw.target, 200),
+    target: text(raw.target, 600),
     ...(typeof raw.callId === "string" && raw.callId ? { callId: raw.callId.slice(0, 64) } : {}),
     state: (APPROVAL_STATES as readonly unknown[]).includes(raw.state)
       ? (raw.state as SecretApproval["state"])
@@ -355,6 +369,12 @@ export function settledSecretApprovals(blocks: Block[], approval: SecretApproval
 
 /** What the agent hears once the user answers a call's approvals. */
 export function secretApprovalPrompt(approvals: SecretApproval[]) {
+  const command = approvals.find(isCommandApproval);
+  if (command) {
+    if (command.state === "deny")
+      return `Irgatos: The user did not allow \`${command.target}\`. Do not retry it; continue without it or explain what it was needed for.`;
+    return `Irgatos: The user allowed \`${command.target}\` ${command.state === "chat" ? `(and every ${command.name} change for the rest of this chat)` : "once"}. Retry the same tools.run call now, once, and tell them what it did.`;
+  }
   const denied = approvals.filter((item) => item.state === "deny").map((item) => item.name);
   if (denied.length)
     return `Irgatos: The user did not allow ${denied.join(", ")} this time. Do not retry that call; continue without it or explain what it was needed for.`;

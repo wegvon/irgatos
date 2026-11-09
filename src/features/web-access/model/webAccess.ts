@@ -624,6 +624,7 @@ export function webBlock(block: Block, cwd: string): WebBlock {
             name: block.secretApproval.name,
             label: block.secretApproval.label,
             target: block.secretApproval.target,
+            action: block.secretApproval.action,
             state: block.secretApproval.state,
           },
         }

@@ -147,10 +147,11 @@ export function SecretApprovalBody({
       () => write("secretApproval", { sessionId, blockId: block.id, answer: state }),
       state === "deny" ? "Denied" : "Allowed",
     );
+  const command = approval.action === "tools.run";
   if (approval.state !== "pending")
     return (
       <div className="self-center px-6 text-center text-[13px] text-(--ink-3)">
-        {approval.label}{" "}
+        {command ? approval.target : approval.label}{" "}
         {approval.state === "deny"
           ? "not allowed"
           : approval.state === "chat"
@@ -160,16 +161,34 @@ export function SecretApprovalBody({
     );
   return (
     <div className="attention flex flex-col gap-3 rounded-[24px] bg-(--raised) p-4">
-      <div className="text-[15px] leading-snug">
-        <span className="text-(--ink-2)">Wants to use </span>
-        <span className="font-semibold text-(--ink)">{approval.label}</span>
-        {approval.target ? (
-          <span className="text-(--ink-2)"> for {approval.target}</span>
-        ) : null}
-      </div>
-      <div className="text-[13px] text-(--ink-3)">
-        From your vault. The agent never sees the value.
-      </div>
+      {command ? (
+        <>
+          <div className="text-[15px] leading-snug">
+            <span className="text-(--ink-2)">Wants to run a </span>
+            <span className="font-semibold text-(--ink)">{approval.label}</span>
+            <span className="text-(--ink-2)"> change</span>
+          </div>
+          <pre className="whitespace-pre-wrap break-all rounded-[12px] bg-(--sunken,rgba(0,0,0,0.05)) px-3 py-2 font-mono text-[12px] text-(--ink)">
+            {approval.target}
+          </pre>
+          <div className="text-[13px] text-(--ink-3)">
+            Runs on your Mac with your own sign-in and can change your Cloudflare account.
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="text-[15px] leading-snug">
+            <span className="text-(--ink-2)">Wants to use </span>
+            <span className="font-semibold text-(--ink)">{approval.label}</span>
+            {approval.target ? (
+              <span className="text-(--ink-2)"> for {approval.target}</span>
+            ) : null}
+          </div>
+          <div className="text-[13px] text-(--ink-3)">
+            From your vault. The agent never sees the value.
+          </div>
+        </>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <button
           className={secondaryButton}

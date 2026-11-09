@@ -496,6 +496,7 @@ pub fn run() {
             browser_agent::browser_page_excerpt,
             browser_agent::agent_browser_settings,
             mac_tools::mac_tools_status,
+            mac_tools::tools_approve,
             commit_guard::commit_guard_set,
             browser_agent::agent_browser_set_surface,
             browser_agent::agent_browser_open_chrome,

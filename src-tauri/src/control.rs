@@ -282,7 +282,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
             } else if action.starts_with("secrets.") {
                 crate::secrets::agent_action(app, &session, &window, &cwd, action, &request.input)?
             } else if action.starts_with("tools.") || action.starts_with("servers.") {
-                crate::mac_tools::agent_action(app, &cwd, action, &request.input)?
+                crate::mac_tools::agent_action(app, &session, &window, &cwd, action, &request.input)?
             } else if action.starts_with("feed.") {
                 crate::feed::agent_action(app, &session, action, &request.input)?
             } else {
