@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- MemoryProxy (TencentDB Agent Memory) support. Irgatos no longer answers questions it took for that relay's session-init prompt, so a question whose choice the agent marked "(Recommended)" waits for you instead of being answered with its last choice or turned down.
 - **All chats** from the sidebar's Chats section; the chats are listed right there.
 - The next step beside the ADHD switch. The status bar shows only the switch, and **Settings › ADHD mode › Next step in status bar** is gone.
 

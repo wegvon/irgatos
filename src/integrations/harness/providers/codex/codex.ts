@@ -11,8 +11,6 @@ import {
 } from "../../../../features/providers/model/rateLimits";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import {
-  buildProxySessionInitBypassReply,
-  isProxySessionInitQuestions,
   questionPromptTitle,
   type UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
@@ -1433,16 +1431,6 @@ async function handleServerRequest(
       return;
     }
     const callId = stringField(asRecord(params), "itemId");
-    if (isProxySessionInitQuestions(questions, callId)) {
-      await live.rpc.respond(
-        id,
-        codexQuestionResponse(
-          questions,
-          buildProxySessionInitBypassReply(questions),
-        ),
-      );
-      return;
-    }
     const uiId = live.nextApprovalUiId++;
     const event: Extract<HarnessEvent, { type: "question.asked" }> = {
       type: "question.asked",

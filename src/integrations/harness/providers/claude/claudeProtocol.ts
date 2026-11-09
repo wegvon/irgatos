@@ -16,7 +16,6 @@ import {
   taskListFromToolInput,
 } from "../../../../features/sessions/model/taskList";
 import {
-  isProxySessionInitInput,
   questionPromptTitle,
   questionsFromUnknown,
   selectedAnswerLabels,
@@ -578,7 +577,6 @@ export function toolStartFromEvent(rec: Record<string, unknown>): {
   const name = stringField(block, "name");
   if (!id || !name) return null;
   const input = asRecord(block.input) ?? {};
-  if (isProxySessionInitInput(input, id)) return null;
   const index = typeof event.index === "number" ? event.index : -1;
   return {
     index,
@@ -849,7 +847,6 @@ export function assistantToolUses(rec: Record<string, unknown>): Array<{
     const name = stringField(row, "name");
     if (!id || !name) return [];
     const input = asRecord(row.input) ?? {};
-    if (isProxySessionInitInput(input, id)) return [];
     return [{ id, name, input }];
   });
 }
@@ -920,7 +917,7 @@ export function askUserQuestionAllowInput(
     for (const question of questions) {
       const labels = selectedAnswerLabels(question, reply);
       if (labels.length === 0) continue;
-      answers[question.wirePrompt ?? question.prompt] = question.multiSelect
+      answers[question.prompt] = question.multiSelect
         ? labels.join(", ")
         : (labels[0] ?? "");
     }
