@@ -840,7 +840,7 @@ function ConnectedRemoteSession({
           ...(draftBlockId ? { draftBlockId } : {}),
           ...(planBlockId ? { planBlockId } : {}),
           // The host hands it over on the conversation's first turn only.
-          ...withStandingPrompt(),
+          ...withStandingPrompt(id),
         };
 
   const submit = (

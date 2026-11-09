@@ -6,6 +6,12 @@
  * when the text changes, so a long chat does not pay for it on every turn.
  */
 
+import {
+  ponytailEnabledFor,
+  ponytailLevelFor,
+} from "../../ponytail/model/ponytailMode";
+import { ponytailRulesContext } from "../../ponytail/model/ponytailRules";
+
 const KEY = "irgat.standingPrompt";
 const HANDED_KEY = "irgat.standingPrompt.handed";
 
@@ -60,10 +66,15 @@ export function standingPromptContext(
   return `<standing_prompt>\nThe user's standing instructions for every conversation, set in Irgatos settings. Follow them unless the user asks otherwise in this chat.\n\n${body}\n</standing_prompt>`;
 }
 
-/** The `context` field of a remote host's send command, while there is a prompt. */
-export function withStandingPrompt(): { context?: string } {
-  const context = standingPromptContext();
-  return context ? { context } : {};
+/** The `context` field of a remote host's send command, while there is a prompt or Ponytail is on. */
+export function withStandingPrompt(sessionId?: string): { context?: string } {
+  const parts = [
+    standingPromptContext(),
+    ponytailEnabledFor(sessionId)
+      ? ponytailRulesContext(ponytailLevelFor(sessionId))
+      : undefined,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length ? { context: parts.join("\n\n") } : {};
 }
 
 function fnv1a(text: string): string {

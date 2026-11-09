@@ -111,7 +111,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "Agents answer in a shape an ADHD brain can act on: the next action first, numbered steps, where things stand, and no filler.",
     keywords:
-      "adhd focus attention i-have-adhd next step brief concise output style dikkat odak",
+      "adhd focus attention i-have-adhd ponytail lazy senior yagni lite full ultra next step brief concise output style dikkat odak",
   },
   {
     id: "providers",
@@ -665,6 +665,37 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "adhd",
     label: "The rules",
     keywords: "adhd ruleset skill license mit ayghri credits",
+  },
+  {
+    id: "ponytail-mode",
+    section: "adhd",
+    label: "Ponytail mode",
+    keywords:
+      "ponytail lazy senior dev mode smallest change yagni skipped risk",
+  },
+  {
+    id: "ponytail-level",
+    section: "adhd",
+    label: "Ponytail level",
+    keywords: "ponytail level lite full ultra",
+  },
+  {
+    id: "ponytail-status-bar",
+    section: "adhd",
+    label: "Show Ponytail in status bar",
+    keywords: "ponytail chip footer status bar indicator toggle",
+  },
+  {
+    id: "ponytail-chats",
+    section: "adhd",
+    label: "Per-chat Ponytail control",
+    keywords: "ponytail stop ponytail command slash",
+  },
+  {
+    id: "ponytail-rules",
+    section: "adhd",
+    label: "Ponytail rules",
+    keywords: "ponytail ruleset skill license mit dietrichgebert credits",
   },
   {
     id: "agent-clis",

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ponytail mode.** Turn on [Ponytail](https://github.com/DietrichGebert/ponytail) (`lite`, `full`, or `ultra`) in **Settings › ADHD mode**, from the status bar switch beside **ADHD**, or per chat with `/ponytail [lite|full|ultra|off]` and `"stop ponytail"`. Project sessions and sessions started by an Irgat get the ruleset once per conversation and end each reply with what was skipped and any risk.
+
 - **Semantic code search for agents.** Point **Settings › Providers › Semantic search** at an EmbeddingGemma server, save its key and index a project. Indexing runs in the background and only re-embeds changed files. Agents then run `app code.search` to find code by meaning and by name: results from the index are merged with `git grep` on the query's identifiers. It is read-only, works in any agent turn without `/operator`, and falls back to grep alone while a project is unindexed or still indexing.
 
 - **Search by meaning.** With Semantic search set up, the Search page also finds chat messages and the open project's code by what they mean, not only by the words you type. Those results carry a **meaning** tag and come after the word matches. Chat history is indexed in the background, newest first (up to the latest 6,000 messages), and only changed chats are read again; while it runs the page says how far it has got. Word search works as before when Semantic search is off.

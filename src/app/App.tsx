@@ -774,6 +774,15 @@ import {
   recordAdhdContext,
 } from "../features/adhd/model/adhdMode";
 import {
+  applyPonytailCommand,
+  parsePonytailCommand,
+  planPonytailContext,
+  ponytailAppliesToSession,
+  ponytailEnabledFor,
+  ponytailLevelFor,
+  recordPonytailContext,
+} from "../features/ponytail/model/ponytailMode";
+import {
   planStandingPrompt,
   recordStandingPrompt,
 } from "../features/sessions/model/standingPrompt";
@@ -8108,6 +8117,24 @@ function Workspace({
         flushHarnessEvents();
         return true;
       }
+      const ponytailCommand =
+        !options?.managed &&
+        !options?.internal &&
+        !options?.irgatSessionCompletion &&
+        !options?.queuedMessageId &&
+        !options?.resendEdited &&
+        (options?.intent ?? "default") === "default" &&
+        attachments.length === 0
+          ? parsePonytailCommand(text)
+          : null;
+      const ponytailReply = ponytailCommand
+        ? applyPonytailCommand(sessionId, ponytailCommand)
+        : null;
+      if (ponytailReply) {
+        enqueueHarnessEvent(sessionId, { type: "status", text: ponytailReply });
+        flushHarnessEvents();
+        return true;
+      }
       const controlError = orchestrator.submissionError(
         sessionId,
         options?.managed,
@@ -9387,6 +9414,19 @@ function Workspace({
                   { force: !!editedResend },
                 );
           if (adhdPlan.context) appContext.push(adhdPlan.context);
+          const ponytailPlan =
+            rawCommand ||
+            proposalDraft ||
+            !ponytailAppliesToSession(current, { isIrgat: irgat })
+              ? {}
+              : planPonytailContext(
+                  sessionId,
+                  current.providerSessionId,
+                  ponytailEnabledFor(sessionId),
+                  ponytailLevelFor(sessionId),
+                  { force: !!editedResend },
+                );
+          if (ponytailPlan.context) appContext.push(ponytailPlan.context);
           // The user's standing prompt from Settings > Chat, once per conversation.
           const standingPlan =
             rawCommand || proposalDraft
@@ -9475,6 +9515,15 @@ function Workspace({
               sessionsRef.current.find((session) => session.id === sessionId)
                 ?.providerSessionId ?? current.providerSessionId,
               adhdPlan.state,
+            );
+          }
+          if (ponytailPlan.state && !providerFailureSeen) {
+            recordPonytailContext(
+              sessionId,
+              sessionsRef.current.find((session) => session.id === sessionId)
+                ?.providerSessionId ?? current.providerSessionId,
+              ponytailPlan.state,
+              ponytailPlan.level,
             );
           }
           if (goalPlan.version && !providerFailureSeen)

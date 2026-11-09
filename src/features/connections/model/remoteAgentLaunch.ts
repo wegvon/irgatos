@@ -57,7 +57,7 @@ export async function launchRemoteSession(
     sessionId: created.sessionId,
     text: launch.prompt,
     ...(launch.intent === "plan" ? { intent: "plan" } : {}),
-    ...withStandingPrompt(),
+    ...withStandingPrompt(created.sessionId),
   });
   return { machineId: machine.id, sessionId: created.sessionId };
 }

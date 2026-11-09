@@ -11,6 +11,7 @@ import { recoverCursorSubagents } from "../../../integrations/harness/providers/
 import { persistableAttachment } from "../model/attachments";
 import { ARTIFACT_KINDS } from "../../artifacts/artifacts";
 import { forgetAdhdChat } from "../../adhd/model/adhdMode";
+import { forgetPonytailChat } from "../../ponytail/model/ponytailMode";
 import { forgetStandingPrompt } from "../model/standingPrompt";
 import type { ContextUsage } from "../model/contextUsage";
 import {
@@ -1054,6 +1055,7 @@ export async function deleteSession(
     irgatSavedBlocks.delete(sessionId);
     writeBases.delete(sessionId);
     forgetAdhdChat(sessionId);
+    forgetPonytailChat(sessionId);
     forgetStandingPrompt(sessionId);
     const tombstone = setTimeout(
       () => deletedSessionIds.delete(sessionId),

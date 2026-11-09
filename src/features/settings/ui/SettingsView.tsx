@@ -52,6 +52,17 @@ import {
   ADHD_RULE_TITLES,
   ADHD_UPSTREAM,
 } from "../../adhd/model/adhdRules";
+import { usePonytailState } from "../../ponytail/ui/PonytailModeChip";
+import {
+  clearPonytailChatOverrides,
+  savePonytailSettings,
+} from "../../ponytail/model/ponytailMode";
+import {
+  PONYTAIL_LEVEL_DESCRIPTIONS,
+  PONYTAIL_RULES,
+  PONYTAIL_UPSTREAM,
+  type PonytailLevel,
+} from "../../ponytail/model/ponytailRules";
 import {
   loadStandingPrompt,
   saveStandingPrompt,
@@ -1371,8 +1382,11 @@ function voiceAccessLabel(status: VoiceStatus, engine: VoiceEngine): string {
 
 function AdhdPage() {
   const adhd = useAdhdState();
+  const ponytail = usePonytailState();
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [ponytailRulesOpen, setPonytailRulesOpen] = useState(false);
   const exceptions = Object.keys(adhd.chats).length;
+  const ponytailExceptions = Object.keys(ponytail.chats).length;
 
   return (
     <>
@@ -1451,6 +1465,99 @@ function AdhdPage() {
               className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-content/5 p-3 font-mono text-[11px] leading-relaxed text-content/70"
             >
               {ADHD_RULES}
+            </pre>
+          ) : null}
+        </div>
+      </Group>
+
+      <Group
+        title="Ponytail mode"
+        description="Project sessions and sessions started by an Irgat get the Ponytail ruleset once per conversation, and again when the rules or level change. Assistant and Irgat chats, Mail/Inbox asks, free chats, and ephemeral runs are skipped."
+      >
+        <Row
+          id="ponytail-mode"
+          label="Ponytail mode"
+          description="Agents make the smallest change that fully solves the task, keep validation and security intact, and end with what they skipped and any risk."
+        >
+          <Toggle
+            label="Ponytail mode"
+            on={ponytail.enabled}
+            onChange={(next) => savePonytailSettings({ enabled: next })}
+          />
+        </Row>
+        <Row
+          id="ponytail-level"
+          label="Level"
+          description={PONYTAIL_LEVEL_DESCRIPTIONS[ponytail.level]}
+        >
+          <Segmented<PonytailLevel>
+            label="Ponytail level"
+            value={ponytail.level}
+            options={[
+              { value: "lite", label: "Lite" },
+              { value: "full", label: "Full" },
+              { value: "ultra", label: "Ultra" },
+            ]}
+            onChange={(level) => savePonytailSettings({ level })}
+          />
+        </Row>
+        <Row
+          id="ponytail-status-bar"
+          label="Show Ponytail in status bar"
+          description="A one-click Ponytail switch beside ADHD at the bottom of the window."
+        >
+          <Toggle
+            label="Show Ponytail in status bar"
+            on={ponytail.showInStatusBar}
+            onChange={(next) => savePonytailSettings({ showInStatusBar: next })}
+          />
+        </Row>
+        <Row
+          id="ponytail-chats"
+          label="Per-chat Ponytail control"
+          description={`In any composer, /ponytail [lite|full|ultra|off] sets or toggles the mode for that chat. While it is on, sending just "stop ponytail" or "ponytail modunu kapat" turns it off for that chat. Irgatos handles these itself, so they never reach the agent. ${
+            ponytailExceptions
+              ? `${ponytailExceptions} ${ponytailExceptions === 1 ? "chat has its" : "chats have their"} own setting.`
+              : "No chat has its own setting."
+          }`}
+        >
+          {ponytailExceptions ? (
+            <SecondaryButton onClick={clearPonytailChatOverrides}>
+              Reset Ponytail chats
+            </SecondaryButton>
+          ) : null}
+        </Row>
+      </Group>
+
+      <Group
+        id="ponytail-rules"
+        title="Ponytail rules"
+        description={`From ${PONYTAIL_UPSTREAM.name} ${PONYTAIL_UPSTREAM.version} by ${PONYTAIL_UPSTREAM.author}, ${PONYTAIL_UPSTREAM.license} license. Irgatos sends the upstream ruleset unchanged, with the active level and closing-line priority note.`}
+        action={
+          <SecondaryButton
+            onClick={() => void openUrl(PONYTAIL_UPSTREAM.url).catch(() => {})}
+          >
+            View Ponytail on GitHub
+          </SecondaryButton>
+        }
+      >
+        <div className="px-4 py-3">
+          <button
+            type="button"
+            aria-expanded={ponytailRulesOpen}
+            onClick={() => setPonytailRulesOpen((open) => !open)}
+            className="text-[12px] text-accent hover:underline"
+          >
+            {ponytailRulesOpen
+              ? "Hide the Ponytail ruleset"
+              : "Show the Ponytail ruleset"}
+          </button>
+          {ponytailRulesOpen ? (
+            <pre
+              data-testid="ponytail-ruleset"
+              className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-content/5 p-3 font-mono text-[11px] leading-relaxed text-content/70"
+            >
+              {PONYTAIL_RULES}
             </pre>
           ) : null}
         </div>

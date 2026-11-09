@@ -219,6 +219,7 @@ import {
 } from "../model/btw";
 import { COMPACT_COMMAND, isCompactCommand } from "../model/compact";
 import { ADHD_COMMAND } from "../../adhd/model/adhdMode";
+import { PONYTAIL_COMMAND } from "../../ponytail/model/ponytailMode";
 import {
   consumeSessionFolderCommand,
   isSessionFolderCommand,
@@ -698,12 +699,14 @@ export function Composer({
             COMPACT_COMMAND,
             ...(supportsBtwHarness(harness) ? [BTW_COMMAND] : []),
             ADHD_COMMAND,
+            PONYTAIL_COMMAND,
             ...skills.filter(
               (skill) =>
                 ![
                   OPERATOR_COMMAND.name,
                   "irgat",
                   ADHD_COMMAND.name,
+                  PONYTAIL_COMMAND.name,
                 ].includes(skill.name) &&
                 (skill.kind === "native" ||
                   (skill.name !== PLAN_COMMAND.name &&
