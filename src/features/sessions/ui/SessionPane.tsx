@@ -173,6 +173,7 @@ import type { SessionFolderTarget } from "../model/sessionFolders";
 import { markLinkedSessionUpdateSeen } from "../../inbox/model/linkedSessionSeen";
 import { RemoteSession } from "../../connections/ui/RemoteSession";
 import { isRemoteProjectPath } from "../../projects/model/recents";
+import { parseRemotePath } from "../../connections/model/remoteProjects";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
 import type { HostSession } from "../../connections/model/protocol";
 
@@ -472,6 +473,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
   );
   const recallLastTurnRef = useRef<(() => void) | null>(null);
   const remote = remoteSession;
+  const remoteEnvironment = remote
+    ? parseRemotePath(session.cwd)?.environmentId
+    : undefined;
   const interruption =
     !remote && onResumeInterrupted ? sessionInterruption(session) : undefined;
   // What got done, what is safe and what is left, under either notice.
@@ -982,7 +986,24 @@ const LocalSessionPane = memo(function LocalSessionPane({
         limitBrief ? <RecoveryDetails brief={limitBrief} tone="amber" /> : undefined
       }
       modelLeading={
-        remote ? undefined : (
+        remote ? (
+          // A connected machine's conversation runs on that machine's own
+          // Claude login, so its usage comes from there.
+          remoteEnvironment && session.harness === "claude" ? (
+            <UsageChips
+              providers={["claude"]}
+              session={{
+                id: session.id,
+                harness: session.harness,
+                model: session.model,
+              }}
+              project={session.cwd}
+              variant="composer"
+              accountPicker={false}
+              remoteEnvironment={remoteEnvironment}
+            />
+          ) : undefined
+        ) : (
           <UsageChips
             providers={irgatUsageProviders(session.harness)}
             session={{

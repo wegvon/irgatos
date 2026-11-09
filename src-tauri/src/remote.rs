@@ -499,6 +499,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "git.index"
             | "git.fileDiff"
             | "git.action"
+            | "usage.read"
     )
 }
 

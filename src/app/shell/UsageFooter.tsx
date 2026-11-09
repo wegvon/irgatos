@@ -8,7 +8,10 @@ import {
 } from "react";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { Popover, type PopoverDismissReason } from "../../shared/ui/Popover";
-import { consumeCodexRateLimitResetCredit } from "../../features/providers/model/rateLimitsFetch";
+import {
+  consumeCodexRateLimitResetCredit,
+  remoteUsageAccountId,
+} from "../../features/providers/model/rateLimitsFetch";
 import {
   errorRateLimits,
   unavailableRateLimits,
@@ -217,6 +220,7 @@ export function UsageChips({
   accountPicker = true,
   fallback = null,
   variant = "footer",
+  remoteEnvironment,
 }: {
   providers: RateLimitProvider[];
   session?: UsageFooterSession;
@@ -230,7 +234,16 @@ export function UsageChips({
   /** Shown when there is no usage to show. */
   fallback?: ReactNode;
   variant?: UsageChipVariant;
+  /**
+   * The connected machine a remote conversation runs on. Its usage is that
+   * machine's own Claude login, read by its Irgatos Host; accounts are not
+   * picked or signed in from here.
+   */
+  remoteEnvironment?: string;
 }) {
+  const remote = remoteEnvironment
+    ? remoteUsageAccountId(remoteEnvironment)
+    : undefined;
   const wantClaude = providers.includes("claude");
   const wantCodex = providers.includes("codex");
   const wantOpencode = providers.includes("opencode");
@@ -239,8 +252,9 @@ export function UsageChips({
   const [refreshing, setRefreshing] = useState(false);
   const [, setAccountsVersion] = useState(0);
   const inflight = useRef<Promise<void> | null>(null);
-  const claudeAccountId =
-    session?.harness === "claude" && session.providerAccountId
+  const claudeAccountId = remote
+    ? remote
+    : session?.harness === "claude" && session.providerAccountId
       ? session.providerAccountId
       : selectedProviderAccountId("claude", project);
   const codexAccountId =
@@ -249,10 +263,8 @@ export function UsageChips({
       : selectedProviderAccountId("codex", project);
   const claudeAccounts = providerAccounts("claude");
   const codexAccounts = providerAccounts("codex");
-  const claudeAccountAvailable = providerAccountExists(
-    "claude",
-    claudeAccountId,
-  );
+  const claudeAccountAvailable =
+    Boolean(remote) || providerAccountExists("claude", claudeAccountId);
   const codexAccountAvailable = providerAccountExists("codex", codexAccountId);
   const cachedClaude = useCachedRateLimits("claude", claudeAccountId);
   const cachedCodex = useCachedRateLimits("codex", codexAccountId);
@@ -450,7 +462,8 @@ export function UsageChips({
 
   const showOpencodeChip = wantOpencode && opencode.status !== "unavailable";
   const showUsage = wantClaude || wantCodex || showOpencodeChip || wantDevin;
-  const claudeAccountProps = accountPicker
+  const claudeAccountProps =
+    accountPicker && !remote
     ? {
         accounts: claudeAccounts,
         accountId: claudeAccountId,
@@ -494,7 +507,7 @@ export function UsageChips({
           now={now}
           variant={variant}
           {...claudeAccountProps}
-          onReconnect={reconnectClaude}
+          onReconnect={remote ? undefined : reconnectClaude}
         />
       ) : null}
       {wantCodex ? (

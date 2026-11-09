@@ -41,6 +41,7 @@ import {
   writeHostFile,
 } from "./workspace";
 import { WorkspaceCommands } from "./workspace-commands";
+import { readClaudeUsage } from "./usage";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import { discoverCursorModels } from "../src/integrations/harness/providers/cursor/cursorCatalog";
@@ -296,6 +297,7 @@ export function createHostServer(
                 "attachments.read",
                 "sessions.draft",
                 "sessions.plan",
+                "usage.claude",
               ],
             };
             break;
@@ -614,6 +616,12 @@ export function createHostServer(
                   params.content,
                 ),
               )) ?? null;
+            break;
+          }
+          case "usage.read": {
+            if (params.provider !== "claude")
+              throw new Error("Unsupported host method");
+            result = await readClaudeUsage();
             break;
           }
           default:

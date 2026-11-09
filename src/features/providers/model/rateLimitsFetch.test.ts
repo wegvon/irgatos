@@ -77,6 +77,7 @@ import {
   fetchCursorRateLimits,
   fetchDevinRateLimits,
   fetchOpencodeGoRateLimits,
+  remoteUsageAccountId,
 } from "./rateLimitsFetch";
 import { withProbeTimeout } from "./rateLimitsCache";
 import { idleRateLimits } from "./rateLimits";
@@ -271,5 +272,47 @@ describe("fetchCodexRateLimits", () => {
     expect(results.map((result) => result.session?.usedPercent)).toEqual([
       10, 10, 10,
     ]);
+  });
+});
+
+describe("remote machine Claude usage", () => {
+  const machines = [{ id: "m1", environmentId: "env-1", name: "boss" }];
+
+  it("asks the machine's host instead of reading this computer's login", async () => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "remote_machines") return machines;
+      if (command === "remote_request") {
+        expect(args).toEqual({
+          machineId: "m1",
+          method: "usage.read",
+          params: { provider: "claude" },
+        });
+        return {
+          status: "ok",
+          httpStatus: 200,
+          body: JSON.stringify({
+            five_hour: { utilization: 40, resets_at: "2026-11-10T03:00:00Z" },
+          }),
+        };
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    const limits = await fetchClaudeRateLimits(remoteUsageAccountId("env-1"));
+    expect(limits.status).toBe("ok");
+    expect(limits.session?.usedPercent).toBe(40);
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith(
+      "fetch_claude_usage",
+      expect.anything(),
+    );
+  });
+
+  it("asks to update an older host", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "remote_machines") return machines;
+      throw new Error("Unsupported host method");
+    });
+    const limits = await fetchClaudeRateLimits(remoteUsageAccountId("env-1"));
+    expect(limits.status).toBe("unavailable");
+    expect(limits.error).toMatch(/Update Irgatos Host/);
   });
 });

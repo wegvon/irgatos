@@ -28,6 +28,10 @@ import {
 import { asRecord } from "../../../integrations/harness/providers/codex/codexProtocol";
 import { JsonRpcClient } from "../../../integrations/harness/core/jsonRpc";
 import { runtimeProviderBinaryPath } from "./providerBinaryPaths";
+import {
+  remoteMachineFor,
+  remoteRequest,
+} from "../../connections/model/connections";
 
 const USAGE_CHILD_ID = "irgat-codex-usage";
 const DISCOVERY_TIMEOUT_MS = 15_000;
@@ -230,28 +234,14 @@ type ClaudeUsageFetch = {
 export async function fetchClaudeRateLimits(
   accountId = "default",
 ): Promise<ProviderRateLimits> {
+  const remote = remoteUsageEnvironment(accountId);
+  if (remote) return fetchRemoteClaudeRateLimits(remote);
   try {
     const result = await invoke<ClaudeUsageFetch>("fetch_claude_usage", {
       accountId,
     });
-    if (result.status === "ok" && result.body) {
-      const parsed = parseClaudeOAuthUsage(result.body);
-      if (parsed.session || parsed.weekly) return parsed;
-      return {
-        ...parsed,
-        status: parsed.status === "ok" ? "ok" : parsed.status,
-      };
-    }
-    if (result.status === "unavailable") {
-      return unavailableRateLimits(
-        "claude",
-        result.error?.trim() || "Claude not signed in",
-        await reasonUnlessMissing(resolveClaudeBinary, "not-signed-in"),
-      );
-    }
-    return errorRateLimits(
-      "claude",
-      result.error?.trim() || "Claude usage unavailable",
+    return await claudeLimitsFromFetch(result, () =>
+      reasonUnlessMissing(resolveClaudeBinary, "not-signed-in"),
     );
   } catch (error) {
     return errorRateLimits(
@@ -259,6 +249,75 @@ export async function fetchClaudeRateLimits(
       error instanceof Error ? error.message : "Claude usage unavailable",
     );
   }
+}
+
+async function claudeLimitsFromFetch(
+  result: ClaudeUsageFetch,
+  unavailableReason: () => Promise<RateLimitUnavailableReason>,
+): Promise<ProviderRateLimits> {
+  if (result.status === "ok" && result.body) {
+    const parsed = parseClaudeOAuthUsage(result.body);
+    if (parsed.session || parsed.weekly) return parsed;
+    return {
+      ...parsed,
+      status: parsed.status === "ok" ? "ok" : parsed.status,
+    };
+  }
+  if (result.status === "unavailable") {
+    return unavailableRateLimits(
+      "claude",
+      result.error?.trim() || "Claude not signed in",
+      await unavailableReason(),
+    );
+  }
+  return errorRateLimits(
+    "claude",
+    result.error?.trim() || "Claude usage unavailable",
+  );
+}
+
+/**
+ * The account id under which a connected machine's own plan usage is cached:
+ * conversations there run on that machine's Claude login, not this one's.
+ */
+export function remoteUsageAccountId(environmentId: string): string {
+  return `${REMOTE_USAGE_PREFIX}${environmentId}`;
+}
+
+export function remoteUsageEnvironment(accountId: string): string | undefined {
+  return accountId.startsWith(REMOTE_USAGE_PREFIX)
+    ? accountId.slice(REMOTE_USAGE_PREFIX.length) || undefined
+    : undefined;
+}
+
+const REMOTE_USAGE_PREFIX = "remote:";
+
+/** Asks the machine's Irgatos Host to read usage with its own login. */
+async function fetchRemoteClaudeRateLimits(
+  environmentId: string,
+): Promise<ProviderRateLimits> {
+  const machine = await remoteMachineFor(environmentId);
+  if (!machine)
+    return unavailableRateLimits(
+      "claude",
+      "This machine isn’t connected on this computer",
+    );
+  let result: ClaudeUsageFetch;
+  try {
+    result = await remoteRequest<ClaudeUsageFetch>(machine.id, "usage.read", {
+      provider: "claude",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/Unsupported (host method|remote operation)/i.test(message))
+      return unavailableRateLimits(
+        "claude",
+        "Update Irgatos Host in Connections settings to see this machine’s Claude usage",
+        "unsupported",
+      );
+    return errorRateLimits("claude", message || "Claude usage unavailable");
+  }
+  return claudeLimitsFromFetch(result, async () => "not-signed-in");
 }
 
 export async function fetchCodexRateLimits(
