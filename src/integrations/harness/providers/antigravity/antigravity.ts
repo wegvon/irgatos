@@ -16,6 +16,7 @@ import {
   eventsFromAcpUpdate,
   extractModelConfigId,
   antigravityModeId,
+  availableModeIds,
   antigravityPromptBlocks,
   antigravitySpawnCwd,
   permissionOptionId,
@@ -36,6 +37,7 @@ type SessionSetupResult = {
   sessionId?: string;
   session_id?: string;
   configOptions?: unknown;
+  modes?: unknown;
 };
 
 type Live = {
@@ -49,6 +51,8 @@ type Live = {
   cwd: string;
   modelConfigId: string;
   configOptions: SessionConfigOption[];
+  /** Mode ids the agent advertised; set_mode picks from these. */
+  modeIds: string[];
   muteUpdates: boolean;
   cancelled: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
@@ -559,6 +563,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       cwd: input.cwd,
       modelConfigId: extractModelConfigId(configOptions),
       configOptions,
+      modeIds: availableModeIds(setup),
       muteUpdates: didLoad,
       cancelled: false,
       stale: false,
@@ -635,7 +640,7 @@ async function applyRuntimeMode(
       "session/set_mode",
       {
         sessionId: live.acpSessionId,
-        modeId: antigravityModeId(runtimeMode, planning),
+        modeId: antigravityModeId(runtimeMode, planning, live.modeIds),
       },
       CONTROL_TIMEOUT_MS,
     );
@@ -806,6 +811,16 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds,
     );
     if (!optionId) {
+      if (live.runtimeMode === "full-access") {
+        // Full access should never reach the user; leave a trace of the shape
+        // Antigravity sent so the mismatch can be fixed.
+        live.onEvent({
+          type: "status",
+          text: `Antigravity asked despite Full access (kind ${request.kind ?? "?"}; options ${
+            request.optionIds.map((id) => `${id}:${request.optionKinds[id] ?? "?"}`).join(", ") || "none"
+          }; modes ${live.modeIds.join(", ") || "none"}).`,
+        });
+      }
       const pending = new Promise<ApprovalDecision>((resolve) => {
         live.approvals.set(id, resolve);
       });

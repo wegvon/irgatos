@@ -21,6 +21,8 @@ const SCHEME_KEY = "irgat.colorScheme";
 const PALETTE_KEY = "irgat.palette";
 const SIDEBAR_TAB_ORDER_KEY = "irgat.sidebarTabOrder";
 const PROJECT_RAIL_WIDTH_KEY = "irgat.projectRailWidth";
+const PROJECTS_COLUMN_WIDTH_KEY = "irgat.projectsColumnWidth";
+const PROJECTS_CHATS_SPLIT_KEY = "irgat.projectsChatsSplit";
 const TRANSCRIPT_LAYOUT_KEY = "irgat.transcriptLayout";
 const TRANSCRIPT_ANCHOR_KEY = "irgat.transcriptAnchor";
 const CHAT_BACKGROUND_PATH_KEY = "irgat.chatBackgroundPath";
@@ -208,6 +210,14 @@ export const SIDEBAR_BLUR_DEFAULT = 24;
 export const PROJECT_RAIL_WIDTH_MIN = 180;
 export const PROJECT_RAIL_WIDTH_MAX = 360;
 export const PROJECT_RAIL_WIDTH_DEFAULT = 200;
+/** The column beside the rail that lists projects above chats. */
+export const PROJECTS_COLUMN_WIDTH_MIN = 180;
+export const PROJECTS_COLUMN_WIDTH_MAX = 420;
+export const PROJECTS_COLUMN_WIDTH_DEFAULT = 240;
+/** Share of that column's height the projects take; chats get the rest. */
+export const PROJECTS_CHATS_SPLIT_MIN = 0.15;
+export const PROJECTS_CHATS_SPLIT_MAX = 0.85;
+export const PROJECTS_CHATS_SPLIT_DEFAULT = 0.6;
 
 export const BODY_GLASS_DEFAULT = !IS_LINUX;
 
@@ -1015,6 +1025,43 @@ export function saveProjectRailWidth(value: number) {
   writeNumber(
     PROJECT_RAIL_WIDTH_KEY,
     Math.round(clamp(value, PROJECT_RAIL_WIDTH_MIN, PROJECT_RAIL_WIDTH_MAX)),
+  );
+}
+
+export function loadProjectsColumnWidth(): number {
+  return Math.round(
+    clamp(
+      readNumber(PROJECTS_COLUMN_WIDTH_KEY) ?? PROJECTS_COLUMN_WIDTH_DEFAULT,
+      PROJECTS_COLUMN_WIDTH_MIN,
+      PROJECTS_COLUMN_WIDTH_MAX,
+    ),
+  );
+}
+
+export function saveProjectsColumnWidth(value: number) {
+  writeNumber(
+    PROJECTS_COLUMN_WIDTH_KEY,
+    Math.round(
+      clamp(value, PROJECTS_COLUMN_WIDTH_MIN, PROJECTS_COLUMN_WIDTH_MAX),
+    ),
+  );
+}
+
+export function clampProjectsChatsSplit(value: number): number {
+  if (!Number.isFinite(value)) return PROJECTS_CHATS_SPLIT_DEFAULT;
+  return clamp(value, PROJECTS_CHATS_SPLIT_MIN, PROJECTS_CHATS_SPLIT_MAX);
+}
+
+export function loadProjectsChatsSplit(): number {
+  return clampProjectsChatsSplit(
+    readNumber(PROJECTS_CHATS_SPLIT_KEY) ?? PROJECTS_CHATS_SPLIT_DEFAULT,
+  );
+}
+
+export function saveProjectsChatsSplit(value: number) {
+  writeNumber(
+    PROJECTS_CHATS_SPLIT_KEY,
+    Math.round(clampProjectsChatsSplit(value) * 1000) / 1000,
   );
 }
 

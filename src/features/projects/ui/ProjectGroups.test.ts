@@ -251,3 +251,34 @@ it("marks projects with sessions waiting on you or unread, not line counts", asy
   expect(header.querySelector("[data-rail-unread]")?.textContent).toBe("2");
   vi.mocked(useProjectDiffStats).mockReturnValue(null);
 });
+
+it("lists projects above chats in their own column beside the rail", async () => {
+  await act(async () =>
+    root.render(
+      createElement(ProjectRail, {
+        cwd: "/work/personal",
+        recents: [{ path: "/work/personal", openedAt: 1 }],
+        onSelectProject: vi.fn(),
+        onOpenProject: vi.fn(),
+        fleetPanel: createElement("div", { "data-fleet-probe": true }),
+        chats: {
+          rows: [],
+          onNew: vi.fn(),
+        } as never,
+      }),
+    ),
+  );
+  const panel = container.querySelector("[data-project-panel]")!;
+  const column = container.querySelector("[data-projects-column]")!;
+  expect(column).not.toBeNull();
+  // The rail keeps the Fleet; projects and chats moved out of it.
+  expect(panel.querySelector("[data-fleet-probe]")).not.toBeNull();
+  expect(panel.querySelector('section[aria-label="Chats"]')).toBeNull();
+  const projects = column.querySelector("[data-projects-list]")!;
+  const chats = column.querySelector("[data-chats-list]")!;
+  expect(projects.textContent).toContain("Projects");
+  expect(chats.querySelector('section[aria-label="Chats"]')).not.toBeNull();
+  expect(
+    projects.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});

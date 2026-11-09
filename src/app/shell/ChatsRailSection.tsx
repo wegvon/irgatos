@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Plus } from "../../shared/ui/icons";
 import type { FreeChatRow } from "../../features/freechat/model/freeChat";
 import { RailAlertBadge, railAlertLabel } from "./RailAlert";
@@ -23,9 +23,16 @@ export function ChatsRailSection({
   activeId,
   boardIds,
   onNew,
+  onCollapsedChange,
   ...actions
-}: ChatsRailProps) {
+}: ChatsRailProps & {
+  /** Tells the column holding the list when it folds, so it can shrink. */
+  onCollapsedChange?: (collapsed: boolean) => void;
+}) {
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    onCollapsedChange?.(collapsed);
+  }, [collapsed, onCollapsedChange]);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
   // A collapsed list still says when a chat works, waits on you or replied.
   const hidden = collapsed ? chatsState(rows) : "idle";

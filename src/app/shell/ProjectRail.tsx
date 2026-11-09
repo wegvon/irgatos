@@ -20,7 +20,7 @@ import {
   Settings,
   Zap,
 } from "../../shared/ui/icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
 import { useProjectDiffStats } from "../../features/source-control/hooks/useProjectDiffStats";
@@ -34,11 +34,20 @@ import {
 const PROJECT_DOCK_DROP = dockReorderDrop(projectDockItem);
 import { useTabGroupLogos } from "../../features/projects/hooks/useTabGroupLogos";
 import {
+  clampProjectsChatsSplit,
   loadProjectRailWidth,
+  loadProjectsChatsSplit,
+  loadProjectsColumnWidth,
   PROJECT_RAIL_WIDTH_DEFAULT,
   PROJECT_RAIL_WIDTH_MAX,
   PROJECT_RAIL_WIDTH_MIN,
+  PROJECTS_CHATS_SPLIT_DEFAULT,
+  PROJECTS_COLUMN_WIDTH_DEFAULT,
+  PROJECTS_COLUMN_WIDTH_MAX,
+  PROJECTS_COLUMN_WIDTH_MIN,
   saveProjectRailWidth,
+  saveProjectsChatsSplit,
+  saveProjectsColumnWidth,
 } from "../../features/settings/model/appearance";
 import {
   basename,
@@ -247,6 +256,18 @@ export function ProjectRail({
     initial: loadProjectRailWidth(),
     onCommit: saveProjectRailWidth,
   });
+  // Projects and chats sit in their own column beside the rail, so the
+  // rail itself keeps only the Irgats and the Fleet.
+  const projectsResize = useDragResize({
+    min: PROJECTS_COLUMN_WIDTH_MIN,
+    max: () =>
+      Math.min(PROJECTS_COLUMN_WIDTH_MAX, Math.floor(window.innerWidth * 0.3)),
+    defaultWidth: PROJECTS_COLUMN_WIDTH_DEFAULT,
+    initial: loadProjectsColumnWidth(),
+    onCommit: saveProjectsColumnWidth,
+  });
+  const [chatsCollapsed, setChatsCollapsed] = useState(false);
+  const chatsSplit = useProjectsChatsSplit();
   const [railOrder, setRailOrder] = useState(loadProjectRailOrder);
   const [pinnedPaths, setPinnedPaths] = useState(loadPinnedProjects);
   const [groupLabels, setGroupLabels] = useState(loadTabGroupLabels);
@@ -295,6 +316,8 @@ export function ProjectRail({
   const notificationProjects = useNotificationProjects([...allProjects.keys()]);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
+  const lockProjectsOverscroll = useLockOverscroll<HTMLDivElement>();
+  const lockChatsOverscroll = useLockOverscroll<HTMLDivElement>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const groupLogos = useTabGroupLogos();
   const muteStatuses = new Map<string, string | null>();
@@ -555,7 +578,7 @@ export function ProjectRail({
       <div
         ref={resize.setPaneRef}
         data-project-panel
-        className="flex min-w-0 flex-col"
+        className="relative flex min-w-0 shrink-0 flex-col"
       >
       {settingsOpen ? (
         <SettingsNav
@@ -588,10 +611,7 @@ export function ProjectRail({
             ) : null}
           </div>
           <div
-            ref={(el) => {
-              lockOverscroll(el);
-              scrollRef.current = el;
-            }}
+            ref={lockOverscroll}
             className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none pb-2"
           >
             {irgats ? (
@@ -600,99 +620,6 @@ export function ProjectRail({
                 introAvailable={visible && !!irgats.introAvailable}
               />
             ) : null}
-
-            {sections.pinned.length > 0 ? (
-              <ProjectSection
-                label="Pinned"
-                items={sections.pinned}
-                muteStatuses={muteStatuses}
-                cwd={cwd}
-                busy={busy}
-                statsEnabled={visible}
-                sortable={pinnedSortable}
-                pinned
-                searchActive={otherViewActive}
-                onSelect={onSelectProject}
-                onTogglePin={toggleProjectPin}
-                onContextMenu={onProjectContextMenu}
-                onOpenMenu={projectMenu.open}
-                groupLabels={groupLabels}
-                groupColors={groupColors}
-                groupCustomColors={groupCustomColors}
-                groupLogos={groupLogos}
-                groupMascots={groupMascots}
-              />
-            ) : null}
-
-            {projectGroups.length > 0 ? (
-              <div className="mb-2 shrink-0">
-                <ProjectSectionHeader
-                  label="Groups"
-                  onAddGroup={(x, y) => projectMenu.createGroup(x, y)}
-                />
-                <div className="flex flex-col gap-px px-2">
-                  {groupedProjectSections.grouped.map(({ group, items }) => (
-                    <ProjectGroupSection
-                      key={group.id}
-                      group={group}
-                      items={items}
-                      muteStatuses={muteStatuses}
-                      cwd={cwd}
-                      busy={busy}
-                      statsEnabled={visible}
-                      searchActive={otherViewActive}
-                      onSelect={onSelectProject}
-                      onTogglePin={toggleProjectPin}
-                      onContextMenu={onProjectContextMenu}
-                      onOpenMenu={projectMenu.open}
-                      onReorder={onReorderProjects}
-                      onToggleCollapsed={() =>
-                        updateProjectGroup(group.id, (current) => ({
-                          ...current,
-                          collapsed: !current.collapsed,
-                        }))
-                      }
-                      onOpenGroupMenu={(x, y) =>
-                        projectMenu.openGroupMenu(group.id, x, y)
-                      }
-                      groupLabels={groupLabels}
-                      groupColors={groupColors}
-                      groupCustomColors={groupCustomColors}
-                      groupLogos={groupLogos}
-                      groupMascots={groupMascots}
-                    />
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <ProjectSection
-              label="Projects"
-              items={groupedProjectSections.ungrouped}
-              muteStatuses={muteStatuses}
-              emptyLabel={
-                sections.projects.length === 0 && projectGroups.length === 0
-                  ? "No projects yet"
-                  : undefined
-              }
-              onAdd={onOpenProject}
-              cwd={cwd}
-              busy={busy}
-              statsEnabled={visible}
-              sortable={projectSortable}
-              pinned={false}
-              searchActive={otherViewActive}
-              onSelect={onSelectProject}
-              onTogglePin={toggleProjectPin}
-              onContextMenu={onProjectContextMenu}
-              onOpenMenu={projectMenu.open}
-              groupLabels={groupLabels}
-              groupColors={groupColors}
-              groupCustomColors={groupCustomColors}
-              groupLogos={groupLogos}
-              groupMascots={groupMascots}
-            />
-            {chats ? <ChatsRailSection {...chats} /> : null}
           </div>
           {fleetPanel}
           {fleetPanel ? null : (
@@ -716,7 +643,190 @@ export function ProjectRail({
           </div>
         </>
       )}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize project sidebar"
+          aria-valuenow={resize.width}
+          aria-valuemin={PROJECT_RAIL_WIDTH_MIN}
+          aria-valuemax={PROJECT_RAIL_WIDTH_MAX}
+          className={`absolute inset-y-0 -right-px z-10 w-1.5 cursor-col-resize touch-none ${
+            resize.dragging ? "bg-content/15" : "hover:bg-content/10"
+          }`}
+          onPointerDown={resize.onPointerDown}
+          onDoubleClick={resize.onDoubleClick}
+        />
       </div>
+      {settingsOpen ? null : (
+        <div
+          ref={projectsResize.setPaneRef}
+          data-projects-column
+          className="relative flex min-w-0 shrink-0 flex-col border-l border-stroke"
+        >
+          <div ref={chatsSplit.setContainer} className="flex min-h-0 flex-1 flex-col">
+            <div
+              ref={(el) => {
+                lockProjectsOverscroll(el);
+                scrollRef.current = el;
+                chatsSplit.setTop(el);
+              }}
+              data-projects-list
+              className="flex min-h-0 flex-col overflow-y-auto overscroll-none pb-2 pt-1"
+              style={{
+                flex:
+                  chats && !chatsCollapsed
+                    ? `${chatsSplit.split} 1 0px`
+                    : "1 1 0px",
+              }}
+            >
+              {sections.pinned.length > 0 ? (
+                <ProjectSection
+                  label="Pinned"
+                  items={sections.pinned}
+                  muteStatuses={muteStatuses}
+                  cwd={cwd}
+                  busy={busy}
+                  statsEnabled={visible}
+                  sortable={pinnedSortable}
+                  pinned
+                  searchActive={otherViewActive}
+                  onSelect={onSelectProject}
+                  onTogglePin={toggleProjectPin}
+                  onContextMenu={onProjectContextMenu}
+                  onOpenMenu={projectMenu.open}
+                  groupLabels={groupLabels}
+                  groupColors={groupColors}
+                  groupCustomColors={groupCustomColors}
+                  groupLogos={groupLogos}
+                  groupMascots={groupMascots}
+                />
+              ) : null}
+
+              {projectGroups.length > 0 ? (
+                <div className="mb-2 shrink-0">
+                  <ProjectSectionHeader
+                    label="Groups"
+                    onAddGroup={(x, y) => projectMenu.createGroup(x, y)}
+                  />
+                  <div className="flex flex-col gap-px px-2">
+                    {groupedProjectSections.grouped.map(({ group, items }) => (
+                      <ProjectGroupSection
+                        key={group.id}
+                        group={group}
+                        items={items}
+                        muteStatuses={muteStatuses}
+                        cwd={cwd}
+                        busy={busy}
+                        statsEnabled={visible}
+                        searchActive={otherViewActive}
+                        onSelect={onSelectProject}
+                        onTogglePin={toggleProjectPin}
+                        onContextMenu={onProjectContextMenu}
+                        onOpenMenu={projectMenu.open}
+                        onReorder={onReorderProjects}
+                        onToggleCollapsed={() =>
+                          updateProjectGroup(group.id, (current) => ({
+                            ...current,
+                            collapsed: !current.collapsed,
+                          }))
+                        }
+                        onOpenGroupMenu={(x, y) =>
+                          projectMenu.openGroupMenu(group.id, x, y)
+                        }
+                        groupLabels={groupLabels}
+                        groupColors={groupColors}
+                        groupCustomColors={groupCustomColors}
+                        groupLogos={groupLogos}
+                        groupMascots={groupMascots}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <ProjectSection
+                label="Projects"
+                items={groupedProjectSections.ungrouped}
+                muteStatuses={muteStatuses}
+                emptyLabel={
+                  sections.projects.length === 0 && projectGroups.length === 0
+                    ? "No projects yet"
+                    : undefined
+                }
+                onAdd={onOpenProject}
+                cwd={cwd}
+                busy={busy}
+                statsEnabled={visible}
+                sortable={projectSortable}
+                pinned={false}
+                searchActive={otherViewActive}
+                onSelect={onSelectProject}
+                onTogglePin={toggleProjectPin}
+                onContextMenu={onProjectContextMenu}
+                onOpenMenu={projectMenu.open}
+                groupLabels={groupLabels}
+                groupColors={groupColors}
+                groupCustomColors={groupCustomColors}
+                groupLogos={groupLogos}
+                groupMascots={groupMascots}
+              />
+            </div>
+            {chats ? (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize projects and chats"
+                  className={`relative h-px shrink-0 bg-stroke ${
+                    chatsCollapsed ? "" : "cursor-row-resize"
+                  }`}
+                >
+                  {chatsCollapsed ? null : (
+                    <div
+                      className={`absolute inset-x-0 -top-1 -bottom-1 z-10 touch-none ${
+                        chatsSplit.dragging ? "bg-content/15" : "hover:bg-content/10"
+                      }`}
+                      onPointerDown={chatsSplit.onPointerDown}
+                      onDoubleClick={chatsSplit.onDoubleClick}
+                    />
+                  )}
+                </div>
+                <div
+                  ref={(el) => {
+                    lockChatsOverscroll(el);
+                    chatsSplit.setBottom(el);
+                  }}
+                  data-chats-list
+                  className="flex min-h-0 flex-col overflow-y-auto overscroll-none pt-1.5"
+                  style={{
+                    flex: chatsCollapsed
+                      ? "0 0 auto"
+                      : `${1 - chatsSplit.split} 1 0px`,
+                  }}
+                >
+                  <ChatsRailSection
+                    {...chats}
+                    onCollapsedChange={setChatsCollapsed}
+                  />
+                </div>
+              </>
+            ) : null}
+          </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize projects column"
+            aria-valuenow={projectsResize.width}
+            aria-valuemin={PROJECTS_COLUMN_WIDTH_MIN}
+            aria-valuemax={PROJECTS_COLUMN_WIDTH_MAX}
+            className={`absolute inset-y-0 -right-px z-10 w-1.5 cursor-col-resize touch-none ${
+              projectsResize.dragging ? "bg-content/15" : "hover:bg-content/10"
+            }`}
+            onPointerDown={projectsResize.onPointerDown}
+            onDoubleClick={projectsResize.onDoubleClick}
+          />
+        </div>
+      )}
       </div>
       {visible ? projectMenu.element : null}
       {visible && inboxMenu ? (
@@ -730,19 +840,6 @@ export function ProjectRail({
           }}
         />
       ) : null}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize project sidebar"
-        aria-valuenow={resize.width}
-        aria-valuemin={PROJECT_RAIL_WIDTH_MIN}
-        aria-valuemax={PROJECT_RAIL_WIDTH_MAX}
-        className={`absolute inset-y-0 -right-px z-10 w-1.5 cursor-col-resize touch-none ${
-          resize.dragging ? "bg-content/15" : "hover:bg-content/10"
-        }`}
-        onPointerDown={resize.onPointerDown}
-        onDoubleClick={resize.onDoubleClick}
-      />
     </nav>
     </ProjectAlertsContext.Provider>
   );
@@ -1398,4 +1495,89 @@ function AddProjectButton({ onOpenFolder }: { onOpenFolder: () => void }) {
       ) : null}
     </>
   );
+}
+
+/**
+ * The line between projects and chats: dragging it shares the column's
+ * height between the two lists, kept across launches.
+ */
+function useProjectsChatsSplit() {
+  const [split, setSplit] = useState(loadProjectsChatsSplit);
+  const [dragging, setDragging] = useState(false);
+  const container = useRef<HTMLElement | null>(null);
+  const top = useRef<HTMLElement | null>(null);
+  const bottom = useRef<HTMLElement | null>(null);
+  const splitRef = useRef(split);
+  splitRef.current = split;
+
+  const apply = (value: number) => {
+    if (top.current) top.current.style.flex = `${value} 1 0px`;
+    if (bottom.current) bottom.current.style.flex = `${1 - value} 1 0px`;
+  };
+
+  const commit = (value: number) => {
+    const next = clampProjectsChatsSplit(value);
+    apply(next);
+    setSplit(next);
+    saveProjectsChatsSplit(next);
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const box = container.current?.getBoundingClientRect();
+    if (!box || box.height <= 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startY = event.clientY;
+    const start = splitRef.current;
+    let current = start;
+    handle.setPointerCapture(pointerId);
+    setDragging(true);
+    const previousCursor = document.body.style.cursor;
+    document.body.style.cursor = "row-resize";
+    document.documentElement.classList.add("is-resizing");
+    const onMove = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      current = clampProjectsChatsSplit(
+        start + (ev.clientY - startY) / box.height,
+      );
+      apply(current);
+    };
+    const onUp = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = previousCursor;
+      document.documentElement.classList.remove("is-resizing");
+      setDragging(false);
+      try {
+        handle.releasePointerCapture(pointerId);
+      } catch {
+        /* already released */
+      }
+      commit(current);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  return {
+    split,
+    dragging,
+    setContainer: (el: HTMLElement | null) => {
+      container.current = el;
+    },
+    setTop: (el: HTMLElement | null) => {
+      top.current = el;
+    },
+    setBottom: (el: HTMLElement | null) => {
+      bottom.current = el;
+    },
+    onPointerDown,
+    onDoubleClick: () => commit(PROJECTS_CHATS_SPLIT_DEFAULT),
+  };
 }

@@ -117,3 +117,32 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
     expect(parse({ sessionUpdate: "available_commands_update", availableCommands: [] })).toEqual([]);
   });
 });
+
+describe("antigravity permission fallbacks", () => {
+  it("uses the mode id the agent advertised", () => {
+    const setup = { modes: { availableModes: [
+      { id: "default" }, { id: "autoEdit" }, { id: "bypassPermissions" },
+    ] } };
+    const ids = antigravity.availableModeIds(setup);
+    expect(ids).toEqual(["default", "autoEdit", "bypassPermissions"]);
+    expect(antigravity.antigravityModeId("full-access", false, ids)).toBe("bypassPermissions");
+    expect(antigravity.antigravityModeId("auto-accept-edits", false, ids)).toBe("autoEdit");
+    expect(antigravity.antigravityModeId("full-access", true, ids)).toBe("default");
+    expect(antigravity.antigravityModeId("full-access", false, [])).toBe("yolo");
+  });
+
+  it("full access allows non-standard option shapes", () => {
+    expect(antigravity.autoPermissionOption("full-access", "read", ["proceed_once", "cancel"])).toBe("proceed_once");
+    expect(antigravity.autoPermissionOption("full-access", "read", ["a", "b"], { a: "reject", b: "allowOnce" })).toBe("b");
+    expect(antigravity.permissionOptionId("deny", ["proceed_once", "cancel"])).toBe("cancel");
+  });
+
+  it("auto allows reads but still asks for commands", () => {
+    const ids = ["y", "n"];
+    const kinds = { y: "allow_once", n: "reject_once" };
+    expect(antigravity.autoPermissionOption("auto", "read", ids, kinds)).toBe("y");
+    expect(antigravity.autoPermissionOption("auto", "search", ids, kinds)).toBe("y");
+    expect(antigravity.autoPermissionOption("auto", "execute", ids, kinds)).toBeNull();
+    expect(antigravity.autoPermissionOption("supervised", "read", ids, kinds)).toBeNull();
+  });
+});

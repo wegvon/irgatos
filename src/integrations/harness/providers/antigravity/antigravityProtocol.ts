@@ -45,15 +45,51 @@ export function antigravitySpawnCwd(binary: string, fallback: string): string {
   return separator >= 0 ? binary.slice(0, separator + 1) : fallback;
 }
 
+const MODE_CANDIDATES: Record<"default" | "auto_edit" | "yolo", string[]> = {
+  default: ["default", "ask"],
+  auto_edit: ["auto_edit", "autoEdit", "accept_edits", "acceptEdits", "accept-edits"],
+  yolo: [
+    "yolo",
+    "bypassPermissions",
+    "bypass_permissions",
+    "full_access",
+    "full-access",
+    "auto_approve",
+    "auto-approve",
+    "turbo",
+  ],
+};
+
+/** Mode ids the agent advertised in session/new|load|resume (`modes.availableModes`). */
+export function availableModeIds(setup: unknown): string[] {
+  const modes = asRecord(asRecord(setup)?.modes);
+  const list = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
+  return list
+    .map((item) => asRecord(item)?.id ?? asRecord(item)?.modeId)
+    .filter((value): value is string => typeof value === "string");
+}
+
 export function antigravityModeId(
   runtimeMode: RuntimeMode,
   planning = false,
-): AntigravityModeId {
+  available: string[] = [],
+): string {
   // No native plan mode. Use default and deny non-read permissions on the client.
-  if (planning) return "default";
-  if (runtimeMode === "full-access") return "yolo";
-  if (runtimeMode === "auto-accept-edits") return "auto_edit";
-  return "default";
+  const wanted: AntigravityModeId = planning
+    ? "default"
+    : runtimeMode === "full-access"
+      ? "yolo"
+      : runtimeMode === "auto-accept-edits"
+        ? "auto_edit"
+        : "default";
+  const candidates = MODE_CANDIDATES[wanted];
+  // Prefer the id the agent itself advertised; mode ids are not standardized.
+  const lower = available.map((id) => id.toLowerCase());
+  for (const candidate of candidates) {
+    const index = lower.indexOf(candidate.toLowerCase());
+    if (index >= 0) return available[index];
+  }
+  return candidates[0];
 }
 
 export function autoPermissionOption(
@@ -62,9 +98,12 @@ export function autoPermissionOption(
   optionIds: string[],
   optionKinds: Record<string, string> = {},
 ): string | null {
+  const readOnly = kind === "read" || kind === "search";
   if (
     runtimeMode !== "full-access" &&
-    !(runtimeMode === "auto-accept-edits" && kind === "edit")
+    !(runtimeMode === "auto-accept-edits" && kind === "edit") &&
+    // Auto has no native Antigravity mode; reads never change anything.
+    !(runtimeMode === "auto" && readOnly)
   ) return null;
   return permissionOptionId("allow", optionIds, optionKinds);
 }
@@ -82,9 +121,19 @@ export function permissionOptionId(
     const id = optionIds.find((id) => optionKinds[id] === kind);
     if (id) return id;
   }
-  return pickOption(optionIds, decision === "allow"
+  const named = pickOption(optionIds, decision === "allow"
     ? ["allow-once", "allow_once", "allow-always", "allow_always", "allow"]
     : ["reject-once", "reject_once", "reject-always", "reject_always", "reject", "deny"]);
+  if (named) return named;
+  // Non-standard shapes: match the advertised kind's prefix, then the id.
+  const prefix = decision === "allow" ? "allow" : "reject";
+  const byKind = optionIds.find((id) => optionKinds[id]?.toLowerCase().startsWith(prefix));
+  if (byKind) return byKind;
+  const yes = /allow|proceed|approve|accept|yes|confirm|continue/i;
+  const no = /reject|deny|cancel|decline|abort|\bno\b/i;
+  return optionIds.find((id) =>
+    decision === "allow" ? yes.test(id) && !no.test(id) : no.test(id),
+  ) ?? null;
 }
 
 export function permissionRequestFromAcp(
