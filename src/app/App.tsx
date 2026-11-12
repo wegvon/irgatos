@@ -2,6 +2,12 @@ import { VOICE_MODE_CONTEXT } from "../features/voice/model/spokenReply";
 import { followThroughNudge } from "../features/irgats/model/irgatFollowThrough";
 import { editIrgatFile } from "../features/irgats/model/irgatFiles";
 import { memoryDate } from "../features/irgats/model/irgatMemory";
+import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
+import {
+  lastTurnMetrics,
+  recordUsage,
+  turnWeight,
+} from "../features/quotas/model/irgatUsageShare";
 import {
   outsideActionsContextFor,
   outsideActionsIn,
@@ -9794,7 +9800,18 @@ function Workspace({
                 break;
               }
             }
-            const owner = irgatForSession(sessionId);
+            const owner =
+              irgatForSession(sessionId) ??
+              findIrgat(habitRunIrgat(sessionId) ?? "");
+            // Who spent this turn, for each Irgat's share of the plan.
+            recordUsage({
+              at: Date.now(),
+              harness: ended.harness,
+              accountId: holdAccountId(ended.harness, ended.providerAccountId, ended.cwd),
+              ...(owner ? { irgatId: owner.id } : {}),
+              name: owner ? irgatLook(owner).name : ended.title || "Chats",
+              weight: turnWeight(lastTurnMetrics(ended.blocks)),
+            });
             recordOutsideActions(
               outsideActionsIn(
                 ended.blocks.slice(start),
@@ -10431,6 +10448,31 @@ function Workspace({
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
   const submitSessionRef = useRef(submitSession);
+  // A turn that runs long in an Irgat's chat gets one note to report and hand off.
+  const longTurnsNudged = useRef(new Set<string>());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      for (const session of sessionsRef.current) {
+        if (!isIrgatSession(session.id) || !canSteerHarness(session.harness)) continue;
+        const turnId = longTurnToNudge(session, longTurnsNudged.current);
+        if (!turnId) continue;
+        longTurnsNudged.current.add(turnId);
+        // Steered straight into the running turn; it never shows as a message.
+        void Promise.resolve(
+          steerHarnessTurn({
+            harness: session.harness,
+            sessionId: session.id,
+            cwd: sessionWorkCwd(session),
+            model: session.model,
+            modelSettings: session.modelSettings,
+            text: LONG_TURN_NOTE,
+            attachments: [],
+          }),
+        ).catch(() => undefined);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   submitSessionRef.current = submitSession;
 
   // A new Irgat says hello once its chat is open and idle, wherever it was
