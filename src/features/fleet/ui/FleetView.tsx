@@ -14,6 +14,7 @@ import {
   type ReviewMark,
 } from "../model/reviewMarks";
 import { FleetTeamPanel } from "./FleetTeam";
+import { HomeView } from "./HomeView";
 import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
@@ -193,9 +194,10 @@ const BUCKET_TONE: Record<FleetBucket, string> = {
   idle: "text-content/40",
 };
 
-type FleetMode = "goals" | "sessions" | "agents";
-const FLEET_MODES: readonly FleetMode[] = ["goals", "sessions", "agents"];
+type FleetMode = "home" | "goals" | "sessions" | "agents";
+const FLEET_MODES: readonly FleetMode[] = ["home", "goals", "sessions", "agents"];
 const FLEET_MODE_LABEL: Record<FleetMode, string> = {
+  home: "Home",
   goals: "Goals",
   sessions: "Sessions",
   agents: "Agents",
@@ -205,9 +207,9 @@ const FLEET_MODE_KEY = "irgatos.fleet.mode.v1";
 function loadFleetMode(): FleetMode {
   try {
     const saved = localStorage.getItem(FLEET_MODE_KEY) as FleetMode | null;
-    return saved && FLEET_MODES.includes(saved) ? saved : "goals";
+    return saved && FLEET_MODES.includes(saved) ? saved : "home";
   } catch {
-    return "goals";
+    return "home";
   }
 }
 
@@ -259,6 +261,7 @@ export function FleetView({
       // Not remembered; the toggle still works.
     }
   };
+  const homeMode = !sidebar && mode === "home";
   const agentsMode = !sidebar && mode === "agents";
   const goalsMode = !sidebar && mode === "goals";
   const irgatNameOf = useCallback((sessionId: string) => {
@@ -438,7 +441,7 @@ export function FleetView({
               </button>
             ))}
           </div>
-          {(!empty || goalsMode) && !agentsMode ? (
+          {(!empty || goalsMode) && !agentsMode && !homeMode ? (
             <label
               className="relative mr-2 flex h-7 w-56 min-w-0 shrink items-center"
               data-tauri-drag-region="false"
@@ -466,7 +469,14 @@ export function FleetView({
           {IS_MAC ? null : <WindowControls />}
         </div>
       )}
-      {agentsMode ? (
+      {homeMode ? (
+        <HomeView
+          sessions={sessions}
+          unseenFinishedIds={unseenFinishedIds}
+          now={now}
+          onOpenSession={onOpenSession}
+        />
+      ) : agentsMode ? (
         <AgentTreeView
           sessions={sessions}
           interruptedSessionIds={interruptedSessionIds}
