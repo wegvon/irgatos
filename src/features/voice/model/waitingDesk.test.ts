@@ -17,6 +17,7 @@ import {
   registerDesk,
   resetDeskForTest,
   startDeskTriage,
+  waitingOnUserContext,
 } from "./waitingDesk";
 
 function waiting(id: string, requestId: number): Session {
@@ -86,5 +87,19 @@ describe("a round", () => {
     // The snoozed one stays out of the next round.
     startDeskTriage("tr");
     expect(deskItems().map((item) => item.session.id)).toEqual(["b"]);
+  });
+});
+
+describe("what already waits on the user", () => {
+  it("names other agents' open asks, never the asking chat's own", () => {
+    const sessions = [waiting("Penduses", 1), waiting("Nöbetçi", 2)];
+    registerDesk({ sessions: () => sessions, approve: vi.fn(), reply: vi.fn(), name: (s) => s.title });
+    const note = waitingOnUserContext("Nöbetçi");
+    expect(note).toContain("<already_waiting_on_user>");
+    expect(note).toContain("- Penduses wants approval to");
+    expect(note).not.toContain("- Nöbetçi");
+    expect(waitingOnUserContext("x", Date.now())).toContain("Nöbetçi");
+    registerDesk({ sessions: () => [], approve: vi.fn(), reply: vi.fn(), name: () => "" });
+    expect(waitingOnUserContext("x")).toBe("");
   });
 });

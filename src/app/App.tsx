@@ -257,7 +257,11 @@ import {
 import { liveSessionStatus } from "../features/kanban/model/cardSession";
 import { countNeedsYou } from "../features/fleet/model/fleet";
 import { useDecisionDeferrals } from "../features/notifications/hooks/useDecisionDeferrals";
-import { deskSessionsChanged, registerDesk } from "../features/voice/model/waitingDesk";
+import {
+  deskSessionsChanged,
+  registerDesk,
+  waitingOnUserContext,
+} from "../features/voice/model/waitingDesk";
 import type { KanbanFocusRequest } from "../features/kanban/ui/KanbanView";
 import {
   loadProjectRailOpen,
@@ -9394,6 +9398,16 @@ function Workspace({
           const liveTurns = unseenLiveTurns(current.blocks);
           if (liveTurns.length) appContext.push(liveTurnsContext(liveTurns));
           if (options?.readAloud) appContext.push(VOICE_MODE_CONTEXT);
+          // What other agents already asked the user, so this one does not ask again.
+          if (
+            irgat &&
+            !options?.internal &&
+            !options?.irgatSessionCompletion &&
+            !options?.fromIrgat
+          ) {
+            const waiting = waitingOnUserContext(sessionId);
+            if (waiting) appContext.push(waiting);
+          }
           if (
             agentFiles &&
             agentLook &&

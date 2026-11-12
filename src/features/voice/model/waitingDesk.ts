@@ -213,3 +213,28 @@ export function resetDeskForTest() {
   version = 0;
   listeners.clear();
 }
+
+/** At most this many waiting items are named to an agent. */
+const WAITING_CONTEXT_MAX = 6;
+
+/**
+ * What other agents already asked the user and still wait on, for an Irgat
+ * about to answer them: so it does not ask the same thing again, and can say
+ * where the user's answer is needed instead. Empty when nothing waits.
+ */
+export function waitingOnUserContext(
+  exceptSessionId: string,
+  now = Date.now(),
+): string {
+  const items = deskItems(now).filter((item) => item.session.id !== exceptSessionId);
+  if (!items.length) return "";
+  const lines = items.slice(0, WAITING_CONTEXT_MAX).map((item) => {
+    const what =
+      item.request.kind === "approval"
+        ? `wants approval to ${item.request.label}`
+        : `asked: ${item.request.prompt.title ?? item.request.prompt.questions[0]?.prompt ?? "a question"}`;
+    return `- ${item.name} ${what.replace(/\s+/g, " ").slice(0, 200)}`;
+  });
+  const more = items.length - lines.length;
+  return `<already_waiting_on_user>\nOther agents are waiting on the user for these and nobody has answered yet. Do not ask the user the same thing again; if your work needs one of these answers, say which agent is waiting for it.\n${lines.join("\n")}${more > 0 ? `\n- and ${more} more` : ""}\n</already_waiting_on_user>`;
+}
