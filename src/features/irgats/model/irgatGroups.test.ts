@@ -56,7 +56,7 @@ describe("creating a group room", () => {
     expect(group).toMatchObject({
       name: "Launch review",
       memberIds: [security.id, architect.id, frontend.id],
-      mode: "round",
+      mode: "auto",
       autoHandoff: true,
       createdAt: 1000,
     });

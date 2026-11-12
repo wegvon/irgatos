@@ -23,7 +23,12 @@ import {
   type GroupRosterEntry,
   type GroupTurnReason,
 } from "./irgatGroupContext";
-import { handoffTargets, resolveGroupSpeakers } from "./irgatGroupMentions";
+import {
+  handoffTargets,
+  mentionedMembers,
+  resolveGroupSpeakers,
+} from "./irgatGroupMentions";
+import { irgatPass, routeGroupMessage } from "./irgatGroupRouting";
 import {
   appendIrgatGroupMessage,
   findIrgatGroup,
@@ -81,6 +86,8 @@ type Turn = {
   attachments: Attachment[];
   /** Follow-ups a reply hands out are one hop deep, so a room never loops. */
   depth: number;
+  /** Nobody named this member: it may stay quiet with <pass>. */
+  mayPass?: boolean;
   /** The room's stop count when queued; a stop since then cancels the turn. */
   generation: number;
 };
@@ -129,6 +136,20 @@ function roundOf(turn: Turn, messages: readonly IrgatGroupMessage[]): string {
   for (let i = index; i >= 0; i--)
     if (messages[i].role === "user") return messages[i].id;
   return turn.reason.messageId;
+}
+
+/** A member already answered (not passed) the round that starts at `round`. */
+export function repliedInRound(
+  messages: readonly IrgatGroupMessage[],
+  round: string,
+): boolean {
+  const start = messages.findIndex((message) => message.id === round);
+  if (start < 0) return false;
+  for (const message of messages.slice(start + 1)) {
+    if (message.role === "user") return false;
+    if (message.role === "irgat" && !message.passed) return true;
+  }
+  return false;
 }
 
 /**
@@ -181,15 +202,36 @@ export class IrgatGroupRunner {
   ): IrgatGroupMessage | undefined {
     const group = findIrgatGroup(groupId);
     if (!group) return undefined;
-    const members = groupMembers(group).map((irgat) => ({
+    const irgats = groupMembers(group);
+    const members = irgats.map((irgat) => ({
       id: irgat.id,
       name: irgatLook(irgat).name,
     }));
-    const speakers = resolveGroupSpeakers({ text, members, picked });
+    const named = mentionedMembers(text, members).length > 0;
+    let speakers = resolveGroupSpeakers({ text, members, picked });
+    let mayPass = false;
+    let route: string | undefined;
+    if (!named && group.mode === "auto" && !picked.length) {
+      const routed = routeGroupMessage(
+        text,
+        irgats.map((irgat) => ({
+          id: irgat.id,
+          name: irgatLook(irgat).name,
+          abilities: irgat.abilities,
+          projects: irgat.projects,
+        })),
+      );
+      speakers = routed.speakers;
+      mayPass = routed.everyone;
+      route = routed.reason || undefined;
+    } else if (!named && group.mode === "round") {
+      mayPass = speakers.length > 1;
+    }
     const message = appendIrgatGroupMessage(groupId, {
       role: "user",
       text,
       ...(attachments.length ? { attachments } : {}),
+      ...(route ? { route } : {}),
     });
     this.enqueue(
       groupId,
@@ -198,6 +240,7 @@ export class IrgatGroupRunner {
         reason: { kind: "round", messageId: message.id },
         attachments,
         depth: 0,
+        ...(mayPass ? { mayPass } : {}),
       })),
     );
     return message;
@@ -387,6 +430,15 @@ export class IrgatGroupRunner {
       .flatMap((next) => nameOf.get(next.irgatId) ?? []);
     const roomName = irgatGroupName(group);
     const stopped = () => turn.generation !== room.generation;
+    // The last member of a round where nobody has answered yet must answer,
+    // so a room never leaves the user with silence.
+    const answeredThisRound = repliedInRound(messages, round);
+    const handedByMember =
+      turn.reason.kind === "handoff" &&
+      messages.find((message) => message.id === turn.reason.messageId)?.role === "irgat";
+    const mayPass =
+      handedByMember ||
+      (!!turn.mayPass && (after.length > 0 || answeredThisRound));
     const turnPrompt = groupTurnPrompt({
       room: roomName,
       self,
@@ -396,6 +448,7 @@ export class IrgatGroupRunner {
       messages,
       reason: turn.reason,
       after,
+      mayPass,
     });
     // Every turn opens a fresh seat, so the rules go with each one.
     const prompt = adhdEnabledFor(irgatGroupViewKey(groupId))
@@ -433,6 +486,20 @@ export class IrgatGroupRunner {
       return;
     }
     if (!reply) return;
+    const passed = mayPass && !cut ? irgatPass(reply) : undefined;
+    if (passed) {
+      const quiet = appendIrgatGroupMessage(groupId, {
+        role: "irgat",
+        ...speakerFields(irgat.id),
+        harness: seat.harness,
+        model: seat.model,
+        text: "",
+        passed,
+        ...(turn.reason.kind === "round" ? {} : { trigger: turn.reason }),
+      });
+      host.onReply?.(groupId, quiet);
+      return;
+    }
     const reaction = irgatReaction(reply);
     const handoffs = reaction
       ? []

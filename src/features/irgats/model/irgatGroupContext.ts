@@ -71,7 +71,7 @@ export function transcriptLine(
   message: IrgatGroupMessage,
   selfId?: string,
 ): string | undefined {
-  if (message.role === "notice") return undefined;
+  if (message.role === "notice" || message.passed) return undefined;
   const label = speakerLabel(message, selfId);
   if (message.reaction) return `${label} reacted ${message.reaction}`;
   const files = message.attachments?.length
@@ -166,12 +166,14 @@ function yourTurn({
   messages,
   start,
   after,
+  mayPass,
 }: {
   self: GroupRosterEntry;
   reason: GroupTurnReason;
   messages: readonly IrgatGroupMessage[];
   start: number;
   after: readonly string[];
+  mayPass: boolean;
 }): string {
   const lines: string[] = [];
   if (reason.kind === "round") {
@@ -200,6 +202,10 @@ function yourTurn({
   }
   if (after.length)
     lines.push(`${names(after)} will reply after you, so leave their parts to them.`);
+  if (mayPass)
+    lines.push(
+      "Nobody asked you by name, so staying quiet is fine: if this is not your field, or the replies above already cover what you would say, make your whole reply <pass>one short reason</pass> and nothing else. The room shows it as a small note, not a reply. Answer when you add something the user needs.",
+    );
   return `<your_turn>\n${lines.join(" ")}\n</your_turn>`;
 }
 
@@ -217,6 +223,7 @@ export function groupTurnPrompt({
   messages,
   reason,
   after = [],
+  mayPass = false,
 }: {
   room: string;
   self: GroupRosterEntry;
@@ -228,6 +235,8 @@ export function groupTurnPrompt({
   reason: GroupTurnReason;
   /** Names of the members still to reply this round. */
   after?: readonly string[];
+  /** The member may stay quiet with <pass>. */
+  mayPass?: boolean;
 }): string {
   const start = exchangeStart(messages, reason.messageId);
   const earlier = transcriptWindow(messages.slice(0, start), self.id);
@@ -246,7 +255,7 @@ export function groupTurnPrompt({
     );
   const message = [
     ...exchange,
-    yourTurn({ self, reason, messages, start, after }),
+    yourTurn({ self, reason, messages, start, after, mayPass }),
   ].join("\n\n");
   return irgatTurn(message, context);
 }

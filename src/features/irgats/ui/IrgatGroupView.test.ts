@@ -18,6 +18,7 @@ import {
   createIrgatGroup,
   findIrgatGroup,
   irgatGroupViewKey,
+  updateIrgatGroup,
 } from "../model/irgatGroups";
 import type { Session } from "../../sessions/model/session";
 import {
@@ -146,7 +147,7 @@ describe("an empty room", () => {
     const { group } = setup();
     await render(group.id, fakeRunner());
     expect(q("h2")!.textContent).toBe("Architect + Security + Frontend");
-    expect(q("[data-group-intro]")!.textContent).toContain("Everyone replies in order");
+    expect(q("[data-group-intro]")!.textContent).toContain("The member whose abilities fit your message replies.");
     await vi.waitFor(() =>
       expect(q("[data-group-intro]")!.textContent).toContain("You are the Security specialist."),
     );
@@ -333,8 +334,24 @@ describe("the header", () => {
 });
 
 describe("sending", () => {
-  it("sends to everyone in order by default, or to the picked members", async () => {
+  it("lets the best fit reply by default, with nobody picked", async () => {
+    const { group } = setup();
+    const runner = fakeRunner();
+    await render(group.id, runner);
+    expect(q("[data-reply-chips]")!.textContent).toContain("Best fit replies, or pick:");
+    expect(all("[data-reply-chip]").map((c) => c.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+    ]);
+    type("Is the login safe?");
+    submit();
+    expect(runner.send).toHaveBeenLastCalledWith(group.id, "Is the login safe?", [], []);
+  });
+
+  it("sends to everyone in order in a round room, or to the picked members", async () => {
     const { group, ids, idOf } = setup();
+    updateIrgatGroup(group.id, (g) => ({ ...g, mode: "round" }));
     const runner = fakeRunner();
     await render(group.id, runner);
     expect(all("[data-reply-chip]").map((c) => c.getAttribute("aria-pressed"))).toEqual([

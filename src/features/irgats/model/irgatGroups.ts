@@ -24,7 +24,14 @@ export type IrgatGroup = {
   createdAt: number;
 };
 
-export type IrgatGroupMode = "round" | "pick";
+/**
+ * Who replies to a message nobody @mentioned: every member in order
+ * ("round"), only those picked above the composer ("pick"), or the members
+ * whose abilities fit it, everyone when it is for all or fits nobody
+ * ("auto"). In "round" and in an "auto" round for everyone, a member with
+ * nothing to add may pass.
+ */
+export type IrgatGroupMode = "round" | "pick" | "auto";
 
 /** One line of the room's transcript. */
 export type IrgatGroupMessage = {
@@ -49,6 +56,10 @@ export type IrgatGroupMessage = {
   handoffs?: string[];
   /** The turn did not finish; a notice says why. */
   error?: string;
+  /** The member chose to stay quiet; why, in a line. Shown small, never read as a reply. */
+  passed?: string;
+  /** On the user's message in a best-fit room: why these members answer. */
+  route?: string;
 };
 
 export type IrgatGroupTrigger = {
@@ -102,7 +113,7 @@ function parseGroup(value: unknown): IrgatGroup | undefined {
     memberIds: Array.isArray(entry.memberIds)
       ? uniqueIds(entry.memberIds as string[])
       : [],
-    mode: entry.mode === "pick" ? "pick" : "round",
+    mode: entry.mode === "pick" || entry.mode === "auto" ? entry.mode : "round",
     autoHandoff: entry.autoHandoff !== false,
     createdAt: typeof entry.createdAt === "number" ? entry.createdAt : 0,
   };
@@ -144,7 +155,7 @@ export function createIrgatGroup(
     id: newId(),
     ...(trimmed ? { name: trimmed } : {}),
     memberIds: members,
-    mode: "round",
+    mode: "auto",
     autoHandoff: true,
     createdAt: now,
   };

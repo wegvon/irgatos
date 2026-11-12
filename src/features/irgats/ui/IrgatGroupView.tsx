@@ -50,6 +50,7 @@ import {
   removeIrgatGroupMember,
   updateIrgatGroup,
   type IrgatGroupMessage,
+  type IrgatGroupMode,
 } from "../model/irgatGroups";
 import { applyAdhdCommand, parseAdhdCommand } from "../../adhd/model/adhdMode";
 import { AdhdModeChip } from "../../adhd/ui/AdhdModeChip";
@@ -83,6 +84,19 @@ type Props = {
 
 const CHIP =
   "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11.5px] leading-none transition-colors";
+
+const MODE_HINT: Record<IrgatGroupMode, string> = {
+  auto: "The best fit replies; everyone when you ask all",
+  round: "Everyone replies in order",
+  pick: "Only picked or @mentioned reply",
+};
+
+const MODE_INTRO: Record<IrgatGroupMode, string> = {
+  auto: "The member whose abilities fit your message replies. Ask everyone (\u201cwhat do you all think?\u201d) and they reply in order, and anyone with nothing to add stays quiet.",
+  round:
+    "Everyone replies in order, and each reads the replies before it, so the second builds on or challenges the first. A member with nothing to add may stay quiet.",
+  pick: "Only the members you pick above the composer, or @mention, reply.",
+};
 
 function modelName(message: Pick<IrgatGroupMessage, "harness" | "model">) {
   if (!message.harness) return undefined;
@@ -176,7 +190,11 @@ export function IrgatGroupView({
       return true;
     }
     setAdhdNote(null);
-    if (!mentionedMembers(text, members).length && !effectivePicked.length)
+    if (
+      mode !== "auto" &&
+      !mentionedMembers(text, members).length &&
+      !effectivePicked.length
+    )
       return false;
     pinned.current = true;
     const posted = runner.send(groupId, text, attachments, effectivePicked);
@@ -199,7 +217,8 @@ export function IrgatGroupView({
   const lastReply = [...messages]
     .reverse()
     .find((message) => message.role === "irgat" && message.text.trim());
-  const nobodyReplies = !mentioned.length && !effectivePicked.length;
+  const nobodyReplies =
+    mode !== "auto" && !mentioned.length && !effectivePicked.length;
 
   return (
     <div
@@ -364,7 +383,7 @@ export function IrgatGroupView({
               </button>
             ) : (
               <span className="px-1 text-[11.5px] text-content/40">
-                {mode === "round" ? "Everyone replies in order" : "Only picked or @mentioned reply"}
+                {MODE_HINT[mode]}
               </span>
             )
           }
@@ -385,7 +404,7 @@ function GroupHeader({
   groupId: string;
   name: string;
   members: readonly GroupMemberView[];
-  mode: "round" | "pick";
+  mode: IrgatGroupMode;
   autoHandoff: boolean;
   busy: boolean;
 }) {
@@ -414,6 +433,7 @@ function GroupHeader({
           >
             {(
               [
+                ["auto", "Best fit"],
                 ["round", "All in order"],
                 ["pick", "Pick or @mention"],
               ] as const
@@ -527,7 +547,7 @@ function GroupIntro({
   mode,
 }: {
   members: readonly GroupMemberView[];
-  mode: "round" | "pick";
+  mode: IrgatGroupMode;
 }) {
   return (
     <div data-group-intro className="flex flex-col items-center gap-3 py-8 text-center">
@@ -535,9 +555,7 @@ function GroupIntro({
       <div>
         <h3 className="text-[14px] font-medium text-content">Start the conversation</h3>
         <p className="mt-1 max-w-md text-[12.5px] leading-relaxed text-content/55">
-          {mode === "round"
-            ? "Everyone replies in order, and each reads the replies before it, so the second builds on or challenges the first."
-            : "Only the members you pick above the composer, or @mention, reply."}{" "}
+          {MODE_INTRO[mode]}{" "}
           Type @ to address one member directly.
         </p>
       </div>
@@ -641,12 +659,32 @@ function GroupMessageRow({
             ))}
           </div>
         ) : null}
+        {message.route ? (
+          <span data-group-route className="text-[10.5px] text-content/40">
+            {message.route}
+          </span>
+        ) : null}
       </div>
     );
   }
   const name = member?.name ?? message.name ?? "A former member";
   const color = member?.color ?? message.color ?? "hsl(0 0% 60%)";
   const mascot = member?.mascot ?? message.mascot;
+  if (message.passed) {
+    return (
+      <div
+        data-group-message="passed"
+        data-irgat-id={message.irgatId}
+        title={message.passed}
+        className="flex items-center gap-1.5 self-start pl-0.5 text-[11.5px] text-content/40"
+      >
+        {mascot ? <IrgatRailMascot name={mascot} color={color} className="size-3.5 shrink-0" /> : null}
+        <span>
+          <span className="font-medium text-content/55">{name}</span> stayed quiet · {message.passed}
+        </span>
+      </div>
+    );
+  }
   if (message.role === "notice") {
     return (
       <div
@@ -950,7 +988,7 @@ function ReplyChips({
   onToggle,
 }: {
   members: readonly GroupMemberView[];
-  mode: "round" | "pick";
+  mode: IrgatGroupMode;
   picked: readonly string[];
   mentioned: readonly string[];
   onToggle: (id: string) => void;
@@ -959,7 +997,9 @@ function ReplyChips({
     ? "Only mentioned reply:"
     : mode === "round"
       ? "Replying, in order:"
-      : "Pick who replies:";
+      : mode === "auto" && !picked.length
+        ? "Best fit replies, or pick:"
+        : "Pick who replies:";
   return (
     <div
       data-reply-chips
