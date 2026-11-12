@@ -1,5 +1,10 @@
 import { VOICE_MODE_CONTEXT } from "../features/voice/model/spokenReply";
 import { followThroughNudge } from "../features/irgats/model/irgatFollowThrough";
+import {
+  outsideActionsContextFor,
+  outsideActionsIn,
+  recordOutsideActions,
+} from "../features/irgats/model/outsideActions";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { appWindowTokens, hasAppWindowUserTurn } from "../features/sessions/model/appWindows";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
@@ -9407,6 +9412,8 @@ function Workspace({
           ) {
             const waiting = waitingOnUserContext(sessionId);
             if (waiting) appContext.push(waiting);
+            const outside = outsideActionsContextFor(sessionId);
+            if (outside) appContext.push(outside);
           }
           if (
             agentFiles &&
@@ -9773,6 +9780,26 @@ function Workspace({
             });
           } else if (options?.completionGateBounce) {
             completionGate.clear(sessionId);
+          }
+          // Remember what this turn did outside the Mac, for every Irgat to see.
+          if (ended && controlOutcome.status !== "cancelled") {
+            let start = ended.blocks.length;
+            for (let i = ended.blocks.length - 1; i >= 0; i--) {
+              const block = ended.blocks[i];
+              if (block.role === "user" && !block.internal) {
+                start = i + 1;
+                break;
+              }
+            }
+            const owner = irgatForSession(sessionId);
+            recordOutsideActions(
+              outsideActionsIn(
+                ended.blocks.slice(start),
+                owner ? irgatLook(owner).name : ended.title || "A chat",
+                sessionId,
+                sessionWorkCwd(ended),
+              ),
+            );
           }
           // An Irgat that ended on "I'll check…" gets one hidden nudge.
           if (
