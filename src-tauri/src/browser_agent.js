@@ -238,8 +238,48 @@
     el.click();
   }
 
+  // What the page looked like before an action, to say what it changed.
+  let before = null;
+
+  function snapshot() {
+    const lines = new Set(
+      mainText()
+        .split("\n")
+        .slice(0, 400),
+    );
+    before = { url: location.href, title: document.title, layers: openLayers().length, lines };
+  }
+
+  function changed() {
+    const page = { url: location.href, title: document.title };
+    if (!before) return page;
+    const was = before;
+    before = null;
+    const notes = [];
+    if (was.url !== page.url) notes.push("went to a new address");
+    else if (was.title !== page.title) notes.push(`the title is now ${JSON.stringify(clip(page.title, 80))}`);
+    const layers = openLayers().length;
+    if (layers > was.layers) notes.push("a dialog or menu opened");
+    if (layers < was.layers) notes.push("a dialog or menu closed");
+    const now = mainText().split("\n").slice(0, 400);
+    const added = now.filter((line) => !was.lines.has(line)).slice(0, 5);
+    const nowSet = new Set(now);
+    const removed = [...was.lines].filter((line) => !nowSet.has(line)).length;
+    if (added.length) notes.push(`new on the page: ${added.map((line) => JSON.stringify(clip(line, 100))).join(", ")}`);
+    if (removed) notes.push(`${removed} line(s) went away`);
+    page.changed = notes.length ? notes.join("; ") : "nothing visible changed yet; read the page before trying again";
+    return page;
+  }
+
+  // Buttons whose click can't be taken back: they need the user's yes first.
+  const COSTLY = /\b(delete|remove|erase|pay|purchase|buy|checkout|place order|send|publish|confirm|transfer|unsubscribe)\b|(^|\s)(sil|kaldır|öde|ödeme yap|satın al|gönder|yayınla|onayla|aboneliği iptal)(\s|$)/i;
+
   function click(target) {
     const el = find(target);
+    const name = label(el) || clean(el.value || "");
+    if (!target.confirm && COSTLY.test(name))
+      throw new Error(`"${clip(name, 60)}" looks like a step that cannot be taken back. Ask the user first; once they say yes, click again with "confirm":true.`);
+    snapshot();
     settle(el);
     const rect = el.getBoundingClientRect();
     press(el, rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -249,6 +289,7 @@
   // A click where a screenshot shows something: `fx`, `fy` are fractions of
   // the visible page's width and height.
   function clickAt(fx, fy) {
+    snapshot();
     const x = Math.round(Number(fx) * innerWidth);
     const y = Math.round(Number(fy) * innerHeight);
     if (!(x >= 0 && y >= 0 && x < innerWidth && y < innerHeight))
@@ -319,6 +360,7 @@
   // Presses a key (with shift/ctrl/alt/meta joined by "+") on the focused
   // element, or on `target` after focusing it.
   function key(name, target) {
+    snapshot();
     const parts = String(name).split("+").map((p) => p.trim()).filter(Boolean);
     const main = (parts.pop() || "").toLowerCase();
     const mods = new Set(parts.map((p) => p.toLowerCase()));
@@ -391,6 +433,7 @@
   }
 
   function type(target, text, options) {
+    snapshot();
     const el = find(target);
     settle(el);
     el.focus();
@@ -564,6 +607,7 @@
     type: (target, text, options) => run(() => type(target || {}, String(text), options || {})),
     scroll: (options) => run(() => scroll(options || {})),
     page: () => run(() => ({ url: location.href, title: document.title })),
+    changed: () => run(() => changed()),
     search: (query) => run(() => search(String(query || ""))),
     key: (name, target) => run(() => key(String(name || ""), target || null)),
     clickAt: (fx, fy) => run(() => clickAt(fx, fy)),

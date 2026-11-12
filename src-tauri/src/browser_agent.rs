@@ -394,6 +394,7 @@ pub fn agent_action(
         }));
     }
     let surface = surface_for(app, &window)?;
+    claim_driver(&surface.key(), session, action)?;
     if let Surface::Panel(_) = surface {
         let notice = ActingNotice {
             session_id: session.into(),
@@ -402,6 +403,45 @@ pub fn agent_action(
         let _ = window.emit_to(window_label, ACTING_EVENT, notice);
     }
     tauri::async_runtime::block_on(dispatch(surface, action, input))
+}
+
+/// How long one agent keeps a browser to itself after its last action.
+const DRIVER_HOLD: Duration = Duration::from_secs(120);
+
+/// Which agent drives each browser now, and when it last acted.
+fn drivers() -> &'static Mutex<HashMap<String, (String, SystemTime)>> {
+    static DRIVERS: OnceLock<Mutex<HashMap<String, (String, SystemTime)>>> = OnceLock::new();
+    DRIVERS.get_or_init(Default::default)
+}
+
+/// One agent at a time per browser: another one acting within two minutes
+/// of the last action gets told to wait, so two agents never type into the
+/// same page. Reading (browser.state) never waits.
+fn claim_driver(surface: &str, session: &str, action: &str) -> Result<(), String> {
+    claim_driver_at(surface, session, action, SystemTime::now())
+}
+
+fn claim_driver_at(
+    surface: &str,
+    session: &str,
+    action: &str,
+    now: SystemTime,
+) -> Result<(), String> {
+    if action == "browser.state" {
+        return Ok(());
+    }
+    let mut drivers = drivers().lock().map_err(|e| e.to_string())?;
+    if let Some((owner, at)) = drivers.get(surface) {
+        let recent = now
+            .duration_since(*at)
+            .map(|since| since < DRIVER_HOLD)
+            .unwrap_or(true);
+        if owner != session && recent {
+            return Err("Another agent is using this browser right now. Wait a minute and try again, or tell the user you are waiting for it.".into());
+        }
+    }
+    drivers.insert(surface.to_string(), (session.to_string(), now));
+    Ok(())
 }
 
 async fn dispatch(surface: Surface, action: &str, input: &Value) -> Result<Value, String> {
@@ -642,6 +682,9 @@ fn target_of(input: &Value) -> Result<Value, String> {
     if target.is_empty() {
         return Err("Give the element as ref (from browser.read), selector or text".into());
     }
+    if input.get("confirm").and_then(Value::as_bool) == Some(true) {
+        target.insert("confirm".into(), Value::Bool(true));
+    }
     Ok(Value::Object(target))
 }
 
@@ -651,7 +694,7 @@ async fn settled(surface: Surface, mut result: Value) -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?;
     // A page mid-navigation may not answer yet; the action itself succeeded.
-    if let Ok(page) = run_page(surface, "page()".into()).await {
+    if let Ok(page) = run_page(surface, "changed()".into()).await {
         if let (Some(out), Some(page)) = (result.as_object_mut(), page.as_object()) {
             out.extend(page.clone());
         }
@@ -869,6 +912,18 @@ fn prune(dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_agent_drives_a_browser_at_a_time() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let later = |secs| start + Duration::from_secs(secs);
+        assert!(claim_driver_at("test-window", "a", "browser.click", start).is_ok());
+        assert!(claim_driver_at("test-window", "b", "browser.state", later(5)).is_ok());
+        assert!(claim_driver_at("test-window", "b", "browser.click", later(30)).is_err());
+        assert!(claim_driver_at("test-window", "a", "browser.type", later(60)).is_ok());
+        assert!(claim_driver_at("test-window", "b", "browser.click", later(200)).is_ok());
+        assert!(claim_driver_at("other-window", "c", "browser.click", later(200)).is_ok());
+    }
 
     #[test]
     fn unwraps_page_replies() {
