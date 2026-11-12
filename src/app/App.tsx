@@ -1,4 +1,5 @@
 import { VOICE_MODE_CONTEXT } from "../features/voice/model/spokenReply";
+import { followThroughNudge } from "../features/irgats/model/irgatFollowThrough";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { appWindowTokens, hasAppWindowUserTurn } from "../features/sessions/model/appWindows";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
@@ -9758,6 +9759,22 @@ function Workspace({
             });
           } else if (options?.completionGateBounce) {
             completionGate.clear(sessionId);
+          }
+          // An Irgat that ended on "I'll check…" gets one hidden nudge.
+          if (
+            ended &&
+            controlOutcome.status === "completed" &&
+            !ended.ephemeral &&
+            !isHabitRun(sessionId) &&
+            !options?.managed &&
+            !options?.appRequestId &&
+            isIrgatSession(sessionId)
+          ) {
+            const nudge = followThroughNudge(ended.blocks);
+            if (nudge)
+              void Promise.resolve(
+                submitSessionRef.current(sessionId, nudge, [], { internal: true }),
+              ).catch(() => undefined);
           }
         });
       return true;
