@@ -2694,7 +2694,15 @@ function UserMessageBlock({
   };
 
   const deliveryControl =
-    delivery && delivery.status !== "pending" ? (
+    delivery?.status === "pending" && delivery.note ? (
+      <div
+        data-busy-note
+        role="status"
+        className="max-w-full px-3 pt-1 font-sans text-[11px] text-content/45"
+      >
+        {delivery.note}
+      </div>
+    ) : delivery && delivery.status !== "pending" ? (
       <div className="flex max-w-full items-center gap-2 px-3 pt-1 font-sans text-xs text-content/50">
         <span role={delivery.error ? "alert" : "status"}>
           {delivery.error ? `Not sent · ${delivery.error}` : "Not sent"}

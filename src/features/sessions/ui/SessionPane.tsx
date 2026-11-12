@@ -469,7 +469,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
   );
   const messageDeliveries = useMemo(
     () => irgatMessageDeliveries(session),
-    [session.queuedMessages, session.queueStatus],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.queuedMessages, session.queueStatus, session.busy, session.blocks],
   );
   const recallLastTurnRef = useRef<(() => void) | null>(null);
   const remote = remoteSession;

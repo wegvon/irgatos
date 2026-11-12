@@ -216,3 +216,26 @@ describe("optimistic Irgat messages", () => {
     expect(accepted.blocks[0].text).toBe("legacy");
   });
 });
+
+describe("a message waiting on a busy Irgat", () => {
+  it("says since when it works, its current step, and when it reads the message", async () => {
+    const { busyNote, irgatMessageDeliveries } = await import("./irgatMessaging");
+    const at = new Date(2026, 10, 12, 14, 5).getTime();
+    const session = {
+      id: "s",
+      cwd: "/p",
+      busy: true,
+      queueStatus: "active",
+      blocks: [
+        { id: "u1", role: "user", text: "fix it", startedAt: at },
+        { id: "t1", role: "assistant", text: "Run tests", tool: { title: "Run tests", kind: "execute" } },
+        { id: "q1", role: "user", text: "also the docs" },
+      ],
+      queuedMessages: [{ id: "m1", blockId: "q1", text: "also the docs", attachments: [] }],
+    } as unknown as import("../../sessions/model/session").Session;
+    const note = busyNote(session)!;
+    expect(note).toMatch(/^Working since (14.05|0?2.05 PM) · now: .*Run tests.*\. It reads this when that step ends\.$/);
+    expect(irgatMessageDeliveries(session).get("q1")).toEqual({ status: "pending", note });
+    expect(busyNote({ ...session, busy: false })).toBeUndefined();
+  });
+});

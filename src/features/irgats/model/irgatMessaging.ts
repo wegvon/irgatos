@@ -13,12 +13,47 @@ import type {
   QueuedMessage,
   Session,
 } from "../../sessions/model/session";
+import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 
 type UserCards = Parameters<typeof appendUser>[3];
 export type MessageDelivery = {
   status: "pending" | "paused" | "failed";
   error?: string;
+  /** While the Irgat works: what it is doing and when it reads this message. */
+  note?: string;
 };
+
+function clockTime(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * One line for a message waiting on a busy Irgat: since when it works, its
+ * current step, and that it reads the message once that step ends.
+ */
+export function busyNote(session: Session): string | undefined {
+  if (!session.busy) return undefined;
+  const queued = new Set(
+    (session.queuedMessages ?? []).flatMap((message) =>
+      message.blockId ? [message.blockId] : [],
+    ),
+  );
+  let since: number | undefined;
+  let step: string | undefined;
+  for (let i = session.blocks.length - 1; i >= 0; i--) {
+    const block = session.blocks[i];
+    if (queued.has(block.id)) continue;
+    // The latest tool call of the turn is the step it is on.
+    if (!step && block.tool) step = toolCallLabel(block, session.cwd);
+    if (block.role === "user" && !block.internal) {
+      since = block.startedAt;
+      break;
+    }
+  }
+  const parts = [since ? `Working since ${clockTime(since)}` : "Working"];
+  if (step) parts.push(`now: ${step}`);
+  return `${parts.join(" · ")}. It reads this when that step ends.`;
+}
 
 /** Show the message now; the outbox only controls its delivery. */
 export function enqueueIrgatMessage(
@@ -87,6 +122,7 @@ export function acknowledgeIrgatMessage(
 export function irgatMessageDeliveries(
   session: Session,
 ): ReadonlyMap<string, MessageDelivery> {
+  const note = busyNote(session);
   return new Map(
     (session.queuedMessages ?? [])
       .filter((message) => !message.irgatSessionCompletion)
@@ -99,6 +135,9 @@ export function irgatMessageDeliveries(
               ? "paused"
               : "pending",
           ...(message.error ? { error: message.error } : {}),
+          ...(!message.error && session.queueStatus !== "paused" && note
+            ? { note }
+            : {}),
         },
       ]),
   );
