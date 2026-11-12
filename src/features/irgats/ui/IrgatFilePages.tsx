@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import { IconButton } from "../../../app/shell/TitleBar";
 import { Pencil, Plus, StickyNote, Trash2 } from "../../../shared/ui/icons";
@@ -19,6 +19,11 @@ import {
   withoutLine,
   type MemoryLine,
 } from "../model/irgatMemory";
+import {
+  loadTeamMemory,
+  saveTeamMemory,
+  subscribeTeamMemory,
+} from "../model/teamMemory";
 import { HabitButton } from "./IrgatHabits";
 import {
   AutoTextarea,
@@ -223,6 +228,7 @@ export function MemoryPage({
             })}
           </ul>
         )}
+        <TeamMemorySection />
       </div>
       {files ? (
         <div className="shrink-0 border-t border-stroke px-2 pb-3">
@@ -230,6 +236,37 @@ export function MemoryPage({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** What every Irgat reads, shown under each Irgat's own memory. */
+function TeamMemorySection() {
+  const team = useSyncExternalStore(subscribeTeamMemory, loadTeamMemory, () => "");
+  const facts = memoryLines(team).filter((fact) => !fact.struck);
+  if (!facts.length) return null;
+  const lines = team.split("\n");
+  return (
+    <section data-team-memory className="mt-4">
+      <h3 className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-content/40">
+        Shared with every Irgat
+      </h3>
+      <ul className="flex flex-col gap-px">
+        {facts.map((fact) => (
+          <FactRow
+            key={`team:${fact.index}`}
+            index={fact.index}
+            text={fact.text}
+            date={fact.date}
+            onForget={() => {
+              const line = lines[fact.index];
+              saveTeamMemory(
+                lines.filter((entry) => entry !== line).join("\n"),
+              );
+            }}
+          />
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -259,7 +296,8 @@ function FactRow({
   text: string;
   date?: string;
   struck?: boolean;
-  onEdit: () => void;
+  /** Without it the row only reads and forgets. */
+  onEdit?: () => void;
   onForget: () => void;
 }) {
   const body = (
@@ -286,7 +324,7 @@ function FactRow({
       data-memory-line={index}
       className="group/fact flex items-center rounded-md hover:bg-content/5"
     >
-      {struck ? (
+      {struck || !onEdit ? (
         <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2">
           {body}
         </div>
@@ -300,7 +338,7 @@ function FactRow({
         </button>
       )}
       <span className="flex shrink-0 items-center pr-2 opacity-0 transition-opacity group-hover/fact:opacity-100 focus-within:opacity-100">
-        {struck ? null : (
+        {struck || !onEdit ? null : (
           <HabitButton label="Edit" onClick={onEdit}>
             <Pencil className="size-3.5" strokeWidth={1.75} />
           </HabitButton>

@@ -104,6 +104,7 @@ import {
   supersedeMemoryEntry,
   topicName,
 } from "../../irgats/model/irgatMemory";
+import { loadTeamMemory, saveTeamMemory } from "../../irgats/model/teamMemory";
 import {
   assertAgentExchangeAllowed,
   assertRecipientAllowed,
@@ -310,11 +311,11 @@ const FIELDS = new Map<string, readonly string[]>([
   ["artifacts.write", ["id", "kind", "title", "body", "summary"]],
   ["soul.read", []],
   ["soul.update", ["text", "expectedHash"]],
-  ["memory.read", ["topic"]],
-  ["memory.search", ["query", "since"]],
-  ["memory.add", ["fact", "topic", "until"]],
-  ["memory.replace", ["find", "fact", "topic", "until"]],
-  ["memory.remove", ["find", "topic"]],
+  ["memory.read", ["topic", "team"]],
+  ["memory.search", ["query", "since", "team"]],
+  ["memory.add", ["fact", "topic", "until", "team"]],
+  ["memory.replace", ["find", "fact", "topic", "until", "team"]],
+  ["memory.remove", ["find", "topic", "team"]],
   ["habits.list", []],
   [
     "habits.add",
@@ -765,6 +766,7 @@ async function handleMemory(
         : {}),
     };
   };
+  if (input.team === true) return teamMemoryAction(action, input, irgatId, date, until);
   switch (action) {
     case "memory.search": {
       const query =
@@ -840,6 +842,49 @@ async function handleMemory(
         return { text: next.text, result: next.removed };
       });
       return { file: path, removed };
+    }
+  }
+  throw new Error(`Unknown app action: ${action}`);
+}
+
+/** The same memory actions on the team memory every Irgat reads. */
+function teamMemoryAction(
+  action: string,
+  input: Record<string, unknown>,
+  irgatId: string,
+  date: string,
+  until: string | undefined,
+) {
+  const by = findIrgat(irgatId);
+  const saver = by ? irgatLook(by).name : "an Irgat";
+  const entry = () =>
+    `${memoryEntry(requiredString(input.fact, "fact"), date, until)} · saved by ${saver}`;
+  const text = loadTeamMemory();
+  switch (action) {
+    case "memory.read":
+      return { file: "team memory", text };
+    case "memory.search": {
+      const query = input.query === undefined ? "" : requiredString(input.query, "query", 500);
+      return { hits: searchMemory([{ file: "team memory", text }], query, {}) };
+    }
+    case "memory.add": {
+      const line = entry();
+      const next = addMemoryEntry(text, line);
+      if (!next.added) return { file: "team memory", alreadyRemembered: true };
+      saveTeamMemory(next.text);
+      return { file: "team memory", added: line, note: "Every Irgat reads this from its next turn." };
+    }
+    case "memory.replace": {
+      const find = requiredString(input.find, "find", 2000);
+      const line = entry();
+      saveTeamMemory(supersedeMemoryEntry(text, find, line, date));
+      return { file: "team memory", superseded: find, added: line };
+    }
+    case "memory.remove": {
+      const find = requiredString(input.find, "find", 2000);
+      const next = removeMemoryEntry(text, find);
+      saveTeamMemory(next.text);
+      return { file: "team memory", removed: next.removed };
     }
   }
   throw new Error(`Unknown app action: ${action}`);

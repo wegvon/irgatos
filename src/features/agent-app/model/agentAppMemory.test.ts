@@ -314,3 +314,19 @@ it("lets a look-only habit's run read and remember, and refuses changes", async 
   // An ordinary run is not held back here.
   await run("memory.add", { fact: "still writable" });
 });
+
+it("keeps a team memory every Irgat reads, apart from its own", async () => {
+  const { files, run } = fixture();
+  const { loadTeamMemory } = await import("../../irgats/model/teamMemory");
+  await run("memory.add", { fact: "Turel does not write code", team: true });
+  expect(await run("memory.add", { fact: "Turel does not write code", team: true })).toMatchObject({
+    alreadyRemembered: true,
+  });
+  expect(files.get("MEMORY.md")).toBe("");
+  expect(loadTeamMemory()).toBe("- 2026-10-04 · Turel does not write code · saved by an Irgat\n");
+  expect(await run("memory.search", { query: "code", team: true })).toMatchObject({
+    hits: [expect.objectContaining({ file: "team memory" })],
+  });
+  await run("memory.remove", { find: "write code", team: true });
+  expect(loadTeamMemory()).toBe("");
+});
