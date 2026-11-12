@@ -264,7 +264,7 @@ export function UsageProviderChip({
         {loading ? (
           <span className="animate-pulse text-content/35">···</span>
         ) : disconnected ? (
-          <span className="text-content/35">not connected</span>
+          <span className="text-content/35">{disconnectedLabel(limits)}</span>
         ) : windows.length === 0 ? (
           <span className="text-content/35">{emptyUsageLabel(limits)}</span>
         ) : (
@@ -1183,6 +1183,15 @@ function isResetOutcome(
     value === "noCredit" ||
     value === "alreadyRedeemed"
   );
+}
+
+/** What an unavailable chip says; a connected machine names its own gap. */
+export function disconnectedLabel(limits: ProviderRateLimits): string {
+  const text = limits.error?.toLowerCase() ?? "";
+  if (text.includes("update irgatos host")) return "update host";
+  if (text.includes("not signed in on this machine")) return "not signed in";
+  if (text.includes("isn’t connected on this computer")) return "machine offline";
+  return "not connected";
 }
 
 function emptyUsageLabel(limits: ProviderRateLimits): string {

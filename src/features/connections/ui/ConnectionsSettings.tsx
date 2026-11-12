@@ -143,12 +143,16 @@ export function ConnectionsSettings() {
                 throw new Error("Host identity changed");
               if (!host.providers.length)
                 label = "Connected · install a supported provider on the host";
-              const update =
+              const filesOutdated =
                 !host.capabilities?.includes("workspace.run") ||
                 !host.capabilities?.includes("git.worktreeCreate");
-              if (update)
+              const update =
+                filesOutdated || !host.capabilities?.includes("usage.claude");
+              if (filesOutdated)
                 label =
                   "Connected · host update needed for Explorer and Changes";
+              else if (update)
+                label = "Connected · host update needed for Claude usage";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,
