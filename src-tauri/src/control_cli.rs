@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 78] = [
+const APP_ACTIONS: [&str; 83] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -122,6 +122,11 @@ const APP_ACTIONS: [&str; 78] = [
     "irgats.send",
     "irgats.abilities",
     "irgats.propose",
+    "irgats.suggest",
+    "widgets.list",
+    "widgets.add",
+    "widgets.update",
+    "widgets.remove",
     "claude.list",
     "claude.send",
     "models.list",
@@ -393,6 +398,23 @@ Actions:
                   an approval in your chat and returns pending; end your turn.
                   On approval it exists with that soul and those abilities,
                   and you are told to send it the job with irgats.send.
+  irgats.suggest {"irgat":"Penduses","rule":"Always open PRs as drafts."}
+                  Irgat only. Suggest a lasting rule for another Irgat's
+                  standing instructions. Shows an approval in your chat and
+                  returns pending; end your turn. On approval the rule is
+                  added under "Learned" in its SOUL.md.
+  widgets.list  {}  Widgets on the Home board, which are yours, and their value.
+  widgets.add   {"title":"Open PRs","follow":"open PRs in penduses",
+                  "kind":"kpi","schedule":{"kind":"hourly","minute":5},
+                  "alert":"more than 5"}
+                  Add a Home board widget the user asked for, kept current by
+                  a habit of yours (it runs once now). kind is kpi, list,
+                  text, line or bars.
+  widgets.update {"id":"...","value":"12","change":"+3","note":"..."}
+                  Rewrite one of your widgets: value/change/note (kpi),
+                  items [{label,value,status ok|warn}] (list), text, or
+                  points + labels (line, bars).
+  widgets.remove {"id":"..."}  Remove one of your widgets and its habit.
   irgats.send   {"irgat":"<name or id>","message":"..."}
                   Irgat only. Ask another Irgat something; no project access
                   needed. The message shows in its own chat, labeled as yours;
@@ -542,6 +564,8 @@ Actions:
   memory.add     {"fact":"...","topic":"releases","until":"2026-11-01"}
                   Add one dated entry to MEMORY.md, or to a topic file when
                   topic is set. until is optional, for facts that expire.
+                  "team":true on any memory action works on the team memory
+                  every Irgat reads instead.
                   Oldest entries move to the archive when MEMORY.md is full.
   memory.replace {"find":"text of the old entry","fact":"...","topic":"..."}
                   Strike the one entry containing find through and add fact.
