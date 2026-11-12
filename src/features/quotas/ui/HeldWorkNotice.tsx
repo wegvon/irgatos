@@ -18,6 +18,7 @@ export function HeldWorkNotice({
   until,
   onRunAnyway,
   compact = false,
+  reserve = false,
 }: {
   harness: HarnessId;
   accountId?: string;
@@ -25,12 +26,17 @@ export function HeldWorkNotice({
   until?: number;
   onRunAnyway: () => void;
   compact?: boolean;
+  /** Held early, near the plan's limit, not at it. */
+  reserve?: boolean;
 }) {
   useUsageLimitSnapshot();
   const resetAt = usageLimitRegistry.get(harness, accountId)?.resetAt ?? until;
   const now = useCountdownNow(resetAt);
   if (resetAt == null || resetAt <= now) return null;
-  const label = heldUntilLabel(resetAt, now);
+  const resetLabel = heldUntilLabel(resetAt, now);
+  const label = reserve
+    ? `Plan nearly used up, saving the rest for you · ${resetLabel}`
+    : resetLabel;
   return (
     <span
       data-held-work

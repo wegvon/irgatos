@@ -203,6 +203,7 @@ export function HabitPage({
                 harness={habit.quotaHold.harness as HarnessId}
                 accountId={habit.quotaHold.accountId}
                 until={habit.quotaHold.until}
+                reserve={!!habit.quotaHold.reserve}
                 onRunAnyway={onRunNow}
                 compact
               />

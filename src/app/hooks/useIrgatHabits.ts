@@ -1,4 +1,8 @@
 import { useEffect, useRef } from "react";
+import { getCachedRateLimits } from "../../features/providers/model/rateLimitsCache";
+import type { RateLimitProvider } from "../../features/providers/model/rateLimits";
+import { nearLimitResetAt } from "../../features/quotas/model/usageReserve";
+
 import { notifyHabitApproval } from "../../features/notifications/model/notifications";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
@@ -57,6 +61,11 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
+
+const RATE_LIMIT_PROVIDERS = new Set(["claude", "codex", "opencode", "devin", "cursor"]);
+function rateLimitProvider(harness: string): harness is RateLimitProvider {
+  return RATE_LIMIT_PROVIDERS.has(harness);
+}
 
 const TICK_MS = 60_000;
 
@@ -179,6 +188,7 @@ async function watchRun(
 function heldByRegistry(habit: Habit, now: number): boolean {
   const hold = habit.quotaHold;
   if (!hold || hold.override) return false;
+  if (hold.reserve && hold.until > now) return true;
   return !!usageLimitRegistry.get(hold.harness as HarnessId, hold.accountId, now);
 }
 
@@ -344,6 +354,33 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         );
         if (!latest?.quotaHold?.override) {
           await parkHabit(irgatId, habitId, quotaHold);
+          return;
+        }
+      }
+      // Nearly out: leave the rest of the window for the user's own chats.
+      const reserveUntil = nearLimitResetAt(
+        rateLimitProvider(irgat.harness)
+          ? getCachedRateLimits(irgat.harness, accountId)
+          : undefined,
+      );
+      if (reserveUntil != null) {
+        const latest = (await loadHabits(irgatId)).find(
+          (entry) => entry.id === habitId,
+        );
+        if (!latest?.quotaHold?.override) {
+          await updateHabits(irgatId, (habits) => ({
+            habits: habits.map((entry) =>
+              entry.id === habitId
+                ? holdHabitForQuota(entry, {
+                    harness: irgat.harness,
+                    accountId,
+                    until: reserveUntil,
+                    reserve: true,
+                  })
+                : entry,
+            ),
+            result: undefined,
+          }));
           return;
         }
       }

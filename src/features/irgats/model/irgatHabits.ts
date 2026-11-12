@@ -152,6 +152,11 @@ export type HabitQuotaHold = {
   until: number;
   /** The user chose Run anyway. */
   override?: boolean;
+  /**
+   * Parked before the limit, with the plan nearly used up, so the user's own
+   * chats keep the rest. It lasts until `until` whatever the registry says.
+   */
+  reserve?: boolean;
 };
 
 export type HabitOutcome = "posted" | "quiet" | "failed" | "skipped";
@@ -434,6 +439,7 @@ function parseQuotaHold(value: unknown): { quotaHold?: HabitQuotaHold } {
       accountId: isString(hold.accountId) ? hold.accountId : "default",
       until: hold.until,
       ...(hold.override === true ? { override: true } : {}),
+      ...(hold.reserve === true ? { reserve: true } : {}),
     },
   };
 }
@@ -459,6 +465,7 @@ export function holdHabitForQuota(
       harness: hold.harness,
       accountId: hold.accountId,
       until: hold.until,
+      ...(hold.reserve ? { reserve: true } : {}),
     },
   };
 }
