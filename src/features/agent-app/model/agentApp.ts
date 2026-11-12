@@ -61,6 +61,7 @@ import {
 import {
   parseIrgatProposal,
   type IrgatProposalInput,
+  parseIrgatRuleProposal,
 } from "../../irgats/model/irgatProposal";
 import {
   handleKanbanAgent,
@@ -105,6 +106,15 @@ import {
   topicName,
 } from "../../irgats/model/irgatMemory";
 import { loadTeamMemory, saveTeamMemory } from "../../irgats/model/teamMemory";
+import {
+  addWidget,
+  findWidget,
+  listWidgets,
+  removeWidget,
+  updateWidget,
+  WIDGET_KINDS,
+  type WidgetKind,
+} from "../../fleet/model/widgets";
 import {
   assertAgentExchangeAllowed,
   assertRecipientAllowed,
@@ -258,6 +268,11 @@ const FIELDS = new Map<string, readonly string[]>([
   ["irgats.send", ["irgat", "message"]],
   ["irgats.abilities", ["abilities"]],
   ["irgats.propose", ["name", "abilities", "instructions", "projects"]],
+  ["irgats.suggest", ["irgat", "rule"]],
+  ["widgets.list", []],
+  ["widgets.add", ["title", "follow", "kind", "schedule", "alert"]],
+  ["widgets.update", ["id", "kind", "value", "change", "note", "text", "items", "points", "labels"]],
+  ["widgets.remove", ["id"]],
   ["claude.list", []],
   ["claude.send", ["session", "message"]],
   ["models.list", []],
@@ -1340,6 +1355,61 @@ export async function handleAgentApp(
     return {
       abilities: saved.abilities ?? [],
       note: "Saved. The other Irgats see these in irgats.list.",
+    };
+  }
+  if (action.startsWith("widgets.")) {
+    const self = host.irgatOf?.(source.id);
+    if (!self) throw new Error("Widgets belong to an Irgat's chat or its habits");
+    if (action === "widgets.list")
+      return {
+        widgets: listWidgets().map((widget) => ({
+          id: widget.id,
+          title: widget.title,
+          kind: widget.kind,
+          follows: widget.instructions,
+          yours: widget.irgatId === self.id,
+          ...(widget.value ? { value: widget.value } : {}),
+          ...(widget.updatedAt ? { updated: new Date(widget.updatedAt).toISOString() } : {}),
+        })),
+      };
+    if (action === "widgets.update") {
+      const widget = updateWidget(requiredString(input.id, "id", 80), input, self.id);
+      return { id: widget.id, updated: true };
+    }
+    if (action === "widgets.add") {
+      const kind = typeof input.kind === "string" && (WIDGET_KINDS as readonly string[]).includes(input.kind)
+        ? (input.kind as WidgetKind)
+        : "kpi";
+      const widget = await addWidget({
+        title: requiredString(input.title, "title", 60),
+        instructions: requiredString(input.follow, "follow", 1_000),
+        irgatId: self.id,
+        kind,
+        alert: typeof input.alert === "string" ? input.alert : undefined,
+        schedule: input.schedule ?? { kind: "daily", time: "08:50" },
+      });
+      return {
+        id: widget.id,
+        note: "It is on the Home board (Fleet › Home). A habit of yours keeps it current and runs once now.",
+      };
+    }
+    if (action === "widgets.remove") {
+      const widget = findWidget(requiredString(input.id, "id", 80));
+      if (!widget || widget.irgatId !== self.id) throw new Error("No widget of yours has that id");
+      await removeWidget(widget.id);
+      return { removed: widget.id };
+    }
+  }
+  if (action === "irgats.suggest") {
+    const self = host.isIrgat(source.id) ? host.irgatOf?.(source.id) : undefined;
+    if (!self || !host.proposeIrgat || !host.irgats)
+      throw new Error("Only a Irgat's chat can suggest a rule to another Irgat");
+    const proposal = parseIrgatRuleProposal(input, host.irgats(), self.id);
+    host.proposeIrgat(source.id, self.id, proposal);
+    return {
+      irgat: proposal.name,
+      pending: true,
+      note: "The user must approve in your chat. End your turn and wait; Irgatos tells you the answer.",
     };
   }
   if (action === "irgats.propose") {

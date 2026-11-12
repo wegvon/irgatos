@@ -1,5 +1,7 @@
 import { VOICE_MODE_CONTEXT } from "../features/voice/model/spokenReply";
 import { followThroughNudge } from "../features/irgats/model/irgatFollowThrough";
+import { editIrgatFile } from "../features/irgats/model/irgatFiles";
+import { memoryDate } from "../features/irgats/model/irgatMemory";
 import {
   outsideActionsContextFor,
   outsideActionsIn,
@@ -188,6 +190,7 @@ import {
   approveIrgatProposal,
   irgatProposalBlock,
   irgatProposalOutcome,
+  withLearnedRule,
 } from "../features/irgats/model/irgatProposal";
 import {
   resolveIrgatActivity,
@@ -12147,6 +12150,46 @@ function Workspace({
       if (proposalRequest) {
         if (proposalRequest.approval?.decided) return;
         const request = proposalRequest.irgatProposal!;
+        // A rule for another Irgat's standing instructions, not a new Irgat.
+        if (request.ruleFor) {
+          const target = request.ruleFor;
+          decideIrgatBlockRef.current(
+            sessionId,
+            proposalRequest.id,
+            decision === "allow" ? "allow" : decision === "deny" ? "deny" : "cancelled",
+          );
+          const finish = (added: boolean, note: string) =>
+            appendLiveRef.current(
+              sessionId,
+              { id: crypto.randomUUID(), role: "system", text: note },
+              (latest) => {
+                if (
+                  latest.blocks
+                    .slice()
+                    .reverse()
+                    .find((block) => block.role === "user")?.id !== request.userTurnId
+                )
+                  return;
+                void submitSessionRef.current(
+                  sessionId,
+                  irgatProposalOutcome(request, added),
+                  [],
+                  { internal: true },
+                );
+              },
+            );
+          if (decision !== "allow" || !findIrgat(target)) {
+            finish(false, `${request.name} için kural eklenmedi.`);
+            return;
+          }
+          void editIrgatFile(target, "soul", (soul) =>
+            withLearnedRule(soul, request.instructions, memoryDate()),
+          ).then(
+            () => finish(true, `Kural ${request.name}'ın talimatlarına eklendi.`),
+            () => finish(false, `${request.name}'ın talimatları kaydedilemedi; kural eklenmedi.`),
+          );
+          return;
+        }
         const created =
           decision === "allow"
             ? approveIrgatProposal(session, proposalRequest)

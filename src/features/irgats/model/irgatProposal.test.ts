@@ -83,3 +83,27 @@ it("tells the proposer what to do next either way", () => {
   expect(irgatProposalOutcome(proposal, true)).toContain("irgats.send");
   expect(irgatProposalOutcome(proposal, false)).toContain("did not approve");
 });
+
+describe("a rule for another Irgat", () => {
+  it("is checked, asked about in plain words and added once under Learned", async () => {
+    const { parseIrgatRuleProposal, irgatProposalQuestion, withLearnedRule, irgatProposalOutcome } =
+      await import("./irgatProposal");
+    const irgats = [
+      { id: "a", name: "Asistan" },
+      { id: "p", name: "Penduses" },
+    ];
+    const rule = parseIrgatRuleProposal({ irgat: "penduses", rule: "Always open PRs as drafts." }, irgats, "a");
+    expect(rule).toMatchObject({ name: "Penduses", ruleFor: "p", instructions: "Always open PRs as drafts." });
+    expect(() => parseIrgatRuleProposal({ irgat: "Asistan", rule: "x" }, irgats, "a")).toThrow("own");
+    expect(() => parseIrgatRuleProposal({ irgat: "Nobody", rule: "x" }, irgats, "a")).toThrow("No Irgat");
+    expect(irgatProposalQuestion("Asistan", rule)).toBe(
+      'Asistan, Penduses için kalıcı bir kural öneriyor: "Always open PRs as drafts.". Penduses\'ın talimatlarına ekleyeyim mi?',
+    );
+    const soul = "# Soul\n\n## Standing instructions\n- Be brief.\n";
+    const once = withLearnedRule(soul, "Always open PRs as drafts.", "2026-11-12");
+    expect(once).toBe(`${soul}\n## Learned\n- Always open PRs as drafts. (added 2026-11-12)\n`);
+    expect(withLearnedRule(once, "Always open PRs as drafts.", "2026-11-13")).toBe(once);
+    expect(withLearnedRule(once, "Tag Turel.", "2026-11-13")).toContain("(added 2026-11-12)\n- Tag Turel. (added 2026-11-13)\n");
+    expect(irgatProposalOutcome(rule, true)).toContain("now in Penduses's standing instructions");
+  });
+});

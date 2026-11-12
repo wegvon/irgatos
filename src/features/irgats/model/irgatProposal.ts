@@ -27,6 +27,12 @@ export type IrgatProposal = {
   projects: string[];
   /** The user's request it was asked during, so a stale yes does not resume. */
   userTurnId?: string;
+  /**
+   * Set when this is not a new Irgat but a rule for an existing one's
+   * standing instructions: that Irgat's id. `name` is then its name and
+   * `instructions` the rule.
+   */
+  ruleFor?: string;
 };
 
 export type IrgatProposalInput = Omit<IrgatProposal, "proposerId" | "userTurnId">;
@@ -74,11 +80,40 @@ export function parseIrgatProposal(
   return { name, abilities, instructions, projects };
 }
 
+export const IRGAT_RULE_MAX = 600;
+
+/** A rule for another Irgat's standing instructions, from irgats.suggest. */
+export function parseIrgatRuleProposal(
+  input: Record<string, unknown>,
+  irgats: readonly { id: string; name: string }[],
+  selfId: string,
+): IrgatProposalInput {
+  const wanted = text(input.irgat, "irgat", 80).toLowerCase();
+  const target = irgats.find((irgat) => irgat.name.trim().toLowerCase() === wanted);
+  if (!target) throw new Error(`No Irgat is named ${String(input.irgat)}: see irgats.list`);
+  if (target.id === selfId)
+    throw new Error("For your own instructions, ask the user and update your soul");
+  const rule = text(input.rule, "rule", IRGAT_RULE_MAX).replace(/\s+/g, " ");
+  return { name: target.name, abilities: [], instructions: rule, projects: [], ruleFor: target.id };
+}
+
+/** SOUL.md with the rule added under "## Learned", made once. */
+export function withLearnedRule(soul: string, rule: string, date: string): string {
+  const line = `- ${rule} (added ${date})`;
+  if (soul.includes(rule)) return soul;
+  const body = soul.replace(/\s+$/, "");
+  return /^## Learned\s*$/m.test(body)
+    ? `${body}\n${line}\n`
+    : `${body}\n\n## Learned\n${line}\n`;
+}
+
 /** What the user is asked, in the words the approval shows and voice reads. */
 export function irgatProposalQuestion(
   proposer: string,
-  proposal: Pick<IrgatProposal, "name" | "abilities" | "projects">,
+  proposal: Pick<IrgatProposal, "name" | "abilities" | "projects" | "instructions" | "ruleFor">,
 ): string {
+  if (proposal.ruleFor)
+    return `${proposer}, ${proposal.name} için kalıcı bir kural öneriyor: "${proposal.instructions}". ${proposal.name}'ın talimatlarına ekleyeyim mi?`;
   const projects = proposal.projects.length
     ? ` Projeleri: ${proposal.projects.map(projectName).join(", ")}.`
     : "";
@@ -95,6 +130,8 @@ export function irgatProposalBlock(
     (block) =>
       block.irgatProposal?.proposerId === proposerId &&
       block.irgatProposal.name.toLowerCase() === proposal.name.toLowerCase() &&
+      (block.irgatProposal.ruleFor ?? "") === (proposal.ruleFor ?? "") &&
+      (!proposal.ruleFor || block.irgatProposal.instructions === proposal.instructions) &&
       block.approval &&
       !block.approval.decided,
   );
@@ -133,6 +170,7 @@ export function approveIrgatProposal(
   const request = block.irgatProposal;
   if (
     !request ||
+    request.ruleFor ||
     block.approval?.decided ||
     irgatForSession(session.id)?.id !== request.proposerId
   )
@@ -152,9 +190,13 @@ export function approveIrgatProposal(
 
 /** What the proposer is told once the user answered. */
 export function irgatProposalOutcome(
-  request: Pick<IrgatProposal, "name">,
+  request: Pick<IrgatProposal, "name" | "ruleFor">,
   created: boolean,
 ): string {
+  if (request.ruleFor)
+    return created
+      ? `Irgatos: The user approved; the rule is now in ${request.name}'s standing instructions. Continue the user's pending request.`
+      : `Irgatos: The user did not add that rule to ${request.name}. Do not suggest it again; continue the user's pending request.`;
   return created
     ? `Irgatos: The user approved; the Irgat ${JSON.stringify(request.name)} now exists with the soul and abilities you proposed. Continue the user's pending request: hand it the job with app irgats.send {"irgat":${JSON.stringify(request.name)},"message":"<the whole job, self-contained>"}, tell the user in one line, and end your turn.`
     : `Irgatos: The user did not approve creating the Irgat ${JSON.stringify(request.name)}. Do not propose it again for this request. Continue the user's pending request another way (do it yourself, use an existing Irgat or start a project session), or tell the user plainly what you cannot do.`;
