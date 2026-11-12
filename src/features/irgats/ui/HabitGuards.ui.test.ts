@@ -90,6 +90,8 @@ describe("guard drafts", () => {
       settings: {
         requestApproval: true,
         readOnly: false,
+      freeHand: false,
+        freeHand: false,
         ifCondition: { kind: "expression", expression: "now.hour > 8" },
         delaySeconds: 600,
       },
@@ -139,6 +141,7 @@ describe("HabitGuardsSection", () => {
     expect(onSave).toHaveBeenCalledWith({
       requestApproval: true,
       readOnly: false,
+      freeHand: false,
       ifCondition: { kind: "expression", expression: "now.hour >= 9" },
       delaySeconds: 120,
     });

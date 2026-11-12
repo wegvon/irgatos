@@ -115,6 +115,11 @@ export type Habit = {
    * something is refused, by the app and not just by its instructions.
    */
   readOnly?: boolean;
+  /**
+   * Let it push, open pull requests, install packages and send things out
+   * without asking. Off by default: an unattended run asks before those.
+   */
+  freeHand?: boolean;
   /** Checked before each run; a run whose condition is false is skipped. */
   ifCondition?: HabitCondition;
   /** Wait this long after coming due before checking and running. */
@@ -326,6 +331,7 @@ export function parseHabits(text: string | null | undefined): Habit[] {
       ...(isString(value.fromCard) ? { fromCard: value.fromCard } : {}),
       ...(value.requestApproval === true ? { requestApproval: true } : {}),
       ...(value.readOnly === true ? { readOnly: true } : {}),
+      ...(value.freeHand === true ? { freeHand: true } : {}),
       ...parseCondition(value.ifCondition),
       ...(delaySeconds && delaySeconds > 0
         ? { delaySeconds: normalizeDelaySeconds(delaySeconds) }
@@ -896,6 +902,44 @@ export function readOnlyStepDecision(block: Block): "allow" | "deny" {
     return action && READ_ONLY_APP_ACTIONS.has(action) ? "allow" : "deny";
   }
   return "deny";
+}
+
+/**
+ * Steps an unattended run asks the user about even with full access: they
+ * reach people or places outside this Mac, or cost time and money to undo.
+ */
+const COSTLY_COMMAND = new RegExp(
+  [
+    String.raw`\bgit\s+push\b`,
+    String.raw`\bgh\s+(pr|issue)\s+(create|merge|close|comment|edit|review)\b`,
+    String.raw`\bgh\s+release\s+create\b`,
+    String.raw`\b(npm|pnpm|yarn|bun)\s+(i|install|add|publish)\b`,
+    String.raw`\b(pip3?|uv\s+pip|brew|apt(-get)?|cargo)\s+install\b`,
+    String.raw`\b(curl|wget|http)\b[^|;&]*(-X\s*(POST|PUT|PATCH|DELETE)|--data\b|\s-d\s|--form\b|-F\s)`,
+    String.raw`\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r`,
+    String.raw`\b(wrangler|vercel|netlify|flyctl|fly|railway|coolify)\s+(deploy|publish|up)\b`,
+    String.raw`\bdocker\s+(push|compose\s+up|run)\b`,
+    String.raw`\bapp\s+mail\.send\b`,
+    String.raw`\bssh\b`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * How an unattended run with full access answers a step its agent asks
+ * about: costly ones go to the user, the rest go ahead.
+ */
+export function habitStepDecision(block: Block): "allow" | "ask" {
+  const kind = block.tool?.kind;
+  if (kind === "execute" || kind === "shell" || !kind || kind === "other") {
+    const preview = block.tool?.preview;
+    const command =
+      preview?.kind === "shell" && preview.title
+        ? preview.title
+        : `${block.tool?.title ?? ""} ${block.text}`;
+    return COSTLY_COMMAND.test(command) ? "ask" : "allow";
+  }
+  return "allow";
 }
 
 /** fx answers its own permission requests, so nothing could be refused. */

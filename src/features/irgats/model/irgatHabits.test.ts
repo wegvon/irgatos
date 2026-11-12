@@ -485,3 +485,25 @@ describe("look-only habits", () => {
     expect(parseHabits(serializeHabits([looking]))).toEqual([looking]);
   });
 });
+
+describe("an unattended run's costly steps", () => {
+  it("asks before pushing, opening PRs, installing, deploying or sending, and lets the rest go ahead", async () => {
+    const { habitStepDecision } = await import("./irgatHabits");
+    const step = (title: string, kind = "execute") =>
+      ({ id: "b", role: "tool", text: "", tool: { kind, title } }) as never;
+    for (const costly of [
+      "git push origin main",
+      "gh pr create --fill",
+      "pnpm add zod",
+      "npm install",
+      "curl -X POST https://api.example.com/x",
+      "wrangler deploy",
+      "rm -rf build",
+      "app mail.send {}",
+    ])
+      expect(habitStepDecision(step(costly)), costly).toBe("ask");
+    for (const fine of ["git status", "npm test", "gh pr list", "curl https://example.com", "ls -la"])
+      expect(habitStepDecision(step(fine)), fine).toBe("allow");
+    expect(habitStepDecision(step("src/a.ts", "edit"))).toBe("allow");
+  });
+});

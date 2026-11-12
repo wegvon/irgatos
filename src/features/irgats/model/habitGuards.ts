@@ -141,6 +141,8 @@ export type HabitGuardSettings = {
   requestApproval: boolean;
   /** Left out, it stays as it was. */
   readOnly?: boolean;
+  /** Left out, it stays as it was. */
+  freeHand?: boolean;
   ifCondition: HabitCondition | null;
   delaySeconds: number;
 };
@@ -172,11 +174,13 @@ export function setHabitGuards(
   const {
     requestApproval: _approval,
     readOnly: _readOnly,
+    freeHand: _freeHand,
     ifCondition: _condition,
     delaySeconds: _delay,
     ...rest
   } = habit;
   const readOnly = settings.readOnly ?? habit.readOnly;
+  const freeHand = settings.freeHand ?? habit.freeHand;
   let condition: HabitCondition | undefined;
   if (settings.ifCondition) {
     const error = habitConditionError(settings.ifCondition);
@@ -194,6 +198,7 @@ export function setHabitGuards(
     ...rest,
     ...(settings.requestApproval ? { requestApproval: true } : {}),
     ...(readOnly ? { readOnly: true } : {}),
+    ...(freeHand ? { freeHand: true } : {}),
     ...(condition ? { ifCondition: condition } : {}),
     ...(delaySeconds ? { delaySeconds } : {}),
   };

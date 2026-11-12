@@ -29,6 +29,7 @@ const NO_WEBHOOK: HabitWebhookInfo = { port: null, error: null };
 export type HabitGuardsDraft = {
   requestApproval: boolean;
   readOnly: boolean;
+  freeHand: boolean;
   kind: ConditionKind;
   command: string;
   expression: string;
@@ -48,6 +49,7 @@ export function habitGuardsDraft(habit: Habit): HabitGuardsDraft {
   return {
     requestApproval: !!habit.requestApproval,
     readOnly: !!habit.readOnly,
+    freeHand: !!habit.freeHand,
     kind: habit.ifCondition?.kind ?? "none",
     command: habit.ifCondition?.kind === "shell" ? habit.ifCondition.command : "",
     expression:
@@ -81,6 +83,7 @@ export function habitGuardsFromDraft(
     settings: {
       requestApproval: draft.requestApproval,
       readOnly: draft.readOnly,
+      freeHand: draft.freeHand,
       ifCondition,
       delaySeconds,
     },
@@ -91,6 +94,7 @@ function sameDraft(a: HabitGuardsDraft, b: HabitGuardsDraft): boolean {
   return (
     a.requestApproval === b.requestApproval &&
     a.readOnly === b.readOnly &&
+    a.freeHand === b.freeHand &&
     a.kind === b.kind &&
     (a.kind !== "shell" || a.command.trim() === b.command.trim()) &&
     (a.kind !== "expression" || a.expression.trim() === b.expression.trim()) &&
@@ -177,6 +181,16 @@ export function HabitGuardsSection({
         on={draft.readOnly}
         onChange={(readOnly) => edit({ readOnly })}
       />
+
+      {draft.readOnly ? null : (
+        <GuardSwitch
+          id={`habit-free-hand-${habit.id}`}
+          label="Free hand"
+          description="Push, open pull requests, install packages, deploy and send without asking. Off: those wait for your yes in Fleet."
+          on={draft.freeHand}
+          onChange={(freeHand) => edit({ freeHand })}
+        />
+      )}
 
       <div className="flex flex-col gap-1.5">
         <span className="text-content/85">Only run if</span>

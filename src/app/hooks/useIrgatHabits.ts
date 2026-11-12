@@ -34,6 +34,7 @@ import {
   HABIT_STOPPED_REASON,
   habitStopRequested,
   readOnlyStepDecision,
+  habitStepDecision,
   readOnlyUnsupported,
   HABIT_APPROVAL_WAIT_MS,
   HABIT_RUN_TIMEOUT_MS,
@@ -166,6 +167,10 @@ async function watchRun(
         if (answered.has(requestId)) continue;
         answered.add(requestId);
         host.respond(runId, requestId, readOnlyStepDecision(block));
+      } else if (!habit.freeHand && habitStepDecision(block) === "allow") {
+        if (answered.has(requestId)) continue;
+        answered.add(requestId);
+        host.respond(runId, requestId, "allow");
       } else if (!isRelayed(runId, requestId))
         host.askApproval(irgatId, habit, runId, block);
     }
@@ -399,8 +404,14 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
           irgat.cwd,
           irgat.model,
           // A look-only run asks before each step so the app can refuse
-          // what is not reading; other habits run with full access.
-          habit.readOnly ? "supervised" : "full-access",
+          // what is not reading. Others edit freely and ask before commands,
+          // which go ahead unless costly (see habitStepDecision); a habit
+          // given a free hand, or an agent that answers itself, has full access.
+          habit.readOnly
+            ? "supervised"
+            : habit.freeHand || readOnlyUnsupported(irgat.harness)
+              ? "full-access"
+              : "auto-accept-edits",
           irgat.modelSettings,
         ),
         title: `${look.name} · ${habit.name}`,

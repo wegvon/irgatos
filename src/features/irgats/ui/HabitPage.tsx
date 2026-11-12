@@ -274,7 +274,7 @@ export function habitGuardSummary(habit: Habit): string {
   const condition = habit.ifCondition;
   return [
     habit.requestApproval ? "Asks first" : "",
-    habit.readOnly ? "Only looks" : "",
+    habit.readOnly ? "Only looks" : habit.freeHand ? "Free hand" : "",
     condition
       ? `If ${condition.kind === "shell" ? condition.command : condition.expression}`
       : "",

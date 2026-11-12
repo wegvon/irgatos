@@ -250,8 +250,9 @@ it("runs a due habit in a hidden session and posts what it found", async () => {
   expect(prompt.startsWith("/operator ")).toBe(true);
   expect(prompt).toContain("Habit: Morning CI check");
   const runId = host.add.mock.calls[0][0].id;
-  // Nobody watches a habit's run, so it never stops to ask before each step.
-  expect(host.add.mock.calls[0][0].runtimeMode).toBe("full-access");
+  // Nobody watches a habit's run: it edits freely, and the app answers its
+  // commands (costly ones go to the user).
+  expect(host.add.mock.calls[0][0].runtimeMode).toBe("auto-accept-edits");
   // Never saved, so it can never show up with the project's chats.
   expect(host.add.mock.calls[0][0].ephemeral).toBe(true);
   expect(shouldPersistSession(host.add.mock.calls[0][0])).toBe(false);
