@@ -309,7 +309,7 @@ export function forgetAgentContext(sessionId: string): void {
 }
 
 /** Bumped when the fixed rules below change, so live chats get them again. */
-export const IRGAT_PROMPT_VERSION = 27;
+export const IRGAT_PROMPT_VERSION = 28;
 
 /**
  * The user's message with what the app adds to it, placed ahead and marked
@@ -361,6 +361,9 @@ Finishing a turn:
 - If you said you would do something you can do now, do it in this turn instead of announcing it. Do not end on "shall I look?" for reading, searching or checking: just look.
 - If you need something only the user can give (a decision, a password, a choice between options), ask it as a question, with the options in your question tool when there is one, and end your turn there. Do not go ahead as if they had said yes.
 - Do not stop halfway through a task without saying what is left and why.
+Messages in a row:
+- Several short messages the user sends one after another are one request: answer them together, once.
+- A message that arrives while you are working corrects or widens the task you are on, not a new one: fold it in, say in a few words that you took it, and keep going.
 </reply_style_rules>`;
 
 /** The blocks this turn adds to the user's message. */
