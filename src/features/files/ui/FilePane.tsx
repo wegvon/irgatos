@@ -1,6 +1,6 @@
 import { lazySurface } from "../../../shared/ui/lazySurface";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { memo, useSyncExternalStore } from "react";
+import { memo, useState, useSyncExternalStore } from "react";
 import {
   MarkdownViewShell,
   useMarkdownMode,
@@ -27,7 +27,13 @@ import {
 import type { EditorNavigationTarget } from "../../search/model/search";
 import { editorPathsEqual } from "../../search/model/search";
 import type { PlanBuildTarget, Session } from "../../sessions/model/session";
-import { Play } from "../../../shared/ui/icons";
+import { Eye, Play } from "../../../shared/ui/icons";
+import {
+  freshEyesPlanRequest,
+  planReviewTarget,
+} from "../../irgats/model/freshEyes";
+import { askMainIrgat, canAskMainIrgat } from "../../irgats/model/mainIrgatAsk";
+import { saveAgentReadableFile } from "../../sessions/data/handoffTranscriptFile";
 import { BuildTargetButton } from "../../sessions/ui/SecondOpinionButton";
 import {
   loadDiffViewer,
@@ -351,7 +357,7 @@ function PlanSurface({
     block.plan?.status === "streaming" ||
     block.plan?.status === "building" ||
     block.plan?.status === "built";
-  const planReviewTarget = `Plan “${plan.title.replace(/[\r\n]+/g, " ").trim() || "Untitled"}”`;
+  const reviewTarget = planReviewTarget(plan.title);
   const buildLabel =
     block.plan?.status === "building"
       ? "Building…"
@@ -368,9 +374,9 @@ function PlanSurface({
           <ReviewableSelection
             source={block.text}
             reviewSource="document"
-            targetPath={planReviewTarget}
+            targetPath={reviewTarget}
             onAddToChat={(text) =>
-              requestAddToChat(selectionChatText(planReviewTarget, text), "plain")
+              requestAddToChat(selectionChatText(reviewTarget, text), "plain")
             }
           >
             <MarkdownPreview
@@ -383,6 +389,17 @@ function PlanSurface({
         }
         actions={
           <div className="flex items-center font-sans">
+            {session && !remote ? (
+              <FreshEyesButton
+                title={plan.title}
+                text={block.text}
+                project={session.cwd}
+                planKey={`fresh-eyes-${block.id}`}
+                disabled={
+                  !block.text.trim() || block.plan?.status === "streaming"
+                }
+              />
+            ) : null}
             <button
               type="button"
               disabled={buildDisabled}
@@ -426,5 +443,73 @@ function PlanSurface({
         }
       />
     </div>
+  );
+}
+
+type FreshEyesState = "idle" | "sending" | "sent" | "failed";
+
+/**
+ * Hands the plan to the main Irgat, which has reviewers that never saw the
+ * conversation read it against the code and leaves their findings in the
+ * review tray. The plan is copied to the app's private temp folder so the
+ * reviewers can read it.
+ */
+function FreshEyesButton({
+  title,
+  text,
+  project,
+  planKey,
+  disabled,
+}: {
+  title: string;
+  text: string;
+  project: string;
+  planKey: string;
+  disabled: boolean;
+}) {
+  const [state, setState] = useState<FreshEyesState>("idle");
+  const [error, setError] = useState<string>();
+  const run = async () => {
+    setState("sending");
+    setError(undefined);
+    try {
+      const planPath = await saveAgentReadableFile(
+        planKey,
+        `# ${title.trim() || "Untitled plan"}\n\n${text}`,
+      );
+      if (!planPath) throw new Error("Could not save a copy of the plan");
+      await askMainIrgat(freshEyesPlanRequest({ title, project, planPath }));
+      setState("sent");
+    } catch (reason) {
+      setState("failed");
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+  const label =
+    state === "sending"
+      ? "Sending…"
+      : state === "sent"
+        ? "Asistan is reviewing"
+        : state === "failed"
+          ? "Try again"
+          : "Fresh eyes";
+  const hint =
+    state === "failed" && error
+      ? error
+      : state === "sent"
+        ? "Reviewers who never saw this chat are reading the plan. Their notes will appear in the review tray."
+        : "Have reviewers who never saw this chat read the plan against the code before you build it.";
+  return (
+    <button
+      type="button"
+      title={hint}
+      aria-label={label}
+      disabled={disabled || state === "sending" || !canAskMainIrgat()}
+      onClick={() => void run()}
+      className="mr-1.5 flex h-6 items-center gap-1.5 rounded-md bg-content/10 px-2.5 font-sans text-[11px] font-medium text-content hover:bg-content/[0.14] disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      <Eye className="size-3" />
+      {label}
+    </button>
   );
 }

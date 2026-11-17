@@ -41,6 +41,12 @@ import {
   type ArtifactKind,
   type ArtifactUpsert,
 } from "../../artifacts/artifacts";
+import { isReviewKind, MAX_REVIEW_TEXT } from "../../redline/model/reviewNotes";
+import {
+  addReviewNote,
+  projectReviewScope,
+  ReviewFullError,
+} from "../../redline/model/reviewStore";
 import type { QuickLaunch } from "../../quick-composer/model/quickComposer";
 import type { Worktree, Worktrees } from "../../source-control/model/worktrees";
 import { pathKey, projectName } from "../../../shared/lib/paths";
@@ -319,6 +325,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ],
   ["kanban.move", ["cardId", "column", "project"]],
   ["kanban.done", ["cardId", "project"]],
+  ["redline.add", ["target", "notes", "project"]],
   ["notes.read", ["id"]],
   ["notes.write", ["id", "title", "body", "tags"]],
   ["artifacts.list", ["kind", "limit", "offset"]],
@@ -1477,6 +1484,15 @@ export async function handleAgentApp(
       host.kanban,
     );
   }
+  if (action === "redline.add") {
+    const cwd = requireProject(source, input, host);
+    const added = addRedlineNotes(projectReviewScope(cwd), input);
+    return {
+      added,
+      project: cwd,
+      note: "The notes wait in the project's review tray; the user picks which to send.",
+    };
+  }
   if (action.startsWith("soul."))
     return handleSoul(source, action, input, host);
   if (action.startsWith("memory."))
@@ -1814,4 +1830,62 @@ export async function handleAgentApp(
       });
     }
   }
+}
+
+const REDLINE_NOTES_MAX = 20;
+const REDLINE_SEVERITIES = new Set(["Blocker", "Major", "Nit"]);
+
+/**
+ * redline.add: review notes on a document (a plan, a file) for the user to
+ * read, edit and send from the review tray. They are queued, never sent.
+ */
+export function addRedlineNotes(
+  scope: string,
+  input: Record<string, unknown>,
+): number {
+  const target = requiredString(input.target, "target", 300);
+  const notes = input.notes;
+  if (!Array.isArray(notes) || notes.length === 0 || notes.length > REDLINE_NOTES_MAX)
+    throw new Error(`notes must be a list of 1 to ${REDLINE_NOTES_MAX} notes`);
+  const parsed = notes.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw new Error(`notes[${index}] must be an object`);
+    const note = raw as Record<string, unknown>;
+    const unknown = Object.keys(note).filter(
+      (key) => !["kind", "severity", "quote", "note"].includes(key),
+    );
+    if (unknown.length)
+      throw new Error(`Unknown notes[${index}] fields: ${unknown.join(", ")}`);
+    const kind = note.kind ?? "comment";
+    if (!isReviewKind(kind))
+      throw new Error(`notes[${index}].kind must be change, question or comment`);
+    const severity = optionalString(note.severity, `notes[${index}].severity`, 16);
+    if (severity && !REDLINE_SEVERITIES.has(severity))
+      throw new Error(`notes[${index}].severity must be Blocker, Major or Nit`);
+    const quote =
+      note.quote === undefined
+        ? ""
+        : requiredString(note.quote, `notes[${index}].quote`, MAX_REVIEW_TEXT);
+    const text = requiredString(note.note, `notes[${index}].note`, MAX_REVIEW_TEXT);
+    return {
+      kind,
+      source: "document" as const,
+      targetPath: target,
+      selection: /^whole (document|plan)$/i.test(quote) ? "" : quote,
+      note: severity ? `[${severity}] ${text}` : text,
+    };
+  });
+  let added = 0;
+  for (const note of parsed) {
+    try {
+      if (addReviewNote(scope, note)) added += 1;
+    } catch (error) {
+      if (error instanceof ReviewFullError)
+        throw new Error(
+          `The review tray is full; ${added} of ${parsed.length} notes were added`,
+        );
+      throw error;
+    }
+  }
+  return added;
 }

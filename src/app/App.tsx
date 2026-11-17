@@ -842,6 +842,7 @@ import {
 } from "../features/irgats/model/irgatFiles";
 import { useIrgatHabits } from "./hooks/useIrgatHabits";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
+import { registerMainIrgatAsk } from "../features/irgats/model/mainIrgatAsk";
 import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
 import {
   claimMacToolsHint,
@@ -14801,6 +14802,11 @@ function Workspace({
     },
     [homeDir],
   );
+  // The Plan tab's Fresh eyes button asks the main Irgat through this.
+  useEffect(() => {
+    registerMainIrgatAsk(onAskMainIrgat);
+    return () => registerMainIrgatAsk(undefined);
+  }, [onAskMainIrgat]);
   const onStartCardSession = useCallback(
     (card: KanbanCard, project: string) => {
       setSearchViewOpen(false);

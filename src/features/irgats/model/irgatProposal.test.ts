@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { newSession } from "../../sessions/model/session";
 import { createIrgat, findIrgat, irgatLook, listIrgats, saveIrgatSessionId } from "./irgat";
 import {

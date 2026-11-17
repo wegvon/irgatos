@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 83] = [
+const APP_ACTIONS: [&str; 84] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -150,6 +150,7 @@ const APP_ACTIONS: [&str; 83] = [
     "kanban.update",
     "kanban.move",
     "kanban.done",
+    "redline.add",
     "artifacts.list",
     "artifacts.read",
     "artifacts.write",
@@ -538,6 +539,12 @@ Actions:
   kanban.move    {"cardId":"...","column":"In progress"}
   kanban.done    {"cardId":"..."}  Move the card to Done once the work is
                   finished and checked.
+  redline.add    {"target":"Plan “Webhooks”","notes":[{"kind":"change",
+                  "severity":"Major","quote":"retry forever","note":"..."}]}
+                  Leave review notes on a plan or document in the project's
+                  review tray (1-20; kind change, question or comment;
+                  severity Blocker, Major or Nit; quote is a short exact
+                  passage). They are queued for the user to send, not sent.
   artifacts.list {"limit":30,"offset":0}  Irgat or habit only. Saved artifact titles.
   artifacts.read {"id":"..."}  Full content of one artifact.
   artifacts.write {"kind":"document","title":"PR review",

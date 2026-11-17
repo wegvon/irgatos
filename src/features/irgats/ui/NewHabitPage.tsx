@@ -10,6 +10,7 @@ import {
   nextHabitRunAt,
   type HabitSchedule,
 } from "../model/irgatHabits";
+import { FRESH_EYES_HABIT_TEMPLATES } from "../model/freshEyes";
 import { when } from "./HabitPage";
 import { AutoTextarea, PageHeader, Property, Section } from "./irgatPanelParts";
 
@@ -59,6 +60,7 @@ export function NewHabitPage({
     minute: 0,
     dayOfWeek: 1,
   });
+  const [readOnly, setReadOnly] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const nameRef = useRef<HTMLInputElement>(null);
@@ -83,6 +85,7 @@ export function NewHabitPage({
       name: name.trim().slice(0, 80),
       instructions: instructions.trim().slice(0, 4_000),
       schedule,
+      ...(readOnly ? { readOnly: true } : {}),
     })
       .then(onCreated)
       .catch((reason: unknown) => {
@@ -130,12 +133,45 @@ export function NewHabitPage({
           />
         </div>
 
+        <div
+          className="flex flex-wrap items-center gap-1.5 px-4 pt-2"
+          role="group"
+          aria-label="Ready-made habits"
+        >
+          <span className="text-[12px] text-content/45">Ready-made:</span>
+          {FRESH_EYES_HABIT_TEMPLATES.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => {
+                setName(template.draft.name);
+                setInstructions(template.draft.instructions);
+                setSchedule(template.draft.schedule);
+                setReadOnly(!!template.draft.readOnly);
+              }}
+              className="h-6 rounded-md bg-content/10 px-2 text-[12px] text-content/75 hover:bg-content/[0.14] hover:text-content"
+            >
+              {template.label}
+            </button>
+          ))}
+        </div>
+
         <dl className="flex flex-col gap-0.5 px-4 py-3">
           <Property label="Runs">
             <ScheduleFields schedule={schedule} onChange={setSchedule} />
           </Property>
           <Property label="Next">
             {when(nextHabitRunAt(schedule, Date.now()))}
+          </Property>
+          <Property label="Only looks">
+            <label className="flex items-center gap-1.5 py-0.5 text-[12px] text-content/70">
+              <input
+                type="checkbox"
+                checked={readOnly}
+                onChange={(event) => setReadOnly(event.target.checked)}
+              />
+              Reads and reports; changes nothing
+            </label>
           </Property>
         </dl>
 

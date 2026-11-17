@@ -60,3 +60,25 @@ export async function saveHandoffTranscript(input: {
     return undefined;
   }
 }
+
+/**
+ * Writes a document for agents to read (a plan for fresh-eyes reviewers) to
+ * the same private temp folder, so Claude sessions get the same read rule.
+ * One file per key; a later write replaces it. Undefined when writing failed.
+ */
+export async function saveAgentReadableFile(
+  key: string,
+  content: string,
+): Promise<string | undefined> {
+  try {
+    const path = await invoke<string>("write_handoff_transcript", {
+      sessionId: key,
+      content,
+    });
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    if (slash > 0) transcriptDir = path.slice(0, slash);
+    return path;
+  } catch {
+    return undefined;
+  }
+}

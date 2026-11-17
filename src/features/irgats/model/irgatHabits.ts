@@ -584,7 +584,8 @@ export function habitSchedule(value: unknown): HabitSchedule {
 }
 
 /** What it takes to start a habit, from the CLI or the panel. */
-export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule">;
+export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule"> &
+  Partial<Pick<Habit, "readOnly">>;
 
 /** A new, enabled habit first due at its next time after `now`. */
 export function newHabit(draft: HabitDraft, now: number): Habit {
