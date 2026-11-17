@@ -28,6 +28,13 @@ import {
   type WidgetKind,
 } from "../model/widgets";
 import { busyNote } from "../../irgats/model/irgatMessaging";
+import { decisionKey } from "../../notifications/model/decisionUrgency";
+import type { UserQuestionReply } from "../../sessions/model/userQuestion";
+import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
+import { projectName } from "../../../shared/lib/paths";
+import { buildShift, lastUserMessageAt, noteWaiting, type LaneOf } from "../model/shift";
+import { ShiftSummary, ShiftTimeline, ShiftTools, type ShiftRange } from "./ShiftPanel";
+import { WaitingCard, type WaitingItem } from "./WaitingCard";
 
 /**
  * Home: what needs the user, what the Irgats are doing, what got done, and
@@ -39,7 +46,33 @@ type Props = {
   unseenFinishedIds: ReadonlySet<string>;
   now: number;
   onOpenSession: (sessionId: string) => void;
+  /** Answer a request from Home; without these the card only opens the chat. */
+  onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny") => void;
+  onQuestionReply?: (sessionId: string, requestId: number, reply: UserQuestionReply) => void;
+  onQuestionInteraction?: (sessionId: string, requestId: number) => void;
 };
+
+/** Below this, "since you left" is too short to be worth a view of its own. */
+const AWAY_MIN_MS = 30 * 60_000;
+const AWAY_MAX_MS = 3 * 24 * 60 * 60_000;
+
+const laneOf: LaneOf = (session) => {
+  const irgat = irgatForSession(session.id);
+  if (irgat) {
+    const look = irgatLook(irgat);
+    return { key: `irgat:${irgat.id}`, name: look.name, color: look.color };
+  }
+  return { key: `session:${session.id}`, name: sessionDisplayTitle(session.title, session.harness) };
+};
+
+/** When the turn now running in a session began. */
+function turnStart(session: Session): number | undefined {
+  for (let index = session.blocks.length - 1; index >= 0; index--) {
+    const block = session.blocks[index];
+    if (block.role === "user" && !block.draft && block.startedAt != null) return block.startedAt;
+  }
+  return undefined;
+}
 
 function who(session: Session): string {
   const irgat = irgatForSession(session.id);
@@ -99,11 +132,55 @@ function planShares(now: number) {
   });
 }
 
-export function HomeView({ sessions, unseenFinishedIds, now, onOpenSession }: Props) {
+export function HomeView({
+  sessions,
+  unseenFinishedIds,
+  now,
+  onOpenSession,
+  onApproval,
+  onQuestionReply,
+  onQuestionInteraction,
+}: Props) {
   const visible = sessions.filter((session) => !session.ephemeral && !session.inboxAsk);
   const waiting = visible.flatMap((session) =>
     fleetRequests(session).map((request) => ({ session, request })),
   );
+  const waitingItems: WaitingItem[] = useMemo(() => {
+    const keys = waiting.map(({ session, request }) => decisionKey(session.id, request.kind, request.requestId));
+    const seen = noteWaiting(keys, now);
+    return waiting.map(({ session, request }, index) => {
+      const first = seen[keys[index]];
+      const start = turnStart(session);
+      const since = first == null ? start : start != null ? Math.max(first, start) : first;
+      return {
+        key: keys[index],
+        session,
+        request,
+        who: who(session),
+        project: isFreeChatCwd(session.cwd) ? "Chat" : projectName(session.cwd),
+        ...(since != null ? { since } : {}),
+      };
+    }).sort((a, b) => (a.since ?? now) - (b.since ?? now));
+    // The list is rebuilt when sessions change or the clock ticks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, now]);
+  const awayAt = useMemo(() => {
+    const at = lastUserMessageAt(visible);
+    return at != null && now - at >= AWAY_MIN_MS && now - at <= AWAY_MAX_MS ? at : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, now]);
+  const [picked, setPicked] = useState<ShiftRange>();
+  const range: ShiftRange = picked === "away" && awayAt == null ? "12h" : picked ?? (awayAt != null ? "away" : "12h");
+  const shift = useMemo(() => {
+    const from = range === "away" && awayAt != null ? awayAt : now - (range === "24h" ? 24 : 12) * 60 * 60_000;
+    return buildShift(visible, {
+      from,
+      to: now,
+      laneOf,
+      waiting: waitingItems.map((item) => ({ sessionId: item.session.id, ...(item.since != null ? { since: item.since } : {}) })),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, now, range, awayAt, waitingItems]);
   const working = visible.filter((session) => session.busy);
   const finished = visible.filter((session) => unseenFinishedIds.has(session.id) && !session.busy);
   const irgats = listIrgats();
@@ -134,7 +211,7 @@ export function HomeView({ sessions, unseenFinishedIds, now, onOpenSession }: Pr
   const plans = useMemo(() => planShares(now), [now]);
 
   return (
-    <div data-fleet-home className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+    <div data-fleet-home tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-none outline-none">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-5 py-5">
         <p className="text-[14px] text-content">
           {waiting.length || working.length
@@ -142,21 +219,25 @@ export function HomeView({ sessions, unseenFinishedIds, now, onOpenSession }: Pr
             : "All caught up."}
         </p>
 
-        <div className="grid gap-6 md:grid-cols-2">
-          {waiting.length ? (
-            <Section title="Waiting on you">
-              {waiting.slice(0, 6).map(({ session, request }) => (
-                <Row key={`${session.id}:${request.requestId}`} onClick={() => onOpenSession(session.id)}>
-                  <strong className="shrink-0 font-medium">{who(session)}</strong>
-                  <span className="truncate text-content/60">
-                    {request.kind === "approval"
-                      ? `wants to ${request.label}`
-                      : request.prompt.title ?? request.prompt.questions[0]?.prompt ?? "asks something"}
-                  </span>
-                </Row>
-              ))}
-            </Section>
+        <ShiftSummary shift={shift} range={range} awayAt={awayAt} onRange={setPicked} />
+
+        <div className={waitingItems.length ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" : "flex flex-col"}>
+          <ShiftTimeline shift={shift} onOpenSession={onOpenSession} />
+          {waitingItems.length ? (
+            <WaitingCard
+              items={waitingItems}
+              now={now}
+              onOpenSession={onOpenSession}
+              onApproval={onApproval}
+              onQuestionReply={onQuestionReply}
+              onQuestionInteraction={onQuestionInteraction}
+            />
           ) : null}
+        </div>
+
+        <ShiftTools tools={shift.tools} />
+
+        <div className="grid gap-6 md:grid-cols-2">
           {working.length ? (
             <Section title="Working now">
               {working.slice(0, 6).map((session) => (

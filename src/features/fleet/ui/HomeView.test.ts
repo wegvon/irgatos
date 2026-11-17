@@ -57,7 +57,88 @@ it("shows what waits, what works, what was done outside and what everyone keeps 
   expect(text).toContain("new PR in penduses");
   expect(text).toContain("Speak Turkish");
   expect(text).toContain("No widgets yet");
-  const row = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Fix login"))!;
+  const row = [...container.querySelectorAll("button")].find((b) => b.textContent === "Open chat")!;
   act(() => row.click());
   expect(open).toHaveBeenCalledWith("ask");
+});
+
+it("answers the waiting card with A, moves with J and lays out each agent's stretch", async () => {
+  const now = Date.now();
+  const hour = 60 * 60_000;
+  const first: Session = {
+    ...newSession("claude", "/p/app"),
+    id: "one",
+    title: "Deploy",
+    busy: true,
+    blocks: [
+      { id: "u", role: "user", text: "ship it", startedAt: now - 3 * hour, turnMetrics: { costUsd: 1.5 } },
+      { id: "r", role: "tool", text: "Read package.json", tool: { kind: "read", status: "completed", title: "Read package.json", preview: { kind: "read", path: "/p/app/package.json" } } },
+      { id: "m", role: "tool", text: "mcp__Gmail__search_threads", tool: { kind: "other", status: "failed", title: "mcp__Gmail__search_threads" } },
+      { id: "t", role: "tool", text: "Run a command", tool: { kind: "execute", status: "pending", title: "npm publish" }, approval: { requestId: 7 } },
+    ],
+  };
+  const second: Session = {
+    ...newSession("claude", "/p/site"),
+    id: "two",
+    title: "Docs",
+    blocks: [
+      { id: "u2", role: "user", text: "write docs", startedAt: now - 2 * hour, durationMs: 20 * 60_000 },
+      { id: "t2", role: "tool", text: "Run a command", tool: { kind: "execute", status: "pending", title: "rm -rf dist" }, approval: { requestId: 9 } },
+    ],
+  };
+  const approve = vi.fn();
+  await act(async () => {
+    root.render(
+      createElement(HomeView, {
+        sessions: [first, second],
+        unseenFinishedIds: new Set(),
+        now,
+        onOpenSession: vi.fn(),
+        onApproval: approve,
+      }),
+    );
+  });
+  const text = container.textContent ?? "";
+  expect(text).toContain("What each agent did");
+  expect(text).toContain("Waiting on you · 2");
+  expect(text).toContain("If you allow:");
+  expect(text).toContain("If you deny:");
+  expect(text).toContain("What it did");
+  expect(text).toContain("$1.50");
+  expect(container.querySelector('[data-shift-lane="Deploy"]')).not.toBeNull();
+  expect(container.querySelector('[data-shift-tool="Gmail"]')?.textContent).toContain("1 failed");
+  const home = container.querySelector<HTMLElement>("[data-fleet-home]")!;
+  const press = (key: string) =>
+    act(() => {
+      home.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  const focused = () => container.querySelector("[data-home-waiting] header strong")?.textContent;
+  const start = focused();
+  press("j");
+  expect(focused()).not.toBe(start);
+  press("a");
+  const answered = start === "Deploy" ? ["two", 9] : ["one", 7];
+  expect(approve).toHaveBeenCalledWith(answered[0], answered[1], "allow");
+});
+
+it("ignores A typed into a field on Home", async () => {
+  const now = Date.now();
+  const asking: Session = {
+    ...newSession("claude", "/p/app"),
+    id: "ask",
+    blocks: [
+      { id: "u", role: "user", text: "go", startedAt: now - 60_000 },
+      { id: "t", role: "tool", text: "Run a command", tool: { kind: "execute", status: "pending", title: "npm test" }, approval: { requestId: 1 } },
+    ],
+  };
+  const approve = vi.fn();
+  await act(async () => {
+    root.render(createElement(HomeView, { sessions: [asking], unseenFinishedIds: new Set(), now, onOpenSession: vi.fn(), onApproval: approve }));
+  });
+  const input = document.createElement("input");
+  container.querySelector("[data-fleet-home]")!.append(input);
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  });
+  expect(approve).not.toHaveBeenCalled();
 });

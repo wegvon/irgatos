@@ -475,6 +475,9 @@ export function FleetView({
           unseenFinishedIds={unseenFinishedIds}
           now={now}
           onOpenSession={onOpenSession}
+          onApproval={onApproval}
+          onQuestionReply={onQuestionReply}
+          onQuestionInteraction={onQuestionInteraction}
         />
       ) : agentsMode ? (
         <AgentTreeView
