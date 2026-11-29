@@ -1194,6 +1194,9 @@ import {
   type ResumedWorkspace,
 } from "./model/appLifecycle";
 
+// Same name as `opened_files::OPENED_FILES_EVENT` in Rust.
+const OPENED_FILES_EVENT = "opened_files";
+
 const SearchView = lazySurface(
   async () => {
     const module = await import("../features/search/ui/SearchView");
@@ -7767,6 +7770,27 @@ function Workspace({
     },
     [activateTab, insertBesideActive, closeIrgatView],
   );
+  // Markdown files the system handed over (Finder "Open With", a
+  // double-click, a launch path). Rust queues them; the window takes the
+  // queue on load and whenever it is told more arrived.
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
+  useEffect(() => {
+    const take = () => {
+      void invoke<string[]>("take_opened_files")
+        .then((paths) => {
+          for (const path of paths) {
+            onOpenFileRef.current(path, undefined, { exact: true, pin: true });
+          }
+        })
+        .catch(() => {});
+    };
+    take();
+    const listening = listen(OPENED_FILES_EVENT, take);
+    return () => {
+      void listening.then((unlisten) => unlisten());
+    };
+  }, []);
 
   const onOpenPlan = useCallback(
     (sessionId: string, blockId: string) => {

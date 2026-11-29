@@ -50,6 +50,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown", "mdx"],
+        "contentTypes": ["net.daringfireball.markdown"],
+        "name": "Markdown document",
+        "description": "Markdown document",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ],
     "resources": {},
     "macOS": {
       "entitlements": "Entitlements.plist",

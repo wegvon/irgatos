@@ -54,6 +54,7 @@ mod mcp;
 mod menu;
 mod notes;
 mod notifications;
+mod opened_files;
 mod pasteboard;
 mod pi_usage;
 mod project_logo;
@@ -271,8 +272,9 @@ pub fn run() {
     // so a second launch must reopen it instead of starting another instance.
     // Registered first so the duplicate exits before any setup runs.
     #[cfg(target_os = "windows")]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         let _ = window::show_hidden_or_open_new(app);
+        opened_files::open(app, opened_files::from_args(argv, Some(cwd.as_str())));
     }));
     let app = builder
         .plugin(tauri_plugin_process::init())
@@ -293,6 +295,9 @@ pub fn run() {
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
         .setup(|app| {
+            // macOS hands files over as an Opened event instead.
+            #[cfg(not(target_os = "macos"))]
+            opened_files::queue_launch_args();
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             automations::init(app.handle());
@@ -828,6 +833,7 @@ pub fn run() {
             project_logo::save_project_logo,
             project_logo::remove_project_logo,
             project_logo::forget_logo_file,
+            opened_files::take_opened_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Irgatos");
@@ -843,6 +849,12 @@ pub fn run() {
             {
                 let _ = window::show_hidden_or_open_new(handle);
             }
+        }
+        // Finder "Open With" or a double-click on a Markdown file.
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Opened { urls } => {
+            let paths = urls.iter().filter_map(|url| url.to_file_path().ok());
+            opened_files::open(handle, paths);
         }
         tauri::RunEvent::Ready => {
             #[cfg(target_os = "macos")]
