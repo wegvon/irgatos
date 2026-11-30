@@ -566,6 +566,30 @@ mod tests {
         assert_eq!(project_id(&json!({"cloudaicompanionProject": "bad id/../"})), None);
     }
 
+    /// Asks Google with this Mac's own `agy` sign-in and the fallback version.
+    /// `cargo test --lib antigravity_usage -- --ignored --nocapture`
+    #[test]
+    #[ignore = "live: needs agy signed in and the network"]
+    fn live_quota_accepts_the_fallback_user_agent() {
+        let fetched = fetch_sync(None);
+        println!(
+            "status={} http={:?} error={:?}",
+            fetched.status, fetched.http_status, fetched.error
+        );
+        for group in fetched.usage.iter().flat_map(|usage| &usage.groups) {
+            for bucket in &group.buckets {
+                println!(
+                    "{} / {} [{}]: {:.0}% left",
+                    group.label,
+                    bucket.label.as_deref().unwrap_or(&bucket.id),
+                    bucket.window,
+                    bucket.remaining_fraction * 100.0
+                );
+            }
+        }
+        assert_eq!(fetched.status, "ok");
+    }
+
     #[test]
     fn user_agent_uses_the_cli_family() {
         assert!(user_agent(Some("1.6.0")).starts_with("antigravity/cli/1.6.0 (irgatos; os_type="));
