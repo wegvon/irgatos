@@ -646,7 +646,7 @@ it("keeps streamed progress inside the status row and reveals the final reply wh
   expect(group?.textContent).not.toContain("Everything passed.");
 });
 
-it("keeps pending edit approvals actionable beside the compact status", () => {
+it("keeps pending edit approvals actionable, with what the agent said before them", () => {
   const onApproval = vi.fn();
   render(
     [
@@ -673,7 +673,9 @@ it("keeps pending edit approvals actionable beside the compact status", () => {
   );
   expect(status()).toBe("Waiting for approval…");
   expect(container.textContent).toContain("Approved edit preview");
-  expect(container.textContent).not.toContain("Ready to edit.");
+  // The approval hands the turn to the user: what the agent said before it
+  // is what they decide on, so it stays in the chat.
+  expect(container.textContent).toContain("Ready to edit.");
   const allow = Array.from(container.querySelectorAll("button")).find(
     (button) => button.textContent === "Allow",
   )!;
