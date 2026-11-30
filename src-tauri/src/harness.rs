@@ -3478,18 +3478,25 @@ mod tests {
     }
 
     /// A command the agent started in a group of its own, as Antigravity does.
+    /// It reports its pid once it leads that group.
     fn spawn_with_stray() -> (std::process::Child, u32) {
-        let child = spawn_group("perl -e 'setpgrp(0, 0); exec qw(sleep 30)' & wait");
-        let pid = child.id();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            // Only once perl has become `sleep` in its own group.
-            if let [stray] = stray_descendants(&[pid])[..] {
-                return (child, stray);
-            }
-            assert!(Instant::now() < deadline, "the stray never appeared");
-            thread::sleep(Duration::from_millis(20));
-        }
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "perl -e 'setpgrp(0, 0); $| = 1; print \"$$\\n\"; exec qw(sleep 30)' & wait",
+            ])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test process");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("piped stdout"))
+            .read_line(&mut line)
+            .expect("read the stray's pid");
+        let stray = line.trim().parse().expect("the stray's pid");
+        (child, stray)
     }
 
     fn gone_within(pid: u32, wait: Duration) -> bool {
