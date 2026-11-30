@@ -20,10 +20,12 @@ import {
 } from "../../core/preview";
 import { acpAgentInfo } from "../../core/acpSubagents";
 
-export type AntigravityModeId = "default" | "auto_edit" | "yolo";
+export type AntigravityModeId = "default" | "auto_edit";
 
 export type AntigravityPermissionRequest = {
   title: string;
+  /** The shell command, when the tool runs one. */
+  command?: string;
   kind?: string;
   callId?: string;
   preview?: ToolPreview;
@@ -53,19 +55,9 @@ export function antigravitySpawnCwd(binary: string, fallback: string): string {
   return separator >= 0 ? binary.slice(0, separator + 1) : fallback;
 }
 
-const MODE_CANDIDATES: Record<"default" | "auto_edit" | "yolo", string[]> = {
+const MODE_CANDIDATES: Record<AntigravityModeId, string[]> = {
   default: ["default", "ask"],
   auto_edit: ["auto_edit", "autoEdit", "accept_edits", "acceptEdits", "accept-edits"],
-  yolo: [
-    "yolo",
-    "bypassPermissions",
-    "bypass_permissions",
-    "full_access",
-    "full-access",
-    "auto_approve",
-    "auto-approve",
-    "turbo",
-  ],
 };
 
 /** Mode ids the agent advertised in session/new|load|resume (`modes.availableModes`). */
@@ -83,13 +75,14 @@ export function antigravityModeId(
   available: string[] = [],
 ): string {
   // No native plan mode. Use default and deny non-read permissions on the client.
-  const wanted: AntigravityModeId = planning
+  // Full access stays in default too: in YOLO Antigravity asks for nothing, so
+  // a command that mails people could not be put to the user. Irgatos allows
+  // everything else itself (autoPermissionOption).
+  const wanted: AntigravityModeId = planning || runtimeMode === "full-access"
     ? "default"
-    : runtimeMode === "full-access"
-      ? "yolo"
-      : runtimeMode === "auto-accept-edits"
-        ? "auto_edit"
-        : "default";
+    : runtimeMode === "auto-accept-edits"
+      ? "auto_edit"
+      : "default";
   const candidates = MODE_CANDIDATES[wanted];
   // Prefer the id the agent itself advertised; mode ids are not standardized.
   const lower = available.map((id) => id.toLowerCase());
@@ -105,7 +98,10 @@ export function autoPermissionOption(
   kind: string | undefined,
   optionIds: string[],
   optionKinds: Record<string, string> = {},
+  /** The command sends a message to other people: always the user's call. */
+  sends = false,
 ): string | null {
+  if (sends) return null;
   const readOnly = kind === "read" || kind === "search";
   if (
     runtimeMode !== "full-access" &&
@@ -123,6 +119,12 @@ export function permissionOptionId(
   optionKinds: Record<string, string> = {},
 ): string | null {
   return choosePermissionOption(decision, { ids: optionIds, kinds: optionKinds });
+}
+
+/** Antigravity names the command `CommandLine`, or `command_line` in YOLO. */
+function antigravityCommandLine(tool: Record<string, unknown>): string | undefined {
+  const input = asRecord(tool.rawInput) ?? asRecord(tool.raw_input) ?? {};
+  return stringField(input, "CommandLine") ?? stringField(input, "command_line");
 }
 
 export function permissionRequestFromAcp(
@@ -158,6 +160,7 @@ export function permissionRequestFromAcp(
 
   return {
     title,
+    command: command ?? extractShellCommand(tool) ?? antigravityCommandLine(tool),
     kind,
     callId:
       stringField(tool, "toolCallId") ??

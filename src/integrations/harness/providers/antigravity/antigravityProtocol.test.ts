@@ -6,7 +6,7 @@ import * as antigravity from "./antigravityProtocol";
 const providers = [
   { id: "antigravity", protocol: antigravity, mode: antigravity.antigravityModeId,
     blocks: antigravity.antigravityPromptBlocks,
-    modes: ["default", "auto_edit", "default", "yolo"], plan: "default" },
+    modes: ["default", "auto_edit", "default", "default"], plan: "default" },
 ] as const;
 
 describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, modes, plan }) => {
@@ -125,10 +125,24 @@ describe("antigravity permission fallbacks", () => {
     ] } };
     const ids = antigravity.availableModeIds(setup);
     expect(ids).toEqual(["default", "autoEdit", "bypassPermissions"]);
-    expect(antigravity.antigravityModeId("full-access", false, ids)).toBe("bypassPermissions");
+    // Full access is answered by Irgatos, never by the agent's own bypass mode.
+    expect(antigravity.antigravityModeId("full-access", false, ids)).toBe("default");
     expect(antigravity.antigravityModeId("auto-accept-edits", false, ids)).toBe("autoEdit");
     expect(antigravity.antigravityModeId("full-access", true, ids)).toBe("default");
-    expect(antigravity.antigravityModeId("full-access", false, [])).toBe("yolo");
+    expect(antigravity.antigravityModeId("full-access", false, [])).toBe("default");
+  });
+
+  it("never answers a command that sends a message, in any mode", () => {
+    const ids = ["allow_always", "allow", "deny"];
+    const kinds = { allow_always: "allow_always", allow: "allow_once", deny: "reject_once" };
+    expect(antigravity.autoPermissionOption("full-access", "execute", ids, kinds)).toBe("allow");
+    expect(antigravity.autoPermissionOption("full-access", "execute", ids, kinds, true)).toBeNull();
+    const request = antigravity.permissionRequestFromAcp({
+      toolCall: { toolCallId: "t", kind: "execute", title: "himalaya message send",
+        rawInput: { CommandLine: "himalaya message send < mail.eml", Cwd: "/tmp" } },
+      options: [{ optionId: "allow", kind: "allow_once" }],
+    });
+    expect(request.command).toBe("himalaya message send < mail.eml");
   });
 
   it("full access allows non-standard option shapes", () => {

@@ -32,6 +32,7 @@ import type {
   UserQuestion,
   UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
+import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
 import type {
   ApprovalDecision,
   HarnessEvent,
@@ -1002,11 +1003,12 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       request.optionKinds,
     );
   } else {
+    const sends = sendsMessage(request.command ?? request.title);
     optionId = autoPermissionOption(
-      live.runtimeMode, request.kind, request.optionIds, request.optionKinds,
+      live.runtimeMode, request.kind, request.optionIds, request.optionKinds, sends,
     );
     if (!optionId) {
-      if (live.runtimeMode === "full-access") {
+      if (live.runtimeMode === "full-access" && !sends) {
         // Full access should never reach the user; leave a trace of the shape
         // Antigravity sent so the mismatch can be fixed.
         live.onEvent({

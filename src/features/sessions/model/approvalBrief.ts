@@ -2,6 +2,7 @@ import { basename } from "../../../platform/tauri/fs";
 import type { Block, Session } from "./session";
 import { isThinkingBlock, toolCategory } from "./transcriptActivity";
 import { stepLabels } from "./agentRunCard";
+import { SENDS_MESSAGE } from "./outboundSend";
 
 /**
  * An approval in plain words: what will happen, why the agent wants it, what
@@ -110,7 +111,7 @@ const SHELL_RULES: Array<{ test: RegExp; effect: Effect }> = [
   {
     // Before the rules below: a mail command with "test" in its subject is
     // not a test run. A script written inline is read line by line as well.
-    test: /\bgog\b.*\b(?:send|reply|forward)\b|\bhimalaya\b.*\b(?:send|reply|forward|write)\b|(?:^|[\s/])(?:msmtp|sendmail|swaks|mutt|mailx)\b|^\s*mail\s|\bapp\s+mail\.send\b|\bsmtplib\b|chat\.postMessage|hooks\.slack\.com|api\.telegram\.org\/bot\S*\/send|discord(?:app)?\.com\/api\/webhooks/,
+    test: SENDS_MESSAGE,
     effect: {
       what: "Send a message",
       outside: true,

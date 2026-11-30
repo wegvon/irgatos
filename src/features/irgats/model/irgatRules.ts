@@ -1,3 +1,4 @@
+import { sendsMessage } from "../../sessions/model/outboundSend";
 import type { Block, Session } from "../../sessions/model/session";
 import {
   findIrgat,
@@ -157,6 +158,8 @@ export function ruleDecision(
   block: Block,
 ): "allow" | "handoff" | "ask" {
   if (!rules) return "ask";
+  // No rule sends a message to other people on the user's behalf.
+  if (sendsMessage(rawCommand(block))) return "ask";
   const level = rules[ruleCategory(block.tool?.kind, block)] ?? "ask";
   if (level === "allow") return "allow";
   if (level === "handoff") return "handoff";

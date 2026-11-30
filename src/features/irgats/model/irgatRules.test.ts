@@ -128,3 +128,18 @@ it("files web searches under everything else, not reading", () => {
   expect(ruleDecision(rules, step("search", "Grep TODO"))).toBe("allow");
   expect(ruleDecision(rules, step("search", "WebSearch: irgatos"))).toBe("ask");
 });
+
+it("never answers a command that sends a message, whatever the rule", () => {
+  const rules = parseIrgatRules({ execute: "allow", preapproved: ["gog"] });
+  expect(ruleDecision(rules, step("execute", "sleep 5"))).toBe("allow");
+  expect(
+    ruleDecision(rules, step("execute", "gog gmail send --to a@example.com --subject x")),
+  ).toBe("ask");
+  expect(ruleDecision(rules, step("execute", "himalaya message send < m.eml"))).toBe("ask");
+  expect(
+    ruleDecision(
+      parseIrgatRules({ execute: "preapproved", preapproved: ["gog"] }),
+      step("execute", "gog gmail send --to a@example.com"),
+    ),
+  ).toBe("ask");
+});

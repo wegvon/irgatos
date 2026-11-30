@@ -857,6 +857,29 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     }
   });
 
+  it("asks before a command that sends a message, even in full access", async () => {
+    const turn = provider.send({ ...input, runtimeMode: "full-access" });
+    await waitPrompt();
+    expect(mock.sent.find((m) => m.method === "session/set_mode")?.params?.modeId).toBe("default");
+    // An ordinary command is allowed without asking.
+    permission("execute", 100);
+    await vi.waitFor(() => expect(response(100)).toEqual({ outcome: { outcome: "selected", optionId: "yes" } }));
+    childListener()(JSON.stringify({ jsonrpc: "2.0", id: 101,
+      method: "session/request_permission", params: {
+        toolCall: { toolCallId: "tool-2", kind: "execute", title: "send_top10.py",
+          rawInput: { CommandLine: "cat << 'EOF' > send.py\nsubprocess.run(['gog', 'gmail', 'send', '--to', to])\nEOF\npython3 send.py" } },
+        options: [ { optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" } ],
+      },
+    }));
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested" && e.requestId === 101)).toBe(true));
+    expect(response(101)).toBeUndefined();
+    expect(events.some((e) => e.type === "status")).toBe(false);
+    provider.respond("thread", 101, "deny");
+    await vi.waitFor(() => expect(response(101)).toEqual({ outcome: { outcome: "selected", optionId: "no" } }));
+    finishPrompt();
+    await turn;
+  });
+
   it("ends a turn whose reply arrived and whose prompt never answers", async () => {
     vi.useFakeTimers();
     try {
