@@ -1699,13 +1699,77 @@ fn terminate_after(pid: u32, escalate: Duration) {
     }
     #[cfg(not(windows))]
     {
+        let strays = stray_descendants(&[pid]);
         signal_tree(pid, TreeSignal::Term);
+        signal_strays(&strays, TreeSignal::Term);
         thread::spawn(move || {
             thread::sleep(escalate);
             if tree_alive(pid) {
                 signal_tree(pid, TreeSignal::Kill);
             }
+            signal_strays(&strays, TreeSignal::Kill);
         });
+    }
+}
+
+/// Descendants of `roots` running outside their groups. Antigravity starts
+/// every command in a group of its own, so signalling the agent's group never
+/// reached it: quitting Irgatos left a mail script running. Read before the
+/// first signal, because once a parent dies its children are adopted by
+/// launchd and the link to the agent is gone.
+#[cfg(not(windows))]
+fn stray_descendants(roots: &[u32]) -> Vec<u32> {
+    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,pgid="]).output() else {
+        return Vec::new();
+    };
+    let rows: Vec<(u32, u32, u32)> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(str::parse::<u32>);
+            Some((fields.next()?.ok()?, fields.next()?.ok()?, fields.next()?.ok()?))
+        })
+        .collect();
+    let mut seen: Vec<u32> = roots.to_vec();
+    let mut frontier: Vec<u32> = roots.to_vec();
+    let mut strays = Vec::new();
+    while let Some(parent) = frontier.pop() {
+        for &(pid, ppid, pgid) in &rows {
+            if ppid != parent || pid <= 1 || seen.contains(&pid) {
+                continue;
+            }
+            seen.push(pid);
+            frontier.push(pid);
+            if !roots.contains(&pgid) {
+                strays.push(pid);
+            }
+        }
+    }
+    strays
+}
+
+/// Signals each stray and, when it leads one, its group. A pid is a group id
+/// only for that group's leader, so the group signal cannot hit a stranger.
+#[cfg(not(windows))]
+fn signal_strays(pids: &[u32], signal: TreeSignal) {
+    #[cfg(unix)]
+    {
+        let sig = match signal {
+            TreeSignal::Term => libc::SIGTERM,
+            TreeSignal::Kill => libc::SIGKILL,
+        };
+        for &pid in pids {
+            if !tree_alive(pid) {
+                continue;
+            }
+            unsafe {
+                libc::kill(-(pid as i32), sig);
+                libc::kill(pid as i32, sig);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pids, signal);
     }
 }
 
@@ -1721,9 +1785,12 @@ pub(crate) fn terminate_all(pids: &[u32]) {
         if pids.is_empty() {
             return;
         }
+        let strays = stray_descendants(&pids);
         for pid in &pids {
             signal_tree(*pid, TreeSignal::Term);
         }
+        signal_strays(&strays, TreeSignal::Term);
+        let pids: Vec<u32> = pids.iter().chain(&strays).copied().collect();
         wait_until_dead(&pids, Instant::now() + KILL_ALL_GRACE);
         let remaining: Vec<u32> = pids
             .iter()
@@ -3407,6 +3474,56 @@ mod tests {
         if !wait_dead(pid, &mut child) {
             let _ = child.kill();
             panic!("SIGTERM-ignoring process survived SIGKILL escalate");
+        }
+    }
+
+    /// A command the agent started in a group of its own, as Antigravity does.
+    fn spawn_with_stray() -> (std::process::Child, u32) {
+        let child = spawn_group("perl -e 'setpgrp(0, 0); exec qw(sleep 30)' & wait");
+        let pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // Only once perl has become `sleep` in its own group.
+            if let [stray] = stray_descendants(&[pid])[..] {
+                return (child, stray);
+            }
+            assert!(Instant::now() < deadline, "the stray never appeared");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn gone_within(pid: u32, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if !tree_alive(pid) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn terminate_reaches_a_command_in_its_own_group() {
+        let (mut child, stray) = spawn_with_stray();
+        terminate_after(child.id(), Duration::from_millis(100));
+        let stopped = gone_within(stray, Duration::from_secs(3));
+        let _ = child.wait();
+        if !stopped {
+            unsafe { libc::kill(stray as i32, libc::SIGKILL) };
+            panic!("a command in its own group outlived its agent");
+        }
+    }
+
+    #[test]
+    fn quitting_reaches_a_command_in_its_own_group() {
+        let (mut child, stray) = spawn_with_stray();
+        terminate_all(&[child.id()]);
+        let stopped = gone_within(stray, Duration::from_secs(3));
+        let _ = child.wait();
+        if !stopped {
+            unsafe { libc::kill(stray as i32, libc::SIGKILL) };
+            panic!("a command in its own group outlived the quit");
         }
     }
 
