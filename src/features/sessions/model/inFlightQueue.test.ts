@@ -13,7 +13,7 @@ function busySession(queued: QueuedMessage[]): Session {
 }
 
 describe("a turn cut by quitting", () => {
-  it("resumes on its own when the user said nothing since", () => {
+  it("can be resumed when the user said nothing since", () => {
     const after = markTurnInterrupted(busySession([]));
     expect(after.queueStatus).not.toBe("paused");
     expect(canAutoContinue(after)).toBe(true);

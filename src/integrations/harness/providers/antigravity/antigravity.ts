@@ -56,6 +56,8 @@ type Live = {
   modeIds: string[];
   muteUpdates: boolean;
   cancelled: boolean;
+  /** This turn ended itself on a question to the user; see handlePermission. */
+  askedUser: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
   stale: boolean;
   runtimeMode: RuntimeMode;
@@ -173,6 +175,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
       live.runtimeMode = input.runtimeMode;
       live.planning = input.intent === "plan";
       live.cancelled = false;
+      live.askedUser = false;
       live.muteUpdates = false;
       // From here until the prompt settles, a cancel can interrupt an
       // in-flight state-changing request whose server-side effect is
@@ -579,6 +582,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       modeIds: availableModeIds(setup),
       muteUpdates: didLoad,
       cancelled: false,
+      askedUser: false,
       stale: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
@@ -720,6 +724,13 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
       PROMPT_TIMEOUT_MS,
     );
     const stopReason = asRecord(result)?.stopReason;
+    // Ended on our own cancel after a question: a normal end, waiting on the
+    // user's answer.
+    if (live.askedUser && !live.cancelled) {
+      live.onEvent({ type: "message.completed" });
+      live.onEvent({ type: "reasoning.completed" });
+      return;
+    }
     if (live.cancelled || stopReason === "cancelled") return;
     // A fulfilled request is not necessarily a normal end: refusals,
     // truncations, and provider-specific reasons all surface as errors.
@@ -829,6 +840,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     !live.promptInFlight ||
     live.cancelled ||
     live.muteUpdates ||
+    live.askedUser ||
     request.optionIds.length === 0
   ) {
     optionId = null;
@@ -841,10 +853,20 @@ async function handlePermission(live: Live, id: number, params: unknown) {
   } else if (isQuestionToUser(request)) {
     // Antigravity asks the user through a permission on its notify tool, so
     // the question arrived as an Allow/Deny card nobody could answer in
-    // words. Say it in the chat as the agent's own text and let the tool
-    // through; the turn then ends and the user's reply is the next message.
+    // words, and allowing it only let the agent go on with its own pick.
+    // Say the question in the chat as the agent's text and end the turn
+    // here: the user's reply is the next message. The transport is recycled
+    // for that message, since a server-side cancel leaves its state unsure.
     live.onEvent({ type: "message.delta", text: `\n\n${request.title.trim()}` });
-    optionId = permissionOptionId("allow", request.optionIds, request.optionKinds);
+    live.askedUser = true;
+    live.stale = true;
+    // Nothing the agent does after the question reaches the chat.
+    live.muteUpdates = true;
+    await live.acp.respond(id, { outcome: { outcome: "cancelled" } });
+    void live.acp
+      .notify("session/cancel", { sessionId: live.acpSessionId })
+      .catch(() => undefined);
+    return;
   } else {
     optionId = autoPermissionOption(
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds,

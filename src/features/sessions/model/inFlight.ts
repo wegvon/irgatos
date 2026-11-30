@@ -63,9 +63,9 @@ export function inFlightRefs(
 
 export function quitWhileBusyMessage(count: number): string {
   if (count === 1) {
-    return "1 chat is still running. Quit anyway? It will resume when you reopen Irgatos.";
+    return "1 chat is still running. Quit anyway? It stops now and waits for you to resume it when you reopen Irgatos.";
   }
-  return `${count} chats are still running. Quit anyway? They will resume when you reopen Irgatos.`;
+  return `${count} chats are still running. Quit anyway? They stop now and wait for you to resume them when you reopen Irgatos.`;
 }
 
 /** Messages the user sent while the turn ran, which it never read. */
@@ -125,8 +125,9 @@ export function wasTurnInterrupted(session: Session): boolean {
 }
 
 /**
- * Provider thread exists and the quit note is still the last block.
- * A Continue (or any later user turn) appends after it, so this stays one-shot.
+ * Provider thread exists and the quit note is still the last block, so the
+ * turn could be picked up again. Nothing continues it on its own any more:
+ * the interruption banner's Resume does, when the user picks it.
  * Never while the user's own messages wait: those decide what happens next.
  */
 export function canAutoContinue(session: Session): boolean {
