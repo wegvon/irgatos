@@ -1157,7 +1157,11 @@ function AgentTranscriptComponent({
           const items = turnCache.turnItems(turn, settled, {
             managed,
             inlineWork,
-            waitingForAnswer: !settled && awaitingAnswer,
+            // An approval hands the turn to the user just as a question
+            // does: what the agent said before it is what they decide on,
+            // so it stays in the chat instead of folding into the activity.
+            waitingForAnswer:
+              !settled && (awaitingAnswer || hasPendingApproval(turn)),
             undeliveredMessageIds,
           });
           // Earlier activity groups have already been followed by prose or
