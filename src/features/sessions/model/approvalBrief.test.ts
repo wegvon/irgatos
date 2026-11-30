@@ -35,6 +35,25 @@ describe("approval brief", () => {
     expect(brief("git reset --hard HEAD~1").what).toBe("Discard uncommitted changes");
   });
 
+  it("says when a command sends a message, whatever else it mentions", () => {
+    const sent = { what: "Send a message", reversible: "no", risk: "high" };
+    expect(
+      brief("gog gmail send --to a@example.com --subject test --body test"),
+    ).toMatchObject(sent);
+    expect(brief("himalaya message send < mail.eml")).toMatchObject(sent);
+    expect(brief("cat body.txt | mail -s hello a@example.com")).toMatchObject(sent);
+    // A script written and run in one command, as the agent that mailed 45 people did.
+    expect(
+      brief(
+        "cat << 'EOF' > send.py\nimport subprocess\nsubprocess.run([\"gog\", \"gmail\", \"send\", \"--to\", to])\nEOF\npython3 send.py",
+      ),
+    ).toMatchObject(sent);
+    expect(brief("gog gmail drafts create --to a@example.com").what).not.toBe(
+      "Send a message",
+    );
+    expect(brief("gog gmail search test").what).not.toBe("Send a message");
+  });
+
   it("knows read-only, dependency and unknown commands", () => {
     expect(brief("git status && ls src").impact).toBe("Only reads. Nothing changes.");
     expect(brief("npm test 2>&1 > /dev/null").what).toBe("Run the tests");

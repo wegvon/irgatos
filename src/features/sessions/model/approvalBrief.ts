@@ -108,6 +108,19 @@ const SHELL_RULES: Array<{ test: RegExp; effect: Effect }> = [
     },
   },
   {
+    // Before the rules below: a mail command with "test" in its subject is
+    // not a test run. A script written inline is read line by line as well.
+    test: /\bgog\b.*\b(?:send|reply|forward)\b|\bhimalaya\b.*\b(?:send|reply|forward|write)\b|(?:^|[\s/])(?:msmtp|sendmail|swaks|mutt|mailx)\b|^\s*mail\s|\bapp\s+mail\.send\b|\bsmtplib\b|chat\.postMessage|hooks\.slack\.com|api\.telegram\.org\/bot\S*\/send|discord(?:app)?\.com\/api\/webhooks/,
+    effect: {
+      what: "Send a message",
+      outside: true,
+      impact: "Sends e-mail or a chat message that other people receive.",
+      reversible: "no",
+      undo: "No: a sent message cannot be taken back",
+      risk: "high",
+    },
+  },
+  {
     test: /\bgh\s+(?:pr|issue)\s+(?:create|comment|close|edit|review)\b|\bgh\s+api\b.*\s-X\s*(?:POST|PATCH|PUT|DELETE)\b/,
     effect: {
       what: "Post on GitHub",
