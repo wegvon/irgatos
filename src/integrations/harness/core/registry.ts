@@ -69,6 +69,8 @@ export type HarnessAdapter = {
   rewindLastTurn?(input: RewindLastTurnInput): Promise<RewindLastTurnResult>;
   steerTurn(input: SteerTurnInput): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
+  /** Leave a running turn in a state the provider can resume, before a quit kills it. */
+  settleBeforeQuit?(sessionId: string): Promise<void>;
   respondApproval(
     sessionId: string,
     requestId: number,
@@ -410,6 +412,13 @@ export async function cancelHarnessTurn(
   cancelIdlePark(sessionId);
   await adapter.cancelTurn(sessionId);
   scheduleIdlePark(harness, sessionId);
+}
+
+export async function settleHarnessBeforeQuit(
+  harness: HarnessId,
+  sessionId: string,
+): Promise<void> {
+  await getHarness(harness)?.settleBeforeQuit?.(sessionId);
 }
 
 export function respondHarnessApproval(

@@ -4,6 +4,7 @@ import {
   bindHarnessSession,
   forgetHarnessSession,
   isLiveHarness,
+  settleHarnessBeforeQuit,
 } from "../../integrations/harness/core/registry";
 import { killAllChildren } from "../../integrations/harness/core/child";
 import {
@@ -106,6 +107,23 @@ export function setQuitWorkspace(
   };
 }
 
+/** What a running agent gets to hear its cancel before the quit kills it. */
+const QUIT_SETTLE_MS = 400;
+
+/** After the state to resume from is saved; a failure here never blocks the quit. */
+async function settleRunningTurns(sessions: Session[]): Promise<void> {
+  const running = sessions.filter((session) => session.busy);
+  if (running.length === 0) return;
+  await Promise.all(
+    running.flatMap((session) =>
+      sessionChildHarnesses(session).map((harness) =>
+        settleHarnessBeforeQuit(harness, session.id).catch(() => undefined),
+      ),
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, QUIT_SETTLE_MS));
+}
+
 /**
  * Persist this window for a quit the coordinator has already confirmed.
  * Exiting is `confirm_quit`'s job, once every window has reported ready.
@@ -126,6 +144,7 @@ export async function handleQuitRequested(): Promise<boolean> {
         liveWorkspace.lastDockSide() ?? undefined,
         liveWorkspace.keepTab,
       );
+      await settleRunningTurns(liveWorkspace.sessions());
       return true;
     } catch {
       quitting = false;
@@ -500,6 +519,7 @@ async function confirmAndCloseWindow(
         projectTerminals,
         lastDockSide,
       );
+      await settleRunningTurns(sessions);
       await reapWindowRuntime(sessions, tabs, projectTerminals, false);
       await closeCurrentWindow();
     } catch {

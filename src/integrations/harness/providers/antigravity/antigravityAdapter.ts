@@ -5,6 +5,7 @@ import {
   respondAntigravityApproval,
   respondAntigravityQuestion,
   sendAntigravityTurn,
+  settleAntigravityBeforeQuit,
   steerAntigravityTurn,
   stopAntigravitySession,
 } from "./antigravity";
@@ -18,6 +19,7 @@ export const antigravityAdapter: HarnessAdapter = {
   sendTurn: sendAntigravityTurn,
   steerTurn: steerAntigravityTurn,
   cancelTurn: cancelAntigravityTurn,
+  settleBeforeQuit: settleAntigravityBeforeQuit,
   respondApproval: respondAntigravityApproval,
   respondQuestion: respondAntigravityQuestion,
   stopSession: stopAntigravitySession,

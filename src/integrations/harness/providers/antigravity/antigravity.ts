@@ -63,6 +63,12 @@ type Live = {
   cancelled: boolean;
   /** A typed answer to a question, sent as this turn's next prompt. */
   followUp?: string;
+  /** The agent wrote something in this prompt. */
+  spoke: boolean;
+  /** Tool calls of this prompt that have not finished. */
+  openTools: Set<string>;
+  /** Irgatos closed this turn because the agent answered and never did. */
+  unclosed: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
   stale: boolean;
   runtimeMode: RuntimeMode;
@@ -93,6 +99,12 @@ const PROMPT_TIMEOUT_MS = 30 * 60_000;
 // is ambiguous — a long quiet tool call is legitimate — so past this point we
 // surface a status note instead of killing the turn.
 const STALL_NOTIFY_MS = 120_000;
+// Killed in the middle of a command (a quit, a crash), Antigravity keeps that
+// command as unfinished in the saved conversation. Every later turn in the
+// chat then writes its reply and never answers session/prompt, so the chat
+// stayed "Working" with the reply folded away. A reply followed by this much
+// silence, with no tool call of the turn still running, is such a turn.
+const UNCLOSED_TURN_MS = 90_000;
 
 const AUTH_HELP = "Run `agy` once in Terminal to sign in.";
 
@@ -182,6 +194,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
       live.planning = input.intent === "plan";
       live.cancelled = false;
       live.followUp = undefined;
+      live.unclosed = false;
       live.muteUpdates = false;
       // From here until the prompt settles, a cancel can interrupt an
       // in-flight state-changing request whose server-side effect is
@@ -359,18 +372,68 @@ function noteActivity(live: Live): void {
   live.stallNotified = false;
   if (!live.promptInFlight) return;
   if (live.watchdog) clearTimeout(live.watchdog);
+  const waiting = () =>
+    liveByThread.get(live.threadId) === live &&
+    live.promptInFlight &&
+    live.approvals.size === 0 &&
+    live.questions.size === 0;
   live.watchdog = setTimeout(() => {
     live.watchdog = undefined;
-    if (liveByThread.get(live.threadId) !== live) return;
-    if (!live.promptInFlight) return;
-    if (live.approvals.size > 0 || live.questions.size > 0) return;
-    if (live.stallNotified) return;
-    live.stallNotified = true;
-    live.onEvent({
-      type: "status",
-      text: "Antigravity has been quiet for two minutes — its post-turn work may be stuck. Stop and resend to recover.",
-    });
-  }, STALL_NOTIFY_MS);
+    if (!waiting()) return;
+    if (live.spoke && live.openTools.size === 0) {
+      closeUnclosedTurn(live);
+      return;
+    }
+    live.watchdog = setTimeout(() => {
+      live.watchdog = undefined;
+      if (!waiting() || live.stallNotified) return;
+      live.stallNotified = true;
+      live.onEvent({
+        type: "status",
+        text: "Antigravity has been quiet for two minutes — its post-turn work may be stuck. Stop and resend to recover.",
+      });
+    }, STALL_NOTIFY_MS - UNCLOSED_TURN_MS);
+  }, UNCLOSED_TURN_MS);
+}
+
+/**
+ * End, as finished, a turn whose reply arrived and whose prompt never will.
+ * The process is recycled: the next message resumes the conversation on a
+ * fresh one.
+ */
+function closeUnclosedTurn(live: Live): void {
+  live.unclosed = true;
+  live.stale = true;
+  live.muteUpdates = true;
+  live.onEvent({
+    type: "status",
+    text: "Antigravity answered but did not end the turn, so Irgatos ended it.",
+  });
+  live.acp.rejectPending(new Error("turn left open"));
+  void live.acp
+    .notify("session/cancel", { sessionId: live.acpSessionId })
+    .catch(() => undefined);
+  setTimeout(() => {
+    if (liveByThread.get(live.threadId) === live && live.unclosed) {
+      void teardownLive(live);
+    }
+  }, CANCEL_TEARDOWN_MS);
+}
+
+/**
+ * Before a quit kills the process: tell the agent its turn is cancelled, so
+ * the saved conversation holds no unfinished command (see UNCLOSED_TURN_MS).
+ * Nothing the agent says after this reaches the app, whose state for the
+ * resume is already saved.
+ */
+export async function settleAntigravityBeforeQuit(sessionId: string): Promise<void> {
+  const live = liveByThread.get(sessionId);
+  if (!live?.promptInFlight) return;
+  live.muteUpdates = true;
+  unwatchChild(live.childKey);
+  await live.acp
+    .notify("session/cancel", { sessionId: live.acpSessionId })
+    .catch(() => undefined);
 }
 
 async function ensureLive(input: SendTurnInput, recycle: boolean): Promise<Live> {
@@ -603,6 +666,9 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       modeIds: availableModeIds(setup),
       muteUpdates: didLoad,
       cancelled: false,
+      spoke: false,
+      openTools: new Set(),
+      unclosed: false,
       stale: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
@@ -737,6 +803,8 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     live.promptInFlight = true;
     let result: unknown;
     for (;;) {
+      live.spoke = false;
+      live.openTools.clear();
       noteActivity(live);
       result = await live.acp.request(
         "session/prompt",
@@ -769,6 +837,11 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     live.onEvent({ type: "reasoning.completed" });
   } catch (error) {
     if (live.cancelled) return;
+    if (live.unclosed) {
+      live.onEvent({ type: "message.completed" });
+      live.onEvent({ type: "reasoning.completed" });
+      return;
+    }
     const failure = antigravityError(error);
     live.onEvent({
       type: "session.error",
@@ -799,6 +872,13 @@ function handleNotification(live: Live, method: string, params: unknown) {
   }
   if (live.muteUpdates) return;
   for (const event of live.subagents.route(params, eventsFromAcpUpdate(params))) {
+    if (event.type === "message.delta") live.spoke = true;
+    if (event.type === "tool.updated") {
+      const status = event.status?.toLowerCase();
+      if (status === "pending" || status === "in_progress") {
+        live.openTools.add(event.callId);
+      } else if (status) live.openTools.delete(event.callId);
+    }
     live.onEvent(event);
   }
 }

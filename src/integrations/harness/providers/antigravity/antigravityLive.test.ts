@@ -347,10 +347,11 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
       const turn = provider.send(input);
       await flush();
       expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(true);
-      // Traffic resets the silence clock.
+      // Traffic resets the silence clock. A running tool call is work, not a
+      // reply left open.
       await vi.advanceTimersByTimeAsync(119_000);
       childListener()(JSON.stringify({ jsonrpc: "2.0", method: "session/update",
-        params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "still here" } } },
+        params: { update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "sleep 300", kind: "execute", status: "in_progress" } },
       }));
       await vi.advanceTimersByTimeAsync(119_000);
       expect(events.some((e) => e.type === "status")).toBe(false);
@@ -854,6 +855,44 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
       vi.useRealTimers();
       mock.blockWrites = false;
     }
+  });
+
+  it("ends a turn whose reply arrived and whose prompt never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const turn = provider.send(input);
+      await flush();
+      childListener()(JSON.stringify({ jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "merhaba" } } },
+      }));
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(events.some((e) => e.type === "message.completed")).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await turn;
+      expect(events).toContainEqual({ type: "message.completed" });
+      expect(events.some((e) => e.type === "session.error")).toBe(false);
+      expect(mock.sent.some((m) => m.method === "session/cancel")).toBe(true);
+      // The next message resumes on a fresh process.
+      await vi.advanceTimersByTimeAsync(2_000);
+      vi.useRealTimers();
+      mock.autoPrompt = true;
+      await provider.send({ ...input, text: "next" });
+      expect(mock.spawn).toHaveBeenCalledTimes(2);
+      expect(mock.sent.some((m) => m.method === "session/resume")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a running turn on the wire before a quit, and says no more", async () => {
+    const turn = provider.send(input);
+    await waitPrompt();
+    await agy.settleAntigravityBeforeQuit("thread");
+    expect(mock.sent.findLast((m) => m.method === "session/cancel")?.params)
+      .toEqual({ sessionId: "provider-session" });
+    expect(mock.listeners.has(liveKey() ?? "")).toBe(false);
+    expect(events.some((e) => e.type === "message.completed")).toBe(false);
+    void turn.catch(() => undefined);
   });
 
   // Antigravity asks the user through a permission whose options are the

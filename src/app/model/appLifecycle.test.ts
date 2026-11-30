@@ -49,6 +49,7 @@ vi.mock("../../features/sessions/data/sessionStore", async (importOriginal) => {
 vi.mock("../../integrations/harness/core/registry", () => ({
   bindHarnessSession: vi.fn(),
   isLiveHarness: vi.fn(),
+  settleHarnessBeforeQuit: vi.fn().mockResolvedValue(undefined),
   forgetHarnessSession: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../../integrations/harness/core/child", () => ({
