@@ -70,6 +70,7 @@ mod search;
 mod secrets;
 mod self_update;
 mod semantic_index;
+mod send_guard;
 mod service_status;
 mod session_snapshots;
 mod session_store;

@@ -1026,6 +1026,7 @@ pub fn harness_spawn(
     crate::control::configure_child(&app, &session_id, &mut cmd);
     crate::lightpanda::configure_child(&app, &mut cmd);
     crate::commit_guard::configure_child(&app, &mut cmd);
+    crate::send_guard::configure_child(&mut cmd);
     // OpenCode 1.x serves one chat per process and reads extra config from
     // the environment; other harnesses get shared servers per session.
     if binary_provider.as_deref() == Some("opencode") && args.first().is_some_and(|a| a == "serve")
