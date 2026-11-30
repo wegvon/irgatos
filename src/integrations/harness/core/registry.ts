@@ -332,6 +332,11 @@ export function compactHarnessContext(
   });
 }
 
+/** True only for a registered provider that declares it takes no mid-turn messages. */
+export function refusesSteering(id: HarnessId | undefined): boolean {
+  return !!id && adapters.get(id)?.canSteer === false;
+}
+
 export function canSteerHarness(id: HarnessId): boolean {
   const adapter = adapters.get(id);
   if (!adapter?.live) return false;

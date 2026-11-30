@@ -29,7 +29,13 @@ import {
   type AppWindow,
 } from "../../sessions/model/appWindows";
 import { isImeComposition } from "../../../shared/lib/keyboard";
-import { ArrowUp, FolderPlus, Plus, SmilePlus } from "../../../shared/ui/icons";
+import {
+  ArrowUp,
+  FolderPlus,
+  Plus,
+  SmilePlus,
+  Square,
+} from "../../../shared/ui/icons";
 import { AttachmentChip } from "../../sessions/ui/AttachmentChip";
 import type { Attachment } from "../../sessions/model/session";
 import {
@@ -133,7 +139,8 @@ type Props = {
 /**
  * A messaging app's input for the Irgat: attach, type, send, whether or not
  * it is mid-reply; Escape stops a reply. Files dropped anywhere on the chat
- * attach here. Attach sits under the input, with any `controls` (the model
+ * attach here. While it replies and the field is empty, send becomes Stop.
+ * Attach sits under the input, with any `controls` (the model
  * and its effort) across from it, or beside the field when there are none;
  * checkout lives in the details panel. The pane passes the permission mode
  * in with the controls.
@@ -600,6 +607,18 @@ export function IrgatComposer({
             event.stopPropagation();
             return;
           }
+          if (
+            event.key === "Escape" &&
+            busy &&
+            onStop &&
+            !event.currentTarget.value.trim() &&
+            attachmentsRef.current.length === 0
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onStop();
+            return;
+          }
           if (event.key !== "Enter" || event.shiftKey) return;
           event.preventDefault();
           send();
@@ -626,7 +645,22 @@ export function IrgatComposer({
       ) : null}
     </div>
   );
-  const sendButton = (className: string) => (
+  // An empty field mid-reply offers Stop; anything typed is sent instead and
+  // waits for the reply, as before.
+  const showStop =
+    busy && !!onStop && !text.trim() && attachments.length === 0;
+  const sendButton = (className: string) =>
+    showStop ? (
+      <button
+        type="button"
+        aria-label="Stop"
+        title="Stop (Escape)"
+        onClick={() => onStop?.()}
+        className={`grid size-6.5 place-items-center rounded-md bg-white text-black transition-[background-color,transform] duration-150 hover:bg-white/90 active:scale-90 ${className}`}
+      >
+        <Square className="size-2.5 fill-current" strokeWidth={0} />
+      </button>
+    ) : (
     <button
       type="submit"
       aria-label="Send"
@@ -636,7 +670,7 @@ export function IrgatComposer({
     >
       <ArrowUp className="size-3.5" strokeWidth={2} />
     </button>
-  );
+    );
 
   return (
     <form

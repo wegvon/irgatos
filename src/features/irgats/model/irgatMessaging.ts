@@ -14,6 +14,7 @@ import type {
   Session,
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
+import { refusesSteering } from "../../../integrations/harness/core/registry";
 
 type UserCards = Parameters<typeof appendUser>[3];
 export type MessageDelivery = {
@@ -29,7 +30,9 @@ function clockTime(at: number): string {
 
 /**
  * One line for a message waiting on a busy Irgat: since when it works, its
- * current step, and that it reads the message once that step ends.
+ * current step, and when it reads the message. Providers that take messages
+ * mid-turn read it once the step ends; the rest (Antigravity, among others)
+ * only once the whole turn ends, so the line says Stop sends it now.
  */
 export function busyNote(session: Session): string | undefined {
   if (!session.busy) return undefined;
@@ -52,7 +55,9 @@ export function busyNote(session: Session): string | undefined {
   }
   const parts = [since ? `Working since ${clockTime(since)}` : "Working"];
   if (step) parts.push(`now: ${step}`);
-  return `${parts.join(" · ")}. It reads this when that step ends.`;
+  return refusesSteering(session.harness)
+    ? `${parts.join(" · ")}. It reads this when the turn ends; Stop to send it now.`
+    : `${parts.join(" · ")}. It reads this when that step ends.`;
 }
 
 /** Show the message now; the outbox only controls its delivery. */
