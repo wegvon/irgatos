@@ -22,11 +22,16 @@ import {
   antigravitySpawnCwd,
   permissionOptionId,
   permissionRequestFromAcp,
+  questionFromPermission,
   readConfigOptions,
   resolveSettingConfigId,
   sessionIdFromResult,
   type SessionConfigOption,
 } from "./antigravityProtocol";
+import type {
+  UserQuestion,
+  UserQuestionReply,
+} from "../../../../features/sessions/model/userQuestion";
 import type {
   ApprovalDecision,
   HarnessEvent,
@@ -56,14 +61,15 @@ type Live = {
   modeIds: string[];
   muteUpdates: boolean;
   cancelled: boolean;
-  /** This turn ended itself on a question to the user; see handlePermission. */
-  askedUser: boolean;
+  /** A typed answer to a question, sent as this turn's next prompt. */
+  followUp?: string;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
   stale: boolean;
   runtimeMode: RuntimeMode;
   planning: boolean;
   onEvent: (event: HarnessEvent) => void;
   approvals: Map<number, (decision: ApprovalDecision) => void>;
+  questions: Map<number, (reply: UserQuestionReply) => void>;
   promptInFlight: boolean;
   /** True while the owning turn may have state-changing requests in flight —
    *  a cancel here makes the transport indeterminate even mid-config. */
@@ -175,7 +181,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
       live.runtimeMode = input.runtimeMode;
       live.planning = input.intent === "plan";
       live.cancelled = false;
-      live.askedUser = false;
+      live.followUp = undefined;
       live.muteUpdates = false;
       // From here until the prompt settles, a cancel can interrupt an
       // in-flight state-changing request whose server-side effect is
@@ -227,6 +233,22 @@ export function respondAntigravityApproval(
   liveByThread.get(sessionId)?.approvals.get(requestId)?.(decision);
 }
 
+export function respondAntigravityQuestion(
+  sessionId: string,
+  requestId: number,
+  reply: UserQuestionReply,
+) {
+  liveByThread.get(sessionId)?.questions.get(requestId)?.(reply);
+}
+
+/** A retired or cancelled turn answers nothing: release every open card. */
+function releaseWaits(live: Live): void {
+  for (const resolve of live.approvals.values()) resolve("deny");
+  live.approvals.clear();
+  for (const resolve of live.questions.values()) resolve({ kind: "skipped" });
+  live.questions.clear();
+}
+
 export async function cancelAntigravityTurn(sessionId: string): Promise<void> {
   cancelEpoch.set(sessionId, (cancelEpoch.get(sessionId) ?? 0) + 1);
   // Also retire queued/in-flight lifecycle work: a cancel before the child
@@ -241,8 +263,7 @@ export async function cancelAntigravityTurn(sessionId: string): Promise<void> {
   // control request in flight may already have taken effect — either way this
   // transport's state is indeterminate, so the next send must not reuse it.
   if (live.turnActive) live.stale = true;
-  for (const resolve of live.approvals.values()) resolve("deny");
-  live.approvals.clear();
+  releaseWaits(live);
   // Unwind the local turn first: a blocked stdin must not keep the UI's send
   // promise (or this cancel) wedged. The wire notify is best-effort.
   live.acp.rejectPending(new Error("cancelled"));
@@ -325,8 +346,7 @@ function settleLive(live: Live): void {
     clearTimeout(live.watchdog);
     live.watchdog = undefined;
   }
-  for (const resolve of live.approvals.values()) resolve("deny");
-  live.approvals.clear();
+  releaseWaits(live);
 }
 
 /**
@@ -342,7 +362,8 @@ function noteActivity(live: Live): void {
   live.watchdog = setTimeout(() => {
     live.watchdog = undefined;
     if (liveByThread.get(live.threadId) !== live) return;
-    if (!live.promptInFlight || live.approvals.size > 0) return;
+    if (!live.promptInFlight) return;
+    if (live.approvals.size > 0 || live.questions.size > 0) return;
     if (live.stallNotified) return;
     live.stallNotified = true;
     live.onEvent({
@@ -582,12 +603,12 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       modeIds: availableModeIds(setup),
       muteUpdates: didLoad,
       cancelled: false,
-      askedUser: false,
       stale: false,
       runtimeMode: input.runtimeMode,
       planning: input.intent === "plan",
       onEvent: input.onEvent,
       approvals: new Map(),
+      questions: new Map(),
       promptInFlight: false,
       turnActive: false,
       stallNotified: false,
@@ -711,26 +732,29 @@ async function setConfigOption(
 
 async function prompt(live: Live, input: SendTurnInput): Promise<void> {
   try {
-    const blocks = antigravityPromptBlocks(input.text, input.attachments);
+    let blocks = antigravityPromptBlocks(input.text, input.attachments);
     if (blocks.length === 0) return;
     live.promptInFlight = true;
-    noteActivity(live);
-    const result = await live.acp.request(
-      "session/prompt",
-      {
-        sessionId: live.acpSessionId,
-        prompt: blocks,
-      },
-      PROMPT_TIMEOUT_MS,
-    );
-    const stopReason = asRecord(result)?.stopReason;
-    // Ended on our own cancel after a question: a normal end, waiting on the
-    // user's answer.
-    if (live.askedUser && !live.cancelled) {
-      live.onEvent({ type: "message.completed" });
-      live.onEvent({ type: "reasoning.completed" });
-      return;
+    let result: unknown;
+    for (;;) {
+      noteActivity(live);
+      result = await live.acp.request(
+        "session/prompt",
+        {
+          sessionId: live.acpSessionId,
+          prompt: blocks,
+        },
+        PROMPT_TIMEOUT_MS,
+      );
+      // The user typed their answer to a question (see askUser): the prompt
+      // that asked was cancelled, and the answer continues the same turn.
+      const followUp = live.followUp;
+      live.followUp = undefined;
+      if (!followUp || live.cancelled) break;
+      live.muteUpdates = false;
+      blocks = antigravityPromptBlocks(followUp);
     }
+    const stopReason = asRecord(result)?.stopReason;
     if (live.cancelled || stopReason === "cancelled") return;
     // A fulfilled request is not necessarily a normal end: refusals,
     // truncations, and provider-specific reasons all surface as errors.
@@ -798,27 +822,72 @@ async function handleRequest(
   });
 }
 
-/** Tool kinds that act on files, commands or the network; never a question. */
-const ACTING_KINDS = new Set(["read", "edit", "delete", "move", "search", "execute", "fetch"]);
-
 /**
- * A permission whose title is a sentence asking the user something, on a tool
- * that does nothing to files, commands or the network.
+ * Show Antigravity's question as a question card. A picked choice answers the
+ * permission and the turn goes on. A permission cannot carry typed words, so
+ * a typed answer cancels the asking prompt and is sent as the turn's next
+ * prompt; sent that way on the same process, the agent ties it to its
+ * question. Allowing the permission blindly, as Full access used to, made the
+ * agent go on with the first choice.
  */
-export function isQuestionToUser(request: { title: string; kind?: string }): boolean {
-  const title = request.title.trim();
-  if (request.kind && ACTING_KINDS.has(request.kind)) return false;
-  return (
-    title.length > 3 &&
-    title.length <= 600 &&
-    title.endsWith("?") &&
-    /\s/.test(title) &&
-    !/[|;&$`<>\n]/.test(title)
+async function askUser(
+  live: Live,
+  id: number,
+  question: UserQuestion,
+): Promise<void> {
+  const pending = new Promise<UserQuestionReply>((resolve) => {
+    live.questions.set(id, resolve);
+  });
+  live.onEvent({
+    type: "question.asked",
+    requestId: id,
+    title: question.prompt,
+    questions: [question],
+    callId: question.id,
+  });
+  const reply = await pending;
+  live.questions.delete(id);
+  // The wait itself was the silence; restart the stall clock.
+  noteActivity(live);
+  live.onEvent({
+    type: "question.resolved",
+    requestId: id,
+    decision: live.cancelled ? "cancelled" : reply.kind,
+  });
+  const answered = !live.cancelled && reply.kind === "answered" ? reply : null;
+  const picked = answered?.answers[question.id]?.find((optionId) =>
+    question.options.some((option) => option.id === optionId),
   );
+  if (picked) {
+    await live.acp.respond(id, {
+      outcome: { outcome: "selected", optionId: picked },
+    });
+    return;
+  }
+  const typed = answered?.custom?.[question.id]?.trim();
+  if (!typed) {
+    // Skipped: the agent is told the question was cancelled and carries on.
+    await live.acp.respond(id, { outcome: { outcome: "cancelled" } });
+    return;
+  }
+  live.onEvent({
+    type: "tool.updated",
+    callId: question.id,
+    status: "completed",
+    detail: typed,
+  });
+  live.followUp = `${question.prompt}\n${typed}`;
+  // The cancelled prompt's own closing chatter stays out of the chat.
+  live.muteUpdates = true;
+  await live.acp.respond(id, { outcome: { outcome: "cancelled" } });
+  void live.acp
+    .notify("session/cancel", { sessionId: live.acpSessionId })
+    .catch(() => undefined);
 }
 
 async function handlePermission(live: Live, id: number, params: unknown) {
   const request = permissionRequestFromAcp(params);
+  const question = questionFromPermission(params);
   // Protocol replies always flow; UI events are gated on the turn still being
   // live so a cancelled run cannot leave approval cards behind.
   if (
@@ -840,33 +909,18 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     !live.promptInFlight ||
     live.cancelled ||
     live.muteUpdates ||
-    live.askedUser ||
     request.optionIds.length === 0
   ) {
     optionId = null;
+  } else if (question) {
+    await askUser(live, id, question);
+    return;
   } else if (live.planning) {
     optionId = permissionOptionId(
       request.kind === "read" || request.kind === "search" ? "allow" : "deny",
       request.optionIds,
       request.optionKinds,
     );
-  } else if (isQuestionToUser(request)) {
-    // Antigravity asks the user through a permission on its notify tool, so
-    // the question arrived as an Allow/Deny card nobody could answer in
-    // words, and allowing it only let the agent go on with its own pick.
-    // Say the question in the chat as the agent's text and end the turn
-    // here: the user's reply is the next message. The transport is recycled
-    // for that message, since a server-side cancel leaves its state unsure.
-    live.onEvent({ type: "message.delta", text: `\n\n${request.title.trim()}` });
-    live.askedUser = true;
-    live.stale = true;
-    // Nothing the agent does after the question reaches the chat.
-    live.muteUpdates = true;
-    await live.acp.respond(id, { outcome: { outcome: "cancelled" } });
-    void live.acp
-      .notify("session/cancel", { sessionId: live.acpSessionId })
-      .catch(() => undefined);
-    return;
   } else {
     optionId = autoPermissionOption(
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds,

@@ -6,6 +6,10 @@ import {
 import type { AgentModel, ModelSetting, ModelSettingChoice } from "../../../../features/sessions/model/models";
 import type { Attachment, RuntimeMode, ToolPreview } from "../../../../features/sessions/model/session";
 import { normalizeTaskListStatus } from "../../../../features/sessions/model/taskList";
+import {
+  recommendedLabel,
+  type UserQuestion,
+} from "../../../../features/sessions/model/userQuestion";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 import {
   composeToolTitle,
@@ -164,6 +168,40 @@ export function permissionRequestFromAcp(
     optionIds,
     optionKinds,
   };
+}
+
+/**
+ * Antigravity asks the user through a permission on an `interaction_…` tool
+ * call: the title is the question and each option is one answer, all of kind
+ * `allow_once`, in every mode including YOLO. Seen on the wire with agy-acp
+ * 1.4.5. A question without choices arrives as plain message text instead.
+ */
+export function questionFromPermission(params: unknown): UserQuestion | null {
+  const rec = asRecord(params);
+  const tool = asRecord(rec?.toolCall) ?? asRecord(rec?.tool_call);
+  if (!tool) return null;
+  const callId =
+    stringField(tool, "toolCallId") ?? stringField(tool, "tool_call_id") ?? "";
+  const prompt = stringField(tool, "title")?.trim();
+  if (!callId.startsWith("interaction_") || !prompt) return null;
+  const options = (Array.isArray(rec?.options) ? rec.options : []).flatMap(
+    (item) => {
+      const option = asRecord(item) ?? {};
+      const id = stringField(option, "optionId");
+      const raw = stringField(option, "name")?.trim();
+      if (!id || !raw) return [];
+      const marked = recommendedLabel(raw);
+      return [
+        {
+          id,
+          label: marked.label,
+          ...(marked.recommended ? { wireLabel: raw, recommended: true } : {}),
+        },
+      ];
+    },
+  );
+  if (options.length === 0) return null;
+  return { id: callId, prompt, multiSelect: false, allowCustom: true, options };
 }
 
 export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {

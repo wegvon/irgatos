@@ -855,4 +855,86 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
       mock.blockWrites = false;
     }
   });
+
+  // Antigravity asks the user through a permission whose options are the
+  // answers; shape recorded from agy-acp 1.4.5.
+  function question(id = 100) {
+    childListener()(JSON.stringify({ jsonrpc: "2.0", id,
+      method: "session/request_permission", params: {
+        toolCall: { toolCallId: "interaction_1", status: "pending", title: "Which colour?", rawInput: {} },
+        options: [ { optionId: "1", name: "Red", kind: "allow_once" }, { optionId: "2", name: "Blue", kind: "allow_once" } ],
+      },
+    }));
+  }
+  const asked = () => events.find((e) => e.type === "question.asked");
+
+  it("shows a question as a card with its choices, even in full access", async () => {
+    const turn = provider.send({ ...input, runtimeMode: "full-access" });
+    await waitPrompt();
+    question();
+    await vi.waitFor(() => expect(asked()).toBeTruthy());
+    expect(asked()).toMatchObject({ requestId: 100, title: "Which colour?", questions: [{
+      id: "interaction_1", allowCustom: true,
+      options: [{ id: "1", label: "Red" }, { id: "2", label: "Blue" }],
+    }] });
+    expect(response()).toBeUndefined();
+    expect(events.some((e) => e.type === "approval.requested")).toBe(false);
+    agy.respondAntigravityQuestion("thread", 100, { kind: "answered", answers: { interaction_1: ["2"] } });
+    await vi.waitFor(() => expect(response()).toEqual({ outcome: { outcome: "selected", optionId: "2" } }));
+    expect(events).toContainEqual({ type: "question.resolved", requestId: 100, decision: "answered" });
+    expect(mock.sent.some((m) => m.method === "session/cancel")).toBe(false);
+    finishPrompt();
+    await turn;
+    expect(events).toContainEqual({ type: "message.completed" });
+  });
+
+  it("sends a typed answer as the same turn's next prompt", async () => {
+    const turn = provider.send(input);
+    await waitPrompt();
+    question();
+    await vi.waitFor(() => expect(asked()).toBeTruthy());
+    agy.respondAntigravityQuestion("thread", 100, {
+      kind: "answered", answers: {}, custom: { interaction_1: " Green " },
+    });
+    await vi.waitFor(() => expect(response()).toEqual({ outcome: { outcome: "cancelled" } }));
+    await vi.waitFor(() => expect(mock.sent.some((m) => m.method === "session/cancel")).toBe(true));
+    // What the cancelled prompt says on its way out stays out of the chat.
+    childListener()(JSON.stringify({ jsonrpc: "2.0", method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "context canceled" } } },
+    }));
+    mock.promptStop = "cancelled";
+    finishPrompt();
+    await vi.waitFor(() =>
+      expect(mock.sent.filter((m) => m.method === "session/prompt")).toHaveLength(2));
+    expect(mock.sent.findLast((m) => m.method === "session/prompt")?.params?.prompt)
+      .toEqual([{ type: "text", text: "Which colour?\nGreen" }]);
+    childListener()(JSON.stringify({ jsonrpc: "2.0", method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "Green it is." } } },
+    }));
+    mock.promptStop = "end_turn";
+    finishPrompt();
+    await turn;
+    expect(events.filter((e) => e.type === "message.delta")).toEqual([
+      { type: "message.delta", text: "Green it is." },
+    ]);
+    expect(events).toContainEqual({ type: "message.completed" });
+    expect(mock.kill).not.toHaveBeenCalled();
+  });
+
+  it("closes the question card when the turn is stopped or the question skipped", async () => {
+    const turn = provider.send(input);
+    await waitPrompt();
+    question();
+    await vi.waitFor(() => expect(asked()).toBeTruthy());
+    agy.respondAntigravityQuestion("thread", 100, { kind: "skipped" });
+    await vi.waitFor(() => expect(response()).toEqual({ outcome: { outcome: "cancelled" } }));
+    expect(events).toContainEqual({ type: "question.resolved", requestId: 100, decision: "skipped" });
+    expect(mock.sent.some((m) => m.method === "session/cancel")).toBe(false);
+    question(101);
+    await vi.waitFor(() => expect(events.filter((e) => e.type === "question.asked")).toHaveLength(2));
+    await provider.cancel("thread");
+    await turn;
+    await vi.waitFor(() => expect(response(101)).toEqual({ outcome: { outcome: "cancelled" } }));
+    expect(events).toContainEqual({ type: "question.resolved", requestId: 101, decision: "cancelled" });
+  });
 });
