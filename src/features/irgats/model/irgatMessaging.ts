@@ -60,6 +60,38 @@ export function busyNote(session: Session): string | undefined {
     : `${parts.join(" · ")}. It reads this when that step ends.`;
 }
 
+/**
+ * A typed message waits behind a working Irgat, or behind messages that are
+ * on their way. Messages held back for the user (a quit cut their turn, or a
+ * send failed) do not hold a new one: it goes now, and they keep waiting for
+ * Resume.
+ */
+export function typedMessageWaits(
+  session: Pick<Session, "busy" | "queuedMessages" | "queueStatus">,
+): boolean {
+  return (
+    !!session.busy ||
+    (!!session.queuedMessages?.length && session.queueStatus !== "paused")
+  );
+}
+
+/**
+ * What Stop does to the messages waiting on the stopped turn. An Irgat whose
+ * agent takes no message mid-turn was told "Stop to send it now", so they go.
+ * Everywhere else, and for messages already held back, Stop holds them.
+ */
+export function queueStatusAfterStop(
+  session: Pick<Session, "harness" | "queuedMessages" | "queueStatus">,
+  isIrgat: boolean,
+): "active" | "paused" {
+  return isIrgat &&
+    refusesSteering(session.harness) &&
+    session.queueStatus !== "paused" &&
+    !session.queuedMessages?.some((message) => message.error)
+    ? "active"
+    : "paused";
+}
+
 /** Show the message now; the outbox only controls its delivery. */
 export function enqueueIrgatMessage(
   session: Session,

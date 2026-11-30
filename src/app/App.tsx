@@ -47,6 +47,8 @@ import {
 import {
   acknowledgeIrgatMessage,
   enqueueIrgatMessage,
+  queueStatusAfterStop,
+  typedMessageWaits,
 } from "../features/irgats/model/irgatMessaging";
 import {
   cancelIrgatReport,
@@ -8379,7 +8381,7 @@ function Workspace({
       if (
         irgat &&
         !options?.queuedMessageId &&
-        (current.busy || current.queuedMessages?.length)
+        typedMessageWaits(current)
       ) {
         const next = sessionsRef.current.map((session) =>
           session.id === sessionId
@@ -12072,7 +12074,13 @@ function Workspace({
             : stopped;
           const ready = { ...completed, worktreePreparing: undefined };
           return ready.queuedMessages?.length
-            ? { ...ready, queueStatus: "paused" }
+            ? {
+                ...ready,
+                queueStatus: queueStatusAfterStop(
+                  s,
+                  !!irgatForSession(sessionId),
+                ),
+              }
             : ready;
         }),
       );
