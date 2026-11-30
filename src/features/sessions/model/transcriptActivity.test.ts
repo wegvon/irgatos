@@ -254,6 +254,42 @@ describe("groupIrgatTurnItems", () => {
     ).toEqual(["plan"]);
   });
 
+  it("keeps a written reply in the chat when the agent works on after it", () => {
+    const report =
+      "Doğruladım, önceki önerilerin bir kısmı tutmadı.\n\n### Elenenler\n1. AWS BYOIP\n2. GEO tarayıcıları";
+    const blocks: Block[] = [
+      { id: "user", role: "user", text: "Check the numbers" },
+      note("intro", "Checking the sources."),
+      shell("research"),
+      note("report", report),
+      shell("more"),
+      note("aside", "Now the second source."),
+      shell("last"),
+    ];
+    for (const live of [true, false]) {
+      expect(groupIrgatTurnItems(blocks, { live })).toMatchObject([
+        { type: "block", block: { id: "user" } },
+        { type: "activity", blocks: [{ id: "intro" }, { id: "research" }] },
+        { type: "block", block: { id: "report" } },
+        {
+          type: "activity",
+          blocks: [{ id: "more" }, { id: "aside" }, { id: "last" }],
+        },
+      ]);
+    }
+    // One long paragraph is a reply as well.
+    const long: Block[] = [
+      blocks[0],
+      note("long", "Bu uzun bir açıklama. ".repeat(20)),
+      shell("after"),
+    ];
+    expect(groupIrgatTurnItems(long)).toMatchObject([
+      { type: "block", block: { id: "user" } },
+      { type: "block", block: { id: "long" } },
+      { type: "activity", blocks: [{ id: "after" }] },
+    ]);
+  });
+
   it("keeps replies after mid-turn follow-ups visible while tools continue", () => {
     const blocks: Block[] = [
       { id: "user", role: "user", text: "Review the PR" },

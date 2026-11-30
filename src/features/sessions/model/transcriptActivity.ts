@@ -180,6 +180,22 @@ export function isProseBlock(block: Block): boolean {
   return block.role === "assistant" && !!block.text.trim();
 }
 
+/** Past this length a line is a reply, not an aside between two steps. */
+const MAX_ASIDE_LENGTH = 240;
+
+/**
+ * A short aside between steps ("Now the tests."): one plain paragraph. Anything
+ * longer or structured is a reply the agent wrote for the user to read.
+ */
+export function isAsideProse(block: Block): boolean {
+  const text = block.text.trim();
+  return (
+    isProseBlock(block) &&
+    text.length <= MAX_ASIDE_LENGTH &&
+    !/\n\s*\n|^\s{0,3}(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\||```)/m.test(text)
+  );
+}
+
 /** First paragraph of a folded prose block, stripped to one plain line. */
 export function proseSummary(text: string): string {
   const body = text.replace(/```[\s\S]*?(?:```|$)/g, " ");
@@ -520,10 +536,11 @@ export function groupTurnItems(
 }
 
 /**
- * A Irgat keeps its process, including the opening message, in the activity
- * trail. Live prose stays there until the user joins the running turn; replies
- * after a delivered follow-up stay visible even when more work arrives.
- * Settling reveals the trailing reply for uninterrupted turns.
+ * A Irgat keeps its process, including short asides between steps, in the
+ * activity trail. A reply the agent wrote out stays in the chat even when
+ * more work follows it. Live asides stay in the trail until the user joins the
+ * running turn; replies after a delivered follow-up stay visible even when
+ * more work arrives. Settling reveals the trailing reply for uninterrupted turns.
  * Cards, notices and interjections keep their
  * own rows, and work resumed after a yielded reply does not absorb that reply.
  */
@@ -609,7 +626,7 @@ export function groupIrgatTurnItems(
       // A reply already delivered before background work resumed stays put.
       !(boundary < items.length && index === boundary - 1) &&
       (item.type !== "block" ||
-        isProseBlock(item.block) ||
+        isAsideProse(item.block) ||
         isToolBlock(item.block))
     ) {
       work.push(...(item.type === "block" ? [item.block] : item.blocks));
