@@ -787,6 +787,25 @@ async function handleRequest(
   });
 }
 
+/** Tool kinds that act on files, commands or the network; never a question. */
+const ACTING_KINDS = new Set(["read", "edit", "delete", "move", "search", "execute", "fetch"]);
+
+/**
+ * A permission whose title is a sentence asking the user something, on a tool
+ * that does nothing to files, commands or the network.
+ */
+export function isQuestionToUser(request: { title: string; kind?: string }): boolean {
+  const title = request.title.trim();
+  if (request.kind && ACTING_KINDS.has(request.kind)) return false;
+  return (
+    title.length > 3 &&
+    title.length <= 600 &&
+    title.endsWith("?") &&
+    /\s/.test(title) &&
+    !/[|;&$`<>\n]/.test(title)
+  );
+}
+
 async function handlePermission(live: Live, id: number, params: unknown) {
   const request = permissionRequestFromAcp(params);
   // Protocol replies always flow; UI events are gated on the turn still being
@@ -819,6 +838,13 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       request.optionIds,
       request.optionKinds,
     );
+  } else if (isQuestionToUser(request)) {
+    // Antigravity asks the user through a permission on its notify tool, so
+    // the question arrived as an Allow/Deny card nobody could answer in
+    // words. Say it in the chat as the agent's own text and let the tool
+    // through; the turn then ends and the user's reply is the next message.
+    live.onEvent({ type: "message.delta", text: `\n\n${request.title.trim()}` });
+    optionId = permissionOptionId("allow", request.optionIds, request.optionKinds);
   } else {
     optionId = autoPermissionOption(
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds,
