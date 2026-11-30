@@ -117,6 +117,8 @@ const cancelEpoch = new Map<string, number>();
 // Bumped by user-intent invalidation (cancel/stop/forget) — never by internal
 // recycles. Lifecycle work validates the epoch captured at submission so
 // queued steps cannot resurrect a session the user already abandoned.
+/** How long a cancelled turn keeps its child before Stop ends it. */
+const CANCEL_TEARDOWN_MS = 1_500;
 const sessionEpoch = new Map<string, number>();
 // Startup, teardown, and replacement serialize through this chain per thread:
 // concurrent first sends share one startup, and a failed start lets the next
@@ -244,6 +246,16 @@ export async function cancelAntigravityTurn(sessionId: string): Promise<void> {
   void live.acp
     .notify("session/cancel", { sessionId: live.acpSessionId })
     .catch(() => undefined);
+  // session/cancel ends the prompt, not the commands Antigravity started in
+  // the background (a mail run, a long script), which outlive the turn in its
+  // process. Stop means stop: once the cancel had a moment to land, end this
+  // generation's child and its process group. The thread resumes on a fresh
+  // child with the next message. A turn started since then keeps it.
+  setTimeout(() => {
+    if (liveByThread.get(sessionId) === live && live.cancelled) {
+      void teardownLive(live);
+    }
+  }, CANCEL_TEARDOWN_MS);
 }
 
 /**

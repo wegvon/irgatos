@@ -68,14 +68,29 @@ export function quitWhileBusyMessage(count: number): string {
   return `${count} chats are still running. Quit anyway? They will resume when you reopen Irgatos.`;
 }
 
+/** Messages the user sent while the turn ran, which it never read. */
+function hasWaitingUserMessages(session: Session): boolean {
+  return (session.queuedMessages ?? []).some(
+    (message) => !message.irgatSessionCompletion,
+  );
+}
+
 /**
  * Seal streams/tools and record that a real quit cut the turn short.
  * Idempotent for the current turn only — a later turn after Continue still
  * gets a fresh note. Matching any interrupt in the transcript would skip
  * resume on the second quit.
+ *
+ * Messages typed during the cut turn come back paused: they may say "stop"
+ * (quitting is often how a runaway turn was ended), so none is sent, and the
+ * turn is not continued, until the user picks Resume.
  */
 export function markTurnInterrupted(session: Session): Session {
-  const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
+  const sealed = {
+    ...sealOpenWork(stopStreaming(session)),
+    busy: false,
+    ...(hasWaitingUserMessages(session) ? { queueStatus: "paused" as const } : {}),
+  };
   if (lastBlockIsInterrupt(sealed)) return sealed;
   return {
     ...sealed,
@@ -112,12 +127,14 @@ export function wasTurnInterrupted(session: Session): boolean {
 /**
  * Provider thread exists and the quit note is still the last block.
  * A Continue (or any later user turn) appends after it, so this stays one-shot.
+ * Never while the user's own messages wait: those decide what happens next.
  */
 export function canAutoContinue(session: Session): boolean {
   return (
     !session.worktreeRemoved &&
     !!session.providerSessionId &&
     !session.busy &&
+    !hasWaitingUserMessages(session) &&
     lastBlockIsInterrupt(session)
   );
 }
