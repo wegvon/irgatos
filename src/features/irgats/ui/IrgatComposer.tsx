@@ -135,7 +135,8 @@ type Props = {
  * it is mid-reply; Escape stops a reply. Files dropped anywhere on the chat
  * attach here. Attach sits under the input, with any `controls` (the model
  * and its effort) across from it, or beside the field when there are none;
- * permissions and checkout live in the details panel.
+ * checkout lives in the details panel. The pane passes the permission mode
+ * in with the controls.
  */
 export function IrgatComposer({
   sessionId,

@@ -101,6 +101,7 @@ import { RedlineReviewTray } from "../../redline/ui/RedlineReviewTray";
 import { IrgatComposer } from "../../irgats/ui/IrgatComposer";
 import type { LaunchedSessionView } from "../../irgats/model/irgatSpawnedSessions";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
+import { AccessPicker } from "./AccessPicker";
 import { ContextMeter } from "./ContextMeter";
 import { UsageChips } from "../../../app/shell/UsageFooter";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
@@ -1577,6 +1578,20 @@ const LocalSessionPane = memo(function LocalSessionPane({
                           accountPicker={false}
                           variant="composer"
                         />
+                        {/* The same mode as Settings > Permissions on the
+                            Irgat's page, here so a chat that keeps asking can
+                            be switched without leaving it. */}
+                        {session.harness !== "fx" ? (
+                          <AccessPicker
+                            value={session.runtimeMode}
+                            harness={session.harness}
+                            busy={session.busy}
+                            variant="plain"
+                            onChange={(mode) =>
+                              onRuntimeModeChange(session.id, mode)
+                            }
+                          />
+                        ) : null}
                         <ModelPicker
                           harness={session.harness}
                           model={session.model}
