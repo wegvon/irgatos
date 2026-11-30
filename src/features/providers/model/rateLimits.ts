@@ -1,7 +1,7 @@
 import { asRecord } from "../../../integrations/harness/providers/codex/codexProtocol";
 
 export type RateLimitProvider =
-  "claude" | "codex" | "opencode" | "devin" | "cursor";
+  "claude" | "codex" | "opencode" | "devin" | "cursor" | "antigravity";
 
 /** Why a provider has no usage to show, when it is not an error. */
 export type RateLimitUnavailableReason =
@@ -46,6 +46,11 @@ export type ProviderRateLimits = {
   extraUsageBalance?: number | null;
   /** Cursor-only spend and plan detail for the billing cycle. */
   cursor?: CursorPlanUsage | null;
+  /**
+   * Antigravity-only: every model group it meters. `session` and `weekly`
+   * above are the default (Gemini) group; see antigravityLimitsForModel.
+   */
+  antigravity?: AntigravityPlanUsage | null;
   /** Set with `status: "unavailable"` when the cause is known. */
   reason?: RateLimitUnavailableReason | null;
   updatedAt: number;
@@ -453,6 +458,109 @@ export function parseCursorUsage(usage: CursorUsage): ProviderRateLimits {
     error: null,
     status: "ok",
   };
+}
+
+/** What the `fetch_antigravity_usage` command reads from Antigravity. */
+export type AntigravityUsage = {
+  plan?: string | null;
+  groups: {
+    id: string;
+    label: string;
+    buckets: {
+      id: string;
+      label?: string | null;
+      window: "session" | "weekly" | "other" | string;
+      /** Remaining share, 0–1. */
+      remainingFraction: number;
+      resetsAt?: number | null;
+    }[];
+  }[];
+};
+
+export type AntigravityQuotaGroup = {
+  id: string;
+  label: string;
+  session: RateLimitWindow | null;
+  weekly: RateLimitWindow | null;
+};
+
+export type AntigravityPlanUsage = {
+  plan: string | null;
+  groups: AntigravityQuotaGroup[];
+};
+
+/** Antigravity's own models; everything else it serves (Claude, GPT) is one shared pool. */
+function isGeminiGroup(group: { id: string; label: string }): boolean {
+  return /gemini/i.test(`${group.id} ${group.label}`);
+}
+
+/**
+ * Antigravity meters model groups separately (Gemini, and Claude with GPT),
+ * each with a 5-hour and a weekly window. The snapshot's own windows are the
+ * Gemini group's, or the first group's when there is none.
+ */
+export function parseAntigravityUsage(usage: AntigravityUsage): ProviderRateLimits {
+  const window = (
+    bucket: AntigravityUsage["groups"][number]["buckets"][number] | undefined,
+    windowMinutes: number,
+  ): RateLimitWindow | null =>
+    bucket && Number.isFinite(bucket.remainingFraction)
+      ? {
+          usedPercent: clampUsedPercent(100 - bucket.remainingFraction * 100),
+          windowMinutes,
+          resetsAt: parseResetTimestamp(bucket.resetsAt),
+        }
+      : null;
+  const groups: AntigravityQuotaGroup[] = (usage.groups ?? [])
+    .map((group) => ({
+      id: group.id,
+      label: group.label,
+      session: window(
+        group.buckets.find((bucket) => bucket.window === "session"),
+        SESSION_WINDOW_MINUTES,
+      ),
+      weekly: window(
+        group.buckets.find((bucket) => bucket.window === "weekly"),
+        WEEKLY_WINDOW_MINUTES,
+      ),
+    }))
+    .filter((group) => group.session || group.weekly);
+  const primary = groups.find(isGeminiGroup) ?? groups[0] ?? null;
+  return {
+    provider: "antigravity",
+    session: primary?.session ?? null,
+    weekly: primary?.weekly ?? null,
+    monthly: null,
+    resetCredits: null,
+    antigravity: { plan: usage.plan?.trim() || null, groups },
+    updatedAt: Date.now(),
+    error: null,
+    status: groups.length > 0 ? "ok" : "unavailable",
+    ...(groups.length > 0
+      ? {}
+      : { reason: "unsupported" as const }),
+  };
+}
+
+/**
+ * The group that meters `model`: Gemini models use the Gemini group, any
+ * other model (Claude, GPT) the shared one. Unknown models keep the default.
+ */
+export function antigravityLimitsForModel(
+  limits: ProviderRateLimits,
+  model: string | null | undefined,
+): ProviderRateLimits {
+  const groups = limits.antigravity?.groups;
+  if (!groups?.length || !model) return limits;
+  const gemini = /gemini/i.test(model);
+  const thirdParty = /claude|gpt|opus|sonnet|haiku|openai/i.test(model);
+  if (!gemini && !thirdParty) return limits;
+  const group = groups.find((candidate) =>
+    gemini ? isGeminiGroup(candidate) : !isGeminiGroup(candidate),
+  );
+  return group
+    ? { ...limits, session: group.session, weekly: group.weekly }
+    : limits;
 }
 
 /**

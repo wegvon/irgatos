@@ -466,6 +466,7 @@ function usePlanName(
   }, [provider, accountId, reads, limits.updatedAt]);
 
   if (provider === "cursor") return limits.cursor?.plan ?? null;
+  if (provider === "antigravity") return limits.antigravity?.plan ?? null;
   if (provider === "opencode") return limits.status === "ok" ? "OpenCode Go" : null;
   return identityPlan;
 }

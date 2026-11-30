@@ -1689,7 +1689,8 @@ function irgatUsageProviders(harness: HarnessId): RateLimitProvider[] {
   return harness === "claude" ||
     harness === "codex" ||
     harness === "opencode" ||
-    harness === "devin"
+    harness === "devin" ||
+    harness === "antigravity"
     ? [harness]
     : [];
 }

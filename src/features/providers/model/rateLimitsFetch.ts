@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "../../../platform/tauri/fs";
 import {
   errorRateLimits,
+  parseAntigravityUsage,
   parseClaudeOAuthUsage,
   parseCodexRateLimits,
   parseCursorUsage,
   parseDevinUsage,
   parseOpencodeGoUsage,
   unavailableRateLimits,
+  type AntigravityUsage,
   type CursorUsage,
   type DevinUsage,
   type ProviderRateLimits,
@@ -17,6 +19,7 @@ import type { ProviderAccountIdentity } from "./providerAccountIdentity";
 import {
   inspectHarnessBinary,
   killChild,
+  resolveAntigravityBinary,
   resolveClaudeBinary,
   resolveCodexBinary,
   resolveCursorBinary,
@@ -217,6 +220,66 @@ export async function fetchCursorRateLimits(): Promise<ProviderRateLimits> {
     return errorRateLimits(
       "cursor",
       error instanceof Error ? error.message : "Cursor usage unavailable",
+    );
+  }
+}
+
+type AntigravityUsageFetch = {
+  status: "ok" | "error" | "unavailable" | string;
+  reason?: string | null;
+  httpStatus?: number | null;
+  usage?: AntigravityUsage | null;
+  error?: string | null;
+};
+
+/** Map a host usage result onto the shared snapshot; unknown shapes fail closed. */
+export function antigravityRateLimitsFromFetch(
+  result: AntigravityUsageFetch,
+): ProviderRateLimits {
+  if (result.status === "ok" && result.usage) {
+    const parsed = parseAntigravityUsage(result.usage);
+    if (parsed.session || parsed.weekly) return parsed;
+    return errorRateLimits("antigravity", "Antigravity usage response was unexpected");
+  }
+  if (result.status === "unavailable") {
+    const reason = UNAVAILABLE_REASONS.find((value) => value === result.reason);
+    return unavailableRateLimits(
+      "antigravity",
+      result.error?.trim() || "Antigravity is not signed in",
+      reason ?? "not-signed-in",
+    );
+  }
+  return errorRateLimits(
+    "antigravity",
+    result.error?.trim() || "Antigravity usage unavailable",
+  );
+}
+
+/**
+ * Antigravity's 5-hour and weekly quota per model group. The host reads the
+ * `agy` login from the Keychain and asks the same backend `agy /usage` does;
+ * that backend is not a documented API, so failures stay errors, never zero.
+ */
+export async function fetchAntigravityRateLimits(): Promise<ProviderRateLimits> {
+  try {
+    await resolveAntigravityBinary();
+  } catch {
+    return unavailableRateLimits(
+      "antigravity",
+      "Antigravity ACP server not found",
+      "not-installed",
+    );
+  }
+  try {
+    return antigravityRateLimitsFromFetch(
+      await invoke<AntigravityUsageFetch>("fetch_antigravity_usage", {
+        cliVersion: null,
+      }),
+    );
+  } catch (error) {
+    return errorRateLimits(
+      "antigravity",
+      error instanceof Error ? error.message : "Antigravity usage unavailable",
     );
   }
 }

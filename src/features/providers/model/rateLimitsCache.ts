@@ -10,6 +10,7 @@ import {
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
   fetchCursorRateLimits,
+  fetchAntigravityRateLimits,
   fetchDevinRateLimits,
   fetchOpencodeGoRateLimits,
 } from "./rateLimitsFetch";
@@ -72,6 +73,7 @@ const idle: Record<RateLimitProvider, ProviderRateLimits> = {
   opencode: idleRateLimits("opencode"),
   devin: idleRateLimits("devin"),
   cursor: idleRateLimits("cursor"),
+  antigravity: idleRateLimits("antigravity"),
 };
 
 export function useCachedRateLimits(
@@ -128,7 +130,9 @@ export function loadRateLimits(
               ? fetchDevinRateLimits()
               : provider === "cursor"
                 ? fetchCursorRateLimits()
-                : fetchOpencodeGoRateLimits(),
+                : provider === "antigravity"
+                  ? fetchAntigravityRateLimits()
+                  : fetchOpencodeGoRateLimits(),
       );
       publish(key, result);
       return result;

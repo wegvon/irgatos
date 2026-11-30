@@ -13,6 +13,7 @@ import {
   remoteUsageAccountId,
 } from "../../features/providers/model/rateLimitsFetch";
 import {
+  antigravityLimitsForModel,
   errorRateLimits,
   unavailableRateLimits,
   type RateLimitProvider,
@@ -248,6 +249,7 @@ export function UsageChips({
   const wantCodex = providers.includes("codex");
   const wantOpencode = providers.includes("opencode");
   const wantDevin = providers.includes("devin");
+  const wantAntigravity = providers.includes("antigravity");
   const [now, setNow] = useState(() => Date.now());
   const [refreshing, setRefreshing] = useState(false);
   const [, setAccountsVersion] = useState(0);
@@ -270,6 +272,11 @@ export function UsageChips({
   const cachedCodex = useCachedRateLimits("codex", codexAccountId);
   const opencode = useCachedRateLimits("opencode");
   const devin = useCachedRateLimits("devin");
+  // One login per machine; the meter follows the session's model group.
+  const antigravity = antigravityLimitsForModel(
+    useCachedRateLimits("antigravity"),
+    session?.model,
+  );
   const claude = claudeAccountAvailable
     ? cachedClaude
     : unavailableRateLimits(
@@ -298,6 +305,7 @@ export function UsageChips({
       void loadRateLimits("codex", codexAccountId);
     if (wantOpencode) void loadRateLimits("opencode");
     if (wantDevin) void loadRateLimits("devin");
+    if (wantAntigravity) void loadRateLimits("antigravity");
   }, [
     claudeAccountAvailable,
     claudeAccountId,
@@ -307,6 +315,7 @@ export function UsageChips({
     wantCodex,
     wantOpencode,
     wantDevin,
+    wantAntigravity,
   ]);
 
   const refresh = useCallback(() => {
@@ -319,6 +328,8 @@ export function UsageChips({
       jobs.push(loadRateLimits("codex", codexAccountId, true));
     if (wantOpencode) jobs.push(loadRateLimits("opencode", "default", true));
     if (wantDevin) jobs.push(loadRateLimits("devin", "default", true));
+    if (wantAntigravity)
+      jobs.push(loadRateLimits("antigravity", "default", true));
     const run = Promise.allSettled(jobs)
       .then(() => undefined)
       .finally(() => {
@@ -336,6 +347,7 @@ export function UsageChips({
     wantCodex,
     wantOpencode,
     wantDevin,
+    wantAntigravity,
   ]);
 
   useEffect(() => {
@@ -461,7 +473,8 @@ export function UsageChips({
   );
 
   const showOpencodeChip = wantOpencode && opencode.status !== "unavailable";
-  const showUsage = wantClaude || wantCodex || showOpencodeChip || wantDevin;
+  const showUsage =
+    wantClaude || wantCodex || showOpencodeChip || wantDevin || wantAntigravity;
   const claudeAccountProps =
     accountPicker && !remote
     ? {
@@ -537,6 +550,14 @@ export function UsageChips({
           project={project}
           variant={variant}
           onReconnect={reconnectDevin}
+        />
+      ) : null}
+      {wantAntigravity ? (
+        <UsageProviderChip
+          limits={antigravity}
+          now={now}
+          project={project}
+          variant={variant}
         />
       ) : null}
       <button

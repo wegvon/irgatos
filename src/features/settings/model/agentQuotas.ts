@@ -15,6 +15,7 @@ export const QUOTA_PROVIDERS = [
   "cursor",
   "opencode",
   "devin",
+  "antigravity",
 ] as const satisfies readonly RateLimitProvider[];
 
 export type QuotaProvider = (typeof QUOTA_PROVIDERS)[number];
@@ -57,6 +58,7 @@ export const QUOTA_SIGN_IN_COMMAND: Record<QuotaProvider, string> = {
   cursor: "agent login",
   opencode: "opencode auth login",
   devin: "devin auth login",
+  antigravity: "agy",
 };
 
 /** Plain-language reason a row shows no numbers, per provider and state. */
@@ -88,6 +90,7 @@ const QUOTA_CLI_NAME: Record<QuotaProvider, string> = {
   cursor: "Cursor",
   opencode: "OpenCode",
   devin: "Devin",
+  antigravity: "Antigravity",
 };
 
 const QUOTA_UNSUPPORTED_MESSAGE: Record<
@@ -103,6 +106,8 @@ const QUOTA_UNSUPPORTED_MESSAGE: Record<
   opencode: () =>
     "OpenCode has no plan quota of its own. Limits show here only with an OpenCode Go subscription.",
   devin: () => "Devin did not report a quota for this plan.",
+  antigravity: (limits) =>
+    limits.error || "Antigravity did not report a quota for this account.",
 };
 
 export type QuotaMeter = {
@@ -180,6 +185,21 @@ export function quotaFacts(limits: ProviderRateLimits): string[] {
       );
     } else if (cursor.onDemandUsed != null && cursor.onDemandUsed > 0) {
       facts.push(`On-demand ${formatDollars(cursor.onDemandUsed)} used`);
+    }
+  }
+  const groups = limits.antigravity?.groups ?? [];
+  if (groups.length > 1) {
+    const left = (window: RateLimitWindow | null) =>
+      window ? `${Math.round(100 - clampUsedPercent(window.usedPercent))}% left` : null;
+    for (const group of groups) {
+      const shown = group.session === limits.session && group.weekly === limits.weekly;
+      const parts = [
+        group.session ? `5-hour ${left(group.session)}` : null,
+        group.weekly ? `weekly ${left(group.weekly)}` : null,
+      ].filter(Boolean);
+      facts.push(
+        `${group.label}${shown ? " (above)" : ""}: ${parts.join(" · ")}`,
+      );
     }
   }
   if (limits.extraUsageBalance != null) {
