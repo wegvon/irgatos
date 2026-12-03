@@ -471,7 +471,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
-        Command::new("git")
+        Command::new(crate::harness::tool("git"))
             .args(args)
             .current_dir(dir)
             .status()

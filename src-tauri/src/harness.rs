@@ -1719,7 +1719,7 @@ fn terminate_after(pid: u32, escalate: Duration) {
 /// launchd and the link to the agent is gone.
 #[cfg(not(windows))]
 fn stray_descendants(roots: &[u32]) -> Vec<u32> {
-    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,pgid="]).output() else {
+    let Ok(output) = Command::new(tool("ps")).args(["-axo", "pid=,ppid=,pgid="]).output() else {
         return Vec::new();
     };
     let rows: Vec<(u32, u32, u32)> = String::from_utf8_lossy(&output.stdout)
@@ -2043,7 +2043,7 @@ fn snapshot_processes() -> Vec<ProcessSnapshot> {
 /// not pid 1, so the marker (not ppid) is what identifies them.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn snapshot_from_ps() -> Vec<ProcessSnapshot> {
-    let mut cmd = Command::new("ps");
+    let mut cmd = Command::new(tool("ps"));
     #[cfg(target_os = "macos")]
     {
         cmd.args(["-axww", "-o", "pid=", "-o", "ppid=", "-o", "command="]);
@@ -2121,7 +2121,7 @@ fn read_harness_parents(pids: &[u32]) -> HashMap<u32, u32> {
         .map(|pid| pid.to_string())
         .collect::<Vec<_>>()
         .join(",");
-    let mut cmd = Command::new("ps");
+    let mut cmd = Command::new(tool("ps"));
     #[cfg(target_os = "macos")]
     {
         cmd.args(["-Eww", "-p", &list, "-o", "pid=", "-o", "command="]);
@@ -2954,6 +2954,48 @@ fn is_cursor_agent(path: &Path) -> bool {
 /// resolvers each asking `command -v` meant six shell startups per probe.
 pub(crate) fn which_via_login_shell(name: &str) -> Option<PathBuf> {
     which_in_path(&gui_search_path(), name)
+}
+
+/// The file a bare tool name (`git`, `ps`) runs, found once.
+///
+/// Started by name, a tool is looked for in every folder on PATH in turn, and
+/// macOS makes and destroys a process for each folder that lacks it: one
+/// `git` cost nine processes on a Mac with Homebrew ninth on PATH, one `ps`
+/// fourteen. A turn runs hundreds of these, which stalled the whole machine.
+/// The full path starts exactly one.
+pub(crate) fn tool(name: &str) -> PathBuf {
+    found_tool(name, None)
+}
+
+/// As [`tool`], for a command given the login-shell PATH: found on that PATH,
+/// which is where the command itself would have been looked for.
+pub(crate) fn gui_tool(name: &str) -> PathBuf {
+    found_tool(name, Some(gui_search_path()))
+}
+
+fn found_tool(name: &str, path: Option<String>) -> PathBuf {
+    static FOUND: Mutex<Option<HashMap<(String, bool), PathBuf>>> = Mutex::new(None);
+    let key = (name.to_string(), path.is_some());
+    let known = FOUND
+        .lock()
+        .ok()
+        .and_then(|found| found.as_ref()?.get(&key).cloned())
+        // An upgrade or uninstall moves it: look again.
+        .filter(|file| file.is_file());
+    if let Some(file) = known {
+        return file;
+    }
+    let Some(file) = path
+        .or_else(|| std::env::var("PATH").ok())
+        .and_then(|path| which_in_path(&path, name))
+    else {
+        // Not installed, or no PATH: the name fails the way it always did.
+        return PathBuf::from(name);
+    };
+    if let Ok(mut found) = FOUND.lock() {
+        found.get_or_insert_with(HashMap::new).insert(key, file.clone());
+    }
+    file
 }
 
 fn which_in_path(path: &str, name: &str) -> Option<PathBuf> {
@@ -3924,6 +3966,19 @@ mod tests {
         );
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_tool_is_started_by_its_full_path() {
+        // A bare name makes the system try every PATH folder with a process each.
+        let sh = tool("sh");
+        assert!(sh.is_absolute() && sh.is_file(), "{sh:?}");
+        assert_eq!(tool("sh"), sh);
+        assert_eq!(
+            tool("no-such-tool-irgatos"),
+            PathBuf::from("no-such-tool-irgatos")
+        );
     }
 
     #[test]

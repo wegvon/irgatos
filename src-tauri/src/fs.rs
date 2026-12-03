@@ -4647,7 +4647,7 @@ pub(crate) fn resolve_repo_path(root: &Path, relative: &str) -> Result<String, S
 }
 
 fn git_cmd() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut cmd);
     cmd
 }
@@ -4660,6 +4660,8 @@ fn git_cmd_for_args_with_path(args: &[&str], gui_path: impl FnOnce() -> String) 
         Some("commit" | "push" | "pull" | "fetch" | "clone")
     ) {
         // Signers, hooks, credential helpers, and git-lfs may need the login-shell PATH.
+        cmd = Command::new(crate::harness::gui_tool("git"));
+        crate::hide_window_console(&mut cmd);
         cmd.env("PATH", gui_path());
     }
     cmd
@@ -7134,7 +7136,7 @@ mod tests {
     #[test]
     fn list_dir_marks_ignored_with_git_semantics() {
         let dir = tmp("list-dir-git");
-        let init = Command::new("git")
+        let init = Command::new(crate::harness::tool("git"))
             .args(["init"])
             .current_dir(&dir.0)
             .output();
@@ -7189,7 +7191,7 @@ mod tests {
         std::fs::create_dir_all(dir.0.join("node_modules")).unwrap();
         std::fs::write(dir.0.join("node_modules").join("pkg.js"), "x\n").unwrap();
 
-        let init = Command::new("git")
+        let init = Command::new(crate::harness::tool("git"))
             .args(["init"])
             .current_dir(&dir.0)
             .output();
@@ -7197,7 +7199,7 @@ mod tests {
         if !init.status.success() {
             return;
         }
-        let add = Command::new("git")
+        let add = Command::new(crate::harness::tool("git"))
             .args(["add", "tracked.ts", ".gitignore"])
             .current_dir(&dir.0)
             .status();
@@ -7240,12 +7242,12 @@ mod tests {
     }
 
     fn init_git(dir: &Path, branch: &str, origin: Option<&str>) -> bool {
-        let init = Command::new("git").args(["init"]).current_dir(dir).output();
+        let init = Command::new(crate::harness::tool("git")).args(["init"]).current_dir(dir).output();
         let Ok(init) = init else { return false };
         if !init.status.success() {
             return false;
         }
-        let head = Command::new("git")
+        let head = Command::new(crate::harness::tool("git"))
             .args(["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])
             .current_dir(dir)
             .status();
@@ -7253,7 +7255,7 @@ mod tests {
             return false;
         }
         if let Some(url) = origin {
-            let remote = Command::new("git")
+            let remote = Command::new(crate::harness::tool("git"))
                 .args(["remote", "add", "origin", url])
                 .current_dir(dir)
                 .status();
@@ -7297,7 +7299,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
-        Command::new("git")
+        Command::new(crate::harness::tool("git"))
             .args([
                 "-c",
                 "user.name=Irgatos",
@@ -8325,7 +8327,7 @@ mod tests {
         if !init_git_commit(&repo.0, &[("a.txt", "alpha\n")]) {
             return;
         }
-        if Command::new("git")
+        if Command::new(crate::harness::tool("git"))
             .args(["init", "--bare"])
             .current_dir(&origin.0)
             .status()
@@ -8359,7 +8361,7 @@ mod tests {
         if !init_git_commit(&repo.0, &[("a.txt", "alpha\n")]) {
             return;
         }
-        if Command::new("git")
+        if Command::new(crate::harness::tool("git"))
             .args(["init", "--bare"])
             .current_dir(&origin.0)
             .status()
@@ -8396,7 +8398,7 @@ mod tests {
         if !init_git_commit(&repo.0, &[("a.txt", "alpha\n")]) {
             return;
         }
-        if Command::new("git")
+        if Command::new(crate::harness::tool("git"))
             .args(["init", "--bare"])
             .current_dir(&origin.0)
             .status()
@@ -8432,7 +8434,7 @@ mod tests {
         if !init_git_commit(&a.0, &[("a.txt", "alpha\n")]) {
             return;
         }
-        if Command::new("git")
+        if Command::new(crate::harness::tool("git"))
             .args(["init", "--bare"])
             .current_dir(&origin.0)
             .status()
@@ -8445,7 +8447,7 @@ mod tests {
         if !git(&a.0, &["remote", "add", "origin", &origin_url])
             || !git(&a.0, &["push", "-u", "origin", "main"])
             || !git(&origin.0, &["symbolic-ref", "HEAD", "refs/heads/main"])
-            || Command::new("git")
+            || Command::new(crate::harness::tool("git"))
                 .args(["clone", "-b", "main", &origin_url, "."])
                 .current_dir(&b.0)
                 .status()
@@ -9635,7 +9637,7 @@ mod tests {
         if !init_git_commit(&repo.0, &[("a.txt", "alpha\n")]) {
             return;
         }
-        if Command::new("git")
+        if Command::new(crate::harness::tool("git"))
             .args(["init", "--bare"])
             .current_dir(&origin.0)
             .status()

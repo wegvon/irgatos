@@ -590,7 +590,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = Command::new(crate::harness::tool("git"))
             .args(["-c", "protocol.file.allow=always"])
             .args(args)
             .current_dir(dir)
@@ -900,7 +900,7 @@ mod tests {
                 "cherry-pick",
             ),
         ] {
-            let status = Command::new("git")
+            let status = Command::new(crate::harness::tool("git"))
                 .args(&start)
                 .current_dir(&local.0)
                 .output()

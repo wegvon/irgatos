@@ -742,7 +742,7 @@ fn proc_cmdline_label(pid: i32) -> Option<String> {
 #[cfg(unix)]
 fn ps_label(pid: i32) -> Option<String> {
     use std::process::Command;
-    let output = Command::new("ps")
+    let output = Command::new(crate::harness::tool("ps"))
         .args(["-p", &pid.to_string(), "-o", "args="])
         .output()
         .ok()?;

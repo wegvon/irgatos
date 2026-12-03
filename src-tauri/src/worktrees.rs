@@ -34,7 +34,7 @@ pub struct Worktrees {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut command);
     let output = command
         .arg("-C")

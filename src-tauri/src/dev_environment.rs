@@ -72,7 +72,7 @@ pub(crate) fn command_line_runs(signature: &[String], command_line: &str) -> boo
 
 /// `pid command…` for every process, from `ps`.
 fn process_list() -> Vec<(u32, String)> {
-    let Ok(output) = Command::new("ps").args(["-axo", "pid=,command="]).output() else {
+    let Ok(output) = Command::new(crate::harness::tool("ps")).args(["-axo", "pid=,command="]).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&output.stdout)
@@ -92,7 +92,7 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
 
 #[cfg(not(target_os = "linux"))]
 fn process_cwd(pid: u32) -> Option<PathBuf> {
-    let output = Command::new("lsof")
+    let output = Command::new(crate::harness::tool("lsof"))
         .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
         .output()
         .ok()?;

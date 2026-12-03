@@ -2000,7 +2000,7 @@ mod tests {
     }
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = Command::new(crate::harness::tool("git"))
             .args([
                 "-c",
                 "user.name=Irgatos",

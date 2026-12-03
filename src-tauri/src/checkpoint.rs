@@ -992,7 +992,7 @@ fn path_contains_symlink(root: &Path, relative: &str) -> bool {
 }
 
 fn git_head(root: &Path) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut command);
     let output = command
         .arg("-C")
@@ -1187,7 +1187,7 @@ fn calculate_session_stats(dir: &Path, manifest: &Manifest, relative: &str) -> O
 }
 
 fn diff_numstat(before: &Path, after: &Path) -> Option<(i64, i64)> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut cmd);
     let output = cmd
         .args(["diff", "--no-index", "--no-ext-diff", "--numstat", "--"])
@@ -1562,7 +1562,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
-        Command::new("git")
+        Command::new(crate::harness::tool("git"))
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "irgat")

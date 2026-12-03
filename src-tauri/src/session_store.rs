@@ -3420,7 +3420,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let init = std::process::Command::new("git")
+        let init = std::process::Command::new(crate::harness::tool("git"))
             .args(["init"])
             .current_dir(&dir)
             .output();
@@ -3432,7 +3432,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        let head = std::process::Command::new("git")
+        let head = std::process::Command::new(crate::harness::tool("git"))
             .args(["symbolic-ref", "HEAD", "refs/heads/fix-sidebar"])
             .current_dir(&dir)
             .status();
@@ -3440,7 +3440,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        let origin = std::process::Command::new("git")
+        let origin = std::process::Command::new(crate::harness::tool("git"))
             .args([
                 "remote",
                 "add",

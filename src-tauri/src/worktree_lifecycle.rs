@@ -670,7 +670,7 @@ const MAX_CONFIG_FILES: usize = 200;
 
 /// Ignored paths in a checkout; a fully ignored folder is one `dir/` entry.
 fn ignored_entries(root: &Path) -> Result<Vec<String>, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut cmd);
     let output = cmd
         .arg("-C")
@@ -906,7 +906,7 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = Command::new(crate::harness::tool("git"))
             .arg("-C")
             .arg(root)
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])

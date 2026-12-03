@@ -588,7 +588,7 @@ fn security_output(args: &[String]) -> Option<String> {
 #[cfg(target_os = "macos")]
 fn security_run(args: &[String]) -> Option<String> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("security");
+    let mut cmd = Command::new(crate::harness::tool("security"));
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -602,7 +602,7 @@ fn security_delete(args: &[String]) -> Result<(), String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let mut child = Command::new("security")
+    let mut child = Command::new(crate::harness::tool("security"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

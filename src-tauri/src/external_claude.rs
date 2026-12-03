@@ -89,7 +89,7 @@ fn pid_alive(_pid: u32) -> bool {
 
 /// Every process's parent, read once per listing.
 fn parent_pids() -> HashMap<u32, u32> {
-    let Ok(output) = std::process::Command::new("ps")
+    let Ok(output) = std::process::Command::new(crate::harness::tool("ps"))
         .args(["-A", "-o", "pid=,ppid="])
         .output()
     else {
