@@ -1063,6 +1063,13 @@ import {
   remoteSessionActions,
 } from "../features/connections/model/remoteSessionActions";
 import { remoteSessionState } from "../features/connections/model/remoteSessionState";
+import {
+  answerRemoteRunning,
+  remoteBusyProjects,
+  remoteRunningTarget,
+  useRemoteRunningSessions,
+  withRemoteRunning,
+} from "../features/connections/model/remoteRunningSessions";
 import { findRemoteSessionTab } from "../features/connections/model/remoteSessionTabs";
 import {
   remotePath,
@@ -2850,6 +2857,16 @@ function Workspace({
     () => sessions.filter((session) => !session.ephemeral),
     [sessions],
   );
+  // Runs on other machines count too, whether or not their tab is open here.
+  const remoteRunning = useRemoteRunningSessions(
+    recents.map((entry) => entry.path).filter(isRemoteProjectPath),
+  );
+  const remoteRunningRef = useRef(remoteRunning);
+  remoteRunningRef.current = remoteRunning;
+  const fleetSessions = useMemo(
+    () => withRemoteRunning(promptableSessions, remoteRunning),
+    [promptableSessions, remoteRunning],
+  );
   const habitApprovals = useHabitApprovals();
   // Snoozed requests stay out of the badge until they come back.
   const decisionDeferrals = useDecisionDeferrals();
@@ -2868,9 +2885,9 @@ function Workspace({
   }, [decisionDeferrals, deferralClock]);
   const fleetNeedsYouCount = useMemo(
     () =>
-      countNeedsYou(promptableSessions, decisionDeferrals) + habitApprovals.length,
+      countNeedsYou(fleetSessions, decisionDeferrals) + habitApprovals.length,
     // deferralClock re-counts once a snooze runs out.
-    [promptableSessions, habitApprovals, decisionDeferrals, deferralClock],
+    [fleetSessions, habitApprovals, decisionDeferrals, deferralClock],
   );
   useInputNotifications(promptableSessions, activeSessionId);
   useTerminalAgentNotifications();
@@ -12149,6 +12166,15 @@ function Workspace({
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) => {
+      // A request on another machine with no tab here is answered there.
+      if (remoteRunningTarget(sessionId)) {
+        void answerRemoteRunning(remoteRunningRef.current, sessionId, {
+          type: "approve",
+          requestId,
+          decision,
+        }).catch(() => {});
+        return;
+      }
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session || session.worktreeRemoved) return;
       const projectRequest = session.blocks.find(
@@ -12332,6 +12358,14 @@ function Workspace({
 
   const onQuestionReply = useCallback(
     (sessionId: string, requestId: number, reply: UserQuestionReply) => {
+      if (remoteRunningTarget(sessionId)) {
+        void answerRemoteRunning(remoteRunningRef.current, sessionId, {
+          type: "answer",
+          requestId,
+          reply,
+        }).catch(() => {});
+        return;
+      }
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session || session.worktreeRemoved) return;
       if (remoteProjectFor(session.cwd)) {
@@ -14015,6 +14049,11 @@ function Workspace({
   const onOpenFleetSession = useCallback(
     (sessionId: string) => {
       setFleetViewOpen(false);
+      const remote = remoteRunningTarget(sessionId);
+      if (remote) {
+        onSelectRemoteSession(remote.project, remote.sessionId);
+        return;
+      }
       const irgat = irgatForSession(sessionId);
       if (irgat) {
         void onOpenIrgat(irgat.id, sessionId);
@@ -14022,7 +14061,7 @@ function Workspace({
       }
       onOpenApprovalSession(sessionId);
     },
-    [onOpenApprovalSession, onOpenIrgat],
+    [onOpenApprovalSession, onOpenIrgat, onSelectRemoteSession],
   );
 
   // Agents tree Retry: a fresh session in the failed one's project and model.
@@ -16693,11 +16732,12 @@ function Workspace({
     irgatViewId,
   ]);
   const irgatRail = useStableValue(irgatRailState);
-  const busyProjectPaths = useStableValue(
-    promptableSessions.flatMap((session) =>
+  const busyProjectPaths = useStableValue([
+    ...promptableSessions.flatMap((session) =>
       session.busy && session.cwd ? [session.cwd] : [],
     ),
-  );
+    ...remoteBusyProjects(remoteRunning),
+  ]);
   const projectAlerts = useStableValue(
     projectAlertsFromSessions(
       // Rows the project's list leaves out cannot be opened from it.
@@ -16815,15 +16855,28 @@ function Workspace({
   );
   const fleetActions = useMemo(
     () => ({
-      onStop: (sessionId: string) => onStop(sessionId),
-      onArchive: (sessionId: string) =>
-        void onArchiveHistorySession(sessionId, true),
-      canArchive: (sessionId: string) => !irgatForSession(sessionId),
-      onDelete: onDeleteFleetSession,
-      onBoard: (sessionId: string) => void onSessionBoard(sessionId),
+      // A run on another machine with no tab here is handled in its own
+      // tab: stopping opens it, and it is not archived or deleted from here.
+      onStop: (sessionId: string) =>
+        remoteRunningTarget(sessionId)
+          ? onOpenFleetSession(sessionId)
+          : onStop(sessionId),
+      onArchive: (sessionId: string) => {
+        if (!remoteRunningTarget(sessionId))
+          void onArchiveHistorySession(sessionId, true);
+      },
+      canArchive: (sessionId: string) =>
+        !irgatForSession(sessionId) && !remoteRunningTarget(sessionId),
+      onDelete: (sessionId: string) => {
+        if (!remoteRunningTarget(sessionId)) onDeleteFleetSession(sessionId);
+      },
+      onBoard: (sessionId: string) => {
+        if (!remoteRunningTarget(sessionId)) void onSessionBoard(sessionId);
+      },
       boardIds: kanbanSessions.linkedIds,
     }),
     [
+      onOpenFleetSession,
       onStop,
       onArchiveHistorySession,
       onDeleteFleetSession,
@@ -17134,7 +17187,7 @@ function Workspace({
               fleetPanel={
                 <FleetView
                   sidebar
-                  sessions={promptableSessions}
+                  sessions={fleetSessions}
                   unseenFinishedIds={unseenFinishedIds}
                   interruptedSessionIds={interruptedSessionIds}
                   actions={fleetActions}
@@ -17432,7 +17485,7 @@ function Workspace({
                   case "fleet":
                     return (
                       <FleetView
-                        sessions={promptableSessions}
+                        sessions={fleetSessions}
                         unseenFinishedIds={unseenFinishedIds}
                         interruptedSessionIds={interruptedSessionIds}
                         actions={fleetActions}
@@ -17989,7 +18042,7 @@ function Workspace({
               ) : null}
               {fleetViewOpen && !dockedSurfaces.has("fleet") ? (
                 <FleetView
-                  sessions={promptableSessions}
+                  sessions={fleetSessions}
                   unseenFinishedIds={unseenFinishedIds}
                   interruptedSessionIds={interruptedSessionIds}
                   actions={fleetActions}
