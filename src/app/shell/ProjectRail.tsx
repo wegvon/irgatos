@@ -118,7 +118,10 @@ import {
   useRemoteMachineOnline,
   useRemoteMachines,
 } from "../../features/connections/model/connections";
-import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
+import {
+  projectsByMachine,
+  remoteProjectFor,
+} from "../../features/connections/model/remoteProjects";
 import { useProjectMenu } from "./useProjectMenu";
 import { IrgatRailSection, type IrgatRailProps } from "./IrgatRailSection";
 import {
@@ -351,6 +354,14 @@ export function ProjectRail({
       })),
     };
   }, [projectGroupAssignments, projectGroups, sections.projects]);
+  // Ungrouped projects are listed per machine, this computer's first.
+  const machineSections = useMemo(
+    () => projectsByMachine(groupedProjectSections.ungrouped),
+    [groupedProjectSections.ungrouped],
+  );
+  const { machines: remoteMachines } = useRemoteMachines(
+    machineSections.machines.length > 0,
+  );
   const busy = useMemo(() => {
     const set = new Set<string>();
     for (const path of busyPaths ?? []) set.add(path);
@@ -438,7 +449,7 @@ export function ProjectRail({
     chatActive ||
     !!irgats?.activeId;
   const pinnedIds = sections.pinned.map((item) => item.path);
-  const projectIds = groupedProjectSections.ungrouped.map((item) => item.path);
+  const projectIds = machineSections.local.map((item) => item.path);
   const pinnedSortable = useAnimatedReorder(
     pinnedIds,
     onReorderPinned,
@@ -745,8 +756,8 @@ export function ProjectRail({
               ) : null}
 
               <ProjectSection
-                label="Projects"
-                items={groupedProjectSections.ungrouped}
+                label={machineSections.machines.length > 0 ? "Local" : "Projects"}
+                items={machineSections.local}
                 muteStatuses={muteStatuses}
                 emptyLabel={
                   sections.projects.length === 0 && projectGroups.length === 0
@@ -770,6 +781,32 @@ export function ProjectRail({
                 groupLogos={groupLogos}
                 groupMascots={groupMascots}
               />
+              {machineSections.machines.map(({ environmentId, items }) => (
+                <MachineProjectSection
+                  key={environmentId}
+                  label={
+                    remoteMachines.find(
+                      (entry) => entry.environmentId === environmentId,
+                    )?.name ?? "Another machine"
+                  }
+                  items={items}
+                  muteStatuses={muteStatuses}
+                  cwd={cwd}
+                  busy={busy}
+                  statsEnabled={visible}
+                  searchActive={otherViewActive}
+                  onSelect={onSelectProject}
+                  onTogglePin={toggleProjectPin}
+                  onContextMenu={onProjectContextMenu}
+                  onOpenMenu={projectMenu.open}
+                  onReorder={onReorderProjects}
+                  groupLabels={groupLabels}
+                  groupColors={groupColors}
+                  groupCustomColors={groupCustomColors}
+                  groupLogos={groupLogos}
+                  groupMascots={groupMascots}
+                />
+              ))}
             </div>
             {chats ? (
               <>
@@ -860,6 +897,7 @@ function ProjectSection({
   statsEnabled,
   sortable,
   pinned,
+  underMachine,
   searchActive,
   onSelect,
   onTogglePin,
@@ -876,6 +914,8 @@ function ProjectSection({
   muteStatuses: ReadonlyMap<string, string | null>;
   emptyLabel?: string;
   onAdd?: () => void;
+  /** Listed under its machine's own header, so rows leave the name out. */
+  underMachine?: boolean;
   cwd: string;
   busy: Set<string>;
   statsEnabled: boolean;
@@ -914,6 +954,7 @@ function ProjectSection({
             busy={isBusyPath(item.path, busy)}
             statsEnabled={statsEnabled}
             pinned={pinned}
+            underMachine={underMachine}
             sortable={sortable}
             onSelect={onSelect}
             onTogglePin={onTogglePin}
@@ -928,6 +969,34 @@ function ProjectSection({
         ))}
       </div>
     </div>
+  );
+}
+
+/** The ungrouped projects of one other machine, under that machine's name. */
+function MachineProjectSection({
+  items,
+  onReorder,
+  ...section
+}: Omit<
+  Parameters<typeof ProjectSection>[0],
+  "sortable" | "pinned" | "underMachine" | "onAdd" | "emptyLabel"
+> & {
+  onReorder: (ids: string[]) => void;
+}) {
+  const sortable = useAnimatedReorder(
+    items.map((item) => item.path),
+    onReorder,
+    "y",
+    PROJECT_DOCK_DROP,
+  );
+  return (
+    <ProjectSection
+      {...section}
+      items={items}
+      sortable={sortable}
+      pinned={false}
+      underMachine
+    />
   );
 }
 
@@ -1162,6 +1231,7 @@ function ProjectCard({
   busy,
   statsEnabled,
   pinned,
+  underMachine,
   sortable,
   onSelect,
   onTogglePin,
@@ -1174,6 +1244,7 @@ function ProjectCard({
   groupMascots,
 }: {
   item: RecentProject;
+  underMachine?: boolean;
   muteStatus?: string;
   selected: boolean;
   busy: boolean;
@@ -1229,7 +1300,8 @@ function ProjectCard({
     stats,
     busy,
   );
-  const labelClassName = machine
+  const machineShown = !!machine && !underMachine;
+  const labelClassName = machineShown
     ? `min-w-0 max-w-[75%] shrink-0 truncate text-sm leading-tight ${alerted ? "font-semibold text-content" : "font-medium"}`
     : alerted
       ? alertNameClassName
@@ -1309,7 +1381,7 @@ function ProjectCard({
         ) : (
           <span className={labelClassName}>{name}</span>
         )}
-        {machine ? (
+        {machine && machineShown ? (
           <span className="min-w-0 flex-1 truncate text-[11px] leading-tight text-content/45">
             {machine.name}
           </span>

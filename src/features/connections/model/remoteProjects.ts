@@ -94,3 +94,29 @@ export function remoteProjectsOn(environmentId: string): RemoteProject[] {
     (project) => project.environmentId === environmentId,
   );
 }
+
+/** Rail projects split by the machine their folder lives on: this computer's
+ * first, then each other machine in the order its first project appears. */
+export function projectsByMachine<T extends { path: string }>(
+  items: readonly T[],
+): { local: T[]; machines: { environmentId: string; items: T[] }[] } {
+  const local: T[] = [];
+  const machines = new Map<string, T[]>();
+  for (const item of items) {
+    const environmentId = parseRemotePath(item.path)?.environmentId;
+    if (!environmentId) {
+      local.push(item);
+      continue;
+    }
+    const list = machines.get(environmentId);
+    if (list) list.push(item);
+    else machines.set(environmentId, [item]);
+  }
+  return {
+    local,
+    machines: [...machines].map(([environmentId, list]) => ({
+      environmentId,
+      items: list,
+    })),
+  };
+}
