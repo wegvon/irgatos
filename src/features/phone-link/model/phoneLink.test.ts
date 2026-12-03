@@ -7,7 +7,7 @@ import type {
   WebSession,
 } from "../../web-access/model/protocol";
 import type { IrgatGroupMessage } from "../../irgats/model/irgatGroups";
-import { sessionEntries, splitEntryId, swatch } from "./codync";
+import { blockTimes, sessionBot, sessionEntries, splitEntryId, swatch } from "./codync";
 import { answer, PhoneLinkServer, type RunAction } from "./phoneLink";
 import { Projection } from "./projection";
 
@@ -147,6 +147,20 @@ function fakeMac() {
 }
 
 describe("codync model", () => {
+  it("dates a reply by its turn, not 1970", () => {
+    const blocks = [
+      block("u", "user", "do it", { at: 5000, durationMs: 2000 }),
+      block("t", "tool", "", { at: undefined }),
+      block("a", "assistant", "done", { at: undefined }),
+    ];
+    expect(blockTimes(blocks)).toEqual([5000, 7000, 7000]);
+    const entries = sessionEntries("s-x", session("x", blocks));
+    expect(entries.every((entry) => entry.createdAt >= 5000)).toBe(true);
+    expect(sessionBot(fleet("x"), session("x", blocks)).lastAt).toBe(7000);
+    // A chat whose transcript is not read still has the time Fleet gives it.
+    expect(sessionBot({ ...fleet("x"), at: 9000 }, null).lastAt).toBe(9000);
+  });
+
   it("maps colors to the app's swatches", () => {
     expect(swatch("hsl(211 92% 62%)")).toBe("blue");
     expect(swatch("hsl(12 80% 58%)")).toBe("red");
@@ -229,6 +243,19 @@ describe("projection", () => {
 });
 
 describe("phone link server", () => {
+  it("reads a chat at rest once, and again when the phone acts on it", async () => {
+    const mac = fakeMac();
+    const reads = () => mac.calls.filter(([action]) => action === "session").length;
+    await mac.server.refresh();
+    const first = reads();
+    expect(first).toBe(2);
+    await mac.server.refresh();
+    await mac.server.refresh();
+    expect(reads()).toBe(first);
+    await mac.server.call("send", { botId: "s-work", text: "again", clientNonce: "n" });
+    expect(reads()).toBe(first + 1);
+  });
+
   it("shows the Irgat and the other chats, without the Irgat's own chat twice", async () => {
     const { server } = fakeMac();
     const events = await server.catchUp(0);

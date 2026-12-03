@@ -98,6 +98,8 @@ export const TICK_MS = 1500;
 export const USAGE_EVERY_MS = 60_000;
 /** Blocks of each chat a snapshot reads. */
 const SNAPSHOT_LIMIT = 80;
+/** A chat at rest is read again at least this often, in case it changed unannounced. */
+const REST_EVERY_MS = 60_000;
 const VERSION = "2.47.0";
 
 const FLEET_BUCKETS = ["needsYou", "running", "review", "interrupted", "idle"] as const;
@@ -149,6 +151,29 @@ export class PhoneLinkServer {
     }
   }
 
+  /** Chats as last read, with what the lists said about them then. */
+  private readonly rested = new Map<string, { sign: string; session: WebSession | null; until: number }>();
+
+  /**
+   * A chat for a snapshot. Reading every chat on every tick kept the Mac busy for as
+   * long as a phone listened, so a chat at rest (`live` false) whose list row (`sign`)
+   * has not changed is taken from the last read; `fresh` says it was read now.
+   */
+  private async resting(
+    sessionId: string,
+    sign: string,
+    live: boolean,
+    now = Date.now(),
+  ): Promise<{ session: WebSession | null; fresh: boolean }> {
+    const kept = this.rested.get(sessionId);
+    if (!live && kept && kept.sign === sign && now < kept.until)
+      return { session: kept.session, fresh: false };
+    const session = await this.session(sessionId);
+    // Spread out, so the chats do not all come due on the same tick.
+    this.rested.set(sessionId, { sign, session, until: now + REST_EVERY_MS * (1 + Math.random()) });
+    return { session, fresh: true };
+  }
+
   /** Bots and their loaded entries as Irgatos shows them now. */
   private async snapshot(): Promise<{ bots: Source[]; entries: CodyncEntry[] }> {
     const [irgats, overview] = await Promise.all([
@@ -161,10 +186,13 @@ export class PhoneLinkServer {
     for (const irgat of irgats.enabled ? irgats.irgats : []) {
       const sessionId = this.irgatSession(irgat.id);
       if (sessionId) irgatChats.add(sessionId);
-      const session = sessionId ? await this.session(sessionId) : null;
+      const read = sessionId
+        ? await this.resting(sessionId, JSON.stringify(irgat), irgat.status === "working" || irgat.status === "needs-you")
+        : { session: null, fresh: false };
+      const session = read.session;
       const bot = irgatBot(irgat, session);
       sources.push({ bot, sessionId });
-      if (session) entries.push(...sessionEntries(bot.id, session));
+      if (session && read.fresh) entries.push(...sessionEntries(bot.id, session));
     }
     for (const room of this.deps.rooms?.rooms() ?? []) {
       sources.push({ bot: groupBot(room) });
@@ -173,11 +201,15 @@ export class PhoneLinkServer {
     const fleet: FleetEntry[] = FLEET_BUCKETS.flatMap((bucket) => overview[bucket] ?? []);
     for (const entry of fleet) {
       if (irgatChats.has(entry.sessionId)) continue;
-      const session = await this.session(entry.sessionId);
+      const { session, fresh } = await this.resting(
+        entry.sessionId,
+        JSON.stringify([entry.bucket, entry.at, entry.title, entry.unseen, entry.requests?.length]),
+        entry.bucket === "running" || entry.bucket === "needsYou",
+      );
       const made = this.chatBots.get(entry.sessionId);
       const bot = made ? { ...sessionBot(entry, session), id: made } : sessionBot(entry, session);
       sources.push({ bot, sessionId: entry.sessionId });
-      if (session) entries.push(...sessionEntries(bot.id, session));
+      if (session && fresh) entries.push(...sessionEntries(bot.id, session));
     }
     // A chat the phone started stays its bot even before Fleet lists it.
     const listed = new Set(fleet.map((entry) => entry.sessionId));
@@ -220,6 +252,8 @@ export class PhoneLinkServer {
     this.refreshing = (async () => {
       try {
         const { bots, entries } = await this.snapshot();
+        for (const id of this.rested.keys())
+          if (!bots.some((source) => source.sessionId === id)) this.rested.delete(id);
         this.sources.clear();
         for (const source of bots) this.sources.set(source.bot.id, source);
         return this.projection.update(
@@ -308,6 +342,13 @@ export class PhoneLinkServer {
 
   /** The chat behind a bot, opening an Irgat's when it has none yet. */
   private async chatOf(botId: string): Promise<string> {
+    const sessionId = await this.findChat(botId);
+    // The phone is about to act on it: its next snapshot reads it again.
+    this.rested.delete(sessionId);
+    return sessionId;
+  }
+
+  private async findChat(botId: string): Promise<string> {
     if (botId.startsWith("s-")) return botId.slice(2);
     if (botId.startsWith("n-")) {
       const known = this.sources.get(botId)?.sessionId;

@@ -176,15 +176,31 @@ export function sessionBot(
     status: botStatus(entry.bucket),
     activity: session?.activity ?? "",
     ...(last ? { lastMessage: last.text } : {}),
-    lastAt: last?.at ?? 0,
+    // Fleet knows when a chat last moved even while its transcript is not read.
+    lastAt: last?.at || entry.at || 0,
   };
 }
 
+/**
+ * When each block happened. Only a turn's first block carries a time; the ones after it
+ * (the reply, its tools) take the time the turn has reached, so none reads as 1970.
+ */
+export function blockTimes(blocks: WebBlock[]): number[] {
+  let at = 0;
+  return blocks.map((block) => {
+    if (block.at) at = Math.max(at, block.at);
+    const time = at;
+    if (block.at && block.durationMs) at = Math.max(at, block.at + block.durationMs);
+    return block.role === "user" ? time : at;
+  });
+}
+
 function lastMessage(blocks: WebBlock[]): { text: string; at: number } | undefined {
+  const times = blockTimes(blocks);
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if ((block.role === "user" || block.role === "assistant") && block.text.trim())
-      return { text: block.text.trim().slice(0, 200), at: block.at ?? 0 };
+      return { text: block.text.trim().slice(0, 200), at: times[i] };
   }
   return undefined;
 }
@@ -241,8 +257,9 @@ export function blockEntry(
   seq: number,
   turn: number,
   requests: FleetRequest[],
+  time?: number,
 ): CodyncEntry | null {
-  const at = block.at ?? 0;
+  const at = block.at ?? time ?? 0;
   const base = { id: entryId(botId, block.id), seq, botId, turn, createdAt: at, updatedAt: at };
   if (block.approval) return { ...base, kind: "permission", data: approvalData(block, requests) };
   switch (block.role) {
@@ -331,10 +348,11 @@ export function sessionEntries(botId: string, session: WebSession): CodyncEntry[
   const entries: CodyncEntry[] = [];
   let turn = 0;
   let lastAt = 0;
+  const times = blockTimes(session.blocks);
   session.blocks.forEach((block, index) => {
     if (block.role === "user") turn++;
-    lastAt = block.at ?? lastAt;
-    const entry = blockEntry(botId, block, session.omitted + index, turn, session.requests);
+    lastAt = times[index] || lastAt;
+    const entry = blockEntry(botId, block, session.omitted + index, turn, session.requests, times[index]);
     if (entry) entries.push(entry);
   });
   let seq = session.omitted + session.blocks.length;
