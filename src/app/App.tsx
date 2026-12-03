@@ -1031,8 +1031,17 @@ import {
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
 import { publishLiveSessions } from "../features/sessions/data/sessionReferenceDirectory";
+import { connectPhoneLink } from "../features/phone-link/model/phoneLink";
+import { appRemoteHost } from "../features/phone-link/model/remote";
+import { phoneRooms } from "../features/phone-link/model/rooms";
+import {
+  appHabitStore,
+  PhoneRoutines,
+} from "../features/phone-link/model/routines";
+import { askPhonePairing } from "../features/phone-link/ui/askPhonePairing";
 import {
   connectWebAccess,
+  handleWebAccess,
   webAccessDefaults,
   type WebAccessDeps,
 } from "../features/web-access/model/webAccess";
@@ -12978,6 +12987,31 @@ function Workspace({
     },
   };
   useEffect(() => connectWebAccess(() => webAccessDeps.current!), []);
+  // The iPhone app: answered from the same state as browser access.
+  useEffect(
+    () =>
+      connectPhoneLink(
+        () => ({
+          run: (action, input) =>
+            handleWebAccess(webAccessDeps.current!, action, input ?? {}),
+          rooms: phoneRooms(irgatGroups),
+          attach: (file) => webAccessDeps.current!.attach(file),
+          remote: appRemoteHost(),
+          routines: new PhoneRoutines(
+            appHabitStore(
+              (irgatId, habitId, command) =>
+                handleWebAccess(webAccessDeps.current!, "irgatHabit", {
+                  irgatId,
+                  habitId,
+                  command,
+                }),
+            ),
+          ),
+        }),
+        askPhonePairing,
+      ),
+    [],
+  );
 
   // An agent's secrets.request: a masked card in its chat. The card saves
   // the value to the vault itself; only its name and limits come back here.

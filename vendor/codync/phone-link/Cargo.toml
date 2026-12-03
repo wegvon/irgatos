@@ -1,0 +1,29 @@
+[package]
+name = "irgatos-phone-link"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Phone link for Irgatos, built on Codync's phone-host protocol (https://github.com/leepokai/Codync)"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+ed25519-dalek = "3.0.0"
+futures = "0.3"
+getrandom = "0.4"
+hkdf = "0.13.0"
+percent-encoding = "2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11.0"
+tokio = { version = "1.40", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[dev-dependencies]
+tokio = { version = "1.40", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

@@ -226,6 +226,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "web browser ipad phone tailscale remote access token",
   },
   {
+    id: "phone-link",
+    section: "connections",
+    label: "iPhone app",
+    keywords: "iphone ios phone app mobile pair qr telefon codync",
+  },
+  {
     id: "secrets",
     section: "secrets",
     label: "Vault",

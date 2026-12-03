@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
 import { WebAccessSettings } from "../../web-access/ui/WebAccessSettings";
+import { PhoneLinkSettings } from "../../phone-link/ui/PhoneLinkSettings";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownCircle,
@@ -704,6 +705,7 @@ export function SettingsView({
                 <>
                   <ConnectionsSettings />
                   <WebAccessSettings />
+                  <PhoneLinkSettings />
                 </>
               ) : null}
               {section === "appearance" ? (
