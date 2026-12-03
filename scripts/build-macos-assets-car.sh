@@ -19,6 +19,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 cp -R "$ICON_SOURCE" "$WORK/AppIcon.icon"
+# actool writes into this folder but does not make it.
+mkdir -p "$WORK/out"
 xcrun actool "$WORK/AppIcon.icon" \
   --compile "$WORK/out" \
   --app-icon AppIcon \

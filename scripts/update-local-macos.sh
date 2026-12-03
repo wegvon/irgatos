@@ -122,6 +122,16 @@ refresh_launch_services() {
     "$lsregister" -u "$registered" >/dev/null 2>&1 || true
   done
   "$lsregister" -f "$1" >/dev/null 2>&1 || true
+  # Notification banners take the app's icon from this user's icon cache, which
+  # kept an icon replaced weeks earlier while Finder and the Dock showed the new
+  # one. Drop the cache and restart what reads it; macOS rebuilds it on demand.
+  local cache
+  cache="$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || true)"
+  if [[ -n "$cache" && -d "$cache" ]]; then
+    rm -rf "${cache}com.apple.iconservices" "${cache}com.apple.iconservicesagent" \
+      "${cache}com.apple.dock.iconcache" 2>/dev/null || true
+    killall iconservicesagent usernoted NotificationCenter >/dev/null 2>&1 || true
+  fi
 }
 
 STAGE="$(mktemp -d /Applications/.irgatos-update.XXXXXX)"
