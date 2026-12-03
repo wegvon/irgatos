@@ -530,14 +530,63 @@ export function isCheckoutBlockedByChanges(message: string): boolean {
 
 const GIT_CHANGED = "irgat-git-changed";
 
-/** Tell git UIs (diff pane, branch picker) to reload after a local git mutation. */
-export function notifyGitChanged() {
-  window.dispatchEvent(new Event(GIT_CHANGED));
+/** Reloads are spread at least this far apart: every listener runs git. */
+export const GIT_CHANGED_GAP_MS = 1500;
+let gitChangedAt = 0;
+let gitChangedTimer: ReturnType<typeof setTimeout> | undefined;
+/** Folders waiting for the next signal; `null` once any change was unscoped. */
+let gitChangedPending: Set<string> | null = new Set();
+
+function sendGitChanged() {
+  gitChangedTimer = undefined;
+  gitChangedAt = Date.now();
+  const cwds = gitChangedPending;
+  gitChangedPending = new Set();
+  if (cwds === null || cwds.size === 0) {
+    window.dispatchEvent(new CustomEvent(GIT_CHANGED));
+    return;
+  }
+  for (const cwd of cwds)
+    window.dispatchEvent(new CustomEvent(GIT_CHANGED, { detail: cwd }));
 }
 
-export function subscribeGitChanged(listener: () => void): () => void {
-  window.addEventListener(GIT_CHANGED, listener);
-  return () => window.removeEventListener(GIT_CHANGED, listener);
+/**
+ * Tell git UIs (diff pane, branch picker) to reload after a local git mutation.
+ * `cwd` names the folder the change was made in, so views of other projects
+ * stay as they are; without it every view reloads.
+ *
+ * An agent's turn reports a change after each command and edit. Each listener
+ * answers by running git, so a turn used to start hundreds of git processes a
+ * second and stall the whole Mac. The first change goes out at once; those
+ * that follow within `GIT_CHANGED_GAP_MS` go out together when it has passed.
+ */
+export function notifyGitChanged(cwd?: string) {
+  if (!cwd) gitChangedPending = null;
+  else gitChangedPending?.add(cwd);
+  if (gitChangedTimer !== undefined) return;
+  const wait = gitChangedAt + GIT_CHANGED_GAP_MS - Date.now();
+  if (wait <= 0) sendGitChanged();
+  else gitChangedTimer = setTimeout(sendGitChanged, wait);
+}
+
+/** `cwd` is the folder that changed, when the change was made in one. */
+export function subscribeGitChanged(
+  listener: (cwd?: string) => void,
+): () => void {
+  const handle = (event: Event) =>
+    listener((event as CustomEvent<string | undefined>).detail ?? undefined);
+  window.addEventListener(GIT_CHANGED, handle);
+  return () => window.removeEventListener(GIT_CHANGED, handle);
+}
+
+/** Whether a change made in `changed` can show in a view of `cwd`. */
+export function gitChangeTouches(changed: string | undefined, cwd: string) {
+  if (!changed) return true;
+  const norm = (path: string) =>
+    path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const a = norm(changed);
+  const b = norm(cwd);
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
 export function createPath(

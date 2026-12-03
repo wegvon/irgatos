@@ -1,5 +1,10 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { gitBranches, subscribeGitChanged, type GitBranches } from "../../../platform/tauri/fs";
+import {
+  gitBranches,
+  gitChangeTouches,
+  subscribeGitChanged,
+  type GitBranches,
+} from "../../../platform/tauri/fs";
 
 export type ProjectBranchesState = {
   branches: GitBranches | null;
@@ -92,7 +97,10 @@ function start(entry: Entry) {
   };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onResume);
+  const onResume = entry.onResume;
+  entry.unsubscribeGit = subscribeGitChanged((changed) => {
+    if (gitChangeTouches(changed, entry.cwd)) onResume();
+  });
 }
 
 function stop(entry: Entry) {

@@ -9761,7 +9761,7 @@ function Workspace({
               void announceSessionFinished(finished, visible);
           }, 0);
           notifyReviewChanged(sessionId);
-          notifyGitChanged();
+          notifyGitChanged(workCwd);
           nudgeWorkspace(workCwd);
           nudgeWatchedFiles();
           window.setTimeout(() => nudgeWatchedFiles(), 150);
@@ -12113,7 +12113,7 @@ function Workspace({
       if (session) {
         notifyReviewChanged(sessionId);
         nudgeWorkspace(sessionWorkCwd(session));
-        notifyGitChanged();
+        notifyGitChanged(sessionWorkCwd(session));
         nudgeWatchedFiles();
         window.setTimeout(() => nudgeWatchedFiles(), 150);
       } else {
@@ -18686,7 +18686,7 @@ function nudgeOpenEditors(event: HarnessEvent, cwd: string) {
     if (!completed) return;
     nudgeWatchedFiles();
     window.setTimeout(() => nudgeWatchedFiles(), 150);
-    notifyGitChanged();
+    notifyGitChanged(cwd);
     nudgeWorkspace(cwd);
     window.setTimeout(() => nudgeWorkspace(cwd), 150);
     return;
@@ -18711,7 +18711,7 @@ function nudgeOpenEditors(event: HarnessEvent, cwd: string) {
       () => nudgeWatchedFiles(resolved.length > 0 ? resolved : undefined),
       150,
     );
-    notifyGitChanged();
+    notifyGitChanged(cwd);
     nudgeWorkspace(cwd);
   }
 }

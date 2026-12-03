@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
+  gitChangeTouches,
   gitDiffIndex,
   subscribeGitChanged,
   type GitDiffIndex,
@@ -123,7 +124,10 @@ function start(entry: Entry) {
   };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onResume);
+  const onResume = entry.onResume;
+  entry.unsubscribeGit = subscribeGitChanged((changed) => {
+    if (gitChangeTouches(changed, entry.cwd)) onResume();
+  });
   entry.unsubscribeDirs = subscribeDirsChanged(entry.onResume);
 }
 

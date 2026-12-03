@@ -1,5 +1,10 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { gitDiffStats, subscribeGitChanged, type GitDiffStats } from "../../../platform/tauri/fs";
+import {
+  gitChangeTouches,
+  gitDiffStats,
+  subscribeGitChanged,
+  type GitDiffStats,
+} from "../../../platform/tauri/fs";
 
 type Entry = {
   cwd: string;
@@ -11,7 +16,7 @@ type Entry = {
   loadedAt: number;
   unsubscribeGit: (() => void) | null;
   onResume: (() => void) | null;
-  onGitChanged: (() => void) | null;
+  onGitChanged: ((changed?: string) => void) | null;
 };
 
 const entries = new Map<string, Entry>();
@@ -99,7 +104,10 @@ function start(entry: Entry) {
       void load(entry, true);
     }
   };
-  entry.onGitChanged = () => void load(entry, true);
+  // A change made in another project cannot move this one's counts.
+  entry.onGitChanged = (changed?: string) => {
+    if (gitChangeTouches(changed, entry.cwd)) void load(entry, true);
+  };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
   entry.unsubscribeGit = subscribeGitChanged(entry.onGitChanged);
