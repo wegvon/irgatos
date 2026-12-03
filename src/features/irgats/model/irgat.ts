@@ -253,10 +253,25 @@ function parseIrgat(value: unknown): Irgat | undefined {
 /** Every Irgat, in the order the rail shows them. */
 export function listIrgats(): Irgat[] {
   migrateLegacyIrgatStorage();
+  // Asked for on every session of every list, many times a second while a
+  // chat streams: the stored text is parsed once and reused until it changes.
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(ROSTER_KEY);
+  } catch {
+    raw = null;
+  }
+  if (raw !== null && rosterRead?.raw === raw)
+    return rosterRead.roster.map((irgat) => ({ ...irgat }));
   const parsed = readJson(ROSTER_KEY);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.flatMap((entry) => parseIrgat(entry) ?? []);
+  const roster = Array.isArray(parsed)
+    ? parsed.flatMap((entry) => parseIrgat(entry) ?? [])
+    : [];
+  rosterRead = raw === null ? undefined : { raw, roster };
+  return roster.map((irgat) => ({ ...irgat }));
 }
+
+let rosterRead: { raw: string; roster: Irgat[] } | undefined;
 
 function saveRoster(roster: readonly Irgat[]): void {
   try {
