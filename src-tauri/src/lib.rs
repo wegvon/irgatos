@@ -572,6 +572,7 @@ pub fn run() {
             chat_semantic::chat_semantic_warm,
             chat_semantic::chat_semantic_search,
             feed::feed_overview,
+            secrets::browser_fill_one_password,
             secrets::secrets_save,
             secrets::secrets_list,
             secrets::secrets_revoke,

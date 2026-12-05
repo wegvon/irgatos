@@ -1,5 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   useCallback,
   useEffect,
@@ -17,6 +17,7 @@ import {
   CursorMagicSelection,
   ExternalLink,
   Globe,
+  Key,
   LoaderCircle,
   MessageSquarePlus,
   Plus,
@@ -30,7 +31,9 @@ import {
   closeBrowser,
   importChromeProfile,
   listChromeProfiles,
+  fillFromOnePassword,
   listenBrowserEvents,
+  type OnePasswordChoice,
   openBrowser,
   prepareBrowser,
   setBrowserAgentHold,
@@ -54,6 +57,7 @@ import {
   revokeAttachment,
 } from "../../sessions/model/attachments";
 import { requestSendToChat } from "../../sessions/model/sendToChat";
+import { installedMacTools } from "../../macTools/model/macTools";
 import { displayAddress, resolveAddress } from "../model/browserAddress";
 import {
   browserHasFocus,
@@ -204,6 +208,11 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
  * A side panel with native browser views in tabs, and an address bar. Each tab
  * is its own view and keeps its page while hidden; all share one cookie store.
  */
+/** The last part of a saved file's path, for the download notices. */
+function fileName(path: string): string {
+  return path.split("/").pop() || "The file";
+}
+
 export function BrowserPanel({
   visible,
   onClose,
@@ -226,6 +235,12 @@ export function BrowserPanel({
     active.url ? displayAddress(active.url) : "",
   );
   const [notice, setNotice] = useState<string | null>(null);
+  const [onePassword, setOnePassword] = useState(false);
+  const [filling, setFilling] = useState(false);
+  /** Several 1Password logins fit the page: the user picks one. */
+  const [logins, setLogins] = useState<OnePasswordChoice[] | null>(null);
+  /** The file the notice is about, once it is saved. */
+  const [savedFile, setSavedFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [profiles, setProfiles] = useState<ChromeProfile[]>([]);
@@ -326,6 +341,49 @@ export function BrowserPanel({
     },
     [updateTab],
   );
+
+  useEffect(() => {
+    let alive = true;
+    void installedMacTools().then((tools) => {
+      if (alive) setOnePassword(tools.has("op"));
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** Fills the page's login from 1Password, which asks the user itself. */
+  const fillLogin = useCallback(async (item?: string) => {
+    setFilling(true);
+    setError(null);
+    setSavedFile(null);
+    setNotice("Waiting for 1Password…");
+    try {
+      const done = await fillFromOnePassword(item);
+      if (done.choices) {
+        setLogins(done.choices);
+        setNotice(null);
+        return;
+      }
+      setLogins(null);
+      const steps = done.filled ?? [];
+      const what = steps
+        .map((step) => (step === "code" ? "one-time code" : step))
+        .join(", ")
+        .replace(/, ([^,]*)$/, " and $1");
+      const from = done.onePassword ? ` from "${done.onePassword.item}"` : "";
+      setNotice(
+        steps.length
+          ? `Filled the ${what}${from}.`
+          : "1Password found the login, but this page has nothing to fill.",
+      );
+    } catch (reason) {
+      setNotice(null);
+      setError(message(reason));
+    } finally {
+      setFilling(false);
+    }
+  }, []);
 
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
@@ -474,9 +532,16 @@ export function BrowserPanel({
           setNotice("That page tried to open an address the browser blocks.");
           break;
         case "download":
-          setNotice(
-            "Downloads aren't supported yet. Open the page in your browser to download.",
-          );
+          setSavedFile(null);
+          setNotice(`Downloading ${fileName(event.url)}…`);
+          break;
+        case "downloaded":
+          setSavedFile(event.url || null);
+          setNotice(`${fileName(event.url)} is in your Downloads folder.`);
+          break;
+        case "download-failed":
+          setSavedFile(null);
+          setNotice(`${fileName(event.url)} could not be downloaded.`);
           break;
       }
     }).then((stop) => {
@@ -962,6 +1027,19 @@ export function BrowserPanel({
           >
             <CursorMagicSelection className="size-3.5" strokeWidth={1.75} />
           </IconButton>
+          {onePassword ? (
+            <IconButton
+              label={filling ? "Waiting for 1Password…" : "Fill from 1Password"}
+              disabled={!started || filling || !url?.startsWith("https://")}
+              onClick={() => void fillLogin()}
+            >
+              {filling ? (
+                <LoaderCircle className="size-3.5 animate-spin" strokeWidth={1.75} />
+              ) : (
+                <Key className="size-3.5" strokeWidth={1.75} />
+              )}
+            </IconButton>
+          ) : null}
           <IconButton
             label="Open in Default Browser"
             disabled={!url}
@@ -1084,6 +1162,34 @@ export function BrowserPanel({
             </div>
           </div>
         ) : null}
+        {logins ? (
+          <div
+            role="group"
+            aria-label="1Password logins for this page"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-stroke px-3 py-1.5 text-[11px] text-content/60"
+          >
+            <span>Which 1Password login?</span>
+            {logins.map((login) => (
+              <button
+                key={login.id}
+                type="button"
+                disabled={filling}
+                onClick={() => void fillLogin(login.id)}
+                title={login.vault}
+                className="rounded bg-content/[0.08] px-2 py-0.5 text-content/80 hover:bg-content/[0.14] disabled:opacity-50"
+              >
+                {login.title}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setLogins(null)}
+              className="ml-auto text-content/45 hover:text-content/80"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
         {error || notice ? (
           <div
             role={error ? "alert" : "status"}
@@ -1092,6 +1198,15 @@ export function BrowserPanel({
             }`}
           >
             {error ?? notice}
+            {!error && savedFile ? (
+              <button
+                type="button"
+                onClick={() => void revealItemInDir(savedFile).catch(() => undefined)}
+                className="ml-2 underline hover:text-content/80"
+              >
+                Show in Finder
+              </button>
+            ) : null}
           </div>
         ) : null}
         <AgentTakeoverBar agentName={agentName} onError={setError} />

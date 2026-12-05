@@ -11,7 +11,15 @@ export type BrowserBounds = {
 };
 
 export type BrowserEventKind =
-  "loading" | "loaded" | "title" | "popup" | "blocked" | "download";
+  | "loading"
+  | "loaded"
+  | "title"
+  | "popup"
+  | "blocked"
+  // A download: url is the file's path once it starts and when it ends.
+  | "download"
+  | "downloaded"
+  | "download-failed";
 
 export type BrowserEvent = { id: string; kind: BrowserEventKind; url: string };
 
@@ -55,6 +63,24 @@ export function openBrowser(id: string, url: string, bounds: BrowserBounds) {
 /** Prepares the isolated browser store without showing or navigating a page. */
 export function prepareBrowser(id: string, bounds: BrowserBounds) {
   return invoke<void>("browser_prepare", { id, bounds });
+}
+
+export type OnePasswordChoice = { id: string; title: string; vault: string };
+
+/** What the panel's 1Password button did, or the logins to pick from. */
+export type OnePasswordFill = {
+  choices?: OnePasswordChoice[];
+  filled?: string[];
+  submitted?: boolean;
+  onePassword?: { item: string; vault: string; hasOneTimeCode: boolean };
+};
+
+/**
+ * Fills the user's 1Password login for the page they are on, after a direct
+ * user action. The values go from 1Password into the page natively.
+ */
+export function fillFromOnePassword(item?: string) {
+  return invoke<OnePasswordFill>("browser_fill_one_password", { item });
 }
 
 export function listChromeProfiles() {

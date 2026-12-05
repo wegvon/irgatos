@@ -505,47 +505,111 @@
     return !el.disabled && !el.readOnly && visible(el);
   }
 
-  // Fills the vault's login into the page's form, checking the host right
-  // here so a navigation in between cannot take it elsewhere. Nothing of the
-  // username or password goes back in the answer.
+  // The fields of a one-time code step: one field for the whole code, or a
+  // row of single-character boxes.
+  function codeFields(inputs) {
+    const typed = inputs.filter((el) => /^(text|tel|number|)$/i.test(el.type));
+    const boxes = typed.filter((el) => el.maxLength === 1);
+    if (boxes.length >= 4 && boxes.length <= 8) return boxes;
+    const words = (el) =>
+      `${el.name} ${el.id} ${el.placeholder || ""} ${el.getAttribute("aria-label") || ""}`;
+    const one = inputs.find(
+      (el) =>
+        /one-time-code/i.test(el.autocomplete || "") ||
+        (/^(text|tel|number|)$/i.test(el.type) &&
+          /otp|totp|2fa|mfa|two.?factor|verif|passcode|one.?time|authenticator|(security|auth\w*|login|sms).?code|(^|[^a-z])code([^a-z]|$)/i.test(
+            words(el),
+          ) &&
+          !/postal|zip|promo|coupon|country|area|invite|referral|discount|gift/i.test(words(el))),
+    );
+    return one ? [one] : [];
+  }
+
+  // Fills a login into the page's form, checking the host right here so a
+  // navigation in between cannot take it elsewhere. A sign-in can take
+  // several pages (username, password, one-time code): each call fills the
+  // step the page is on, and only the steps `options.allow` names. Nothing
+  // of the username, password or code goes back in the answer.
   function fillLogin(username, password, hosts, options) {
     if (!loginAllowed(hosts))
       throw new Error(
         `This login is for ${hosts.join(", ")}; the page is ${location.protocol}//${location.host}`,
       );
+    const allow = options.allow || ["username", "password", "code"];
+    const nothing = (why) => {
+      if (options.quiet) return { filled: [], submitted: false, step: null, host: location.hostname };
+      throw new Error(why);
+    };
     const inputs = [...document.querySelectorAll("input")].filter(usable);
-    const passwords = inputs.filter((el) => el.type === "password");
+    const passwords = inputs.filter(
+      (el) => el.type === "password" && !/one-time-code/i.test(el.autocomplete || ""),
+    );
     const pass =
       passwords.find((el) => !/new-password/i.test(el.autocomplete || "")) || passwords[0] || null;
+    const codes = codeFields(inputs.filter((el) => !passwords.includes(el)));
     const scope = pass && pass.form;
     const named = (el) =>
       /user|email|login|account|identifier|phone/i.test(
         `${el.name} ${el.id} ${el.autocomplete} ${el.type} ${el.placeholder || ""}`,
       );
     const candidates = inputs.filter(
-      (el) => /^(text|email|tel|)$/i.test(el.type) && (!scope || el.form === scope),
+      (el) =>
+        /^(text|email|tel|)$/i.test(el.type) && (!scope || el.form === scope) && !codes.includes(el),
     );
     let user = pass
       ? candidates
           .filter((el) => el.compareDocumentPosition(pass) & Node.DOCUMENT_POSITION_FOLLOWING)
           .pop() || null
       : null;
-    if (!user) user = candidates.find(named) || (!pass ? candidates[0] || null : null);
-    if (!pass && !user) throw new Error("This page has no login form to fill");
+    if (!user) user = candidates.find(named) || (!pass && !codes.length ? candidates[0] || null : null);
+    const code = String(options.code || "");
     const filled = [];
-    if (user && username) {
-      user.focus();
-      setValue(user, username);
-      filled.push("username");
-    }
+    let last = null;
+    let step = null;
     if (pass) {
+      if (!allow.includes("password")) return nothing("The password was already filled on this sign-in");
+      if (user && username) {
+        user.focus();
+        setValue(user, username);
+        filled.push("username");
+      }
       pass.focus();
       setValue(pass, password);
       filled.push("password");
+      last = pass;
+      step = "password";
+    } else if (codes.length) {
+      if (!code)
+        return nothing(
+          "This page asks for a one-time code, and this login has none saved. Ask the user for the code.",
+        );
+      if (!allow.includes("code")) return nothing("The one-time code was already filled on this sign-in");
+      step = "code";
+    } else if (user && username) {
+      if (!allow.includes("username")) return nothing("The username was already filled on this sign-in");
+      user.focus();
+      setValue(user, username);
+      filled.push("username");
+      last = user;
+      step = "username";
+    } else {
+      return nothing("This page has no login form to fill");
+    }
+    if (codes.length && code && allow.includes("code")) {
+      if (codes.length === 1) {
+        codes[0].focus();
+        setValue(codes[0], code);
+      } else {
+        [...code].slice(0, codes.length).forEach((digit, index) => {
+          codes[index].focus();
+          setValue(codes[index], digit);
+        });
+      }
+      filled.push("code");
+      last = codes[Math.min(codes.length, code.length) - 1] || codes[0];
     }
     let submitted = false;
     if (options.submit) {
-      const last = pass || user;
       const form = last.form;
       const button =
         form &&
@@ -561,12 +625,7 @@
       }
       submitted = true;
     }
-    return {
-      filled,
-      submitted,
-      step: pass ? "password" : "username",
-      host: location.hostname,
-    };
+    return { filled, submitted, step, host: location.hostname };
   }
 
   function read(options) {

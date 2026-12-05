@@ -29,6 +29,8 @@ pub struct Login {
     pub item: Item,
     pub username: Zeroizing<String>,
     pub password: Zeroizing<String>,
+    /// The item's current one-time code, when it has one saved.
+    pub code: Option<Zeroizing<String>>,
 }
 
 /// The site patterns a 1Password URL stands for: its host (with its port, if
@@ -129,6 +131,18 @@ pub fn credentials(item: &Value) -> Option<(Zeroizing<String>, Zeroizing<String>
     Some((username, password))
 }
 
+/// The current one-time code of an item, which `op item get` works out for
+/// its one-time password field.
+pub fn one_time_code(item: &Value) -> Option<Zeroizing<String>> {
+    item.get("fields")?
+        .as_array()?
+        .iter()
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("OTP"))
+        .find_map(|f| f.get("totp").and_then(Value::as_str))
+        .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(|code| Zeroizing::new(code.to_string()))
+}
+
 /// What the user should do when `op` says no.
 fn explain(stderr: &str) -> String {
     let lower = stderr.to_ascii_lowercase();
@@ -172,16 +186,21 @@ pub fn installed() -> bool {
     op().is_ok()
 }
 
+/// The 1Password logins whose sites include the page: titles, no values.
+pub fn candidates(target: &Target) -> Result<Vec<Item>, String> {
+    let listed = run_op(&["item", "list", "--categories", "Login", "--format", "json"])?;
+    let list: Value = serde_json::from_str(&listed)
+        .map_err(|_| "1Password gave a list Irgatos could not read")?;
+    Ok(matching(&list, target))
+}
+
 /// The login for the page: the named item (title or id), or the one whose
 /// sites include the page. Several matches come back as a choice.
 pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
     let id = match choice.map(str::trim).filter(|c| !c.is_empty()) {
         Some(choice) => choice.to_string(),
         None => {
-            let listed = run_op(&["item", "list", "--categories", "Login", "--format", "json"])?;
-            let list: Value = serde_json::from_str(&listed)
-                .map_err(|_| "1Password gave a list Irgatos could not read")?;
-            let found = matching(&list, target);
+            let found = candidates(target)?;
             match found.len() {
                 0 => {
                     return Err(format!(
@@ -225,6 +244,7 @@ pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
         item,
         username,
         password,
+        code: one_time_code(&value),
     })
 }
 
@@ -238,6 +258,19 @@ mod tests {
             host: host.into(),
             port: None,
         }
+    }
+
+    #[test]
+    fn the_one_time_code_comes_from_the_otp_field() {
+        let item = json!({"fields": [
+            {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "value": "p"},
+            {"id": "TOTP_1", "type": "OTP", "value": "otpauth://totp/x?secret=ABC", "totp": "123456"}
+        ]});
+        assert_eq!(one_time_code(&item).unwrap().as_str(), "123456");
+        let none = json!({"fields": [{"type": "CONCEALED", "value": "p", "totp": "1"}]});
+        assert!(one_time_code(&none).is_none());
+        let odd = json!({"fields": [{"type": "OTP", "totp": "12 34\"); x("}]});
+        assert!(one_time_code(&odd).is_none());
     }
 
     #[test]

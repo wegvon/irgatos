@@ -698,7 +698,7 @@ pub(crate) fn agent_action(
             if one_password::installed() {
                 listed["onePassword"] = json!({
                     "available": true,
-                    "note": "The user's 1Password logins can be filled too: open the site's sign-in page, then secrets.login {\"onePassword\":true}. 1Password asks the user to allow it; you never see the values.",
+                    "note": "The user's 1Password logins can be filled too: open the site's sign-in page, then secrets.login {\"onePassword\":true}. 1Password asks the user to allow it; you never see the values. A one-time code saved in the item is filled too, on the page that asks for it.",
                 });
             }
             Ok(listed)
@@ -753,10 +753,16 @@ pub(crate) fn agent_action(
         "secrets.login" => {
             let input: LoginInput = serde_json::from_value(input.clone())
                 .map_err(|e| format!("secrets.login: {e}"))?;
-            let url = crate::browser_agent::page_url(app, window)?;
+            let url = crate::browser_agent::page_url(app, window, false)?;
             let target = page_target(&url)?;
             if let Some(choice) = &input.one_password {
-                return one_password_login(app, window, &target, choice, input.submit.unwrap_or(true));
+                let choice = match choice {
+                    Value::Bool(true) => None,
+                    Value::String(text) if !text.trim().is_empty() => Some(text.as_str()),
+                    _ => return Err("onePassword is true, or a 1Password item's title or id".into()),
+                };
+                let submit = input.submit.unwrap_or(true);
+                return one_password_login(app, window, &target, choice, submit, false);
             }
             let name = input
                 .name
@@ -770,16 +776,20 @@ pub(crate) fn agent_action(
             let login = match checked {
                 Checked::Ready(login) => login,
                 Checked::Approval { waiting, target, .. } => {
-                    return ask_approval(app, session_id, window, &waiting, "secrets.login", "", &target)
+                    return ask_approval(app, session_id, window, &waiting, "secrets.login", "", &target, None)
                 }
             };
             let filled = crate::browser_agent::fill_login(
                 app,
                 window,
-                &login.meta.username,
-                &login.password,
-                &login.meta.hosts,
-                input.submit.unwrap_or(true),
+                crate::browser_agent::LoginFill {
+                    username: &login.meta.username,
+                    password: &login.password,
+                    code: None,
+                    hosts: &login.meta.hosts,
+                    submit: input.submit.unwrap_or(true),
+                    panel: false,
+                },
             );
             let response = with_loaded(app, |loaded| {
                 let detail = match &filled {
@@ -826,36 +836,85 @@ fn one_password_login(
     app: &AppHandle,
     window: &str,
     target: &http::Target,
-    choice: &Value,
+    choice: Option<&str>,
     submit: bool,
+    panel: bool,
 ) -> Result<Value, String> {
-    let choice = match choice {
-        Value::Bool(true) => None,
-        Value::String(text) if !text.trim().is_empty() => Some(text.as_str()),
-        _ => return Err("onePassword is true, or a 1Password item's title or id".into()),
-    };
     let login = one_password::login(choice, target)?;
     let filled = crate::browser_agent::fill_login(
         app,
         window,
-        &login.username,
-        &login.password,
-        &login.item.hosts,
-        submit,
+        crate::browser_agent::LoginFill {
+            username: &login.username,
+            password: &login.password,
+            code: login.code.as_ref().map(|code| code.as_str()),
+            hosts: &login.item.hosts,
+            submit,
+            panel,
+        },
     );
     let secret_values = scrub_values(app);
     let mut plain: Vec<&str> = secret_values.iter().map(|v| v.as_str()).collect();
     plain.push(login.password.as_str());
+    if let Some(code) = &login.code {
+        plain.push(code.as_str());
+    }
     let scrub = |text: &str| redact::all(text, &plain);
     let mut result = filled.map_err(|error| scrub(&error))?;
     redact::json(&mut result, &scrub);
     if let Value::Object(map) = &mut result {
         map.insert(
             "onePassword".into(),
-            json!({ "item": login.item.title, "vault": login.item.vault }),
+            json!({
+                "item": login.item.title,
+                "vault": login.item.vault,
+                "hasOneTimeCode": login.code.is_some(),
+            }),
         );
     }
     Ok(result)
+}
+
+/// The Browser panel's own "Fill from 1Password" button: the user's login
+/// for the page they are on, their one-time code included. Several fitting
+/// logins come back as `choices` (titles only) for them to pick from.
+#[tauri::command]
+pub async fn browser_fill_one_password(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    item: Option<String>,
+    submit: Option<bool>,
+) -> Result<Value, String> {
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let url = crate::browser_agent::page_url(&app, &label, true)?;
+        let target = page_target(&url)?;
+        let id = match item.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => id.to_string(),
+            None => {
+                let found = one_password::candidates(&target)?;
+                match found.len() {
+                    0 => {
+                        return Err(format!(
+                            "No 1Password login is saved for {}. Add this site to the login's websites in 1Password.",
+                            target.host
+                        ))
+                    }
+                    1 => found[0].id.clone(),
+                    _ => {
+                        let choices: Vec<Value> = found
+                            .iter()
+                            .map(|item| json!({"id": item.id, "title": item.title, "vault": item.vault}))
+                            .collect();
+                        return Ok(json!({ "choices": choices }));
+                    }
+                }
+            }
+        };
+        one_password_login(&app, &label, &target, Some(&id), submit.unwrap_or(true), true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The Browser page a login would go to, as a host to check.

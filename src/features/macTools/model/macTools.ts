@@ -95,7 +95,7 @@ export function macToolsContext(cli: string, installed: ReadonlySet<string>): st
     );
   if (installed.has("op"))
     lines.push(
-      `- Sign-ins: when a site in the browser needs signing in for work the user asked for, open its sign-in page and run \`${cli} secrets.login --json '{"onePassword":true}'\`. It fills the user's 1Password login saved for that site; 1Password asks the user to allow it and you never see the values.`,
+      `- Sign-ins: when a site in the browser needs signing in for work the user asked for, open its sign-in page and run \`${cli} secrets.login --json '{"onePassword":true}'\`. It fills the user's 1Password login saved for that site, and the item's one-time code on the page that asks for it; 1Password asks the user to allow it and you never see the values.`,
     );
   if (installed.has("gitleaks"))
     lines.push(

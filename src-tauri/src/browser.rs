@@ -20,9 +20,11 @@ use wry::{
 };
 
 #[cfg(target_os = "macos")]
-use cookie::{Cookie, SameSite};
-#[cfg(target_os = "macos")]
-use rookie_cookies::{chrome_profiles, enums::Cookie as ChromeCookie, read, ReadRequest};
+use rookie_cookies::{
+    chrome_profiles,
+    enums::{Cookie as ChromeCookie, DetailedCookie},
+    read, ReadRequest,
+};
 
 const EVENT: &str = "inline-browser";
 
@@ -217,6 +219,11 @@ fn configure<'a>(
     let title = (window.clone(), id.to_string());
     let popup = (window.clone(), id.to_string(), app_origin);
     let download = (window.clone(), id.to_string());
+    let downloaded = (window.clone(), id.to_string());
+    let saving = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::HashMap::<String, std::path::PathBuf>::new(),
+    ));
+    let started = saving.clone();
     builder
         .with_url(url.as_str())
         .with_bounds(rect)
@@ -233,7 +240,11 @@ fn configure<'a>(
         .with_on_page_load_handler(move |event, url| {
             let kind = match event {
                 PageLoadEvent::Started => "loading",
-                PageLoadEvent::Finished => "loaded",
+                PageLoadEvent::Finished => {
+                    #[cfg(target_os = "macos")]
+                    keep_session_cookies(&load.0, &load.1);
+                    "loaded"
+                }
             };
             emit(&load.0, &load.1, kind, url);
         })
@@ -247,9 +258,27 @@ fn configure<'a>(
             }
             NewWindowResponse::Deny
         })
-        .with_download_started_handler(move |value, _| {
-            emit(&download.0, &download.1, "download", value);
-            false
+        // Files save to the user's Downloads folder, under the name the site
+        // suggests (wry picks a free one). The panel says where each went.
+        .with_download_started_handler(move |value, path| {
+            emit(&download.0, &download.1, "download", path.to_string_lossy().into_owned());
+            if let Ok(mut saving) = started.lock() {
+                saving.insert(value, path.clone());
+            }
+            true
+        })
+        // macOS does not say where a finished download went, so the path is
+        // remembered from its start.
+        .with_download_completed_handler(move |value, path, success| {
+            let path = saving
+                .lock()
+                .ok()
+                .and_then(|mut saving| saving.remove(&value))
+                .or(path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let kind = if success { "downloaded" } else { "download-failed" };
+            emit(&downloaded.0, &downloaded.1, kind, path);
         })
 }
 
@@ -433,25 +462,7 @@ pub async fn browser_import_chrome_profile(
             bookmarks,
             history,
         } = source;
-        let (imported_cookies, skipped_cookies) = on_main(window, move |window| {
-            VIEWS.with(|views| {
-                let views = views.borrow();
-                let view = views
-                    .get(&(window.label().to_string(), id))
-                    .ok_or("Open the browser panel, then try the import again.")?;
-                let mut imported = 0;
-                let mut skipped = 0;
-                for cookie in cookies {
-                    if import_cookie(view, &cookie) {
-                        imported += 1;
-                    } else {
-                        skipped += 1;
-                    }
-                }
-                Ok((imported, skipped))
-            })
-        })
-        .await?;
+        let (imported_cookies, skipped_cookies) = replace_site_cookies(window, id, cookies).await?;
 
         Ok(ChromeImportResult {
             imported_cookies,
@@ -690,51 +701,269 @@ fn read_chrome_profile(profile_id: &str) -> Result<ChromeProfileContents, String
     // explicit action. A missing one does not prevent usable session import.
     let bookmarks = read_bookmarks(&profile_path).unwrap_or_default();
     let history = read_history(&profile_path).unwrap_or_default();
+    // Chrome also keeps CHIPS (partitioned) copies that can share a name, host
+    // and path with the real first-party sign-in cookie. WebKit has no
+    // partitions, so writing one would overwrite the first-party value.
+    let cookies = snapshot
+        .into_detailed_cookies()
+        .into_iter()
+        .filter(|detailed| {
+            !matches!(detailed.context.top_frame_site_key.as_deref(), Some(key) if !key.is_empty())
+        })
+        .map(DetailedCookie::into_cookie)
+        .collect();
     Ok(ChromeProfileContents {
-        cookies: snapshot.cookies().to_vec(),
+        cookies,
         bookmarks,
         history,
     })
 }
 
-/// Stores one Chrome cookie in the browser's data store.
-///
-/// Chrome marks cookies that cover subdomains with a leading dot ("`.x.com`").
-/// Wry's `set_cookie` drops that dot, which turns them into host-only cookies:
-/// the site then sets its own `.x.com` copy and pages see two `ct0` values,
-/// so x.com rejects every request. Domain cookies are therefore written
-/// directly, after removing any host-only copy an earlier import left behind.
+/// How long Browser's cookie store may take to confirm an import.
 #[cfg(target_os = "macos")]
-fn import_cookie(view: &WebView, source: &ChromeCookie) -> bool {
-    let Some(cookie) = webview_cookie(source) else {
-        return false;
+const COOKIE_STORE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Makes Browser's cookies for every imported site match Chrome's.
+///
+/// Merging is what kept sites signed out after an import: cookies Browser
+/// already held for a site (an old session, a signed-out marker, a host-only
+/// copy of a domain cookie) stayed beside Chrome's, and the site saw the old
+/// state. So each site's existing cookies are deleted first, then Chrome's are
+/// written, and every WebKit write is confirmed before open pages reload. A
+/// cookie only counts as imported once WebKit has confirmed it.
+#[cfg(target_os = "macos")]
+async fn replace_site_cookies(
+    window: WebviewWindow,
+    id: String,
+    cookies: Vec<ChromeCookie>,
+) -> Result<(usize, usize), String> {
+    use block2::RcBlock;
+    use objc2_foundation::{NSArray, NSHTTPCookie};
+    use std::{
+        collections::HashSet,
+        ptr::NonNull,
+        sync::{mpsc, Arc},
+        time::Instant,
     };
-    if !source.domain.trim().starts_with('.') {
-        return view.set_cookie(&cookie).is_ok();
-    }
-    let _ = view.delete_cookie(&cookie);
-    set_domain_cookie(view, &cookie)
+
+    let deadline = Instant::now() + COOKIE_STORE_TIMEOUT;
+    let sites: Arc<HashSet<String>> = Arc::new(
+        cookies
+            .iter()
+            .map(|cookie| cookie_host(&cookie.domain))
+            .filter(|host| !host.is_empty())
+            .collect(),
+    );
+
+    // 1. Delete what Browser already holds for those sites.
+    let (planned_tx, planned_rx) = mpsc::channel::<usize>();
+    let (deleted_tx, deleted_rx) = mpsc::channel::<()>();
+    let view_id = id.clone();
+    on_main(window.clone(), move |window| {
+        let store = cookie_store(&window, &view_id)?;
+        let target = store.clone();
+        let block = RcBlock::new(move |all: NonNull<NSArray<NSHTTPCookie>>| {
+            let stale: Vec<_> = unsafe { all.as_ref() }
+                .to_vec()
+                .into_iter()
+                .filter(|cookie| covered_by(&sites, &cookie_host(&cookie.domain().to_string())))
+                .collect();
+            let _ = planned_tx.send(stale.len());
+            for cookie in stale {
+                let done = deleted_tx.clone();
+                unsafe {
+                    target.deleteCookie_completionHandler(
+                        &cookie,
+                        Some(&RcBlock::new(move || {
+                            let _ = done.send(());
+                        })),
+                    );
+                }
+            }
+        });
+        unsafe { store.getAllCookies(&block) };
+        Ok(())
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let planned = planned_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| import_error())?;
+        wait_for(&deleted_rx, planned, deadline);
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|_| import_error())??;
+
+    // 2. Write Chrome's cookies and wait until WebKit has stored each one.
+    let (set_tx, set_rx) = mpsc::channel::<()>();
+    let view_id = id.clone();
+    let (planned, unusable) = on_main(window.clone(), move |window| {
+        let store = cookie_store(&window, &view_id)?;
+        let (mut planned, mut unusable) = (0, 0);
+        for source in &cookies {
+            let Some(cookie) = ns_cookie(source) else {
+                unusable += 1;
+                continue;
+            };
+            let done = set_tx.clone();
+            unsafe {
+                store.setCookie_completionHandler(
+                    &cookie,
+                    Some(&RcBlock::new(move || {
+                        let _ = done.send(());
+                    })),
+                );
+            }
+            planned += 1;
+        }
+        Ok((planned, unusable))
+    })
+    .await?;
+    let stored = tauri::async_runtime::spawn_blocking(move || wait_for(&set_rx, planned, deadline))
+        .await
+        .map_err(|_| import_error())?;
+
+    // 3. Pages already open still show the state they loaded with.
+    on_main(window, |window| {
+        reload_pages(&window);
+        Ok(())
+    })
+    .await?;
+
+    Ok((stored, unusable + (planned - stored)))
 }
 
-/// Mirrors Wry's `NSHTTPCookie` conversion, but keeps the leading dot.
+/// The cookie store shared by every Browser view (one pinned data store).
 #[cfg(target_os = "macos")]
-fn set_domain_cookie(view: &WebView, cookie: &Cookie<'_>) -> bool {
+fn cookie_store(
+    window: &WebviewWindow,
+    id: &str,
+) -> Result<objc2::rc::Retained<objc2_web_kit::WKHTTPCookieStore>, String> {
+    use wry::WebViewExtMacOS;
+    VIEWS.with(|views| {
+        let views = views.try_borrow().map_err(|_| import_error())?;
+        let view = views
+            .get(&(window.label().to_string(), id.to_string()))
+            .ok_or("Open the browser panel, then try the import again.")?;
+        Ok(unsafe {
+            view.webview()
+                .configuration()
+                .websiteDataStore()
+                .httpCookieStore()
+        })
+    })
+}
+
+/// Reloads this window's Browser tabs that show a web page.
+///
+/// Wry's `url()` unwraps WebKit's URL, which is nil for a tab that has not
+/// loaded anything yet, such as the hidden view an import prepares. That
+/// panic ran on the main thread and closed the app, so the URL is read here
+/// without unwrapping and a tab without one is left alone.
+#[cfg(target_os = "macos")]
+fn reload_pages(window: &WebviewWindow) {
+    use wry::WebViewExtMacOS;
+    let label = window.label();
+    VIEWS.with(|views| {
+        let Ok(views) = views.try_borrow() else {
+            return;
+        };
+        for ((owner, _), view) in views.iter() {
+            if owner != label {
+                continue;
+            }
+            let shows_page = unsafe { view.webview().URL() }
+                .and_then(|url| url.absoluteString())
+                .is_some_and(|url| {
+                    let url = url.to_string();
+                    url.starts_with("http:") || url.starts_with("https:")
+                });
+            if shows_page {
+                let _ = view.reload();
+            }
+        }
+    });
+}
+
+/// Builds the WebKit cookie for one Chrome cookie.
+///
+/// Chrome writes subdomain-wide cookies with a leading dot ("`.x.com`") and
+/// host-only ones without; `NSHTTPCookie` reads the domain the same way, so
+/// it is passed through unchanged. (Wry's `set_cookie` drops the dot, which
+/// turned domain cookies host-only and left sites with two `ct0` values.)
+#[cfg(target_os = "macos")]
+fn ns_cookie(source: &ChromeCookie) -> Option<objc2::rc::Retained<objc2_foundation::NSHTTPCookie>> {
+    let same_site = match source.same_site {
+        1 => Some("lax"),
+        2 => Some("strict"),
+        _ => None,
+    };
+    web_cookie(WebCookie {
+        name: &source.name,
+        value: &source.value,
+        domain: &source.domain,
+        path: &source.path,
+        // A session cookie gets an end date, or WebKit drops it at quit.
+        expires: source.expires.map_or_else(kept_until, |at| at as f64),
+        secure: source.secure,
+        http_only: source.http_only,
+        same_site,
+    })
+}
+
+/// How long a sign-in that a site meant to end with the browser is kept.
+///
+/// WebKit forgets cookies without an end date when the app quits, and the
+/// sign-in of many sites is exactly such a cookie (Apple's `myacinfo`), so an
+/// update or a restart signed the user out. Chrome keeps them across
+/// restarts; so does Browser, for this long.
+#[cfg(target_os = "macos")]
+const SESSION_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+#[cfg(target_os = "macos")]
+fn kept_until() -> f64 {
+    (std::time::SystemTime::now() + SESSION_KEPT)
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |at| at.as_secs_f64())
+}
+
+#[cfg(target_os = "macos")]
+struct WebCookie<'a> {
+    name: &'a str,
+    value: &'a str,
+    domain: &'a str,
+    path: &'a str,
+    /// Seconds since 1970.
+    expires: f64,
+    secure: bool,
+    http_only: bool,
+    same_site: Option<&'a str>,
+}
+
+#[cfg(target_os = "macos")]
+fn web_cookie(source: WebCookie) -> Option<objc2::rc::Retained<objc2_foundation::NSHTTPCookie>> {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{
         NSDate, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName,
         NSHTTPCookiePath, NSHTTPCookiePropertyKey, NSHTTPCookieSecure, NSHTTPCookieValue,
         NSMutableDictionary, NSString,
     };
-    use wry::WebViewExtMacOS;
 
-    let Some(domain) = cookie.domain() else {
-        return false;
-    };
-    let name = NSString::from_str(cookie.name());
-    let value = NSString::from_str(cookie.value());
-    let path = NSString::from_str(cookie.path().unwrap_or("/"));
-    let domain = NSString::from_str(&format!(".{domain}"));
-    let flag = |on: bool| NSString::from_str(if on { "TRUE" } else { "FALSE" });
+    let name = source.name.trim();
+    let domain = source.domain.trim();
+    if name.is_empty() || domain.trim_start_matches('.').is_empty() {
+        return None;
+    }
+    let name = NSString::from_str(name);
+    let value = NSString::from_str(source.value);
+    let path = NSString::from_str(if source.path.is_empty() {
+        "/"
+    } else {
+        source.path
+    });
+    let domain = NSString::from_str(domain);
+    let on = NSString::from_str("TRUE");
     unsafe {
         let properties: objc2::rc::Retained<
             NSMutableDictionary<NSHTTPCookiePropertyKey, AnyObject>,
@@ -747,69 +976,111 @@ fn set_domain_cookie(view: &WebView, cookie: &Cookie<'_>) -> bool {
             ],
             &[&*name, &*value, &*path, &*domain],
         );
-        if let Some(expires) = cookie.expires_datetime() {
-            let expires = NSDate::dateWithTimeIntervalSince1970(expires.unix_timestamp() as f64);
-            properties.insert(NSHTTPCookieExpires, &*expires);
+        let expires = NSDate::dateWithTimeIntervalSince1970(source.expires);
+        properties.insert(NSHTTPCookieExpires, &*expires);
+        // Flags are only added when set, so "FALSE" is never read as set.
+        if source.secure {
+            properties.insert(NSHTTPCookieSecure, &*on);
         }
-        properties.insert(NSHTTPCookieSecure, &*flag(cookie.secure().unwrap_or(false)));
-        properties.insert(
-            &*NSString::from_str("HttpOnly"),
-            &*flag(cookie.http_only().unwrap_or(false)),
-        );
-        let same_site = match cookie.same_site() {
-            Some(SameSite::Lax) => Some("lax"),
-            Some(SameSite::Strict) => Some("strict"),
-            _ => None,
-        };
-        if let Some(same_site) = same_site {
+        if source.http_only {
+            properties.insert(&*NSString::from_str("HttpOnly"), &*on);
+        }
+        if let Some(same_site) = source.same_site {
             properties.insert(
                 &*NSString::from_str("SameSite"),
                 &*NSString::from_str(same_site),
             );
         }
-        let Some(cookie) = NSHTTPCookie::cookieWithProperties(&properties) else {
-            return false;
-        };
-        view.webview()
-            .configuration()
-            .websiteDataStore()
-            .httpCookieStore()
-            .setCookie_completionHandler(&cookie, None);
+        NSHTTPCookie::cookieWithProperties(&properties)
     }
-    true
 }
 
+/// Gives every cookie without an end date one, so the sign-ins made in
+/// Browser itself outlive a restart too. Runs on the main thread after a
+/// page loads, at most once in a while; a cookie is rewritten once, since it
+/// has an end date from then on.
 #[cfg(target_os = "macos")]
-fn webview_cookie(source: &ChromeCookie) -> Option<Cookie<'static>> {
-    let name = source.name.trim();
-    let domain = source.domain.trim().trim_start_matches('.');
-    if name.is_empty() || domain.is_empty() {
-        return None;
-    }
+fn keep_session_cookies(window: &WebviewWindow, id: &str) {
+    use block2::RcBlock;
+    use objc2_foundation::{NSArray, NSHTTPCookie};
+    use std::{ptr::NonNull, sync::Mutex, time::Instant};
 
-    let mut builder = Cookie::build((name.to_owned(), source.value.clone()))
-        .domain(domain.to_owned())
-        .path(if source.path.is_empty() {
-            "/".to_owned()
-        } else {
-            source.path.clone()
-        })
-        .secure(source.secure)
-        .http_only(source.http_only);
-    if let Some(expires) = source
-        .expires
-        .and_then(|value| i64::try_from(value).ok())
-        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    const EVERY: Duration = Duration::from_secs(10);
     {
-        builder = builder.expires(expires);
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
     }
-    builder = match source.same_site {
-        1 => builder.same_site(SameSite::Lax),
-        2 => builder.same_site(SameSite::Strict),
-        0 => builder.same_site(SameSite::None),
-        _ => builder,
+    let Ok(store) = cookie_store(window, id) else {
+        return;
     };
-    Some(builder.build())
+    let target = store.clone();
+    let block = RcBlock::new(move |all: NonNull<NSArray<NSHTTPCookie>>| {
+        let until = kept_until();
+        for cookie in unsafe { all.as_ref() }.to_vec() {
+            if !cookie.isSessionOnly() {
+                continue;
+            }
+            let same_site = cookie.sameSitePolicy().map(|policy| policy.to_string().to_lowercase());
+            let kept = web_cookie(WebCookie {
+                name: &cookie.name().to_string(),
+                value: &cookie.value().to_string(),
+                domain: &cookie.domain().to_string(),
+                path: &cookie.path().to_string(),
+                expires: until,
+                secure: cookie.isSecure(),
+                http_only: cookie.isHTTPOnly(),
+                same_site: same_site.as_deref().filter(|policy| matches!(*policy, "lax" | "strict")),
+            });
+            if let Some(kept) = kept {
+                unsafe { target.setCookie_completionHandler(&kept, None) };
+            }
+        }
+    });
+    unsafe { store.getAllCookies(&block) };
+}
+
+/// A cookie domain as a bare lowercase host (`.X.com` → `x.com`).
+#[cfg(any(target_os = "macos", test))]
+fn cookie_host(domain: &str) -> String {
+    domain.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `host` is one of `sites` or a subdomain of one.
+#[cfg(any(target_os = "macos", test))]
+fn covered_by(sites: &std::collections::HashSet<String>, host: &str) -> bool {
+    let mut rest = host;
+    loop {
+        if sites.contains(rest) {
+            return true;
+        }
+        match rest.split_once('.') {
+            Some((_, parent)) if !parent.is_empty() => rest = parent,
+            _ => return false,
+        }
+    }
+}
+
+/// Counts confirmations until `count` arrive, the deadline passes, or every
+/// sender is gone. Returns how many arrived.
+#[cfg(any(target_os = "macos", test))]
+fn wait_for(
+    rx: &std::sync::mpsc::Receiver<()>,
+    count: usize,
+    deadline: std::time::Instant,
+) -> usize {
+    let mut done = 0;
+    while done < count {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if rx.recv_timeout(left).is_err() {
+            break;
+        }
+        done += 1;
+    }
+    done
 }
 
 #[cfg(target_os = "macos")]
@@ -935,6 +1206,40 @@ fn chromium_timestamp_to_unix(value: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_replaces_a_site_and_its_subdomains_only() {
+        let sites: std::collections::HashSet<String> = [".X.com", "accounts.example.org"]
+            .iter()
+            .map(|d| cookie_host(d))
+            .collect();
+        assert!(covered_by(&sites, &cookie_host("x.com")));
+        assert!(covered_by(&sites, &cookie_host(".x.com")));
+        assert!(covered_by(&sites, "api.x.com"));
+        assert!(covered_by(&sites, "a.accounts.example.org"));
+        // A parent or a sibling of an imported host keeps its cookies.
+        assert!(!covered_by(&sites, "example.org"));
+        assert!(!covered_by(&sites, "mail.example.org"));
+        assert!(!covered_by(&sites, "notx.com"));
+        assert!(!covered_by(&sites, "com"));
+    }
+
+    #[test]
+    fn waiting_stops_at_the_count_the_deadline_or_when_senders_are_gone() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..3 {
+            tx.send(()).unwrap();
+        }
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert_eq!(wait_for(&rx, 2, soon), 2);
+        assert_eq!(wait_for(&rx, 5, soon), 1);
+        drop(tx);
+        assert_eq!(wait_for(&rx, 1, Instant::now() + Duration::from_secs(5)), 0);
+    }
 
     #[test]
     fn favicons_must_be_images() {

@@ -27,7 +27,12 @@ use crate::browser_picker::{encode_png, platform, shrink, Rgba};
 
 /// Where an agent's browser actions run: the window's Browser panel, or the
 /// separate Irgatos Chrome window (see agent_chrome.rs).
+///
+/// `WebviewWindow` is large, but a `Surface` is built for one call and matched
+/// straight away, never stored or collected, so boxing it would only add an
+/// allocation per action.
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Surface {
     Panel(WebviewWindow),
     Chrome(Arc<Chrome>),
@@ -319,46 +324,99 @@ fn eval_paused() -> &'static Mutex<HashMap<String, SystemTime>> {
     PAUSED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Fills a vault login into the active page of the window's Browser, for
-/// `secrets.login`. The page script checks the host itself, at fill time.
-pub fn fill_login(
-    app: &AppHandle,
-    window_label: &str,
-    username: &str,
-    password: &str,
-    hosts: &[String],
-    submit: bool,
-) -> Result<Value, String> {
+/// Where a login goes: the browser agents use, or always the panel the user
+/// is looking at (their own "Fill from 1Password" button).
+fn login_surface(app: &AppHandle, window_label: &str, panel: bool) -> Result<Surface, String> {
     let window = app
         .get_webview_window(window_label)
         .ok_or("The Irgatos window for this chat is closed")?;
-    let surface = surface_for(app, &window)?;
-    let call = format!(
-        "fillLogin({}, {}, {}, {})",
-        json!(username),
-        json!(password),
-        json!(hosts),
-        json!({ "submit": submit })
-    );
+    if panel {
+        Ok(Surface::Panel(window))
+    } else {
+        surface_for(app, &window)
+    }
+}
+
+/// A login on its way into a page.
+pub struct LoginFill<'a> {
+    pub username: &'a str,
+    pub password: &'a str,
+    /// The current one-time code, for the page that asks for it.
+    pub code: Option<&'a str>,
+    /// The sites this login may go to.
+    pub hosts: &'a [String],
+    pub submit: bool,
+    /// Into the panel the user is looking at, whichever browser agents use.
+    pub panel: bool,
+}
+
+/// How long a sign-in page gets to show its next step.
+const NEXT_STEP: Duration = Duration::from_millis(1500);
+
+/// Fills a login into the active page, for `secrets.login` and the panel's
+/// 1Password button. The page script checks the host itself, at fill time.
+/// With `submit`, a sign-in that asks on separate pages is followed: after
+/// the username comes the password, after the password the one-time `code`.
+/// No step is filled twice, so a refused password is never sent again.
+pub fn fill_login(app: &AppHandle, window_label: &str, login: LoginFill) -> Result<Value, String> {
+    let LoginFill { username, password, code, hosts, submit, panel } = login;
+    let surface = login_surface(app, window_label, panel)?;
     if let Ok(mut paused) = eval_paused().lock() {
         paused.insert(surface.key(), SystemTime::now());
     }
-    tauri::async_runtime::block_on(async move {
-        let result = run_page(surface.clone(), call).await?;
-        if submit {
-            settled(surface, result).await
-        } else {
-            Ok(result)
+    let mut allow = vec!["username", "password", "code"];
+    let mut filled: Vec<String> = Vec::new();
+    let mut last: Option<Value> = None;
+    tauri::async_runtime::block_on(async {
+        for round in 0..3 {
+            let call = format!(
+                "fillLogin({}, {}, {}, {})",
+                json!(username),
+                json!(password),
+                json!(hosts),
+                json!({ "submit": submit, "code": code, "allow": allow, "quiet": round > 0 })
+            );
+            let result = match run_page(surface.clone(), call).await {
+                Ok(result) if submit => settled(surface.clone(), result).await?,
+                Ok(result) => result,
+                // The first step must work; a later page may still be loading
+                // or be somewhere this login does not belong.
+                Err(error) if round == 0 => return Err(error),
+                Err(_) => break,
+            };
+            let now: Vec<String> = result
+                .get("filled")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|step| step.as_str().map(str::to_string))
+                .collect();
+            if round > 0 && now.is_empty() {
+                break;
+            }
+            allow.retain(|step| !now.iter().any(|done| done == step));
+            filled.extend(now);
+            let step = result.get("step").and_then(Value::as_str).map(str::to_string);
+            last = Some(result);
+            let more = allow.contains(&"password") || (allow.contains(&"code") && code.is_some());
+            if !submit || step.as_deref() == Some("code") || !more {
+                break;
+            }
+            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(NEXT_STEP))
+                .await
+                .map_err(|e| e.to_string())?;
         }
+        let mut result = last.ok_or(NO_PAGE)?;
+        if let Some(out) = result.as_object_mut() {
+            out.insert("filled".into(), json!(filled));
+        }
+        Ok(result)
     })
 }
 
 /// The active page's address, for checking where a login would go.
-pub fn page_url(app: &AppHandle, window_label: &str) -> Result<String, String> {
-    let window = app
-        .get_webview_window(window_label)
-        .ok_or("The Irgatos window for this chat is closed")?;
-    let surface = surface_for(app, &window)?;
+pub fn page_url(app: &AppHandle, window_label: &str, panel: bool) -> Result<String, String> {
+    let surface = login_surface(app, window_label, panel)?;
     let page = tauri::async_runtime::block_on(run_page(surface, "page()".into()))?;
     page.get("url")
         .and_then(Value::as_str)
