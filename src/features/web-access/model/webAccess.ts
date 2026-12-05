@@ -206,7 +206,7 @@ export type WebAccessDeps = {
   answerSecretApproval: (
     blockId: string,
     approval: SecretApproval,
-    answer: "once" | "chat" | "deny",
+    answer: "once" | "chat" | "always" | "deny",
   ) => Promise<void>;
   answer: (
     sessionId: string,
@@ -625,6 +625,7 @@ export function webBlock(block: Block, cwd: string): WebBlock {
             label: block.secretApproval.label,
             target: block.secretApproval.target,
             action: block.secretApproval.action,
+            ...(block.secretApproval.program ? { program: block.secretApproval.program } : {}),
             state: block.secretApproval.state,
           },
         }

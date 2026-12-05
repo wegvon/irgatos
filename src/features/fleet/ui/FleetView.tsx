@@ -18,9 +18,15 @@ import { HomeView } from "./HomeView";
 import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
+import {
+  interfaceStyleIsV2,
+  subscribeInterfaceStyle,
+} from "../../settings/model/appearance";
 import { basename } from "../../../platform/tauri/fs";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import {
+  ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -714,6 +720,84 @@ export function FleetView({
   );
 }
 
+/** What you can do with finished work. Classic spells the two actions out
+ *  under a reminder line; v2 keeps the line and draws them as round icon
+ *  buttons, which saves a row in the narrow sidebar. */
+function FleetReviewActions({
+  sessionId,
+  later,
+  onReview,
+}: {
+  sessionId: string;
+  later: boolean;
+  onReview: (next: "later" | "reviewed" | null) => void;
+}) {
+  const v2 = useSyncExternalStore(subscribeInterfaceStyle, interfaceStyleIsV2);
+  const note = later
+    ? "Put aside. It stays here until you mark it reviewed."
+    : "Stays here until you mark it reviewed.";
+  const laterLabel = later ? "Back to the top" : "Review later";
+  const onLater = () => onReview(later ? null : "later");
+  if (v2) {
+    const LaterIcon = later ? ArrowUp : Clock;
+    return (
+      <div
+        data-fleet-review={sessionId}
+        className="flex items-center gap-1.5 border-t border-stroke px-3 py-1.5"
+      >
+        <span
+          className="mr-auto min-w-0 truncate text-[11px] text-content/40"
+          title={note}
+        >
+          {note}
+        </span>
+        <button
+          type="button"
+          title={laterLabel}
+          aria-label={laterLabel}
+          className="grid size-6 shrink-0 place-items-center rounded-full bg-content/10 text-content/60 hover:bg-content/20 hover:text-content"
+          onClick={onLater}
+        >
+          <LaterIcon className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Mark reviewed"
+          aria-label="Mark reviewed"
+          className="grid size-6 shrink-0 place-items-center rounded-full bg-content text-background-base hover:bg-content/85"
+          onClick={() => onReview("reviewed")}
+        >
+          <Check className="size-3.5" strokeWidth={2.4} />
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div
+      data-fleet-review={sessionId}
+      className="flex flex-wrap items-center gap-1.5 border-t border-stroke px-3 py-1.5"
+    >
+      <span className="mr-auto min-w-0 truncate text-[11px] text-content/40">
+        {note}
+      </span>
+      <button
+        type="button"
+        className="rounded px-2 py-0.5 text-[11px] text-content/60 hover:bg-content/10 hover:text-content"
+        onClick={onLater}
+      >
+        {laterLabel}
+      </button>
+      <button
+        type="button"
+        className="rounded bg-content/10 px-2 py-0.5 text-[11px] font-medium text-content/80 hover:bg-content/20 hover:text-content"
+        onClick={() => onReview("reviewed")}
+      >
+        Mark reviewed
+      </button>
+    </div>
+  );
+}
+
 function FleetRow({
   entry,
   now,
@@ -883,40 +967,11 @@ function FleetRow({
         />
       ) : null}
       {entry.bucket === "review" && onReview ? (
-        <div
-          data-fleet-review={entry.sessionId}
-          className="flex flex-wrap items-center gap-1.5 border-t border-stroke px-3 py-1.5"
-        >
-          <span className="mr-auto min-w-0 truncate text-[11px] text-content/40">
-            {entry.reviewLater
-              ? "Put aside. It stays here until you mark it reviewed."
-              : "Stays here until you mark it reviewed."}
-          </span>
-          {entry.reviewLater ? (
-            <button
-              type="button"
-              className="rounded px-2 py-0.5 text-[11px] text-content/60 hover:bg-content/10 hover:text-content"
-              onClick={() => onReview(null)}
-            >
-              Back to the top
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="rounded px-2 py-0.5 text-[11px] text-content/60 hover:bg-content/10 hover:text-content"
-              onClick={() => onReview("later")}
-            >
-              Review later
-            </button>
-          )}
-          <button
-            type="button"
-            className="rounded bg-content/10 px-2 py-0.5 text-[11px] font-medium text-content/80 hover:bg-content/20 hover:text-content"
-            onClick={() => onReview("reviewed")}
-          >
-            Mark reviewed
-          </button>
-        </div>
+        <FleetReviewActions
+          sessionId={entry.sessionId}
+          later={!!entry.reviewLater}
+          onReview={onReview}
+        />
       ) : null}
     </article>
   );

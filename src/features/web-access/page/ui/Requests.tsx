@@ -154,9 +154,11 @@ export function SecretApprovalBody({
         {command ? approval.target : approval.label}{" "}
         {approval.state === "deny"
           ? "not allowed"
-          : approval.state === "chat"
-            ? "allowed for this chat"
-            : "allowed once"}
+          : approval.state === "always"
+            ? `allowed for ${approval.program} from now on`
+            : approval.state === "chat"
+              ? "allowed for this chat"
+              : "allowed once"}
       </div>
     );
   return (
@@ -173,6 +175,22 @@ export function SecretApprovalBody({
           </pre>
           <div className="text-[13px] text-(--ink-3)">
             Runs on your Mac with your own sign-in and can change your Cloudflare account.
+          </div>
+        </>
+      ) : approval.program ? (
+        <>
+          <div className="text-[15px] leading-snug">
+            <span className="text-(--ink-2)">Wants to give </span>
+            <span className="font-semibold text-(--ink)">{approval.label}</span>
+            <span className="text-(--ink-2)"> to </span>
+            <span className="font-semibold text-(--ink)">{approval.program}</span>
+          </div>
+          <pre className="whitespace-pre-wrap break-all rounded-[12px] bg-(--sunken,rgba(0,0,0,0.05)) px-3 py-2 font-mono text-[12px] text-(--ink)">
+            {approval.target}
+          </pre>
+          <div className="text-[13px] text-(--ink-3)">
+            Runs on your Mac. The agent never sees the value. To allow it always, use the card on
+            the Mac.
           </div>
         </>
       ) : (

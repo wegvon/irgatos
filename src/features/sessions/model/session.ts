@@ -372,6 +372,8 @@ export type Block = {
     kind?: string;
     status?: string;
     detail?: string;
+    /** The agent's own plain-language account of the call: "Run the type checker". */
+    intent?: string;
     preview?: ToolPreview;
     /** Every file in a multi-file edit, retained for checkpoint recovery. */
     paths?: string[];
@@ -381,6 +383,8 @@ export type Block = {
   approval?: {
     requestId: number;
     decided?: "allow" | "deny" | "cancelled";
+    /** Epoch ms the harness asked. Orders the Fleet queue by how long it waited. */
+    askedAt?: number;
   };
   /** Inner activity of a delegated run. Present on Agent/Task tool blocks. */
   agentRun?: AgentRunMeta;

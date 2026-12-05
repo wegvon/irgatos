@@ -7,6 +7,28 @@ type Pending = {
 
 export type JsonRpcId = number | string;
 
+/** The peer answered with a JSON-RPC error; `code` is its error code. */
+export class JsonRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+    this.name = "JsonRpcError";
+  }
+}
+
+/** The peer did not answer within the caller's deadline. */
+export class JsonRpcTimeoutError extends Error {
+  constructor(method: string) {
+    super(`${method} timed out`);
+    this.name = "JsonRpcTimeoutError";
+  }
+}
+
+/** JSON-RPC's "method not found", the one error a fallback name can fix. */
+export const METHOD_NOT_FOUND = -32601;
+
 export type JsonRpcMessage = {
   jsonrpc?: string;
   id?: JsonRpcId;
@@ -105,7 +127,7 @@ export class JsonRpcClient {
         timeoutMs > 0
           ? setTimeout(() => {
               this.pending.delete(key);
-              reject(new Error(`${method} timed out`));
+              reject(new JsonRpcTimeoutError(method));
             }, timeoutMs)
           : undefined;
       this.pending.set(key, {
@@ -199,8 +221,9 @@ export class JsonRpcClient {
       this.pending.delete(key);
       if (msg.error) {
         pending.reject(
-          new Error(
+          new JsonRpcError(
             msg.error.message || `${this.label} error ${msg.error.code ?? ""}`,
+            msg.error.code,
           ),
         );
         return;

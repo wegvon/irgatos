@@ -17,7 +17,7 @@ import { getCachedRateLimits } from "../../providers/model/rateLimitsCache";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import { usageShares } from "../../quotas/model/irgatUsageShare";
 import { sessionDisplayTitle, type Session } from "../../sessions/model/session";
-import { fleetRequests } from "../model/fleet";
+import { fleetRequests, snoozedRequests } from "../model/fleet";
 import {
   addWidget,
   removeWidget,
@@ -29,6 +29,7 @@ import {
 } from "../model/widgets";
 import { busyNote } from "../../irgats/model/irgatMessaging";
 import { decisionKey } from "../../notifications/model/decisionUrgency";
+import { useDecisionDeferrals } from "../../notifications/hooks/useDecisionDeferrals";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
 import { projectName } from "../../../shared/lib/paths";
@@ -141,10 +142,14 @@ export function HomeView({
   onQuestionReply,
   onQuestionInteraction,
 }: Props) {
+  const deferrals = useDecisionDeferrals();
   const visible = sessions.filter((session) => !session.ephemeral && !session.inboxAsk);
-  const waiting = visible.flatMap((session) =>
-    fleetRequests(session).map((request) => ({ session, request })),
-  );
+  const waiting = visible.flatMap((session) => {
+    const requests = fleetRequests(session);
+    // A snoozed request waits in Fleet › Sessions, not on Home.
+    if (snoozedRequests(session.id, requests, deferrals, now)) return [];
+    return requests.map((request) => ({ session, request }));
+  });
   const waitingItems: WaitingItem[] = useMemo(() => {
     const keys = waiting.map(({ session, request }) => decisionKey(session.id, request.kind, request.requestId));
     const seen = noteWaiting(keys, now);
@@ -163,7 +168,7 @@ export function HomeView({
     }).sort((a, b) => (a.since ?? now) - (b.since ?? now));
     // The list is rebuilt when sessions change or the clock ticks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, now]);
+  }, [sessions, now, deferrals]);
   const awayAt = useMemo(() => {
     const at = lastUserMessageAt(visible);
     return at != null && now - at >= AWAY_MIN_MS && now - at <= AWAY_MAX_MS ? at : null;
@@ -280,7 +285,16 @@ export function HomeView({
           ) : null}
         </div>
 
-        <WidgetBoard widgets={widgets} irgats={irgats.map((irgat) => ({ id: irgat.id, name: irgatLook(irgat).name }))} />
+        <WidgetBoard
+          widgets={widgets}
+          irgats={irgats.map((irgat) => ({
+            id: irgat.id,
+            name: irgatLook(irgat).name,
+            // A habit only runs for an Irgat whose chat exists, so a widget
+            // kept by one that was never opened would never update.
+            ready: !!irgat.sessionId,
+          }))}
+        />
 
         <Section title="Team">
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-home-team>
@@ -385,13 +399,16 @@ const EVERY: Record<string, { label: string; schedule: unknown }> = {
   weekdays: { label: "Weekday mornings", schedule: { kind: "weekdays", time: "08:50" } },
 };
 
-function WidgetBoard({ widgets, irgats }: { widgets: readonly Widget[]; irgats: { id: string; name: string }[] }) {
+type WidgetOwner = { id: string; name: string; ready: boolean };
+
+function WidgetBoard({ widgets, irgats }: { widgets: readonly Widget[]; irgats: WidgetOwner[] }) {
   const [adding, setAdding] = useState(false);
+  const pickable = irgats.filter((irgat) => irgat.ready);
   return (
     <Section
       title="Board"
       extra={
-        irgats.length ? (
+        pickable.length ? (
           <button
             type="button"
             onClick={() => setAdding((open) => !open)}
@@ -402,7 +419,7 @@ function WidgetBoard({ widgets, irgats }: { widgets: readonly Widget[]; irgats: 
         ) : null
       }
     >
-      {adding ? <WidgetForm irgats={irgats} onDone={() => setAdding(false)} /> : null}
+      {adding ? <WidgetForm irgats={pickable} onDone={() => setAdding(false)} /> : null}
       {widgets.length ? (
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" data-home-widgets>
           {widgets.map((widget) => (
@@ -478,7 +495,7 @@ function WidgetCard({ widget, owner }: { widget: Widget; owner?: string }) {
   );
 }
 
-function WidgetForm({ irgats, onDone }: { irgats: { id: string; name: string }[]; onDone: () => void }) {
+function WidgetForm({ irgats, onDone }: { irgats: WidgetOwner[]; onDone: () => void }) {
   const [title, setTitle] = useState("");
   const [follow, setFollow] = useState("");
   const [irgatId, setIrgatId] = useState(irgats[0]?.id ?? "");

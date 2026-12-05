@@ -2,7 +2,11 @@
 //! an environment variable of that process only. The agent names the value
 //! as `{{secret:NAME}}` in `env`; it never appears in the command line,
 //! which other processes can read, and the program's output comes back
-//! scrubbed.
+//! scrubbed. A value may instead go to the program's stdin (`sudo -S`
+//! over `ssh`, say), followed by a newline.
+//!
+//! A program not yet allowed for the secret is not refused: the user is
+//! asked in the chat (once, for the chat, or always).
 //!
 //! The program is a bare name looked up on the user's terminal PATH, never a
 //! path, so a script the agent writes in its folder cannot stand in for it.
@@ -67,7 +71,11 @@ const BLOCKED_PREFIXES: [&str; 3] = ["DYLD_", "LD_", "IRGAT_"];
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunInput {
     command: Vec<String>,
+    #[serde(default)]
     env: HashMap<String, String>,
+    /// One `{{secret:NAME}}` written to the program's stdin.
+    #[serde(default)]
+    stdin: Option<String>,
     #[serde(default)]
     purpose: Option<String>,
     #[serde(default)]
@@ -82,6 +90,8 @@ pub struct Template {
     pub args: Vec<String>,
     /// (variable, secret name), sorted by variable.
     pub env: Vec<(String, String)>,
+    /// The secret written to stdin, if any.
+    pub stdin: Option<String>,
     pub purpose: Option<String>,
     pub timeout: Duration,
     pub max_chars: usize,
@@ -147,13 +157,22 @@ pub fn template(input: RunInput) -> Result<Template, String> {
                 .into(),
         );
     }
-    if input.env.is_empty() || input.env.len() > MAX_ENV {
+    if (input.env.is_empty() && input.stdin.is_none()) || input.env.len() > MAX_ENV {
         return Err(format!(
-            "env names 1-{MAX_ENV} variables, each set to one {{{{secret:NAME}}}}"
+            "env names 1-{MAX_ENV} variables, each set to one {{{{secret:NAME}}}}, or stdin is one {{{{secret:NAME}}}}"
         ));
     }
     let whole = Regex::new(r"^\{\{\s*secret:([A-Za-z_][A-Za-z0-9_]{0,63})\s*\}\}$")
         .expect("valid regex");
+    let stdin = match &input.stdin {
+        None => None,
+        Some(value) => Some(
+            whole
+                .captures(value.trim())
+                .map(|c| c[1].to_string())
+                .ok_or("stdin must be exactly one {{secret:NAME}}")?,
+        ),
+    };
     let mut env = Vec::new();
     for (var, value) in input.env {
         if !valid_var(&var) {
@@ -177,6 +196,7 @@ pub fn template(input: RunInput) -> Result<Template, String> {
         program,
         args,
         env,
+        stdin,
         purpose: input.purpose.filter(|p| !p.trim().is_empty()),
         timeout: Duration::from_secs(
             input
@@ -191,24 +211,55 @@ pub fn template(input: RunInput) -> Result<Template, String> {
     })
 }
 
-/// Why this value may not go to this program, if it may not.
+/// Whether the user listed this program for the secret. One not listed is
+/// not refused: the caller asks the user.
+pub fn program_allowed(meta: &SecretMeta, program: &str) -> bool {
+    meta.commands.iter().any(|c| c == program)
+}
+
+/// The secret names this run hands out: env first, then stdin.
+pub fn secret_names(template: &Template) -> Vec<String> {
+    let mut names: Vec<String> = template.env.iter().map(|(_, name)| name.clone()).collect();
+    if let Some(name) = &template.stdin {
+        names.push(name.clone());
+    }
+    names
+}
+
+/// The command as the approval card shows it: env names, the program and
+/// its arguments quoted the way a shell would read them, and stdin.
+pub fn command_line(template: &Template) -> String {
+    let quote = |word: &str| {
+        if !word.is_empty()
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c))
+        {
+            word.to_string()
+        } else {
+            format!("'{}'", word.replace('\'', "'\\''"))
+        }
+    };
+    let mut parts: Vec<String> = template
+        .env
+        .iter()
+        .map(|(var, name)| format!("{var}={{{{secret:{name}}}}}"))
+        .collect();
+    parts.push(quote(&template.program));
+    parts.extend(template.args.iter().map(|arg| quote(arg.as_str())));
+    let mut line = parts.join(" ");
+    if let Some(name) = &template.stdin {
+        line.push_str(&format!(" <<< {{{{secret:{name}}}}}"));
+    }
+    line
+}
+
+/// Why this value may not go out in this run, if it may not. Whether the
+/// program is allowed is `program_allowed`'s question.
 pub fn refusal(meta: &SecretMeta, template: &Template, now: i64) -> Option<String> {
     let name = &meta.name;
     if !meta.usable_at(now) {
         return Some(format!("{name} has expired or been used up"));
-    }
-    if !meta.commands.iter().any(|c| c == &template.program) {
-        return Some(if meta.commands.is_empty() {
-            format!(
-                "{name} is not allowed in commands. The user can name programs for it in Settings > Vault"
-            )
-        } else {
-            format!(
-                "{name} may only be given to {}; this runs {}",
-                meta.commands.join(", "),
-                template.program
-            )
-        });
     }
     if let Some(purpose) = &meta.purpose {
         if !template
@@ -232,11 +283,12 @@ pub struct Finished {
 }
 
 /// Runs the program with only `env` added to the user's terminal
-/// environment, no input, and a deadline.
+/// environment, `stdin` (plus a newline) or no input, and a deadline.
 pub fn run(
     program: &Path,
     template: &Template,
     env: &[(String, Zeroizing<String>)],
+    stdin: Option<&Zeroizing<String>>,
     cwd: &Path,
 ) -> Result<Finished, String> {
     let mut command = Command::new(program);
@@ -244,7 +296,7 @@ pub fn run(
     command
         .args(&template.args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (var, value) in env {
@@ -256,6 +308,17 @@ pub fn run(
     let mut child = command
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", template.program))?;
+    if let (Some(value), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let mut text = Zeroizing::new(String::with_capacity(value.len() + 1));
+        text.push_str(value);
+        text.push('\n');
+        // Written from a thread, so a program that never reads its input
+        // cannot hold this one past the deadline. Dropping the pipe closes it.
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     let drain = |stream: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -339,11 +402,18 @@ mod tests {
         let ok = input(json!({"command": ["gh", "api", "user"], "env": {"GH_TOKEN": "{{secret:GH_TOKEN}}"}})).unwrap();
         assert_eq!(ok.program, "gh");
         assert_eq!(ok.env, vec![("GH_TOKEN".into(), "GH_TOKEN".into())]);
+        let piped = input(json!({"command": ["ssh", "hawk", "sudo", "-S", "poweroff"], "stdin": "{{secret:HAWK_SUDO}}"})).unwrap();
+        assert_eq!(piped.stdin.as_deref(), Some("HAWK_SUDO"));
+        assert!(piped.env.is_empty());
+        assert_eq!(command_line(&piped), "ssh hawk sudo -S poweroff <<< {{secret:HAWK_SUDO}}");
+        let quoted = input(json!({"command": ["bash", "-c", "echo 'hi' $X"], "env": {"X": "{{secret:X}}"}})).unwrap();
+        assert_eq!(command_line(&quoted), "X={{secret:X}} bash -c 'echo '\\''hi'\\'' $X'");
         for bad in [
             json!({"command": ["/bin/sh", "-c", "env"], "env": {"A": "{{secret:A}}"}}),
             json!({"command": ["./gh"], "env": {"A": "{{secret:A}}"}}),
             json!({"command": ["gh", "--token={{secret:GH_TOKEN}}"], "env": {"A": "{{secret:A}}"}}),
             json!({"command": ["gh"], "env": {}}),
+            json!({"command": ["gh"], "stdin": "x{{secret:A}}"}),
             json!({"command": ["gh"], "env": {"PATH": "{{secret:A}}"}}),
             json!({"command": ["gh"], "env": {"DYLD_INSERT_LIBRARIES": "{{secret:A}}"}}),
             json!({"command": ["gh"], "env": {"A": "x{{secret:A}}"}}),
@@ -362,7 +432,7 @@ mod tests {
             "env": {"TOKEN": "{{secret:A}}"}}))
         .unwrap();
         let env = vec![("TOKEN".to_string(), Zeroizing::new("FAKE-12345".to_string()))];
-        let done = run(Path::new("/bin/sh"), &t, &env, dir.path()).unwrap();
+        let done = run(Path::new("/bin/sh"), &t, &env, None, dir.path()).unwrap();
         assert_eq!(done.code, Some(0));
         assert_eq!(done.stdout.trim(), "10");
         assert_eq!(done.stderr.trim(), "oops");
@@ -371,8 +441,16 @@ mod tests {
             "timeoutSeconds": 1}))
         .unwrap();
         let started = Instant::now();
-        let done = run(Path::new("/bin/sh"), &slow, &env, dir.path()).unwrap();
+        let done = run(Path::new("/bin/sh"), &slow, &env, None, dir.path()).unwrap();
         assert!(done.timed_out);
         assert!(started.elapsed() < Duration::from_secs(4));
+
+        // A value on stdin arrives with a newline; it is not in env.
+        let piped = input(json!({"command": ["sh", "-c", "read -r line; printf %s \"$line\" | wc -c; printenv TOKEN || echo none"],
+            "stdin": "{{secret:A}}"}))
+        .unwrap();
+        let value = Zeroizing::new("FAKE-12345".to_string());
+        let done = run(Path::new("/bin/sh"), &piped, &[], Some(&value), dir.path()).unwrap();
+        assert_eq!(done.stdout.split_whitespace().collect::<Vec<_>>(), vec!["10", "none"]);
     }
 }

@@ -356,6 +356,7 @@ function TitleTabItem({
         title={accessibleTooltip}
         aria-label={accessibleTooltip}
         data-tauri-drag-region="false"
+        data-title-tab={active ? "active" : ""}
         onClick={() => {
           if (sortable.consumeClick()) return;
           onSelect(tab.id);
@@ -1007,6 +1008,7 @@ function TitleBarComponent({
   // exempts buttons, links and inputs on its own.
   return (
     <header
+      data-title-bar
       className={`flex h-10 shrink-0 select-none items-stretch border-b border-stroke${
         compactRail && !irgat ? " body-glass" : ""
       }`}

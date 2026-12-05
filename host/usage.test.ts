@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { credentialsFromBlob, readClaudeUsage } from "./usage";
+import { credentialsFromBlob, keychainService, readClaudeUsage } from "./usage";
 
 function configWith(blob: unknown): NodeJS.ProcessEnv {
   const dir = mkdtempSync(join(tmpdir(), "irgat-usage-"));
@@ -15,6 +15,24 @@ const noFetch = (() => {
 }) as unknown as typeof fetch;
 
 describe("readClaudeUsage", () => {
+  it("keys a named config directory to its own Keychain entry", () => {
+    // Same derivation as `claude_keychain_service` in src-tauri/src/rate_limits.rs.
+    expect(keychainService({})).toBe("Claude Code-credentials");
+    expect(keychainService({ CLAUDE_CONFIG_DIR: "  " })).toBe(
+      "Claude Code-credentials",
+    );
+    expect(keychainService({ CLAUDE_CONFIG_DIR: "/tmp/account-b" })).toMatch(
+      /^Claude Code-credentials-[0-9a-f]{8}$/,
+    );
+    // The exact value the Rust side asserts for the same directory.
+    expect(keychainService({ CLAUDE_CONFIG_DIR: "/tmp/profile" })).toBe(
+      "Claude Code-credentials-902e721c",
+    );
+    expect(
+      keychainService({ CLAUDE_CONFIG_DIR: "/tmp/account-b" }),
+    ).not.toBe(keychainService({ CLAUDE_CONFIG_DIR: "/tmp/account-c" }));
+  });
+
   it("reads the token from Claude Code's credentials file", () => {
     expect(
       credentialsFromBlob(

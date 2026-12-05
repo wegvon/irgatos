@@ -5,6 +5,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -52,9 +53,39 @@ const directory = resolve(
 const port = Number(option("port", "3774"));
 const statePath = join(directory, "running.json");
 type Running = { pid: number; port: number; secret: string };
+/**
+ * A concurrent `status` can catch the file mid-write, and a hand-edited file
+ * can hold anything. Both must read as "no host running" rather than crash the
+ * CLI or produce a request to `127.0.0.1:undefined`.
+ */
 const readRunning = (): Running | undefined => {
   if (!existsSync(statePath)) return;
-  return JSON.parse(readFileSync(statePath, "utf8")) as Running;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+    if (!parsed || typeof parsed !== "object") return;
+    const { pid, port: statePort, secret } = parsed as Partial<Running>;
+    if (
+      typeof pid !== "number" ||
+      typeof statePort !== "number" ||
+      typeof secret !== "string" ||
+      !secret
+    )
+      return;
+    return { pid, port: statePort, secret };
+  } catch {
+    return;
+  }
+};
+/** Readers must never see a truncated file, so publish it with one rename. */
+const writeRunning = (state: Running) => {
+  const temporary = `${statePath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
+    renameSync(temporary, statePath);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 };
 const lifecycle = async (state: Running, action: "status" | "stop") => {
   const response = await fetch(`http://127.0.0.1:${state.port}/lifecycle`, {
@@ -220,7 +251,7 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const releaseOwner = await acquireHostOwner(directory);
   const backend = new HostChildBackend();
-  let cleanup = () => {
+  const cleanup = () => {
     rmSync(statePath, { force: true });
     store.close();
     releaseOwner();
@@ -276,20 +307,20 @@ Connect another computer using an SSH forward to the loopback port.`);
       stopping = true;
       server.close();
       server.closeAllConnections();
-      await engine.close();
-      await backend.close();
-      release();
-      cleanup();
+      try {
+        await engine.close();
+        await backend.close();
+      } finally {
+        // A failing close must not leave running.json and the owner lock behind.
+        release();
+        cleanup();
+      }
     };
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(port, "127.0.0.1", resolve);
     });
-    writeFileSync(
-      statePath,
-      JSON.stringify({ pid: process.pid, port, secret }),
-      { mode: 0o600 },
-    );
+    writeRunning({ pid: process.pid, port, secret });
     process.once("SIGTERM", () => {
       void stop();
     });
@@ -302,14 +333,12 @@ Connect another computer using an SSH forward to the loopback port.`);
     console.log(
       `Providers: ${available.join(", ") || "none found; install and authenticate a supported provider on this host"}`,
     );
-    cleanup = () => {
-      rmSync(statePath, { force: true });
-      store.close();
-      releaseOwner();
-    };
   } catch (error) {
-    await backend.close();
-    cleanup();
+    try {
+      await backend.close();
+    } finally {
+      cleanup();
+    }
     throw error;
   }
 }

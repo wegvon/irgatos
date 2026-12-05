@@ -70,7 +70,10 @@ export function ShiftSummary({
           ))}
         </span>
       </div>
-      <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-content/10 md:grid-cols-4">
+      <div
+        data-home-stats
+        className="grid grid-cols-2 overflow-hidden rounded-lg border border-content/10 md:grid-cols-4"
+      >
         <Stat label="Turns" value={String(shift.turns)} note={`${shift.lanes.length} ${shift.lanes.length === 1 ? "agent" : "agents"}`} />
         <Stat
           label="Finished on their own"

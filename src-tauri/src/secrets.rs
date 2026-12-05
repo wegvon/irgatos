@@ -67,6 +67,10 @@ struct Loaded {
     /// for one use, false for the rest of the chat. Kept in memory only, so
     /// a restart asks again.
     grants: HashMap<(String, String), bool>,
+    /// Programs the user let `secrets.run` hand a value to from its card,
+    /// by (secret id, chat, program): true for one run, false for the chat.
+    /// "Always" goes into the secret's commands instead.
+    program_grants: HashMap<(String, String, String), bool>,
 }
 
 impl Loaded {
@@ -75,6 +79,7 @@ impl Loaded {
             vault,
             values: Vec::new(),
             grants: HashMap::new(),
+            program_grants: HashMap::new(),
         };
         loaded.reload(now)?;
         Ok(loaded)
@@ -322,6 +327,7 @@ pub fn init(app: &AppHandle) {
 pub fn end_session(app: &AppHandle, session_id: &str) {
     let result = with_existing(app, false, |loaded| {
         loaded.grants.retain(|(_, chat), _| chat != session_id);
+        loaded.program_grants.retain(|(_, chat, _), _| chat != session_id);
         let gone = loaded.vault.end_session(session_id)?;
         for meta in &gone {
             let _ = loaded
@@ -513,7 +519,7 @@ fn list_core(loaded: &Loaded, session_id: &str) -> Value {
         .collect();
     json!({
         "secrets": secrets,
-        "note": "Use a secret only as its placeholder: in app secrets.http for its hosts, or in the env of app secrets.run for the programs in its commands. You cannot read values; ask for a missing one with secrets.request.",
+        "note": "Use a secret only as its placeholder: in app secrets.http for its hosts, or in the env (or stdin) of app secrets.run. A program not in its commands is not refused: secrets.run asks the user with a card, so call it rather than telling them to change Settings. For sudo on another machine, pipe the value: {\"command\":[\"ssh\",\"host\",\"sudo\",\"-S\",\"-p\",\"\",\"poweroff\"],\"stdin\":\"{{secret:NAME}}\"}. You cannot read values; ask for a missing one with secrets.request.",
     })
 }
 
@@ -540,6 +546,8 @@ enum Checked<T> {
         waiting: Vec<SecretMeta>,
         method: String,
         target: String,
+        /// Set when the cards ask to hand the values to this program.
+        program: Option<String>,
     },
 }
 
@@ -583,6 +591,7 @@ fn http_prepare(
             waiting,
             method,
             target: host,
+            program: None,
         });
     }
     let prepared = http::prepare(&template, &values);
@@ -714,8 +723,9 @@ pub(crate) fn agent_action(
                     waiting,
                     method,
                     target,
+                    ..
                 } => {
-                    return ask_approval(app, session_id, window, &waiting, "secrets.http", &method, &target)
+                    return ask_approval(app, session_id, window, &waiting, "secrets.http", &method, &target, None)
                 }
             };
             // The vault stays unlocked while the request is out, so saving
@@ -741,11 +751,31 @@ pub(crate) fn agent_action(
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
             let outgoing = match checked {
                 Checked::Ready(running) => running,
-                Checked::Approval { waiting, target, .. } => {
-                    return ask_approval(app, session_id, window, &waiting, "secrets.run", "", &target)
+                Checked::Approval {
+                    waiting,
+                    method,
+                    target,
+                    program,
+                } => {
+                    return ask_approval(
+                        app,
+                        session_id,
+                        window,
+                        &waiting,
+                        "secrets.run",
+                        &method,
+                        &target,
+                        program.as_deref(),
+                    )
                 }
             };
-            let finished = run::run(&program, &outgoing.template, &outgoing.env, Path::new(cwd));
+            let finished = run::run(
+                &program,
+                &outgoing.template,
+                &outgoing.env,
+                outgoing.stdin.as_ref(),
+                Path::new(cwd),
+            );
             let response = with_loaded(app, |loaded| run_finish(loaded, outgoing, finished));
             changed(app);
             response
@@ -1034,6 +1064,7 @@ fn login_prepare(
             waiting,
             method: String::new(),
             target: target.host.clone(),
+            program: None,
         });
     }
     if loaded.vault.record_use(&meta.id)? {
@@ -1048,6 +1079,7 @@ struct Running {
     template: run::Template,
     chosen: Vec<SecretMeta>,
     env: Vec<(String, Zeroizing<String>)>,
+    stdin: Option<Zeroizing<String>>,
 }
 
 fn run_prepare(
@@ -1056,10 +1088,11 @@ fn run_prepare(
     template: run::Template,
     at: i64,
 ) -> Result<Checked<Running>, String> {
+    let program = template.program.clone();
     let mut chosen: Vec<SecretMeta> = Vec::new();
-    let mut env = Vec::new();
-    for (var, name) in &template.env {
-        let Some((meta, value)) = loaded.visible(session_id, name) else {
+    let mut unlisted: Vec<SecretMeta> = Vec::new();
+    for name in run::secret_names(&template) {
+        let Some((meta, _)) = loaded.visible(session_id, &name) else {
             return Err(format!(
                 "{name} is not available to this chat: it was never saved, has expired, was revoked or used up."
             ));
@@ -1070,30 +1103,77 @@ fn run_prepare(
                 "blocked",
                 "secrets.run",
                 "",
-                &template.program,
+                &program,
                 &reason,
             ));
             return Err(format!("Blocked: {reason}. Nothing was run."));
         }
+        let granted = run::program_allowed(meta, &program)
+            || loaded.program_grants.contains_key(&(
+                meta.id.clone(),
+                session_id.to_string(),
+                program.clone(),
+            ));
+        if !granted && !unlisted.iter().any(|m| m.id == meta.id) {
+            unlisted.push(meta.clone());
+        }
         if !chosen.iter().any(|m| m.id == meta.id) {
             chosen.push(meta.clone());
         }
-        env.push((var.clone(), value.clone()));
     }
-    let names: Vec<String> = template.env.iter().map(|(_, name)| name.clone()).collect();
-    let waiting = loaded.awaiting_approval(session_id, &names);
+    // A program the user has not listed for a value: ask them, rather than
+    // send them to Settings. Their answer covers the "ask" approval too.
+    if !unlisted.is_empty() {
+        return Ok(Checked::Approval {
+            waiting: unlisted,
+            method: "+program".into(),
+            target: run::command_line(&template),
+            program: Some(program),
+        });
+    }
+    let names = run::secret_names(&template);
+    let waiting: Vec<SecretMeta> = loaded
+        .awaiting_approval(session_id, &names)
+        .into_iter()
+        // A program grant from a card already carries the user's yes.
+        .filter(|meta| {
+            !loaded.program_grants.contains_key(&(
+                meta.id.clone(),
+                session_id.to_string(),
+                program.clone(),
+            ))
+        })
+        .collect();
     if !waiting.is_empty() {
         return Ok(Checked::Approval {
             waiting,
             method: String::new(),
-            target: template.program,
+            target: run::command_line(&template),
+            program: None,
         });
     }
+    let value = |name: &str| {
+        loaded
+            .visible(session_id, name)
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| format!("{name} left the vault"))
+    };
+    let mut env = Vec::new();
+    for (var, name) in &template.env {
+        env.push((var.clone(), value(name)?));
+    }
+    let stdin = template.stdin.as_deref().map(value).transpose()?;
     let mut spent = false;
     for meta in &chosen {
         spent |= loaded.vault.record_use(&meta.id)?;
     }
     loaded.spend_grants(session_id, &chosen);
+    for meta in &chosen {
+        let key = (meta.id.clone(), session_id.to_string(), program.clone());
+        if loaded.program_grants.get(&key) == Some(&true) {
+            loaded.program_grants.remove(&key);
+        }
+    }
     if spent {
         loaded.reload(at)?;
     }
@@ -1101,6 +1181,7 @@ fn run_prepare(
         template,
         chosen,
         env,
+        stdin,
     }))
 }
 
@@ -1126,6 +1207,7 @@ fn run_finish(
     }
     let mut plain = loaded.plain_values();
     plain.extend(running.env.iter().map(|(_, value)| value.as_str()));
+    plain.extend(running.stdin.iter().map(|value| value.as_str()));
     let scrub = |text: &str| redact::all(text, &plain);
     // Scrubbed whole, before clipping, so a value cut at the edge cannot
     // slip through as a fragment.
@@ -1139,6 +1221,7 @@ fn run_finish(
 
 /// Puts an approval card in the chat for each value waiting on the user and
 /// tells the agent to end its turn; Irgatos continues it once answered.
+#[allow(clippy::too_many_arguments)]
 fn ask_approval(
     app: &AppHandle,
     session_id: &str,
@@ -1147,6 +1230,7 @@ fn ask_approval(
     action: &str,
     method: &str,
     target: &str,
+    program: Option<&str>,
 ) -> Result<Value, String> {
     // The cards of one call settle together: the agent hears once, after
     // the last is answered.
@@ -1154,10 +1238,21 @@ fn ask_approval(
     for meta in waiting {
         let mut card = approval_card(session_id, meta, action, method, target);
         card["callId"] = json!(call_id);
+        if let Some(program) = program {
+            card["program"] = json!(program);
+            card["interpreter"] = json!(run::interpreter(program));
+        }
         app.emit_to(window, APPROVAL_EVENT, &card)
             .map_err(|_| "Irgatos could not show the approval")?;
     }
     let names: Vec<&str> = waiting.iter().map(|meta| meta.name.as_str()).collect();
+    if let Some(program) = program {
+        return Ok(json!({
+            "status": "approval_pending",
+            "secrets": names,
+            "note": format!("{program} is not yet allowed for {}. The user sees a card asking whether to allow it (once, for this chat, or always). End your turn; Irgatos continues you once they answer, and then you retry the same call. Nothing was run.", names.join(", ")),
+        }));
+    }
     Ok(json!({
         "status": "approval_pending",
         "secrets": names,
@@ -1182,7 +1277,7 @@ fn approval_card(
         "kind": meta.kind,
         "action": action,
         "method": method,
-        "target": clip(target, 200),
+        "target": clip(target, 600),
     })
 }
 
@@ -1406,8 +1501,11 @@ pub fn secrets_update(app: AppHandle, input: UpdateInput) -> Result<SecretMeta, 
 pub struct ApprovalInput {
     secret_id: String,
     session_id: String,
-    /// "once", "chat" or "deny".
+    /// "once", "chat", "deny", or "always" for a program.
     answer: String,
+    /// Set when the card asked to hand the value to this program.
+    #[serde(default)]
+    program: Option<String>,
 }
 
 fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String> {
@@ -1415,6 +1513,9 @@ fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String>
         .vault
         .get(&input.secret_id)?
         .ok_or("The secret is no longer in the vault")?;
+    if let Some(program) = &input.program {
+        return approve_program(loaded, meta, input.session_id, program, &input.answer);
+    }
     let key = (meta.id.clone(), input.session_id.clone());
     let (outcome, detail) = match input.answer.as_str() {
         "once" => {
@@ -1433,6 +1534,81 @@ fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String>
     };
     let mut entry = audit(&meta, outcome, "", "", "", detail);
     entry.session_id = Some(input.session_id);
+    let _ = loaded.vault.audit(&entry);
+    Ok(())
+}
+
+/// The answer on a card asking to hand a value to a program it is not yet
+/// listed for. "always" adds the program to the secret; shells and
+/// interpreters run any script they are given, so they are only ever
+/// allowed per chat.
+fn approve_program(
+    loaded: &mut Loaded,
+    meta: SecretMeta,
+    session_id: String,
+    program: &str,
+    answer: &str,
+) -> Result<(), String> {
+    if !run::valid_program(program) {
+        return Err(format!("{program} is not a program name"));
+    }
+    let key = (meta.id.clone(), session_id.clone(), program.to_string());
+    let detail = match answer {
+        "once" => {
+            loaded.program_grants.insert(key, true);
+            format!("{program} once")
+        }
+        "chat" => {
+            loaded.program_grants.insert(key, false);
+            format!("{program} for this chat")
+        }
+        "always" => {
+            if run::interpreter(program) {
+                return Err(format!(
+                    "{program} runs any script it is given, so it can only be allowed once or for this chat"
+                ));
+            }
+            if meta.commands.len() >= run::MAX_COMMANDS {
+                return Err(format!("{} already has {} programs", meta.name, run::MAX_COMMANDS));
+            }
+            let mut commands = meta.commands.clone();
+            if !commands.iter().any(|c| c == program) {
+                commands.push(program.to_string());
+            }
+            let secret = NewSecret {
+                name: meta.name.clone(),
+                label: meta.label.clone(),
+                description: meta.description.clone(),
+                session_id: meta.session_id.clone(),
+                hosts: meta.hosts.clone(),
+                allow_in: meta.allow_in.clone(),
+                purpose: meta.purpose.clone(),
+                max_uses: meta.max_uses,
+                expires_at: meta.expires_at,
+                kind: meta.kind.clone(),
+                username: meta.username.clone(),
+                policy: meta.policy.clone(),
+                commands,
+            };
+            let updated = loaded.vault.update(&meta.id, &secret, None, now())?;
+            for (held, _) in loaded.values.iter_mut().filter(|(m, _)| m.id == updated.id) {
+                *held = updated.clone();
+            }
+            // This run goes ahead; an "ask" value still asks next time.
+            loaded.program_grants.insert(key, true);
+            format!("{program} always")
+        }
+        "deny" => {
+            loaded.program_grants.remove(&key);
+            let mut entry = audit(&meta, "denied", "secrets.run", "", program, "");
+            entry.session_id = Some(session_id);
+            let _ = loaded.vault.audit(&entry);
+            return Ok(());
+        }
+        _ => return Err("answer takes once, chat, always or deny".into()),
+    };
+    let mut entry = audit(&meta, "approved", "secrets.run", "", program, &detail);
+    entry.session_id = Some(session_id);
     let _ = loaded.vault.audit(&entry);
     Ok(())
 }
@@ -1762,6 +1938,7 @@ mod tests {
                     secret_id: meta.id.clone(),
                     session_id: chat.into(),
                     answer: answer.into(),
+                    program: None,
                 },
             )
             .unwrap()
@@ -1869,9 +2046,13 @@ mod tests {
             )
             .unwrap()
         };
-        // A program the user did not name is refused before anything runs.
-        let refused = run_prepare(&mut loaded, "chat-1", template(json!(["gh", "api"])), 2_000);
-        assert!(refused.err().unwrap().contains("may only be given to printenv"));
+        // A program the user did not name asks them; nothing runs yet.
+        let asked = run_prepare(&mut loaded, "chat-1", template(json!(["gh", "api"])), 2_000).unwrap();
+        let Checked::Approval { program, method, target, .. } = asked else {
+            panic!("an unlisted program asks the user")
+        };
+        assert_eq!((program.as_deref(), method.as_str()), (Some("gh"), "+program"));
+        assert_eq!(target, "GH_TOKEN={{secret:GH_TOKEN}} gh api");
 
         let running = run_prepare(
             &mut loaded,
@@ -1885,7 +2066,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let program = crate::harness::resolve_gui_binary("printenv").unwrap();
-        let finished = run::run(&program, &running.template, &running.env, dir.path());
+        let finished = run::run(&program, &running.template, &running.env, None, dir.path());
         let report = run_finish(&mut loaded, running, finished).unwrap().to_string();
         assert!(!report.contains("FAKE-gh-token-123"), "{report}");
         assert!(report.contains(REDACTED), "{report}");
@@ -1893,7 +2074,6 @@ mod tests {
         assert!(used
             .iter()
             .any(|e| e.outcome == "used" && e.action == "secrets.run" && e.host == "printenv" && e.detail == "exit 0"));
-        assert!(used.iter().any(|e| e.outcome == "blocked" && e.host == "gh"));
         // Shells and interpreters cannot be named at all.
         assert!(save_core(
             &mut loaded,
@@ -1902,6 +2082,73 @@ mod tests {
             1,
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_card_lets_the_user_hand_a_value_to_a_new_program() {
+        let mut loaded = loaded();
+        let meta = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "HAWK_SUDO", "kind": "login", "username": "turel",
+                   "hosts": ["192.168.1.229"], "value": "FAKE-sudo-pass"}),
+        );
+        let template = |command: Value| {
+            run::template(
+                serde_json::from_value(json!({"command": command, "stdin": "{{secret:HAWK_SUDO}}"})).unwrap(),
+            )
+            .unwrap()
+        };
+        let ssh = || template(json!(["ssh", "hawk", "sudo", "-S", "poweroff"]));
+        let answer = |loaded: &mut Loaded, chat: &str, program: &str, answer: &str| {
+            approve_core(
+                loaded,
+                ApprovalInput {
+                    secret_id: meta.id.clone(),
+                    session_id: chat.into(),
+                    answer: answer.into(),
+                    program: Some(program.into()),
+                },
+            )
+        };
+        let asks = |loaded: &mut Loaded, chat: &str, t: run::Template| {
+            matches!(run_prepare(loaded, chat, t, 2_000).unwrap(), Checked::Approval { program: Some(_), .. })
+        };
+        assert!(asks(&mut loaded, "chat-1", ssh()));
+
+        // Once: this run gets the value on stdin, the next asks again.
+        answer(&mut loaded, "chat-1", "ssh", "once").unwrap();
+        let Checked::Ready(running) = run_prepare(&mut loaded, "chat-1", ssh(), 2_000).unwrap() else {
+            panic!("allowed once")
+        };
+        assert_eq!(running.stdin.as_deref().map(String::as_str), Some("FAKE-sudo-pass"));
+        assert!(running.env.is_empty());
+        assert!(asks(&mut loaded, "chat-1", ssh()));
+
+        // For the chat: every run in this chat, no other chat.
+        answer(&mut loaded, "chat-1", "ssh", "chat").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(run_prepare(&mut loaded, "chat-1", ssh(), 2_000).unwrap(), Checked::Ready(_)));
+        }
+        assert!(asks(&mut loaded, "chat-2", ssh()));
+
+        // A shell may be allowed for a chat, never always.
+        let bash = || template(json!(["bash", "-c", "ssh hawk sudo -S poweroff"]));
+        assert!(asks(&mut loaded, "chat-2", bash()));
+        assert!(answer(&mut loaded, "chat-2", "bash", "always").is_err());
+        answer(&mut loaded, "chat-2", "bash", "chat").unwrap();
+        assert!(matches!(run_prepare(&mut loaded, "chat-2", bash(), 2_000).unwrap(), Checked::Ready(_)));
+
+        // Always: saved in the secret's commands, for every chat.
+        answer(&mut loaded, "chat-3", "ssh", "always").unwrap();
+        assert!(loaded.vault.get(&meta.id).unwrap().unwrap().commands.contains(&"ssh".to_string()));
+        assert!(matches!(run_prepare(&mut loaded, "chat-4", ssh(), 2_000).unwrap(), Checked::Ready(_)));
+
+        // Deny leaves nothing behind.
+        answer(&mut loaded, "chat-5", "psql", "deny").unwrap();
+        assert!(asks(&mut loaded, "chat-5", template(json!(["psql"]))));
+        let log = loaded.vault.audit_list(50).unwrap();
+        assert!(log.iter().any(|e| e.outcome == "approved" && e.detail == "ssh always"));
+        assert!(log.iter().any(|e| e.outcome == "denied" && e.host == "psql"));
     }
 
     #[test]

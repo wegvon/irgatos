@@ -1046,6 +1046,26 @@ export function toolTitle(
   return titleFromToolInput(name, toolKindFromName(name), input);
 }
 
+/**
+ * What Claude says a shell call is for. Claude Code asks for a short
+ * description with every Bash call ("Run typecheck and lint"); it reads far
+ * better in the run card than the command itself.
+ */
+export function toolIntent(
+  name: string,
+  input: Record<string, unknown>,
+): { intent?: string } {
+  if (toolKindFromName(name) !== "execute") return {};
+  const raw = input.description;
+  if (typeof raw !== "string") return {};
+  const line = raw
+    .split("\n")
+    .map((part) => part.trim())
+    .find(Boolean);
+  if (!line) return {};
+  return { intent: line.length > 100 ? `${line.slice(0, 99)}…` : line };
+}
+
 export function previewFromTool(
   name: string,
   input: Record<string, unknown>,

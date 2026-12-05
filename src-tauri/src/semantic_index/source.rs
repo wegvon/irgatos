@@ -24,6 +24,12 @@ pub struct LineHit {
     pub preview: String,
 }
 
+/// A folder to index: this Mac's, or one on a connected machine.
+///
+/// `RemoteProject` is large, but a `Folder` is built for one pass and matched
+/// straight away, never stored or collected, so boxing it would only add an
+/// allocation per pass.
+#[allow(clippy::large_enum_variant)]
 pub enum Folder {
     Local(PathBuf),
     Remote {

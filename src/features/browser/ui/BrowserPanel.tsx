@@ -850,7 +850,7 @@ export function BrowserPanel({
           ? ` ${result.skippedCookies} cookie${result.skippedCookies === 1 ? "" : "s"} could not be used.`
           : "";
       setNotice(
-        `Imported ${result.importedCookies} cookie${result.importedCookies === 1 ? "" : "s"}, ${result.bookmarks.length} bookmarks, and ${result.history.length} recent history entries.${skipped}`,
+        `Imported ${result.importedCookies} cookie${result.importedCookies === 1 ? "" : "s"}, ${result.bookmarks.length} bookmarks, and ${result.history.length} recent history entries. Open pages reloaded.${skipped}`,
       );
       setImportOpen(false);
     } catch {
@@ -1083,6 +1083,11 @@ export function BrowserPanel({
                 Cookies and sessions go only to Browser&apos;s isolated data
                 store. Bookmark and history lists are saved locally in this
                 browser panel. Chrome is not changed.
+              </p>
+              <p className="mt-2 text-[11px] leading-4 text-content/55">
+                Each site in Chrome replaces Browser&apos;s old sign-in for that
+                site, and open pages reload. Just signed in? Chrome saves new
+                sign-ins within about 30 seconds, so wait a moment first.
               </p>
               {profilesError ? (
                 <div className="mt-3 flex items-center justify-between gap-3">

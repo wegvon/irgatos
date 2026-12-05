@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +45,21 @@ function configDir(env: NodeJS.ProcessEnv): string {
   return dir ? dir : join(homedir(), ".claude");
 }
 
+const LEGACY_KEYCHAIN_SERVICE = "Claude Code-credentials";
+
+/**
+ * Claude Code keys a non-default config directory to its own Keychain entry:
+ * the service name is the legacy one plus the first eight hex characters of
+ * the SHA-256 of the NFC-normalized directory. Reading the legacy entry for a
+ * named directory would report another account's usage.
+ */
+export function keychainService(env: NodeJS.ProcessEnv): string {
+  const dir = env.CLAUDE_CONFIG_DIR?.trim();
+  if (!dir) return LEGACY_KEYCHAIN_SERVICE;
+  const digest = createHash("sha256").update(dir.normalize("NFC")).digest("hex");
+  return `${LEGACY_KEYCHAIN_SERVICE}-${digest.slice(0, 8)}`;
+}
+
 async function readCredentials(
   env: NodeJS.ProcessEnv,
 ): Promise<Credentials | undefined> {
@@ -51,7 +67,7 @@ async function readCredentials(
     try {
       const { stdout } = await run(
         "security",
-        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        ["find-generic-password", "-s", keychainService(env), "-w"],
         { timeout: 5_000 },
       );
       const fromKeychain = credentialsFromBlob(stdout.trim());

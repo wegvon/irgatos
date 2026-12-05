@@ -155,7 +155,13 @@ describe("harness event queue", () => {
   });
 
   it.each<HarnessEvent>([
-    { type: "approval.requested", callId: "tool", requestId: 1, title: "Run" },
+    {
+      type: "approval.requested",
+      callId: "tool",
+      requestId: 1,
+      title: "Run",
+      askedAt: 1,
+    },
     { type: "approval.resolved", requestId: 1, decision: "allow" },
     { type: "question.asked", requestId: 2, questions: [] },
     { type: "question.resolved", requestId: 2 },
@@ -176,6 +182,19 @@ describe("harness event queue", () => {
       expect([...apply.mock.calls[1][0].keys()]).toEqual(["other"]);
     },
   );
+
+  it("stamps an approval request with the time it reached the app", () => {
+    const { queue, apply } = controlledQueue(new Set());
+    queue.enqueue("prompt", {
+      type: "approval.requested",
+      requestId: 1,
+      title: "Run",
+    });
+    expect(apply.mock.calls[0][0].get("prompt")?.[0]).toMatchObject({
+      type: "approval.requested",
+      askedAt: expect.any(Number),
+    });
+  });
 
   it("advances hidden-window output even when animation frames are suspended", () => {
     const { queue, apply, frames } = controlledQueue(new Set(["front"]));

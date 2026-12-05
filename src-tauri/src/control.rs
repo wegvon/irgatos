@@ -520,7 +520,15 @@ pub fn window_closed(app: &AppHandle, label: &str) {
     };
 }
 
-pub fn configure_child(app: &AppHandle, session_id: &str, cmd: &mut Command) {
+/// Some providers run several processes for one thread and spawn each under
+/// `<session>#<n>` (Antigravity recycles its transport this way). Grants are
+/// keyed by the thread's session, so look them up under that part.
+fn owning_session(child_id: &str) -> &str {
+    child_id.split_once('#').map_or(child_id, |(session, _)| session)
+}
+
+pub fn configure_child(app: &AppHandle, child_id: &str, cmd: &mut Command) {
+    let session_id = owning_session(child_id);
     cmd.env_remove("IRGAT_CONTROL_ENDPOINT")
         .env_remove("IRGAT_CONTROL_TOKEN")
         .env_remove("IRGAT_APP_ENDPOINT")
@@ -573,7 +581,10 @@ pub fn control_reply(
     Ok(())
 }
 
-#[tauri::command]
+/// Parsing up to 8 MB of run state and writing it to SQLite must not run on
+/// the main thread: orchestration saves on every state change, and the write
+/// holds the same mutex every transcript save uses.
+#[tauri::command(async)]
 pub fn control_save(
     store: State<'_, crate::session_store::SessionStore>,
     lead_id: String,
@@ -588,7 +599,7 @@ pub fn control_save(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn control_load(
     store: State<'_, crate::session_store::SessionStore>,
     lead_id: String,
@@ -681,6 +692,12 @@ pub fn control_scopes(cwd: String, files: Vec<String>) -> Result<Vec<String>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suffixed_child_ids_resolve_to_their_session() {
+        assert_eq!(owning_session("abc#0"), "abc");
+        assert_eq!(owning_session("abc#12"), "abc");
+        assert_eq!(owning_session("abc"), "abc");
+    }
     #[test]
     fn app_tokens_are_bound_to_active_turns_and_cannot_control_orchestration() {
         let mut inner = Inner::default();

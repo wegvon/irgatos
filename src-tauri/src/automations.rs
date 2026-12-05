@@ -307,6 +307,9 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
         return Err("The next automation run must be in the future.".into());
     }
     if let Some(triggers) = &input.triggers {
+        if triggers.is_empty() {
+            return Err("Add at least one trigger to this automation.".into());
+        }
         if triggers.len() > MAX_TRIGGERS {
             return Err("Too many automation triggers.".into());
         }
@@ -1511,6 +1514,39 @@ mod tests {
             1,
         );
         assert!(validate_trigger(&trigger).is_ok());
+    }
+
+    #[test]
+    fn refuses_an_automation_with_no_triggers() {
+        let base = serde_json::json!({
+            "id": "automation-id",
+            "name": "Audit",
+            "prompt": "Review the repository",
+            "harness": "codex",
+            "model": "model",
+            "cwd": "/tmp",
+            "workspaceMode": "worktree",
+            "runtimeMode": "auto",
+            "triggerKind": "time",
+            "triggerEvent": "",
+            "scheduleKind": "weekdays",
+            "minute": 0,
+            "time": "09:00",
+            "dayOfWeek": 1,
+            "missedRunGraceMinutes": 720,
+            "enabled": true,
+            "nextRunAt": 2_000
+        });
+        let mut without = base.clone();
+        without["triggers"] = serde_json::json!([]);
+        let input: AutomationUpsert = serde_json::from_value(without).unwrap();
+        assert_eq!(
+            validate_upsert(&input, 1_000).unwrap_err(),
+            "Add at least one trigger to this automation."
+        );
+        // Leaving the field out still falls back to the legacy trigger fields.
+        let legacy: AutomationUpsert = serde_json::from_value(base).unwrap();
+        assert!(validate_upsert(&legacy, 1_000).is_ok());
     }
 
     #[test]

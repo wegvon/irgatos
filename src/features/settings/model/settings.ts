@@ -415,6 +415,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "dark light system appearance mode",
   },
   {
+    id: "interface-style",
+    section: "appearance",
+    label: "Interface",
+    keywords:
+      "classic v2 new look design redesign layout cards floating panels style",
+  },
+  {
     id: "palette",
     section: "appearance",
     label: "Palette",

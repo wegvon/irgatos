@@ -283,7 +283,10 @@ export function SurfaceTabs({
   }, [activeFileId, sortable.draggingId]);
 
   return (
-    <div className="flex h-9 min-w-0 shrink-0 border-b border-stroke">
+    <div
+      data-surface-tabs
+      className="flex h-9 min-w-0 shrink-0 border-b border-stroke"
+    >
       <div
         ref={lockOverscroll}
         role="tablist"

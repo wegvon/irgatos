@@ -39,6 +39,9 @@
           ) {
             root.classList.add("palette-" + palette);
           }
+          if (read("interfaceStyle") === "v2") {
+            root.classList.add("ui-v2");
+          }
           var scheme = read("colorScheme");
           if (scheme === "system") {
             scheme = window.matchMedia("(prefers-color-scheme: light)").matches

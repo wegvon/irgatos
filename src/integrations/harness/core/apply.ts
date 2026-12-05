@@ -74,6 +74,7 @@ export function applyHarnessEvent(
         title: event.title,
         kind: event.kind,
         status: event.status,
+        intent: event.intent,
         preview: event.preview,
         paths: event.paths,
         streaming: true,
@@ -87,6 +88,7 @@ export function applyHarnessEvent(
         kind: event.kind,
         status: event.status,
         detail: event.detail,
+        intent: event.intent,
         preview: event.preview,
         paths: event.paths,
         streaming: event.status !== "completed" && event.status !== "failed",
@@ -154,6 +156,11 @@ export function applyHarnessEvent(
       return { ...session, backgroundTasks: event.tasks };
     case "plan":
       return upsertPlan(session, event);
+    case "session.ended":
+      // The exit is already visible: a running turn is rejected by the adapter
+      // and arrives as `session.error`, and an idle exit needs no transcript
+      // entry because the next send respawns the CLI.
+      return session;
     case "session.error":
       return appendBlock(
         failStreaming({
@@ -895,7 +902,10 @@ function attachApproval(
               ...(preview ? { preview } : {}),
             }
           : prev.tool,
-      approval: { requestId: event.requestId },
+      approval: {
+        requestId: event.requestId,
+        ...(event.askedAt ? { askedAt: event.askedAt } : {}),
+      },
     };
     return { ...session, blocks };
   }
@@ -913,7 +923,10 @@ function attachApproval(
       kind: event.kind,
       ...(preview ? { preview } : {}),
     },
-    approval: { requestId: event.requestId },
+    approval: {
+      requestId: event.requestId,
+      ...(event.askedAt ? { askedAt: event.askedAt } : {}),
+    },
   });
 }
 
@@ -956,6 +969,7 @@ function upsertTool(
     kind?: string;
     status?: string;
     detail?: string;
+    intent?: string;
     preview?: ToolPreview;
     paths?: string[];
     streaming: boolean;
@@ -987,6 +1001,7 @@ function upsertTool(
         kind: patch.kind,
         status: patch.status,
         ...(detail ? { detail } : {}),
+        ...(patch.intent ? { intent: patch.intent } : {}),
         ...(preview ? { preview } : {}),
         ...(patch.paths ? { paths: patch.paths } : {}),
         ...(patch.background ? { background: true } : {}),
@@ -1010,6 +1025,7 @@ function upsertTool(
   const kind = patch.kind ?? prev.tool?.kind;
   const status = patch.status ?? prev.tool?.status;
   const paths = patch.paths ?? prev.tool?.paths;
+  const intent = patch.intent ?? prev.tool?.intent;
   const agentName = prev.agentRun?.steps.length ? prev.agentRun.name : label;
   if (
     prev.text === label &&
@@ -1019,6 +1035,7 @@ function upsertTool(
     prev.tool?.status === status &&
     prev.tool?.detail === detail &&
     prev.tool?.paths === paths &&
+    prev.tool?.intent === intent &&
     (!patch.agentModel || prev.agentRun?.model === patch.agentModel) &&
     (!prev.agentRun || prev.agentRun.name === agentName) &&
     samePreview(prev.tool?.preview, preview)
@@ -1046,6 +1063,7 @@ function upsertTool(
       kind,
       status,
       ...(detail ? { detail } : {}),
+      ...(intent ? { intent } : {}),
       ...(preview ? { preview } : {}),
       ...(paths ? { paths } : {}),
       ...(prev.tool?.background ? { background: true } : {}),

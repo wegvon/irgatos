@@ -9,6 +9,13 @@ import {
 
 type Step = Extract<HarnessEvent, { type: "agent.step" }>;
 
+/** A long session must not remember every call it ever made. */
+const MAX_TRACKED_CALLS = 512;
+
+function trimOldest<K, V>(entries: Map<K, V> | Set<K>, limit: number) {
+  while (entries.size > limit) entries.delete(entries.keys().next().value!);
+}
+
 /** Route explicitly attributed ACP child activity without mixing parent text. */
 export class AcpSubagents {
   private tools = new Set<string>();
@@ -31,6 +38,7 @@ export class AcpSubagents {
         if (event.type !== "tool.started" && event.type !== "tool.updated")
           return [event];
         this.tools.add(event.callId);
+        trimOldest(this.tools, MAX_TRACKED_CALLS);
         const backlog = this.pending.get(event.callId) ?? [];
         this.pending.delete(event.callId);
         return [event, ...backlog];
@@ -40,6 +48,7 @@ export class AcpSubagents {
     for (const event of events) {
       if (event.type === "tool.started" || event.type === "tool.updated") {
         this.owners.set(event.callId, parent);
+        trimOldest(this.owners, MAX_TRACKED_CALLS);
         this.prose.delete(parent);
         output.push({
           type: "agent.step",
@@ -75,6 +84,7 @@ export class AcpSubagents {
           2_000,
         );
         this.prose.set(parent, prose);
+        trimOldest(this.prose, MAX_TRACKED_CALLS);
         output.push({
           type: "agent.step",
           callId: parent,

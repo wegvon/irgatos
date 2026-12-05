@@ -21,6 +21,18 @@ export function attachmentPath(store: HostStore, id: string): string {
   return join(store.attachmentDir, id);
 }
 
+/**
+ * A missing file must read as "incomplete", not as a raw fs error: an ENOENT
+ * message carries the host's absolute attachment directory to the client.
+ */
+function attachmentSize(path: string): number | undefined {
+  try {
+    return statSync(path).size;
+  } catch {
+    return undefined;
+  }
+}
+
 /** An offset makes a repeated chunk safe when its HTTP response was lost. */
 export function writeAttachmentChunk(
   store: HostStore,
@@ -106,7 +118,7 @@ export function resolveAttachments(
 ): Attachment[] {
   return refs.map((ref) => {
     const path = attachmentPath(store, ref.id);
-    if (statSync(path).size !== ref.size)
+    if (attachmentSize(path) !== ref.size)
       throw new Error(`Attachment ${ref.name} is incomplete`);
     return { ...ref, path };
   });
@@ -123,10 +135,16 @@ export function readAttachmentChunk(store: HostStore, input: Record<string, unkn
   if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > attachment.size)
     throw new Error("Invalid attachment offset");
   const path = attachmentPath(store, attachment.id);
-  if (statSync(path).size !== attachment.size) throw new Error("Attachment is incomplete");
+  if (attachmentSize(path) !== attachment.size) throw new Error("Attachment is incomplete");
   // Non-final chunks are divisible by three, so the client can join base64.
   const bytes = Buffer.alloc(Math.min(3 * Math.floor(MAX_CHUNK_BYTES / 3), attachment.size - Number(offset)));
-  const fd = openSync(path, "r");
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    // Deleted between the size check and the open; keep the host path private.
+    throw new Error("Attachment is incomplete");
+  }
   try {
     const read = readSync(fd, bytes, 0, bytes.length, Number(offset));
     return { data: bytes.subarray(0, read).toString("base64"), offset: Number(offset) + read, size: attachment.size };

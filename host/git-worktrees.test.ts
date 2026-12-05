@@ -136,6 +136,7 @@ it("creates registered host worktrees and binds new sessions to the selected che
     "initial",
   );
   git("branch", "existing");
+  git("branch", "existing-2");
   const store = new HostStore(join(cwd, "host.db"));
   const engine = new HostEngine(store, {
     codex: {
@@ -194,4 +195,7 @@ it("creates registered host worktrees and binds new sessions to the selected che
   ).rejects.toThrow("already has a working copy");
   const existing = await createHostWorktree(cwd, "existing", "HEAD", true);
   expect(existing.branch).toBe("existing");
+  // The desktop leaves `base` out for an existing branch; it must still work.
+  const withoutBase = await createHostWorktree(cwd, "existing-2", undefined, true);
+  expect(withoutBase.branch).toBe("existing-2");
 });

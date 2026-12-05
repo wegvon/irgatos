@@ -59,7 +59,6 @@ function renderMenu(onExtraPick = vi.fn()) {
         onCustomColorChange: vi.fn(),
         onMascotChange: vi.fn(),
         onLogoChange: vi.fn(),
-        onPick: vi.fn(),
         onClose: vi.fn(),
         leadingAction: {
           id: "notifications-resume",
@@ -73,6 +72,7 @@ function renderMenu(onExtraPick = vi.fn()) {
             icon: BellOff,
             submenu: notificationMuteActions(),
           },
+          { id: "delete-group", label: "Delete group", icon: BellOff },
         ],
         onExtraPick,
       }),
@@ -107,11 +107,11 @@ it("closes the mute submenu when the pointer enters the leading action", () => {
   ).toBeNull();
 });
 
-it("closes the mute submenu on a standard action and allows reopening it", () => {
+it("closes the mute submenu on an action row and allows reopening it", () => {
   const onExtraPick = renderMenu();
 
   hover("Mute notifications");
-  hover("New tab in group");
+  hover("Delete group");
   expect(
     document.querySelector('[role="menu"][aria-label="Mute notifications"]'),
   ).toBeNull();

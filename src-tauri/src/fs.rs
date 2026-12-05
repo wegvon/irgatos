@@ -4430,12 +4430,17 @@ fn git_pr_create_for(root: &Path, input: &GitPrCreateInput) -> Result<String, St
     if title.is_empty() {
         return Err("Pull request title cannot be empty".into());
     }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let body_path = std::env::temp_dir().join(format!("irgat-pr-{stamp}.md"));
-    std::fs::write(&body_path, input.body.trim()).map_err(|e| e.to_string())?;
+    // A predictable name in the shared temp directory lets another local user
+    // pre-create the file or read the body. `tempfile` picks a random name,
+    // creates it 0600, and removes it on drop.
+    let mut body = tempfile::Builder::new()
+        .prefix("irgat-pr-")
+        .suffix(".md")
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    body.write_all(input.body.trim().as_bytes())
+        .map_err(|e| e.to_string())?;
+    body.flush().map_err(|e| e.to_string())?;
     let result = gh_checked(
         root,
         &[
@@ -4444,14 +4449,13 @@ fn git_pr_create_for(root: &Path, input: &GitPrCreateInput) -> Result<String, St
             "--title",
             title,
             "--body-file",
-            &body_path.to_string_lossy(),
+            &body.path().to_string_lossy(),
             "--base",
             input.base.trim(),
             "--head",
             input.head.trim(),
         ],
     );
-    let _ = std::fs::remove_file(&body_path);
     result.and_then(|output| {
         output
             .lines()

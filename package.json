@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.5.3",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "dev:stable": "vite --mode stable",
@@ -18,7 +21,8 @@
     "pretest:host": "npm run host:build",
     "test:host": "vitest run --config host/vitest.config.ts",
     "check": "npm run check:web && npm run check:rust",
-    "check:web": "vitest run && tsc --noEmit",
+    "lint": "eslint src --max-warnings 178",
+    "check:web": "vitest run && tsc --noEmit && npm run lint",
     "check:rust": "cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test",
     "set-version": "node scripts/bump-version.mjs",
     "version:bump": "node scripts/bump-version.mjs",
@@ -84,9 +88,12 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
     "esbuild": "0.28.2",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "happy-dom": "20.14.0",
     "tailwindcss": "^4",
     "typescript": "~5.8.3",
+    "typescript-eslint": "^8.74.0",
     "vite": "^7.0.4",
     "vitest": "^3.2.4"
   }

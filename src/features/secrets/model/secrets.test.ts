@@ -6,6 +6,7 @@ import {
   sanitizeSecretApproval,
   secretApprovalBlock,
   secretApprovalPrompt,
+  isProgramApproval,
   isCommandApproval,
   settledSecretApprovals,
   pendingSecretRequest,
@@ -134,6 +135,28 @@ describe("vault approvals and search", () => {
     expect(secretApprovalPrompt([{ ...command, state: "deny" }])).toMatch(/did not allow `wrangler deploy/);
     const long = "wrangler " + "x".repeat(500);
     expect(sanitizeSecretApproval({ ...command, target: long })!.target).toBe(long);
+  });
+
+  it("asks to hand a value to a new program, and never keeps a bad name", () => {
+    const card = sanitizeSecretApproval({
+      ...event,
+      name: "HAWK_SUDO",
+      label: "Hawk sudo",
+      action: "secrets.run",
+      method: "+program",
+      target: "ssh hawk sudo -S poweroff <<< {{secret:HAWK_SUDO}}",
+      program: "ssh",
+      interpreter: false,
+      state: "always",
+    })!;
+    expect(isProgramApproval(card)).toBe(true);
+    expect(isProgramApproval(event)).toBe(false);
+    expect(card.state).toBe("always");
+    expect(secretApprovalPrompt([card])).toMatch(/allowed ssh to get HAWK_SUDO from now on.*Retry the same secrets.run/);
+    expect(secretApprovalPrompt([{ ...card, state: "once" }])).toMatch(/one run/);
+    expect(secretApprovalPrompt([{ ...card, state: "deny" }])).toMatch(/did not allow giving HAWK_SUDO to ssh/);
+    expect(sanitizeSecretApproval({ ...card, program: "/bin/sh" })!.program).toBeUndefined();
+    expect(sanitizeSecretApproval({ ...card, program: "bash", interpreter: true })!.interpreter).toBe(true);
   });
 
   it("answers the cards of one call once, after the last", () => {

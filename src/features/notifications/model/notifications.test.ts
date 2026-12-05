@@ -9,6 +9,7 @@ import {
   shouldNotify,
 } from "./notifications";
 import { createIrgat, saveIrgatSessionId } from "../../irgats/model/irgat";
+import { formatClock } from "./decisionUrgency";
 import { newSession, type Session } from "../../sessions/model/session";
 
 const KEY = "irgat.notifications";
@@ -269,8 +270,9 @@ describe("notificationText", () => {
       { kind: "question", requestId: 3 },
       now,
     );
-    expect(text.subtitle).toMatch(
-      /^Optional — continues without an answer at (14|02).04( PM)? \(in 4 min\)$/,
+    // The clock is the user's locale, so build the expected text the same way.
+    expect(text.subtitle).toBe(
+      `Optional — continues without an answer at ${formatClock(now + 4 * 60_000)} (in 4 min)`,
     );
     expect(text.body).toBe("Keep the old API?");
   });

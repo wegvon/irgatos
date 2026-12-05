@@ -146,8 +146,18 @@ export type SecretApproval = {
   target: string;
   /** Cards from one agent call share it and are answered as a set. */
   callId?: string;
-  state: "pending" | "once" | "chat" | "deny";
+  /**
+   * Set when secrets.run wants to hand the value to a program not yet
+   * allowed for it; `target` is then the whole command.
+   */
+  program?: string;
+  /** The program runs any script it is given, so "always" is not offered. */
+  interpreter?: boolean;
+  state: "pending" | SecretApprovalAnswerState;
 };
+
+/** "always" only answers a program card. */
+export type SecretApprovalAnswerState = "once" | "chat" | "always" | "deny";
 
 export type SecretApprovalEvent = Omit<SecretApproval, "state">;
 export type SecretApprovalAnswer = { blockId: string; approval: SecretApproval };
@@ -165,16 +175,26 @@ export function isCommandApproval(approval: Pick<SecretApproval, "action">) {
   return approval.action === "tools.run";
 }
 
+/** Whether the card asks to hand a value to a new program. */
+export function isProgramApproval(approval: Pick<SecretApproval, "program">) {
+  return Boolean(approval.program);
+}
+
 export function answerSecretApproval(
-  approval: Pick<SecretApproval, "secretId" | "sessionId" | "action">,
-  answer: "once" | "chat" | "deny",
+  approval: Pick<SecretApproval, "secretId" | "sessionId" | "action" | "program">,
+  answer: SecretApprovalAnswerState,
 ) {
   if (isCommandApproval(approval))
     return invoke<void>("tools_approve", {
       input: { approvalId: approval.secretId, sessionId: approval.sessionId, answer },
     });
   return invoke<void>("secrets_approve", {
-    input: { secretId: approval.secretId, sessionId: approval.sessionId, answer },
+    input: {
+      secretId: approval.secretId,
+      sessionId: approval.sessionId,
+      answer,
+      ...(approval.program ? { program: approval.program } : {}),
+    },
   });
 }
 
@@ -185,7 +205,7 @@ export function answerSecretApproval(
 export async function settleSecretApproval(
   blockId: string,
   approval: SecretApproval,
-  answer: "once" | "chat" | "deny",
+  answer: SecretApprovalAnswerState,
 ) {
   await answerSecretApproval(approval, answer);
   window.dispatchEvent(
@@ -302,7 +322,8 @@ export function parseHosts(text: string) {
     .filter(Boolean);
 }
 
-const APPROVAL_STATES = ["pending", "once", "chat", "deny"] as const;
+const APPROVAL_STATES = ["pending", "once", "chat", "always", "deny"] as const;
+const PROGRAM = /^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,63}$/;
 
 /** The approval as the chat keeps it; anything malformed is dropped. */
 export function sanitizeSecretApproval(value: unknown): SecretApproval | undefined {
@@ -328,6 +349,9 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
     method: text(raw.method, 10),
     target: text(raw.target, 600),
     ...(typeof raw.callId === "string" && raw.callId ? { callId: raw.callId.slice(0, 64) } : {}),
+    ...(typeof raw.program === "string" && PROGRAM.test(raw.program)
+      ? { program: raw.program, interpreter: raw.interpreter === true }
+      : {}),
     state: (APPROVAL_STATES as readonly unknown[]).includes(raw.state)
       ? (raw.state as SecretApproval["state"])
       : "pending",
@@ -374,6 +398,18 @@ export function secretApprovalPrompt(approvals: SecretApproval[]) {
     if (command.state === "deny")
       return `Irgatos: The user did not allow \`${command.target}\`. Do not retry it; continue without it or explain what it was needed for.`;
     return `Irgatos: The user allowed \`${command.target}\` ${command.state === "chat" ? `(and every ${command.name} change for the rest of this chat)` : "once"}. Retry the same tools.run call now, once, and tell them what it did.`;
+  }
+  const program = approvals.find(isProgramApproval);
+  if (program) {
+    if (program.state === "deny")
+      return `Irgatos: The user did not allow giving ${program.name} to ${program.program}. Do not retry it; continue without it or explain what it was needed for.`;
+    const scope =
+      program.state === "always"
+        ? "from now on (saved in the vault)"
+        : program.state === "chat"
+          ? "for the rest of this chat"
+          : "for this one run";
+    return `Irgatos: The user allowed ${program.program} to get ${approvals.map((item) => item.name).join(" and ")} ${scope}. Retry the same secrets.run call now, once.`;
   }
   const denied = approvals.filter((item) => item.state === "deny").map((item) => item.name);
   if (denied.length)

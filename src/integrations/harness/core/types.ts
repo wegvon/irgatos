@@ -56,6 +56,8 @@ export type HarnessEvent =
       agentModel?: string;
       callId: string;
       title: string;
+      /** The agent's own plain-language account of the call: "Run the type checker". */
+      intent?: string;
       kind?: string;
       status?: string;
       /** Work the agent left running when it yielded. */
@@ -69,6 +71,8 @@ export type HarnessEvent =
       agentModel?: string;
       callId: string;
       title?: string;
+      /** The agent's own plain-language account of the call: "Run the type checker". */
+      intent?: string;
       kind?: string;
       status?: string;
       detail?: string;
@@ -101,6 +105,8 @@ export type HarnessEvent =
       kind?: string;
       callId?: string;
       preview?: ToolPreview;
+      /** Epoch ms the request reached the app; stamped by the event queue. */
+      askedAt?: number;
     }
   | {
       type: "approval.resolved";

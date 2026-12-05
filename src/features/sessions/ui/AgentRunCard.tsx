@@ -450,7 +450,10 @@ function StepRow({
       style={{ height: ROW_HEIGHT }}
     >
       <Icon size={15} className="shrink-0 opacity-80" />
-      <span className="min-w-0 flex-1 truncate text-[13.5px]" title={label}>
+      <span
+        className="min-w-0 flex-1 truncate text-[13.5px]"
+        title={step.detail ? `${label}\n${step.detail}` : label}
+      >
         {label}
       </span>
       {elapsed != null && step.state !== "waiting" ? (

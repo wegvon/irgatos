@@ -38,7 +38,12 @@ pub struct SessionStore {
 
 fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    // macOS and Linux have no single-instance guard, so a second Irgatos can
+    // open this database as a writer. Wait for its lock instead of failing the
+    // save with SQLITE_BUSY.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+    )?;
     migrate(&conn)?;
     Ok(conn)
 }

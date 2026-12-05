@@ -331,7 +331,7 @@ pub async fn mail_settings(app: AppHandle, fresh: Option<bool>) -> Result<MailSe
     if fresh.unwrap_or(false) {
         gog::forget();
     }
-    blocking(app, |dir| settings(dir)).await
+    blocking(app, settings).await
 }
 
 /// `key`: None keeps the stored key, "" removes it. With both an endpoint

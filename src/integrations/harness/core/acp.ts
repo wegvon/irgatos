@@ -5,6 +5,8 @@ import {
   type JsonRpcMessage,
 } from "./jsonRpc";
 
+export { JsonRpcError, JsonRpcTimeoutError, METHOD_NOT_FOUND } from "./jsonRpc";
+
 export type { JsonRpcMessage };
 
 export type AcpHandlers = {

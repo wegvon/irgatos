@@ -221,9 +221,14 @@ describe("automations on the web page", () => {
       {},
     )) as WebAutomations;
     expect(result.automations.map((entry) => entry.id)).toEqual(["a1", "off"]);
+    // The clock follows the user's locale, so build the expected label the same way.
+    const nine = new Date(2000, 0, 1, 9, 0).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
     expect(result.automations[0]).toMatchObject({
       place: "shop",
-      trigger: "Daily at 9:00 AM",
+      trigger: `Daily at ${nine}`,
       nextRunAt: 5_000,
     });
     // A paused one has no next run.

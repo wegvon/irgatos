@@ -1,0 +1,317 @@
+/* The v2 look (Settings > Appearance > Interface). Everything here sits
+   behind `html.ui-v2`, so Classic is untouched when the class is off.
+
+   v2 moves nothing: the same columns stand in the same order. It only
+   changes how they are drawn. Panels float as rounded cards on a darker
+   ground, tabs become pills, and the view rail's icons sit on tinted tiles.
+
+   These rules are unlayered on purpose, so they win over Tailwind's
+   utilities without `!important`. The few `!important`s below beat the
+   native-glass rules in index.css, which are more specific. */
+
+html.ui-v2 {
+  --v2-gap: 10px;
+  --v2-card-radius: 20px;
+  --v2-ground: color-mix(in srgb, var(--color-background-base) 70%, black);
+  --v2-card: color-mix(
+    in srgb,
+    var(--color-content) 3.5%,
+    var(--color-background-base)
+  );
+  --v2-sunk: color-mix(in srgb, black 28%, var(--v2-card));
+  --v2-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 18px 40px -18px rgb(0 0 0 / 0.7);
+  --v2-shadow-small:
+    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 8px 18px -10px rgb(0 0 0 / 0.7);
+  /* Softer corners everywhere Tailwind's radius scale is used. */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.8125rem;
+  --radius-xl: 1rem;
+}
+
+html.ui-v2.theme-light {
+  --v2-ground: color-mix(in srgb, var(--color-background-base) 93%, black);
+  --v2-card: color-mix(in srgb, var(--color-background-base) 35%, white);
+  --v2-sunk: color-mix(in srgb, var(--color-content) 5%, var(--v2-card));
+  --v2-shadow:
+    0 1px 2px rgb(20 25 40 / 0.05), 0 14px 34px -14px rgb(20 25 40 / 0.16);
+  --v2-shadow-small:
+    0 1px 2px rgb(20 25 40 / 0.06), 0 6px 14px -8px rgb(20 25 40 / 0.16);
+}
+
+/* Over native glass the window itself is the ground, so a card is a thin
+   veil of the text colour instead of an opaque fill. */
+html.ui-v2.has-native-glass:not(.theme-light) {
+  --v2-card: color-mix(in srgb, var(--color-content) 6%, transparent);
+  --v2-sunk: rgb(0 0 0 / 0.22);
+}
+
+/* ---- Ground ---------------------------------------------------------- */
+
+html.ui-v2:not(.has-native-glass) .workspace-background,
+html.ui-v2:not(.has-native-glass) [data-main-surface],
+html.ui-v2.theme-light .workspace-background,
+html.ui-v2.theme-light [data-main-surface] {
+  background: var(--v2-ground);
+}
+
+/* ---- Left rail: view icons, Irgats + Fleet, projects + chats ---------- */
+
+html.ui-v2 [data-shell-rail] {
+  border-right-width: 0;
+  background: transparent !important;
+}
+
+html.ui-v2 [data-rail-columns] {
+  gap: var(--v2-gap);
+  padding: 0 0 var(--v2-gap) var(--v2-gap);
+}
+
+html.ui-v2 [data-view-rail],
+html.ui-v2 [data-rail-card],
+html.ui-v2 [data-project-panel][data-settings-open],
+html.ui-v2 [data-project-panel] > [data-app-fleet],
+html.ui-v2 [data-projects-list],
+html.ui-v2 [data-chats-list],
+html.ui-v2 [data-workspace-sidebar] {
+  border-width: 0;
+  border-radius: var(--v2-card-radius);
+  background: var(--v2-card) !important;
+  box-shadow: var(--v2-shadow);
+}
+
+html.ui-v2 [data-view-rail] {
+  border-radius: 24px;
+}
+
+html.ui-v2 [data-project-panel] {
+  gap: var(--v2-gap);
+}
+
+html.ui-v2 [data-rail-card] {
+  padding-top: 6px;
+  overflow: hidden;
+}
+
+html.ui-v2 [data-project-panel] > [data-app-fleet] {
+  overflow: hidden;
+}
+
+html.ui-v2 [data-projects-column] {
+  border-left-width: 0;
+}
+
+/* The line between projects and chats becomes the gap between two cards;
+   it still drags. */
+html.ui-v2 [data-projects-column] [role="separator"][aria-orientation="horizontal"] {
+  height: var(--v2-gap);
+  background: transparent;
+}
+
+/* ---- View rail icons: tinted tiles ------------------------------------ */
+
+html.ui-v2 button[data-rail-tone] {
+  --tone: var(--color-content);
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+}
+
+html.ui-v2 button[data-rail-tone="inbox"] { --tone: #7fa2ea; }
+html.ui-v2 button[data-rail-tone="mail"] { --tone: #79b8e8; }
+html.ui-v2 button[data-rail-tone="ideas"] { --tone: #e7b45e; }
+html.ui-v2 button[data-rail-tone="feed"] { --tone: #e6936c; }
+html.ui-v2 button[data-rail-tone="notes"] { --tone: #d8c766; }
+html.ui-v2 button[data-rail-tone="automations"] { --tone: #be9ae6; }
+html.ui-v2 button[data-rail-tone="kanban"] { --tone: #6cc4d0; }
+html.ui-v2 button[data-rail-tone="fleet"] { --tone: #6fcb9c; }
+html.ui-v2 button[data-rail-tone="artifacts"] { --tone: #6fcb9c; }
+
+html.ui-v2 button[data-rail-tone]:not([data-rail-tone="settings"]) {
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  color: var(--tone);
+}
+
+html.ui-v2 button[data-rail-tone]:not([data-rail-tone="settings"]):hover {
+  background: color-mix(in srgb, var(--tone) 24%, transparent);
+}
+
+html.ui-v2 button[data-rail-tone]:not([data-rail-tone="settings"])[aria-pressed="true"],
+html.ui-v2 button[data-rail-tone]:not([data-rail-tone="settings"])[aria-selected="true"] {
+  background: color-mix(in srgb, var(--tone) 30%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--tone) 60%, transparent);
+}
+
+/* Pale tile colours wash out on a light card. */
+html.ui-v2.theme-light button[data-rail-tone]:not([data-rail-tone="settings"]) {
+  color: color-mix(in srgb, var(--tone) 58%, black);
+}
+
+/* ---- Workspace sidebar ------------------------------------------------ */
+
+html.ui-v2 [data-workspace-sidebar] {
+  height: auto;
+  margin: 8px 0 var(--v2-gap) var(--v2-gap);
+  overflow: hidden;
+}
+
+html.ui-v2 [data-workspace-sidebar] > div:first-child {
+  border-bottom-width: 0;
+}
+
+/* Sessions / Explorer / Changes: a segmented control. */
+html.ui-v2 [data-workspace-sidebar] > [role="tablist"] {
+  height: auto;
+  margin: 0 8px 6px;
+  padding: 3px;
+  gap: 2px;
+  border-bottom-width: 0;
+  border-radius: 12px;
+  background: var(--v2-sunk);
+}
+
+html.ui-v2 [data-workspace-sidebar] > [role="tablist"] [role="tab"] {
+  border-radius: 9px;
+}
+
+/* ---- Title bar: pill tabs on the ground ------------------------------- */
+
+html.ui-v2 [data-title-bar] {
+  border-bottom-width: 0;
+}
+
+html.ui-v2 [data-title-tab] {
+  border-radius: 999px;
+  padding-left: 12px;
+}
+
+html.ui-v2 [data-title-tab="active"] {
+  background: var(--v2-card);
+  box-shadow: var(--v2-shadow-small);
+}
+
+/* ---- Composer: a floating card ---------------------------------------- */
+
+html.ui-v2 [data-composer-box]:not([data-composer-editing]) {
+  border-color: color-mix(in srgb, var(--color-content) 6%, transparent);
+  border-radius: var(--v2-card-radius);
+  background: var(--v2-card);
+  box-shadow: var(--v2-shadow);
+}
+
+html.ui-v2 [data-composer-box]:not([data-composer-editing]):focus-within {
+  border-color: color-mix(in srgb, var(--color-content) 16%, transparent);
+}
+
+/* ---- Cards inside the views ------------------------------------------- */
+
+/* Settings groups and Fleet's session cards: filled, lifted cards instead
+   of outlines. Their border colours stay, since some carry meaning (a
+   waiting card's amber edge, a setting found by search). */
+html.ui-v2 [data-setting-group],
+html.ui-v2 [data-app-fleet] article {
+  background: var(--v2-card);
+  box-shadow: var(--v2-shadow-small);
+}
+
+/* In the sidebar Fleet already sits in a card, so its rows sink instead. */
+html.ui-v2 [data-project-panel] > [data-app-fleet] article {
+  background: var(--v2-sunk);
+  box-shadow: none;
+}
+
+/* ---- Explorer: a file pane is one card -------------------------------- */
+
+/* Panes are placed by percentage, so the gap around the card is a clear
+   border rather than a margin, and the fill stops at the padding edge. */
+html.ui-v2 [data-pane-id]:has([data-surface-tabs]) {
+  border: 5px solid transparent;
+  border-top-width: 2px;
+  border-bottom-width: var(--v2-gap);
+  border-radius: calc(var(--v2-card-radius) + 5px);
+  background: var(--v2-card) padding-box;
+}
+
+html.ui-v2 [data-surface-tabs] {
+  border-bottom-color: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+html.ui-v2 [data-surface-tabs] [role="tab"] {
+  border-radius: 999px;
+}
+
+/* ---- Changes ---------------------------------------------------------- */
+
+html.ui-v2 [data-changes-panel] > div:first-child {
+  border-bottom-width: 0;
+}
+
+/* Commit and its options: one pill, split in two. */
+html.ui-v2 [data-changes-panel] .rounded-l-md {
+  border-radius: 999px 7px 7px 999px;
+}
+
+html.ui-v2 [data-changes-panel] .rounded-r-md {
+  border-radius: 7px 999px 999px 7px;
+}
+
+html.ui-v2 [data-commit-actions] > button,
+html.ui-v2 [data-commit-actions] > a {
+  border-radius: 999px;
+}
+
+/* Every changed file is its own card in the diff view. `clip`, not
+   `hidden`, so a stacked file's header still sticks while it scrolls. */
+html.ui-v2 [data-diff-file] {
+  margin: 0 var(--v2-gap) var(--v2-gap);
+  overflow: clip;
+  border-radius: 16px;
+  /* The pane around it is already a card, so a file sinks into it. */
+  background: var(--v2-sunk);
+}
+
+html.ui-v2 [data-diff-file]:first-of-type {
+  margin-top: 4px;
+}
+
+/* ---- Fleet ------------------------------------------------------------ */
+
+/* Allow, Deny and the other request answers keep their words: an answer
+   that lets an agent act should never be an unlabelled icon. */
+html.ui-v2 [data-fleet-request] button.rounded-md {
+  border-radius: 999px;
+}
+
+html.ui-v2 [data-home-stats],
+html.ui-v2 [data-home-timeline],
+html.ui-v2 [data-home-tools],
+html.ui-v2 [data-waiting-card] {
+  border-color: transparent;
+  border-radius: 16px;
+  background: var(--v2-card);
+  box-shadow: var(--v2-shadow-small);
+}
+
+/* The timeline reads from across the room: thicker bars, larger marks,
+   and each agent's colour on a tile instead of a dot. */
+html.ui-v2 [data-shift-lane] {
+  padding-block: 6px;
+}
+
+html.ui-v2 [data-shift-lane] .size-2\.5.rounded-sm {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+}
+
+html.ui-v2 [data-shift-lane] .h-1\.5 {
+  height: 8px;
+}
+
+html.ui-v2 [data-shift-lane] .size-2\.5.rounded-full {
+  width: 14px;
+  height: 14px;
+  border-width: 2.5px;
+  border-color: var(--v2-card);
+}

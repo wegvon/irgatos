@@ -19,6 +19,7 @@ export function CompactRailAction({
   onClick,
   onOpenContextMenu,
   dockKind,
+  tone,
 }: {
   label: string;
   icon: IconComponent;
@@ -32,6 +33,8 @@ export function CompactRailAction({
   onOpenContextMenu?: (x: number, y: number) => void;
   /** Lets the icon be dragged onto the window to dock its view. */
   dockKind?: DockKind;
+  /** Names the v2 tile colour for an icon with no `dockKind`. */
+  tone?: string;
 }) {
   return (
     <button
@@ -43,6 +46,7 @@ export function CompactRailAction({
       aria-pressed={tab ? undefined : active}
       disabled={!onClick}
       data-tauri-drag-region="false"
+      data-rail-tone={tone ?? dockKind}
       onPointerDown={
         dockKind && onClick
           ? (event) => beginDockDrag(event, dockKind)

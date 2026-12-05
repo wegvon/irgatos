@@ -234,7 +234,14 @@ describe("a message waiting on a busy Irgat", () => {
       queuedMessages: [{ id: "m1", blockId: "q1", text: "also the docs", attachments: [] }],
     } as unknown as import("../../sessions/model/session").Session;
     const note = busyNote(session)!;
-    expect(note).toMatch(/^Working since (14.05|0?2.05 PM) · now: .*Run tests.*\. It reads this when that step ends\.$/);
+    // The clock follows the user's locale, so build the expected text the same way.
+    const clock = new Date(at).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    expect(note).toBe(
+      `Working since ${clock} · now: Run tests. It reads this when that step ends.`,
+    );
     expect(irgatMessageDeliveries(session).get("q1")).toEqual({ status: "pending", note });
     expect(busyNote({ ...session, busy: false })).toBeUndefined();
   });

@@ -408,8 +408,10 @@ fn relay_samples(pcm: &str) -> Result<Vec<f32>, String> {
         .decode(pcm.trim())
         .map_err(|_| "The recording could not be read".to_string())?;
     Ok(bytes
-        .chunks_exact(2)
-        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
         .collect())
 }
 

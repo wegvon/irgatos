@@ -939,7 +939,9 @@ function AutomationEditor({
     draft.name.trim().length > 0 &&
     draft.prompt.trim().length > 0 &&
     looksLikeProject(draft.cwd) &&
-    draft.model.length > 0;
+    draft.model.length > 0 &&
+    // Without a trigger the automation would save and never run.
+    draft.triggers.length > 0;
   const [sessionFolders, setSessionFolders] = useState(() =>
     loadSessionFolders(draft.cwd),
   );
@@ -1209,7 +1211,11 @@ function AutomationEditor({
                 ) : null}
                 {draft.triggers.length > 0 ? (
                   <div className="border-t border-content/8" />
-                ) : null}
+                ) : (
+                  <p className="px-3 pt-2.5 text-[12px] text-content/50">
+                    Add at least one trigger, or this automation never runs.
+                  </p>
+                )}
                 <button
                   ref={triggerButton}
                   type="button"
@@ -1896,13 +1902,14 @@ function EventTriggerSentence({
           />
         </>
       ) : null}
-      <span>by</span>
-      <TriggerPill
-        label="Actor"
-        value={trigger.actor || "anyone"}
-        options={[{ value: "anyone", label: "Anyone" }]}
-        onChange={(value) => onChange({ ...trigger, actor: value })}
-      />
+      {trigger.actor && trigger.actor !== "anyone" ? (
+        <>
+          <span>by</span>
+          {/* No inbox item carries an author, so a stored actor never matches.
+              Show it rather than hide a filter that silently stops the run. */}
+          <span>{trigger.actor}</span>
+        </>
+      ) : null}
     </>
   );
 }

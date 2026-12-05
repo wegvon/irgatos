@@ -36,6 +36,8 @@ export type AgentRunStep = {
   /** Shown once it finished: "Read 12 files". */
   pastLabel: string;
   state: AgentRunStepState;
+  /** The exact command or call behind a plain-language label, for a tooltip. */
+  detail?: string;
   /** Transcript blocks behind this row; timings are kept per block. */
   blockIds: string[];
 };
@@ -81,10 +83,177 @@ type StepLabels = {
   /** Consecutive reads fold into one "Read 12 files" row. */
   read?: boolean;
   file?: string;
+  /** The raw call, kept when the label is the agent's own description. */
+  detail?: string;
 };
 
 function lowerFirst(text: string): string {
   return text ? text[0].toLowerCase() + text.slice(1) : text;
+}
+
+/** -ing and past forms of verbs that open an agent's description of a call. */
+const INTENT_VERBS: Record<string, [present: string, past: string]> = (() => {
+  const irregular: Record<string, [string, string]> = {
+    build: ["Building", "Built"],
+    find: ["Finding", "Found"],
+    get: ["Getting", "Got"],
+    make: ["Making", "Made"],
+    read: ["Reading", "Read"],
+    run: ["Running", "Ran"],
+    rerun: ["Rerunning", "Reran"],
+    see: ["Seeing", "Saw"],
+    send: ["Sending", "Sent"],
+    set: ["Setting", "Set"],
+    show: ["Showing", "Showed"],
+    stop: ["Stopping", "Stopped"],
+    take: ["Taking", "Took"],
+    write: ["Writing", "Wrote"],
+    rebuild: ["Rebuilding", "Rebuilt"],
+    put: ["Putting", "Put"],
+    drop: ["Dropping", "Dropped"],
+    begin: ["Beginning", "Began"],
+    fetch: ["Fetching", "Fetched"],
+    push: ["Pushing", "Pushed"],
+    pull: ["Pulling", "Pulled"],
+  };
+  const regular = [
+    "add",
+    "apply",
+    "bump",
+    "check",
+    "clean",
+    "clear",
+    "clone",
+    "commit",
+    "compare",
+    "compile",
+    "confirm",
+    "convert",
+    "copy",
+    "count",
+    "create",
+    "debug",
+    "delete",
+    "deploy",
+    "diff",
+    "download",
+    "dump",
+    "edit",
+    "enable",
+    "disable",
+    "ensure",
+    "execute",
+    "export",
+    "extract",
+    "fix",
+    "format",
+    "generate",
+    "grep",
+    "import",
+    "inspect",
+    "install",
+    "kill",
+    "launch",
+    "lint",
+    "list",
+    "load",
+    "locate",
+    "log",
+    "look",
+    "merge",
+    "move",
+    "open",
+    "parse",
+    "patch",
+    "preview",
+    "print",
+    "probe",
+    "query",
+    "reinstall",
+    "reload",
+    "remove",
+    "rename",
+    "replace",
+    "reset",
+    "restart",
+    "restore",
+    "resolve",
+    "revert",
+    "save",
+    "scan",
+    "search",
+    "serve",
+    "start",
+    "stage",
+    "stash",
+    "sync",
+    "tail",
+    "test",
+    "trace",
+    "type",
+    "typecheck",
+    "uninstall",
+    "unstage",
+    "update",
+    "upgrade",
+    "upload",
+    "validate",
+    "verify",
+    "view",
+    "wait",
+    "watch",
+    "measure",
+    "package",
+    "publish",
+    "refresh",
+    "rebase",
+    "release",
+    "render",
+    "retry",
+    "review",
+    "sort",
+    "split",
+  ];
+  const out: Record<string, [string, string]> = {};
+  const cap = (word: string) => word[0].toUpperCase() + word.slice(1);
+  for (const verb of regular) {
+    let present: string;
+    let past: string;
+    if (/[^aeiou]y$/.test(verb)) {
+      present = `${verb}ing`;
+      past = `${verb.slice(0, -1)}ied`;
+    } else if (/[^e]e$/.test(verb)) {
+      present = `${verb.slice(0, -1)}ing`;
+      past = `${verb}d`;
+    } else {
+      present = `${verb}ing`;
+      past = `${verb}ed`;
+    }
+    out[verb] = [cap(present), cap(past)];
+  }
+  for (const [verb, forms] of Object.entries(irregular)) out[verb] = forms;
+  // Doubled final consonant.
+  for (const verb of ["log", "grep", "scan", "stop", "drop"]) {
+    const doubled = verb + verb.slice(-1);
+    out[verb] = [cap(`${doubled}ing`), cap(`${doubled}ed`)];
+  }
+  return out;
+})();
+
+/**
+ * "Run typecheck and lint" → "Running typecheck and lint" / "Ran typecheck
+ * and lint". A description that does not open with a known verb is shown as
+ * written in both tenses.
+ */
+export function intentTenses(intent: string): {
+  present: string;
+  past: string;
+} {
+  const text = intent.trim().replace(/[.。]+$/, "");
+  const match = /^([A-Za-z]+)\b(.*)$/s.exec(text);
+  const forms = match ? INTENT_VERBS[match[1].toLowerCase()] : undefined;
+  if (!match || !forms) return { present: text, past: text };
+  return { present: `${forms[0]}${match[2]}`, past: `${forms[1]}${match[2]}` };
 }
 
 /** Present and past tense for one tool call, in the words the trail uses. */
@@ -101,6 +270,17 @@ export function stepLabels(block: Block, cwd?: string): StepLabels {
     };
   }
   if (category === "run") {
+    const intent = block.tool?.intent?.trim();
+    if (intent) {
+      const tenses = intentTenses(intent);
+      return {
+        icon: "run",
+        present: tenses.present,
+        past: tenses.past,
+        ask: lowerFirst(intent.replace(/[.。]+$/, "")),
+        detail: label,
+      };
+    }
     return {
       icon: "run",
       present: `Running ${label}`,
@@ -271,6 +451,7 @@ export function agentRunFromSession(
           : labels.present,
       pastLabel: labels.past,
       state,
+      ...(labels.detail ? { detail: labels.detail } : {}),
       blockIds: [block.id],
     };
     steps.push(step);

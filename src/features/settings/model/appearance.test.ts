@@ -38,6 +38,11 @@ import {
   NEW_THREAD_BACKGROUND_EFFECT_DEFAULT,
   DIFF_PALETTE_DEFAULT,
   applyDiffPalette,
+  applyInterfaceStyle,
+  interfaceStyleIsV2,
+  loadInterfaceStyle,
+  saveInterfaceStyle,
+  subscribeInterfaceStyle,
   THEME_COLORS_CHANGE_EVENT,
   THEME_PALETTE_DEFAULT,
   THEME_PALETTE_SWATCHES,
@@ -317,6 +322,45 @@ describe("colour palette classes", () => {
     applyThemeTint(200, 30);
     window.removeEventListener(THEME_COLORS_CHANGE_EVENT, heard);
     expect(heard).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("interface style", () => {
+  afterEach(() => {
+    document.documentElement.className = "";
+    localStorage.removeItem("irgat.interfaceStyle");
+  });
+
+  it("is classic until v2 is saved", () => {
+    expect(loadInterfaceStyle()).toBe("classic");
+    saveInterfaceStyle("v2");
+    expect(loadInterfaceStyle()).toBe("v2");
+  });
+
+  it("reads anything unknown as classic", () => {
+    localStorage.setItem("irgat.interfaceStyle", "v3");
+    expect(loadInterfaceStyle()).toBe("classic");
+  });
+
+  it("turns the ui-v2 class on and off and leaves other classes alone", () => {
+    document.documentElement.classList.add("theme-light");
+    applyInterfaceStyle("v2");
+    expect(interfaceStyleIsV2()).toBe(true);
+    applyInterfaceStyle("classic");
+    expect(interfaceStyleIsV2()).toBe(false);
+    expect(document.documentElement.classList.contains("theme-light")).toBe(
+      true,
+    );
+  });
+
+  it("tells subscribers about a change until they unsubscribe", () => {
+    const onChange = vi.fn();
+    const unsubscribe = subscribeInterfaceStyle(onChange);
+    applyInterfaceStyle("v2");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    applyInterfaceStyle("classic");
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });
 

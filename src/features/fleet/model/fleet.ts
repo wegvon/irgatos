@@ -65,8 +65,15 @@ export type FleetRequest =
       detail?: string;
       /** What it will do, why, its effect and whether it can be undone. */
       brief?: ApprovalBrief;
+      /** Epoch ms the request appeared; absent on sessions saved before it. */
+      at?: number;
     }
-  | { kind: "question"; requestId: number; prompt: UserQuestionPrompt };
+  | {
+      kind: "question";
+      requestId: number;
+      prompt: UserQuestionPrompt;
+      at?: number;
+    };
 
 export type FleetEntry = {
   sessionId: string;
@@ -264,6 +271,7 @@ function approvalRequest(block: Block, session: Session): FleetRequest | null {
     requestId: block.approval.requestId,
     label,
     brief: sessionApprovalBrief(session, block),
+    ...(block.approval.askedAt ? { at: block.approval.askedAt } : {}),
     ...(detail && detail !== label
       ? {
           detail:
@@ -472,8 +480,18 @@ export function fleetEntry(
   };
 }
 
-function lastBlockTime(blocks: readonly Block[]): number {
-  for (let index = blocks.length - 1; index >= 0; index--) {
+/**
+ * When the oldest open request appeared. A session saved before requests
+ * carried their own time falls back to the turn it belongs to.
+ */
+function requestAge(entry: FleetEntry): number {
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const request of entry.requests)
+    oldest = Math.min(oldest, request.at ?? entry.at);
+  return oldest === Number.POSITIVE_INFINITY ? entry.at : oldest;
+}
+
+function lastBlockTime(blocks: readonly Block[]): number {  for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
     const at = block.sentAt ?? block.startedAt ?? block.irgatHabit?.at;
     if (at) return at;
@@ -507,7 +525,7 @@ export function buildFleet(
     fleet.total += 1;
   }
   // Waiting longest first: the oldest request has blocked its agent the longest.
-  fleet.needsYou.sort((a, b) => a.at - b.at);
+  fleet.needsYou.sort((a, b) => requestAge(a) - requestAge(b));
   for (const bucket of ["interrupted", "review", "running", "idle"] as const) {
     fleet[bucket].sort(
       (a, b) =>

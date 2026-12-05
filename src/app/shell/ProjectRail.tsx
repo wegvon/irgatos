@@ -466,6 +466,7 @@ export function ProjectRail({
     <ProjectAlertsContext.Provider value={projectAlerts}>
     <nav
       aria-label="Projects"
+      data-shell-rail
       className={`sidebar-glass relative shrink-0 flex-col border-r border-stroke ${visible ? "flex" : "hidden"}`}
     >
       <div
@@ -484,7 +485,7 @@ export function ProjectRail({
         />
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div data-rail-columns className="flex min-h-0 flex-1">
       <div
         role="navigation"
         aria-label="Views"
@@ -564,6 +565,7 @@ export function ProjectRail({
           ) : null}
           <CompactRailAction
             label={artifactsLabel(artifactCount)}
+            tone="artifacts"
             icon={Artifacts}
             active={artifactsActive}
             onClick={onOpenArtifacts}
@@ -579,6 +581,7 @@ export function ProjectRail({
         <div className="flex w-full flex-col items-center gap-1 py-2">
           <CompactRailAction
             label={`Settings (${MOD},)`}
+            tone="settings"
             icon={Settings}
             active={settingsOpen}
             onClick={settingsOpen ? onCloseSettings : onOpenSettings}
@@ -589,6 +592,7 @@ export function ProjectRail({
       <div
         ref={resize.setPaneRef}
         data-project-panel
+        data-settings-open={settingsOpen ? "" : undefined}
         className="relative flex min-w-0 shrink-0 flex-col"
       >
       {settingsOpen ? (
@@ -599,6 +603,8 @@ export function ProjectRail({
         />
       ) : (
         <>
+          {/* One card in the v2 look: search, new chat and the Irgats. */}
+          <div data-rail-card className="flex min-h-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-col gap-px px-2 pb-2 pt-0.5">
             <RailSearch
               label="Search"
@@ -631,6 +637,7 @@ export function ProjectRail({
                 introAvailable={visible && !!irgats.introAvailable}
               />
             ) : null}
+          </div>
           </div>
           {fleetPanel}
           {fleetPanel ? null : (

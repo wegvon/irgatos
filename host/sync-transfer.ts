@@ -20,7 +20,7 @@ const encodedBytes = (value: string) =>
 export class SyncTransfers {
   private transfers = new Map<
     string,
-    { sessionId: string; text: string; expires: number }
+    { sessionId: string; text: string; expires: number; done: boolean }
   >();
 
   constructor(
@@ -45,6 +45,7 @@ export class SyncTransfers {
       sessionId,
       text,
       expires: Date.now() + TRANSFER_TTL_MS,
+      done: false,
     });
     return { kind: "chunked", transfer, length: text.length };
   }
@@ -82,7 +83,10 @@ export class SyncTransfers {
       end--;
     const data = entry.text.slice(offset, end);
     entry.expires = Date.now() + TRANSFER_TTL_MS;
-    if (end === entry.text.length) this.transfers.delete(transfer);
+    // Keep the finished transfer until its TTL: a lost response for the last
+    // piece is retried at the same offset, and dropping it here would force a
+    // full re-sync of a transcript too large to send inline.
+    if (end === entry.text.length) entry.done = true;
     return { data };
   }
 
@@ -90,7 +94,10 @@ export class SyncTransfers {
     const now = Date.now();
     for (const [id, entry] of this.transfers)
       if (entry.expires < now) this.transfers.delete(id);
-    while (this.transfers.size >= MAX_TRANSFERS)
-      this.transfers.delete(this.transfers.keys().next().value!);
+    // Finished transfers are only kept for retries, so they give way first.
+    while (this.transfers.size >= MAX_TRANSFERS) {
+      const finished = [...this.transfers].find(([, entry]) => entry.done);
+      this.transfers.delete((finished ?? this.transfers.entries().next().value)![0]);
+    }
   }
 }

@@ -59,6 +59,7 @@ import {
   parseToolProgress,
   taskListFromTodos,
   previewFromTool,
+  toolIntent,
   resolveClaudeApiModelId,
   runtimeModeToPermission,
   sessionIdFromMessage,
@@ -793,6 +794,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
         ? { agentModel: stringField(tool.input, "model") }
         : {}),
       status: isAgentToolName(tool.name) ? "in_progress" : "pending",
+      ...toolIntent(tool.name, tool.input),
       preview: previewFromTool(tool.name, tool.input),
     });
     emitTaskListIfNeeded(live, tool.name, tool.input);
@@ -819,6 +821,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
         : {}),
       status: "pending",
       detail: summarizeToolRequest(tool.name, parsed),
+      ...toolIntent(tool.name, parsed),
       preview: previewFromTool(tool.name, parsed),
     });
     emitTaskListIfNeeded(live, tool.name, parsed);
@@ -864,6 +867,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
             ? { agentModel: stringField(use.input, "model") }
             : {}),
           status: isAgentToolName(streamed.name) ? "in_progress" : "pending",
+          ...toolIntent(streamed.name, use.input),
           preview: previewFromTool(streamed.name, use.input),
         });
         emitTaskListIfNeeded(live, streamed.name, use.input);
@@ -891,6 +895,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
         ? { agentModel: stringField(tool.input, "model") }
         : {}),
       status: isAgentToolName(tool.name) ? "in_progress" : "pending",
+      ...toolIntent(tool.name, tool.input),
       preview: previewFromTool(tool.name, tool.input),
     });
     if (use.name === "ExitPlanMode") {
@@ -931,6 +936,7 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
       kind: toolKindFromName(tool.name),
       status: result.isError ? "failed" : "completed",
       detail: result.text || undefined,
+      ...toolIntent(tool.name, tool.input),
       preview: previewFromTool(tool.name, tool.input, result.text),
     });
     if (
@@ -1651,7 +1657,10 @@ function showBackgroundRows(live: Live): void {
       status: "in_progress",
       background: true,
       ...(source
-        ? { preview: previewFromTool(source.name, source.input) }
+        ? {
+            ...toolIntent(source.name, source.input),
+            preview: previewFromTool(source.name, source.input),
+          }
         : {}),
     });
   }

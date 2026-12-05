@@ -34,6 +34,7 @@ const CHAT_BACKGROUND_SCOPE_KEY = "irgat.chatBackgroundScope";
 const NEW_THREAD_BACKGROUND_EFFECT_KEY = "irgat.newThreadBackgroundEffect";
 const CHANGES_VIEW_KEY = "irgat.changesView";
 const DIFF_PALETTE_KEY = "irgat.diffPalette";
+const INTERFACE_STYLE_KEY = "irgat.interfaceStyle";
 const SHOW_EXCLUDED_FILES_KEY = "irgat.showExcludedFiles";
 let chatBackgroundRevision = Date.now();
 let nativeGlassReady = false;
@@ -157,6 +158,16 @@ export const TRANSCRIPT_LAYOUT_DEFAULT: TranscriptLayout = "chat";
 export const CHANGES_VIEW_DEFAULT: ChangesView = "list";
 
 export const DIFF_PALETTE_DEFAULT: DiffPalette = "default";
+
+/** The look of the whole window. "classic" is the flat, line-divided layout;
+ *  "v2" floats the same panels as rounded cards on a darker ground. Only the
+ *  styling changes: every panel keeps its place. */
+export type InterfaceStyle = "classic" | "v2";
+
+export const INTERFACE_STYLE_DEFAULT: InterfaceStyle = "classic";
+
+/** Fired on `window` when the interface style changes in this window. */
+export const INTERFACE_STYLE_CHANGE_EVENT = "irgat:interfacestylechange";
 
 export const TRANSCRIPT_ANCHOR_DEFAULT = true;
 
@@ -397,9 +408,11 @@ const THEME_KEYS = new Set([
   THEME_DARK_LIGHTNESS_KEY,
   SCHEME_KEY,
   PALETTE_KEY,
+  INTERFACE_STYLE_KEY,
 ]);
 
 function applyStoredTheme() {
+  applyInterfaceStyle(loadInterfaceStyle());
   applyThemePalette(loadThemePalette());
   applyAccentColor(loadAccentColor());
   applyThemeTint(loadThemeHue(), loadThemeSaturation());
@@ -887,6 +900,44 @@ export function saveDiffPalette(value: DiffPalette) {
   } catch {
     // private mode / quota
   }
+}
+
+export function loadInterfaceStyle(): InterfaceStyle {
+  try {
+    return localStorage.getItem(INTERFACE_STYLE_KEY) === "v2"
+      ? "v2"
+      : INTERFACE_STYLE_DEFAULT;
+  } catch {
+    return INTERFACE_STYLE_DEFAULT;
+  }
+}
+
+export function saveInterfaceStyle(value: InterfaceStyle) {
+  try {
+    localStorage.setItem(INTERFACE_STYLE_KEY, value);
+  } catch {
+    // private mode / quota
+  }
+}
+
+/** Turns the v2 look on or off via the `ui-v2` class on html; v2.css holds
+ *  every rule behind it. */
+export function applyInterfaceStyle(value: InterfaceStyle) {
+  document.documentElement.classList.toggle("ui-v2", value === "v2");
+  window.dispatchEvent(new Event(INTERFACE_STYLE_CHANGE_EVENT));
+  return value;
+}
+
+/** Whether the v2 look is on right now, for components that draw a
+ *  different control in it. */
+export function interfaceStyleIsV2(): boolean {
+  return document.documentElement.classList.contains("ui-v2");
+}
+
+export function subscribeInterfaceStyle(onChange: () => void): () => void {
+  window.addEventListener(INTERFACE_STYLE_CHANGE_EVENT, onChange);
+  return () =>
+    window.removeEventListener(INTERFACE_STYLE_CHANGE_EVENT, onChange);
 }
 
 /** Swaps the diff color tokens in index.css via an html class. */

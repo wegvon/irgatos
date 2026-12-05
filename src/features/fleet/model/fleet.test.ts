@@ -30,7 +30,11 @@ function edit(path: string): Block {
   };
 }
 
-function shellApproval(requestId: number, command: string): Block {
+function shellApproval(
+  requestId: number,
+  command: string,
+  askedAt?: number,
+): Block {
   return {
     id: `ask-${requestId}`,
     role: "tool",
@@ -40,7 +44,7 @@ function shellApproval(requestId: number, command: string): Block {
       status: "pending",
       preview: { kind: "shell", query: command },
     },
-    approval: { requestId },
+    approval: { requestId, ...(askedAt ? { askedAt } : {}) },
   };
 }
 
@@ -269,6 +273,23 @@ describe("buildFleet", () => {
     expect(fleet.needsYouCount).toBe(2);
     expect(fleet.total).toBe(6);
     expect(countNeedsYou([newAsk, oldAsk, seenReview, running])).toBe(2);
+  });
+
+  it("orders waiting sessions by how long the request has waited", () => {
+    // The long turn asked last, so the short turn's older request comes first.
+    const longTurn = chat("/repo/a", {
+      id: "long-turn",
+      blocks: [sent(NOW - 60_000), shellApproval(1, "ls", NOW - 1_000)],
+    });
+    const shortTurn = chat("/repo/b", {
+      id: "short-turn",
+      blocks: [sent(NOW - 2_000), shellApproval(2, "ls", NOW - 30_000)],
+    });
+    const fleet = buildFleet([longTurn, shortTurn], { now: NOW });
+    expect(fleet.needsYou.map((entry) => entry.sessionId)).toEqual([
+      "short-turn",
+      "long-turn",
+    ]);
   });
 
   it("filters rows by title, project, command, and question text", () => {

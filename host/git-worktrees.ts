@@ -142,12 +142,12 @@ export async function createHostWorktree(
   )
     throw new Error("Enter a valid branch name");
   await exec("git", ["check-ref-format", "--branch", branch], options(cwd));
-  if (
-    typeof base !== "string" ||
-    base.length > 255 ||
-    typeof existing !== "boolean"
-  )
+  if (typeof existing !== "boolean") throw new Error("Invalid worktree base");
+  // `base` only picks the start point of a new branch. An existing branch
+  // already has one, and the desktop leaves the field out for it.
+  if (!existing && (typeof base !== "string" || base.length > 255))
     throw new Error("Invalid worktree base");
+  const baseName = typeof base === "string" ? base : "";
   const listed = await hostWorktrees(cwd);
   if (listed.worktrees.some((tree) => tree.branch === branch))
     throw new Error(
@@ -168,11 +168,12 @@ export async function createHostWorktree(
     .filter(Boolean);
   const source = existing
     ? `refs/heads/${branch}`
-    : base === "HEAD"
+    : baseName === "HEAD"
       ? "HEAD"
       : refs.find(
           (ref) =>
-            ref === `refs/heads/${base}` || ref === `refs/remotes/${base}`,
+            ref === `refs/heads/${baseName}` ||
+            ref === `refs/remotes/${baseName}`,
         );
   if (!source || (existing && !refs.includes(source)))
     throw new Error("Choose an available base branch");

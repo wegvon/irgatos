@@ -107,6 +107,11 @@ import {
   applyChatBackgroundSessionOpacity,
   applyChatBackgroundScope,
   applyDiffPalette,
+  applyInterfaceStyle,
+  loadInterfaceStyle,
+  saveInterfaceStyle,
+  INTERFACE_STYLE_DEFAULT,
+  type InterfaceStyle,
   applyAccentColor,
   applyBodyGlass,
   applySidebarBlur,
@@ -2914,6 +2919,8 @@ function useAppearanceSettings(
     useState<ChatBackgroundScope>(loadChatBackgroundScope);
   const [diffPalette, setDiffPalette] = useState<DiffPalette>(loadDiffPalette);
   const [palette, setPalette] = useState<ThemePalette>(loadThemePalette);
+  const [interfaceStyle, setInterfaceStyle] =
+    useState<InterfaceStyle>(loadInterfaceStyle);
   const [newThreadBackgroundEffect, setBackgroundEffect] =
     useState<NewThreadBackgroundEffect>(loadNewThreadBackgroundEffect);
   const [chatBackgroundBusy, setChatBackgroundBusy] = useState(false);
@@ -3031,6 +3038,11 @@ function useAppearanceSettings(
     setChatBackgroundScope(next);
   }, []);
 
+  const onInterfaceStyle = useCallback((next: InterfaceStyle) => {
+    applyInterfaceStyle(next);
+    saveInterfaceStyle(next);
+    setInterfaceStyle(next);
+  }, []);
   const onDiffPalette = useCallback((next: DiffPalette) => {
     applyDiffPalette(next);
     saveDiffPalette(next);
@@ -3090,6 +3102,7 @@ function useAppearanceSettings(
     );
     onChatBackgroundScope(CHAT_BACKGROUND_SCOPE_DEFAULT);
     onDiffPalette(DIFF_PALETTE_DEFAULT);
+    onInterfaceStyle(INTERFACE_STYLE_DEFAULT);
     onPalette(THEME_PALETTE_DEFAULT);
     onNewThreadBackgroundEffect(NEW_THREAD_BACKGROUND_EFFECT_DEFAULT);
     if (chatBackgroundPath) void onClearChatBackground();
@@ -3103,6 +3116,7 @@ function useAppearanceSettings(
     onChatBackgroundSessionOpacity,
     onChatBackgroundScope,
     onDiffPalette,
+    onInterfaceStyle,
     onPalette,
     onNewThreadBackgroundEffect,
     onClearChatBackground,
@@ -3131,6 +3145,7 @@ function useAppearanceSettings(
     chatBackgroundSessionOpacity,
     chatBackgroundScope,
     diffPalette,
+    interfaceStyle,
     palette,
     newThreadBackgroundEffect,
     chatBackgroundBusy,
@@ -3151,6 +3166,7 @@ function useAppearanceSettings(
     onChatBackgroundSessionOpacity,
     onChatBackgroundScope,
     onDiffPalette,
+    onInterfaceStyle,
     onPalette,
     onNewThreadBackgroundEffect,
     onUiScale,
@@ -3183,6 +3199,21 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
               { value: "light", label: "Light" },
             ]}
             onChange={appearance.onThemePreference}
+          />
+        </Row>
+        <Row
+          id="interface-style"
+          label="Interface"
+          description="Classic is the flat layout divided by lines. v2 floats the same panels as rounded cards; nothing moves."
+        >
+          <Segmented
+            label="Interface"
+            value={appearance.interfaceStyle}
+            options={[
+              { value: "classic", label: "Classic" },
+              { value: "v2", label: "v2" },
+            ]}
+            onChange={appearance.onInterfaceStyle}
           />
         </Row>
         <Row
@@ -5602,6 +5633,7 @@ function Group({
         {action ? <div className="shrink-0 pb-0.5">{action}</div> : null}
       </div>
       <div
+        data-setting-group
         className={`overflow-hidden rounded-xl border bg-content/3 transition-colors ${
           flash ? "border-accent/60" : "border-content/10"
         }`}

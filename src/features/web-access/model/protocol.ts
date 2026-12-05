@@ -68,7 +68,9 @@ export type WebBlock = {
     target: string;
     /** "tools.run" when it asks before a Cloudflare command; target is the command. */
     action?: string;
-    state: "pending" | "once" | "chat" | "deny";
+    /** Set when it asks to hand the value to this program; target is the command. */
+    program?: string;
+    state: "pending" | "once" | "chat" | "always" | "deny";
   };
   /** Attachments on a user turn, by name only. */
   files?: string[];

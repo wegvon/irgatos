@@ -13,6 +13,8 @@ import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
 
 const CACHED_SESSIONS = 32;
+const RECEIPT_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const RECEIPT_PRUNE_BATCH = 1_000;
 
 export class HostStore {
   readonly db: DatabaseSync;
@@ -22,6 +24,7 @@ export class HostStore {
   // served from memory instead of re-parsing whole transcripts. Callers must
   // treat returned values as immutable.
   private cache = new Map<string, HostSession>();
+  private receiptsSincePrune = 0;
 
   constructor(path: string) {
     this.attachmentDir = join(dirname(path), "attachments");
@@ -37,6 +40,18 @@ export class HostStore {
     const columns = this.db.prepare("PRAGMA table_info(sessions)").all();
     if (!columns.some((column) => column.name === "summary"))
       this.db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
+    const receiptColumns = this.db.prepare("PRAGMA table_info(receipts)").all();
+    if (!receiptColumns.some((column) => column.name === "created_at")) {
+      this.db.exec(
+        "ALTER TABLE receipts ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
+      );
+      // Receipts written before this column existed get a full retention window
+      // instead of being pruned on the next start.
+      this.db
+        .prepare("UPDATE receipts SET created_at=? WHERE created_at=0")
+        .run(Date.now());
+    }
+    this.pruneReceipts();
     this.db
       .prepare("INSERT OR IGNORE INTO metadata VALUES ('environmentId', ?)")
       .run(randomUUID());
@@ -245,8 +260,22 @@ export class HostStore {
 
   recordReceipt(signature: string, receipt: CommandReceipt): void {
     this.db
-      .prepare("INSERT INTO receipts VALUES (?, ?, ?)")
-      .run(receipt.commandId, signature, JSON.stringify(receipt));
+      .prepare(
+        "INSERT INTO receipts (id, signature, receipt, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(receipt.commandId, signature, JSON.stringify(receipt), Date.now());
+    // A receipt only guards against a client retrying a dropped response, so
+    // old rows are dead weight. Prune in batches rather than on every command.
+    this.receiptsSincePrune += 1;
+    if (this.receiptsSincePrune >= RECEIPT_PRUNE_BATCH) this.pruneReceipts();
+  }
+
+  /** A retry older than this window is a new command, not a duplicate. */
+  pruneReceipts(maxAgeMs = RECEIPT_MAX_AGE_MS): void {
+    this.receiptsSincePrune = 0;
+    this.db
+      .prepare("DELETE FROM receipts WHERE created_at<?")
+      .run(Date.now() - maxAgeMs);
   }
 
   events(

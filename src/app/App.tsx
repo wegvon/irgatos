@@ -17641,7 +17641,10 @@ function Workspace({
                 }
               }}
             >
-            <div className="body-glass flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              data-main-surface
+              className="body-glass flex min-h-0 min-w-0 flex-1 flex-col"
+            >
               <div
                 className={
                   searchViewOpen ||

@@ -13,7 +13,13 @@ import {
   isTaskListToolName,
   taskListFromToolInput,
 } from "../../../../features/sessions/model/taskList";
-import { AcpClient, type AcpHandlers } from "../../core/acp";
+import {
+  AcpClient,
+  JsonRpcError,
+  JsonRpcTimeoutError,
+  METHOD_NOT_FOUND,
+  type AcpHandlers,
+} from "../../core/acp";
 import {
   killChild,
   resolveCursorBinary,
@@ -153,6 +159,9 @@ export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
   await live.turns;
 }
 
+/** How long a steer waits for the CLI to answer before it is taken as sent. */
+const STEER_TIMEOUT_MS = 5_000;
+
 export async function steerCursorTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
   if (!live) throw new TurnNotReadyError("No active Cursor session");
@@ -164,10 +173,18 @@ export async function steerCursorTurn(input: SteerTurnInput): Promise<void> {
     sessionId: live.acpSessionId,
     prompt: blocks,
   };
+  // A notification has no id, so the CLI can never report an unsupported
+  // method and the fallback below could not fire. Ask as a request instead:
+  // an explicit "method not found" means this build wants the older name,
+  // and a CLI that takes the steer without answering is taken as having it.
   try {
-    await live.acp.notify("session/steer", params);
-  } catch {
-    await live.acp.notify("_session/steer", params);
+    await live.acp.request("session/steer", params, STEER_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof JsonRpcError && error.code === METHOD_NOT_FOUND) {
+      await live.acp.request("_session/steer", params, STEER_TIMEOUT_MS);
+      return;
+    }
+    if (!(error instanceof JsonRpcTimeoutError)) throw error;
   }
 }
 

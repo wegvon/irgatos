@@ -61,6 +61,7 @@ const SESSION_TIMEOUT_MS = 45_000;
 const CONTROL_TIMEOUT_MS = 20_000;
 const PROMPT_TIMEOUT_MS = 30 * 60_000;
 const BACKGROUND_POLL_MS = 500;
+const BACKGROUND_TIMEOUT_MS = 30 * 60_000;
 const TRANSCRIPT_TAIL_CHARS = 6_000;
 
 const CLIENT_CAPABILITIES = {
@@ -433,6 +434,7 @@ function handleNotification(live: Live, method: string, params: unknown): void {
 async function waitForBackground(
   live: Live,
 ): Promise<HermesBackgroundDispatch[]> {
+  const deadline = Date.now() + BACKGROUND_TIMEOUT_MS;
   while (!live.cancelled && live.background.size > 0) {
     const entries = [...live.background.values()];
     const states = await Promise.all(
@@ -448,6 +450,13 @@ async function waitForBackground(
       for (const entry of finished) live.background.delete(entry.delegationId);
       return finished;
     }
+    // A sub-agent that dies without writing `completed` would otherwise keep
+    // the turn busy forever; fail it so the user sees why.
+    if (Date.now() >= deadline) {
+      throw new Error(
+        "Hermes background agents did not report back in time. Check their work before continuing.",
+      );
+    }
     await delay(BACKGROUND_POLL_MS);
   }
   return [];
@@ -459,7 +468,12 @@ async function backgroundFinished(
   const manifests = [
     ...new Set(dispatch.transcripts.map(manifestPath).filter(Boolean)),
   ];
-  if (manifests.length === 0) return false;
+  // No transcript path means no manifest can ever appear, so waiting is futile.
+  if (manifests.length === 0) {
+    throw new Error(
+      "Hermes did not report where its background agent writes its result.",
+    );
+  }
   const states = await Promise.all(
     manifests.map(async (path) => {
       try {

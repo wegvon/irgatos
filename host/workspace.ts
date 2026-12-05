@@ -60,6 +60,19 @@ export async function existingPath(root: string, input: unknown, allowRoot = fal
   return actual;
 }
 
+/**
+ * A host command has no terminal to answer a credential prompt, so git would
+ * hang until the timeout. Fail fast instead, and never pop a GUI askpass dialog
+ * on the machine that happens to be hosting.
+ */
+const GIT_ENV = {
+  ...process.env,
+  LC_ALL: "C",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+};
+
 async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024) {
   return (
     await exec("git", ["-c", "core.pager=cat", ...args], {
@@ -67,7 +80,7 @@ async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024) {
       timeout: 10_000,
       maxBuffer,
       encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
+      env: GIT_ENV,
     })
   ).stdout;
 }
@@ -81,6 +94,7 @@ function gitWithInput(
     const child = spawn("git", ["-c", "core.pager=cat", ...args], {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
+      env: GIT_ENV,
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

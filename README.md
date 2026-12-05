@@ -48,6 +48,7 @@ Irgatos is still early. If something breaks, [report a bug](https://github.com/w
 - [Agent access with /operator](docs/agent-access.md)
 - [Worktree ports and setup](docs/worktrees.md)
 - [Fleet](docs/fleet.md)
+- [Jira Cloud inbox](docs/jira.md)
 - [Remote sessions, experimental](docs/remote-access.md)
 
 ## Build from source

@@ -70,6 +70,35 @@ import {
 } from "../src/integrations/harness/core/child";
 
 const exec = promisify(execFile);
+/**
+ * `sessions.list` runs on every sidebar refresh and used to fork one
+ * `git symbolic-ref` per distinct worktree each time. A short cache collapses a
+ * burst of refreshes into one fork per directory while still noticing a
+ * checkout within a few seconds. Non-repositories cache the empty answer too.
+ */
+const BRANCH_MAX_AGE_MS = 3_000;
+const branchCache = new Map<string, { branch: string; at: number }>();
+const branchInFlight = new Map<string, Promise<string>>();
+const branchOf = (cwd: string): Promise<string> => {
+  const cached = branchCache.get(cwd);
+  if (cached && Date.now() - cached.at < BRANCH_MAX_AGE_MS)
+    return Promise.resolve(cached.branch);
+  const pending = branchInFlight.get(cwd);
+  if (pending) return pending;
+  const run = exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+    cwd,
+    timeout: 2_000,
+  })
+    .then(({ stdout }) => stdout.trim())
+    .catch(() => "")
+    .then((branch) => {
+      branchCache.set(cwd, { branch, at: Date.now() });
+      return branch;
+    })
+    .finally(() => branchInFlight.delete(cwd));
+  branchInFlight.set(cwd, run);
+  return run;
+};
 // Providers also add models server-side, without a CLI update.
 const CATALOG_MAX_AGE_MS = 5 * 60_000;
 const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
@@ -319,10 +348,7 @@ export function createHostServer(
             const summaries = engine.store.summaries(projectId);
             const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
             const branches = new Map(await Promise.all(paths.map(async (cwd) => {
-              const branch = await exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
-                cwd, timeout: 2_000,
-              }).then(({ stdout }) => stdout.trim()).catch(() => "");
-              return [cwd, branch] as const;
+              return [cwd, await branchOf(cwd)] as const;
             })));
             result = summaries.map((session) => ({
               ...session,

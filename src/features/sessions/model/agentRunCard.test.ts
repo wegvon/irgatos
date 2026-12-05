@@ -3,6 +3,7 @@ import {
   agentRunFromSession,
   formatClock,
   formatStepDuration,
+  intentTenses,
   stepElapsed,
   updateStepTimings,
   type StepTiming,
@@ -200,5 +201,49 @@ describe("formatting", () => {
     expect(formatStepDuration(2_000)).toBe("2s");
     expect(formatStepDuration(42_000)).toBe("42s");
     expect(formatStepDuration(185_000)).toBe("3m 05s");
+  });
+});
+
+describe("plain-language shell steps", () => {
+  it("conjugates the agent's own description of a command", () => {
+    expect(intentTenses("Run typecheck and lint")).toEqual({
+      present: "Running typecheck and lint",
+      past: "Ran typecheck and lint",
+    });
+    expect(intentTenses("Install package dependencies.")).toEqual({
+      present: "Installing package dependencies",
+      past: "Installed package dependencies",
+    });
+    expect(intentTenses("Stage the fix")).toEqual({
+      present: "Staging the fix",
+      past: "Staged the fix",
+    });
+    expect(intentTenses("Git status overview")).toEqual({
+      present: "Git status overview",
+      past: "Git status overview",
+    });
+  });
+
+  it("titles a running command by what it is for, keeping the command", () => {
+    const command = "(npx tsc -b && echo TSC_OK) 2>&1 | tail -5";
+    const block: Block = {
+      ...shell("s1", command, "pending"),
+      tool: { kind: "execute", status: "pending", intent: "Run typecheck and lint" },
+    };
+    const live = agentRunFromSession(session([user(), block], true));
+    expect(live?.title).toBe("Running typecheck and lint");
+    expect(live?.steps[0]).toMatchObject({
+      presentLabel: "Running typecheck and lint",
+      pastLabel: "Ran typecheck and lint",
+      detail: command,
+    });
+  });
+
+  it("keeps the command as the label when no description came with it", () => {
+    const run = agentRunFromSession(
+      session([user(), shell("s1", "npm test")], false),
+    );
+    expect(run?.steps[0].pastLabel).toBe("Ran npm test");
+    expect(run?.steps[0].detail).toBeUndefined();
   });
 });

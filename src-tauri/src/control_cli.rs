@@ -231,9 +231,14 @@ Actions:
                   variable of that process only. command is the program (a
                   bare name looked up on the user's PATH, never a path) and
                   its arguments; placeholders go in env only, never in the
-                  command line. Refused, and nothing runs, unless the user
-                  allowed that program for the secret (secrets.list shows
-                  commands). No shell and no input. Returns exitCode,
+                  command line. "stdin":"{{secret:NAME}}" writes a value (and
+                  a newline) to the program's input instead, as for
+                  ["ssh","host","sudo","-S","-p","","poweroff"]. A program
+                  not yet allowed for the secret (secrets.list shows
+                  commands) returns approval_pending: the user gets a card
+                  to allow it once, for the chat or always; end your turn
+                  and retry once they answer. Never tell them to change
+                  Settings for this. Returns exitCode,
                   timedOut, stdout and stderr, scrubbed like secrets.http.
   secrets.login {"name":"GITHUB_LOGIN","submit":true,"purpose":"deploy"}
                   or {"onePassword":true} or {"onePassword":"<item title or id>"}

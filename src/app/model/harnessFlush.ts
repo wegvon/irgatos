@@ -42,6 +42,10 @@ export class HarnessEventQueue {
   ) {}
 
   enqueue = (sessionId: string, event: HarnessEvent) => {
+    // Stamp the request where it arrives, so the reducer stays pure and a
+    // batched apply matches the same events applied one by one.
+    if (event.type === "approval.requested" && event.askedAt === undefined)
+      event = { ...event, askedAt: Date.now() };
     const events = this.queued.get(sessionId);
     if (events) events.push(event);
     else this.queued.set(sessionId, [event]);

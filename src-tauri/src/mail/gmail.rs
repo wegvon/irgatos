@@ -349,8 +349,9 @@ pub fn reply_subject(subject: &str) -> String {
     }
 }
 
-/// The RFC 822 reply to `thread`, base64url-encoded for `message.raw`.
 /// The reply as Gmail's `raw` field: the RFC 822 message, base64url.
+/// Only the tests need the encoded form; the app saves the MIME itself.
+#[cfg(test)]
 pub fn reply_raw(thread: &Thread, to: &str, body: &str) -> Result<String, String> {
     Ok(URL_SAFE.encode(reply_mime(thread, to, body)?.as_bytes()))
 }

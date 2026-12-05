@@ -694,6 +694,7 @@ function ChangedFiles({
 
   return (
     <aside
+      data-changes-panel
       className={`flex min-h-0 min-w-0 flex-col ${fill ? "flex-1" : "shrink-0"}`}
     >
       <div className="shrink-0 border-b border-stroke p-2">
@@ -1091,7 +1092,7 @@ export function GitSyncActions({
   if (!canPublish && !canSync && !showCreatePr && !showViewPr) return null;
 
   return (
-    <div className="mt-1.5 flex flex-col gap-1.5">
+    <div data-commit-actions className="mt-1.5 flex flex-col gap-1.5">
       {canPublish ? (
         <button
           type="button"

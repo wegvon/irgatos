@@ -25,13 +25,18 @@ const EXIT =
 const DISCONNECT =
   /\b(?:connection (?:closed|lost|reset|dropped|refused|terminated|interrupted)|disconnected|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|broken pipe|socket hang ?up|(?:web)?socket (?:closed|error|disconnected)|stream (?:closed|ended|terminated) unexpectedly|unexpected end of (?:stream|file|input|JSON input)|network (?:error|connection was lost|is unreachable)|fetch failed|transport (?:closed|error)|pipe (?:closed|broken)|server (?:closed the connection|went away|disconnected)|tunnel (?:closed|lost))/i;
 
-/** What a provider error says about the agent, when it says it went away. */
+/**
+ * What a provider error says about the agent, when it says it went away.
+ * `now` is explicit because a rate-limit message stops counting as one once its
+ * reset has passed, so the answer depends on when it is asked.
+ */
 export function classifySessionError(
   message: string,
+  now = Date.now(),
 ): Exclude<InterruptionKind, "restart"> | undefined {
   if (!message) return undefined;
   // A usage limit has its own recovery: wait for the reset.
-  if (detectUsageLimit(message, Date.now())) return undefined;
+  if (detectUsageLimit(message, now)) return undefined;
   if (CRASH.test(message)) return "crash";
   if (EXIT.test(message)) return "exit";
   if (DISCONNECT.test(message)) return "disconnect";
@@ -48,6 +53,7 @@ export const INTERRUPTION_TITLE: Record<InterruptionKind, string> = {
 /** The interruption still waiting at the end of the transcript, if any. */
 export function sessionInterruption(
   session: Session,
+  now = Date.now(),
 ): SessionInterruption | undefined {
   if (
     session.busy ||
@@ -61,7 +67,7 @@ export function sessionInterruption(
   for (let index = session.blocks.length - 1; index >= 0; index--) {
     const block = session.blocks[index];
     if (block.role !== "system") return undefined;
-    const found = interruptionFromBlock(block);
+    const found = interruptionFromBlock(block, now);
     if (found) {
       return session.dismissedInterruptionId === found.blockId
         ? undefined
@@ -73,12 +79,15 @@ export function sessionInterruption(
   return undefined;
 }
 
-function interruptionFromBlock(block: Block): SessionInterruption | undefined {
+function interruptionFromBlock(
+  block: Block,
+  now: number,
+): SessionInterruption | undefined {
   if (block.notice === "interrupt" && block.text === INTERRUPT_MESSAGE) {
     return { kind: "restart", blockId: block.id, message: block.text };
   }
   if (block.notice !== "error") return undefined;
-  const kind = classifySessionError(block.text);
+  const kind = classifySessionError(block.text, now);
   return kind ? { kind, blockId: block.id, message: block.text } : undefined;
 }
 
