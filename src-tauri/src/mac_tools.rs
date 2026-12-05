@@ -150,6 +150,19 @@ pub const TOOLS: &[Tool] = &[
         approve: true,
     },
     Tool {
+        id: CF,
+        program: CF,
+        label: "Cloudflare (cf)",
+        what: "Cloudflare's own CLI for its whole API: zones, DNS records, rules, cache, certificates, Zero Trust, Workers, R2, D1, KV. Reads run at once; everything that changes something runs after the user approves it in the chat.",
+        read: &["list", "get", "whoami", "search", "schema"],
+        blocked: &[],
+        blocked_flags: &[],
+        example: &["zones", "list"],
+        check: &["auth", "whoami"],
+        never: &[],
+        approve: true,
+    },
+    Tool {
         id: "tailscale",
         program: "tailscale",
         label: "Tailscale",
@@ -272,6 +285,20 @@ pub fn access(tool: &Tool, args: &[String]) -> Result<Access, String> {
     if args.iter().any(|a| a.chars().any(|c| c == '\0' || c == '\n' || c == '\r')) {
         return Err("Arguments cannot hold line breaks".into());
     }
+    if tool.id == CF {
+        let leading: Vec<&str> = args
+            .iter()
+            .take_while(|a| !a.starts_with('-'))
+            .map(String::as_str)
+            .collect();
+        if let Some(never) = CF_NEVER.iter().find(|never| leading.starts_with(never)) {
+            return Err(format!(
+                "\"cf {}\" keeps running, waits for a browser sign-in or changes the CLI itself, so tools.run never runs it. Ask the user to run it in their own terminal.",
+                never.join(" ")
+            ));
+        }
+        return Ok(cf_access(args, &cf_commands()));
+    }
     let help = args
         .iter()
         .any(|a| matches!(a.as_str(), "--help" | "-h" | "help" | "--version" | "-v"));
@@ -325,6 +352,123 @@ pub fn access(tool: &Tool, args: &[String]) -> Result<Access, String> {
         "tools.run only reads: the command must include one of {}, or --help.",
         tool.read.join(", ")
     ))
+}
+
+/// Cloudflare's own CLI. Its commands are generated from the API, thousands
+/// of them, so what reads comes from the list the CLI ships, not from words.
+pub const CF: &str = "cf";
+
+/// Commands that keep running, wait for a browser or change the CLI itself.
+const CF_NEVER: [&[&str]; 22] = [
+    &["dev"],
+    &["complete"],
+    &["update"],
+    &["init"],
+    &["migrate"],
+    &["access"],
+    &["auth", "login"],
+    &["auth", "logout"],
+    &["auth", "create"],
+    &["auth", "delete"],
+    &["auth", "activate"],
+    &["auth", "deactivate"],
+    &["cli", "telemetry"],
+    &["containers", "ssh"],
+    &["containers", "build"],
+    &["containers", "push"],
+    &["observability", "tail"],
+    &["tunnels", "run"],
+    &["tunnels", "login"],
+    &["tunnels", "tail"],
+    &["tunnels", "quick-start"],
+    &["tunnels", "diag"],
+];
+
+/// Words in a reading command that mean its answer is a secret or a file.
+const CF_GUARDED: [&str; 7] =
+    ["token", "secrets", "credentials", "keys", "download", "export", "curl"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfCommand {
+    full_path: Vec<String>,
+    category: String,
+    #[serde(default)]
+    http_method: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CfCommands {
+    commands: Vec<CfCommand>,
+}
+
+/// Every cf command that only reads, by its words ("dns records list").
+type CfReads = HashSet<String>;
+
+fn cf_reads(json: &str) -> CfReads {
+    let Ok(list) = serde_json::from_str::<CfCommands>(json) else {
+        return CfReads::new();
+    };
+    list.commands
+        .into_iter()
+        .filter(|c| match c.http_method.as_deref() {
+            Some(method) => method == "GET",
+            None => c.category == "read",
+        })
+        .filter(|c| {
+            let kv = c.full_path.first().is_some_and(|w| w == "kv" || w == "tags");
+            !c.full_path
+                .iter()
+                .any(|w| CF_GUARDED.contains(&w.as_str()) && !(kv && w == "keys"))
+        })
+        .map(|c| c.full_path.join(" "))
+        .collect()
+}
+
+/// The reading commands of the installed cf, read again when it is updated.
+/// Empty when cf is missing or its list is: every command then asks first.
+fn cf_commands() -> std::sync::Arc<CfReads> {
+    type Cached = Option<(PathBuf, Option<std::time::SystemTime>, std::sync::Arc<CfReads>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let Some(list) = installed(CF)
+        .and_then(|bin| Some(bin.parent()?.parent()?.join("dist/_meta/commands.json")))
+    else {
+        return Default::default();
+    };
+    let changed = std::fs::metadata(&list).and_then(|m| m.modified()).ok();
+    let Ok(mut cache) = CACHE.lock() else {
+        return Default::default();
+    };
+    if let Some((path, at, reads)) = cache.as_ref() {
+        if path == &list && at == &changed {
+            return reads.clone();
+        }
+    }
+    let reads = std::sync::Arc::new(
+        std::fs::read_to_string(&list).map(|json| cf_reads(&json)).unwrap_or_default(),
+    );
+    *cache = Some((list, changed, reads.clone()));
+    reads
+}
+
+/// A cf command reads when the words before its first flag start with one
+/// of the reading commands. Anything else waits for the user.
+fn cf_access(args: &[String], reads: &CfReads) -> Access {
+    let leading: Vec<&str> = args
+        .iter()
+        .take_while(|a| !a.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let help = args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version"));
+    if help && !args.iter().any(|a| a == "--") {
+        return Access::Read;
+    }
+    let read = (1..=leading.len()).any(|n| reads.contains(&leading[..n].join(" ")));
+    if read {
+        Access::Read
+    } else {
+        Access::Write(leading.last().copied().unwrap_or(CF).to_string())
+    }
 }
 
 /// An SSH destination as written in ~/.ssh/config or user@host, nothing that
@@ -420,6 +564,20 @@ pub struct Captured {
 
 const READ_LIMIT: u64 = 1024 * 1024;
 
+/// Sign-in variables a tool reads from the user's terminal profile. An app
+/// opened from Finder never sees them, so the tool would look signed out.
+fn terminal_sign_in(program: &str) -> &'static [&'static str] {
+    match program {
+        "wrangler" | "cloudflared" | "cf" | "cloudflare" => &[
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_API_KEY",
+            "CLOUDFLARE_EMAIL",
+        ],
+        _ => &[],
+    }
+}
+
 /// Runs a program without a shell, with the user's terminal environment,
 /// optional input, and a deadline that stops everything it started.
 pub fn capture(
@@ -431,6 +589,24 @@ pub fn capture(
 ) -> Result<Captured, String> {
     let mut command = Command::new(program);
     crate::harness::apply_gui_env(&mut command);
+    let name = program.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+    // Forwarded tokens and keys, taken out of whatever the tool prints.
+    let mut hidden: Vec<String> = Vec::new();
+    for key in terminal_sign_in(name) {
+        let value = match std::env::var(key) {
+            Ok(value) => value,
+            Err(_) => {
+                let Some(value) = crate::harness::login_shell_env(key) else {
+                    continue;
+                };
+                command.env(key, &value);
+                value
+            }
+        };
+        if (key.ends_with("_TOKEN") || key.ends_with("_KEY")) && value.len() >= 8 {
+            hidden.push(value);
+        }
+    }
     command
         .args(args)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -484,11 +660,19 @@ pub fn capture(
         }
         std::thread::sleep(Duration::from_millis(25));
     };
+    let clean = |mut text: String| {
+        for value in &hidden {
+            if text.contains(value.as_str()) {
+                text = text.replace(value.as_str(), "[hidden]");
+            }
+        }
+        text
+    };
     Ok(Captured {
         code,
         timed_out,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: clean(stdout.join().unwrap_or_default()),
+        stderr: clean(stderr.join().unwrap_or_default()),
     })
 }
 
@@ -682,7 +866,7 @@ fn list() -> Value {
         .collect();
     json!({
         "tools": tools,
-        "note": "tools.run runs an installed tool with arguments that only read. Tools with changesWithApproval (wrangler, cloudflared) also run changes (deploy, secret put, KV/R2/D1 writes, deletes, tunnel create/route/delete) once the user approves the exact command on a card in the chat: the first call returns approval_pending, you end your turn, and retry the same call after they answer. Signed-in state is the tool's own; if a call says it is not logged in, tell the user which tool to sign in to. servers.check checks websites, servers.health looks at a server over SSH.",
+        "note": "tools.run runs an installed tool with arguments that only read. Tools with changesWithApproval (wrangler, cloudflared, cf) also run changes (deploy, secret put, KV/R2/D1 writes, DNS records, deletes, tunnel create/route/delete) once the user approves the exact command on a card in the chat: the first call returns approval_pending, you end your turn, and retry the same call after they answer. For Cloudflare, cf covers its whole API (zones, DNS records, rules, cache, settings: `cf cli search <task>` finds the command, `cf <command> --help` its options), wrangler the Workers projects with a wrangler config, and cloudflared tunnels: use these, never the Cloudflare dashboard in a browser, and never ask the user for an API token. Signed-in state is the tool's own; if a call says it is not logged in, tell the user which tool to sign in to. servers.check checks websites, servers.health looks at a server over SSH.",
     })
 }
 
@@ -1154,6 +1338,58 @@ mod tests {
     }
 
     #[test]
+    fn cf_reads_what_its_own_list_calls_a_read() {
+        let reads = cf_reads(
+            r#"{"commands":[
+            {"fullPath":["zones","list"],"category":"read","httpMethod":"GET"},
+            {"fullPath":["dns","records","list"],"category":"read","httpMethod":"GET"},
+            {"fullPath":["dns","records","create"],"category":"create","httpMethod":"POST"},
+            {"fullPath":["dns","records","delete"],"category":"delete","httpMethod":"DELETE"},
+            {"fullPath":["dns","records","export"],"category":"action","httpMethod":"GET"},
+            {"fullPath":["radar","http","summary"],"category":"action","httpMethod":"GET"},
+            {"fullPath":["tunnels","token","get"],"category":"read","httpMethod":"GET"},
+            {"fullPath":["kv","keys","list"],"category":"read","httpMethod":"GET"},
+            {"fullPath":["stream","keys","list"],"category":"read","httpMethod":"GET"},
+            {"fullPath":["auth","whoami"],"category":"read"},
+            {"fullPath":["deploy"],"category":"action"}
+            ]}"#,
+        );
+        let is = |list: &[&str]| cf_access(&args(list), &reads);
+        assert_eq!(is(&["zones", "list", "--name", "example.com"]), Access::Read);
+        assert_eq!(is(&["dns", "records", "list", "--zone", "example.com"]), Access::Read);
+        assert_eq!(is(&["radar", "http", "summary"]), Access::Read);
+        assert_eq!(is(&["kv", "keys", "list"]), Access::Read);
+        assert_eq!(is(&["auth", "whoami"]), Access::Read);
+        assert_eq!(is(&["dns", "records", "create", "--help"]), Access::Read);
+        assert_eq!(
+            is(&["dns", "records", "create", "--zone", "example.com", "--body", "{}"]),
+            Access::Write("create".into())
+        );
+        // A read word after a change, or behind a flag, does not make it a read.
+        assert!(matches!(is(&["dns", "records", "delete", "list", "--force"]), Access::Write(_)));
+        assert!(matches!(is(&["--profile", "x", "zones", "list"]), Access::Write(_)));
+        assert!(matches!(is(&["dns", "records", "export"]), Access::Write(_)));
+        assert!(matches!(is(&["tunnels", "token", "get", "t"]), Access::Write(_)));
+        assert!(matches!(is(&["stream", "keys", "list"]), Access::Write(_)));
+        assert!(matches!(is(&["deploy"]), Access::Write(_)));
+        assert!(matches!(is(&["brand", "new", "thing"]), Access::Write(_)));
+        // With no list to go by, everything asks first.
+        assert!(matches!(cf_access(&args(&["zones", "list"]), &CfReads::new()), Access::Write(_)));
+
+        let cf = tool(CF).unwrap();
+        for never in [&["dev"][..], &["auth", "login"], &["tunnels", "run", "t"], &["access", "curl", "x"]] {
+            assert!(access(cf, &args(never)).is_err(), "{never:?}");
+        }
+    }
+
+    #[test]
+    fn cloudflare_tools_get_the_terminal_sign_in() {
+        assert!(terminal_sign_in("wrangler").contains(&"CLOUDFLARE_API_TOKEN"));
+        assert!(terminal_sign_in("cloudflared").contains(&"CLOUDFLARE_ACCOUNT_ID"));
+        assert!(terminal_sign_in("stripe").is_empty());
+    }
+
+    #[test]
     fn cloudflare_changes_wait_for_approval() {
         let wrangler = tool("wrangler").unwrap();
         assert_eq!(access(wrangler, &args(&["deployments", "list"])), Ok(Access::Read));
@@ -1252,9 +1488,26 @@ mod tests {
 
     #[test]
     fn every_tool_example_is_a_read() {
-        for tool in TOOLS {
+        // cf reads by the list it ships, which a test machine may not have.
+        for tool in TOOLS.iter().filter(|tool| tool.id != CF) {
             let example = args(tool.example);
             assert!(refusal(tool, &example).is_none(), "{} example refused", tool.id);
         }
+    }
+
+    /// `CF_COMMANDS_JSON=<cf>/dist/_meta/commands.json cargo test -- --ignored real_cf`
+    #[test]
+    #[ignore]
+    fn real_cf_list_is_understood() {
+        let json = std::fs::read_to_string(std::env::var("CF_COMMANDS_JSON").unwrap()).unwrap();
+        let reads = cf_reads(&json);
+        assert!(reads.len() > 500, "{}", reads.len());
+        let cf = tool(CF).unwrap();
+        assert_eq!(cf_access(&args(cf.example), &reads), Access::Read);
+        assert_eq!(cf_access(&args(&["dns", "records", "list", "--zone", "a.com"]), &reads), Access::Read);
+        assert_eq!(cf_access(&args(cf.check), &reads), Access::Read);
+        assert!(matches!(cf_access(&args(&["dns", "records", "delete", "x"]), &reads), Access::Write(_)));
+        assert!(matches!(cf_access(&args(&["tunnels", "token", "get", "x"]), &reads), Access::Write(_)));
+        assert!(matches!(cf_access(&args(&["cache", "purge"]), &reads), Access::Write(_)));
     }
 }

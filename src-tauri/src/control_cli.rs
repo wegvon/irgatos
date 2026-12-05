@@ -245,12 +245,15 @@ Actions:
                   the user about). 1Password asks the user to allow it; you
                   get the item's title, never the values. Only on HTTPS pages of the
                   login's sites; refused, and nothing is filled, anywhere
-                  else. A username-only step fills the username; call again
-                  on the password step. Returns what was filled, never the
+                  else. A sign-in on several pages is followed by itself:
+                  username, then password, then the one-time code when the
+                  1Password item has one ("filled" lists the steps done). If
+                  the page still asks for a step, call again there; a page
+                  that wants a code the login does not have says so. Returns what was filled, never the
                   values. browser.eval pauses for 2 minutes afterwards. Placeholders mean nothing anywhere
                   else: your own shell and tools get the literal text.
   tools.list    {} The user's command-line tools Irgatos can read with
-                  (coolify, dokploy, wrangler, cloudflared, tailscale, stripe,
+                  (coolify, dokploy, cf, wrangler, cloudflared, tailscale, stripe,
                   treg, gh): whether each is installed, what it covers, the
                   words that count as reading, and an example.
   tools.run     {"tool":"coolify","args":["app","list","--format","json"],
@@ -263,7 +266,7 @@ Actions:
                   refused and nothing runs. Stripe reads test mode unless
                   args include --live. Returns exitCode, timedOut, stdout,
                   stderr.
-                  Except wrangler and cloudflared: their changes (deploy,
+                  Except cf, wrangler and cloudflared: their changes (deploy,
                   secret put, KV/R2/D1 writes, deletes, tunnel create/route/
                   delete/token) run after the user approves the exact
                   command on a card in the chat. The first call returns
@@ -273,6 +276,15 @@ Actions:
                   a longer timeout) and "input", text for its stdin (the
                   value of wrangler secret put; never echoed back). dev,
                   tail, login and tunnel run never run here.
+                  {"tool":"cf","args":["dns","records","list","--zone","example.com"]}
+                  is Cloudflare's own CLI for its whole API, and the way to
+                  do what wrangler does not cover (zones, DNS records, rules,
+                  cache, settings). Reads run at once; create, update, delete
+                  (with --force) and the like wait for the same approval
+                  card. ["cli","search","<task>"] finds a command, --help
+                  shows its options. Do Cloudflare work with these three
+                  tools, not in a browser, and never ask the user for an API
+                  token.
   servers.check {"urls":["idealhosting.net","https://panel.example.com"],
                   "certificates":true}
                   Whether 1-20 websites answer: status, response time in ms,
