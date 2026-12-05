@@ -878,6 +878,7 @@ import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
 import { useLightpandaAutostart } from "./hooks/useLightpandaAutostart";
 import { useCuaDriverAutoUpdate } from "./hooks/useCuaDriverAutoUpdate";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
+import { useIsland } from "./hooks/useIsland";
 import {
   dropRelays,
   habitPostsContext,
@@ -16273,6 +16274,20 @@ function Workspace({
     openFile: onOpenFile,
     resume: onUsageLimitResume,
     create: () => createIrgat().id,
+  });
+
+  const islandFleet = useMemo(
+    () => ({
+      unseenFinishedIds,
+      interruptedIds: interruptedSessionIds,
+      deferrals: decisionDeferrals,
+    }),
+    [unseenFinishedIds, interruptedSessionIds, decisionDeferrals],
+  );
+  useIsland(fleetSessions, islandFleet, {
+    open: onOpenFleetSession,
+    approval: onApproval,
+    question: onQuestionReply,
   });
 
   const sessionPaneProps = {

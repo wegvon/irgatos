@@ -290,6 +290,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
           label: "Menu bar icon",
           keywords: "irgat menu bar tray status icon quick composer macos hide",
         },
+        {
+          id: "island",
+          section: "irgats" as const,
+          label: "Island",
+          keywords:
+            "island floating bar panel above every app needs you working finished approvals answer always on top",
+        },
       ]
     : []),
   {

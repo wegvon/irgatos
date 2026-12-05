@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en" class="island">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Irgatos island</title>
+    <style>
+      /* The window is clear; the card draws the only surface. */
+      html.island,
+      html.island body,
+      html.island #root {
+        background: transparent !important;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/features/island/main.tsx"></script>
+  </body>
+</html>

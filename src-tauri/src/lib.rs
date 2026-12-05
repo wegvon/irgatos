@@ -37,6 +37,8 @@ mod inbox_media;
 mod irgat;
 #[cfg(target_os = "macos")]
 mod irgat_chat;
+#[cfg(target_os = "macos")]
+mod island;
 mod irgat_transcript;
 mod jira;
 mod jsonc;
@@ -320,6 +322,7 @@ pub fn run() {
             {
                 quick_composer::init(app.handle())?;
                 irgat_chat::init(app.handle())?;
+                app.manage(island::IslandState::default());
                 macos::install_dock_menu(app.handle());
                 if let Some(window) = app.get_webview_window("main") {
                     macos::install(&window);
@@ -818,6 +821,18 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quick_composer::git_popup::quick_composer_dismiss,
             #[cfg(target_os = "macos")]
+            island::island_publish,
+            #[cfg(target_os = "macos")]
+            island::island_set_enabled,
+            #[cfg(target_os = "macos")]
+            island::island_state,
+            #[cfg(target_os = "macos")]
+            island::island_fit,
+            #[cfg(target_os = "macos")]
+            island::island_moved,
+            #[cfg(target_os = "macos")]
+            island::island_action,
+            #[cfg(target_os = "macos")]
             irgat_chat::irgat_chat_sync,
             #[cfg(target_os = "macos")]
             irgat_chat::irgat_chat_publish,
@@ -895,6 +910,8 @@ pub fn run() {
             control::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             irgat_chat::window_closed(handle, &label);
+            #[cfg(target_os = "macos")]
+            island::window_closed(handle, &label);
             if !other_window {
                 reap_harness_children(handle);
             }

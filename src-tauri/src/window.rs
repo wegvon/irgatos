@@ -18,6 +18,8 @@ static WINDOW_COUNTER: AtomicU32 = AtomicU32::new(1);
 /// paths that bring workspace windows back.
 pub const QUICK_COMPOSER_LABEL: &str = "quick-composer";
 pub const QUICK_COMPOSER_GIT_LABEL: &str = "quick-composer-git";
+/// The panel above every app that counts chats and takes answers.
+pub const ISLAND_LABEL: &str = "island";
 pub const IRGAT_CHAT_PREFIX: &str = "irgat-chat-";
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -212,6 +214,7 @@ pub fn destroy_window(window: WebviewWindow) -> Result<(), String> {
 
 pub fn is_workspace_window(label: &str) -> bool {
     label != QUICK_COMPOSER_LABEL
+        && label != ISLAND_LABEL
         && label != QUICK_COMPOSER_GIT_LABEL
         && label != "irgat-chat"
         && !label.starts_with(IRGAT_CHAT_PREFIX)

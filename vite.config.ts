@@ -37,6 +37,7 @@ export default defineConfig(async ({ mode }) => {
           main: "index.html",
           quickComposer: "quick-composer.html",
           irgatChat: "irgat-chat.html",
+          island: "island.html",
           // Browser access: the page phones and tablets open over Tailscale.
           web: "web.html",
         },

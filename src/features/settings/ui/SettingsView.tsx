@@ -1,4 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import {
+  loadIslandEnabled,
+  saveIslandEnabled,
+  subscribeIslandEnabled,
+} from "../../island/model/island";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
@@ -5382,6 +5387,11 @@ function IrgatsPage() {
     loadIrgatMenuBarIcon,
     () => true,
   );
+  const island = useSyncExternalStore(
+    subscribeIslandEnabled,
+    loadIslandEnabled,
+    () => true,
+  );
   const railPinned = useRailIrgatsPinned();
   const snapshot = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
   const irgats = useMemo(() => listIrgats(), [snapshot]);
@@ -5423,6 +5433,15 @@ function IrgatsPage() {
               on={menuBarIcon}
               onChange={saveIrgatMenuBarIcon}
             />
+          </Row>
+        )}
+        {IS_MAC && (
+          <Row
+            id="island"
+            label="Island"
+            description="A small bar at the top of the screen, above every app: how many chats need you, are working or have finished, with their approvals and questions to answer right there. It steps away while Irgatos is in front."
+          >
+            <Toggle label="Island" on={island} onChange={saveIslandEnabled} />
           </Row>
         )}
       </Group>
