@@ -1,0 +1,841 @@
+/**
+ * Irgatos MCP server: lets an outside agent (Google Antigravity, Claude
+ * Desktop, any MCP client) hand work to Irgatos and follow it.
+ *
+ * It is a thin stdio client of the app's own browser-access API (port 47620),
+ * the same one the phone page uses, so every chat it starts shows up in the
+ * desktop Fleet like any other. Projects on connected machines are part of
+ * that API as `remote://<host>/<path>`, so delegating to a remote host is just
+ * picking one of its projects. Other Macs running Irgatos are reached the same
+ * way over Tailscale, listed as extra instances in the config file.
+ *
+ * Zero dependencies: JSON-RPC 2.0, one message per line, on stdin/stdout.
+ */
+import { readFileSync } from 'node:fs';
+import { homedir, platform } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+export const SERVER_NAME = 'irgatos';
+export const SERVER_VERSION = '0.1.0';
+const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const DEFAULT_URL = 'http://127.0.0.1:47620';
+const REMOTE_PREFIX = 'remote://';
+const REQUEST_TIMEOUT_MS = 25_000;
+/** The app answers newChat once the first turn is taken (up to 60 s on a remote host). */
+const LAUNCH_TIMEOUT_MS = 70_000;
+const WAIT_MAX_SECONDS = 50;
+const POLL_MS = 1_500;
+const TEXT_LIMIT = 4_000;
+const TOOL_OUTPUT_LIMIT = 600;
+
+// ---------------------------------------------------------------- config --
+
+export type Instance = { name: string; url: string; token?: string; tokenFile?: string };
+
+/** Where the app keeps `web-access.token`, per OS (Tauri's app data dir). */
+export function defaultTokenFile(home = homedir(), os = platform(), env = process.env): string {
+  const id = 'com.irgatos.desktop';
+  if (os === 'darwin') return join(home, 'Library/Application Support', id, 'web-access.token');
+  if (os === 'win32') return join(env.APPDATA ?? join(home, 'AppData/Roaming'), id, 'web-access.token');
+  return join(env.XDG_DATA_HOME ?? join(home, '.local/share'), id, 'web-access.token');
+}
+
+export function defaultConfigFile(home = homedir(), env = process.env): string {
+  return env.IRGATOS_MCP_CONFIG ?? join(home, '.irgatos', 'mcp-instances.json');
+}
+
+/**
+ * The local app always comes first as "local". The config file may add other
+ * Irgatos instances (another Mac over Tailscale) or override "local":
+ * `{"instances":[{"name":"studio","url":"http://100.x.y.z:47620","token":"…"}]}`.
+ */
+export function loadInstances(
+  read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+  env = process.env,
+): Instance[] {
+  const local: Instance = {
+    name: 'local',
+    url: env.IRGATOS_URL ?? DEFAULT_URL,
+    ...(env.IRGATOS_TOKEN ? { token: env.IRGATOS_TOKEN } : { tokenFile: defaultTokenFile() }),
+  };
+  let extra: Instance[] = [];
+  try {
+    const parsed = JSON.parse(read(defaultConfigFile(undefined, env))) as { instances?: unknown };
+    if (Array.isArray(parsed.instances)) {
+      extra = parsed.instances.flatMap((entry): Instance[] => {
+        const item = (entry ?? {}) as Record<string, unknown>;
+        if (typeof item.name !== 'string' || !item.name.trim()) return [];
+        if (typeof item.url !== 'string' || !/^https?:\/\//.test(item.url)) return [];
+        return [
+          {
+            name: item.name.trim(),
+            url: item.url.replace(/\/+$/, ''),
+            ...(typeof item.token === 'string' ? { token: item.token } : {}),
+            ...(typeof item.tokenFile === 'string' ? { tokenFile: item.tokenFile } : {}),
+          },
+        ];
+      });
+    }
+  } catch {
+    // No config file: only the local app.
+  }
+  const overridesLocal = extra.find((entry) => entry.name === 'local');
+  return [overridesLocal ?? local, ...extra.filter((entry) => entry.name !== 'local')];
+}
+
+// ---------------------------------------------------------------- client --
+
+export type Fetch = typeof fetch;
+
+export class IrgatosClient {
+  constructor(
+    readonly instance: Instance,
+    private readonly fetchImpl: Fetch = fetch,
+    private readonly readToken: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+  ) {}
+
+  private token(): string {
+    if (this.instance.token) return this.instance.token;
+    if (!this.instance.tokenFile) throw new Error(`Instance "${this.instance.name}" has no token.`);
+    try {
+      return this.readToken(this.instance.tokenFile).trim();
+    } catch {
+      throw new Error(
+        `Irgatos access token not found for "${this.instance.name}". Open Irgatos and turn on ` +
+          'Settings > Browser access (it creates the token), then try again.',
+      );
+    }
+  }
+
+  async read<T = unknown>(action: string, params: Record<string, string> = {}): Promise<T> {
+    const query = new URLSearchParams(params).toString();
+    return this.call<T>('GET', `${action}${query ? `?${query}` : ''}`);
+  }
+
+  async write<T = unknown>(action: string, body: Record<string, unknown>): Promise<T> {
+    return this.call<T>('POST', action, body);
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.token()}` };
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+      headers['X-Irgatos-Web'] = '1';
+    }
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.instance.url}/api/${path}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(path === 'newChat' ? LAUNCH_TIMEOUT_MS : REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new Error(
+        `Cannot reach Irgatos "${this.instance.name}" at ${this.instance.url}: ` +
+          `${error instanceof Error ? error.message : String(error)}. Is the app running with ` +
+          'Browser access on?',
+      );
+    }
+    if (response.status === 401 || response.status === 403)
+      throw new Error(`Irgatos "${this.instance.name}" refused the access token.`);
+    let payload: { ok?: boolean; result?: T; error?: string };
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch {
+      throw new Error(`Irgatos "${this.instance.name}" answered HTTP ${response.status}.`);
+    }
+    if (!payload.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+    return payload.result as T;
+  }
+}
+
+// ------------------------------------------------------------- shaping --
+
+type Json = Record<string, unknown>;
+const BUCKETS = ['needsYou', 'running', 'review', 'interrupted', 'idle'] as const;
+
+/** `remote://host/path` → its host id; local paths → "local". */
+export function hostOf(path: string, names: HostNames = {}): string {
+  if (!path.startsWith(REMOTE_PREFIX)) return 'local';
+  const id = path.slice(REMOTE_PREFIX.length).split('/')[0];
+  return id ? (names[id] ?? id) : 'local';
+}
+
+/** Remote environment id → the machine's name, as Settings > Remote shows it. */
+export type HostNames = Record<string, string>;
+
+/**
+ * The desktop keeps connected machines next to the access token. Only their
+ * ids and names are read here; their tokens stay where they are.
+ */
+export function readHostNames(dataDir: string, read: (path: string) => string): HostNames {
+  try {
+    const machines = JSON.parse(read(join(dataDir, 'remote-machines.json'))) as unknown;
+    if (!Array.isArray(machines)) return {};
+    const names: HostNames = {};
+    for (const machine of machines as Json[])
+      if (typeof machine.environmentId === 'string' && typeof machine.name === 'string')
+        names[machine.environmentId] = machine.name;
+    return names;
+  } catch {
+    return {};
+  }
+}
+
+function clip(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value;
+}
+
+type RawQuestion = {
+  id: string;
+  header?: string;
+  prompt?: string;
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+  options?: { id: string; label?: string; wireLabel?: string; description?: string; recommended?: boolean }[];
+};
+
+/**
+ * Questions as an outside agent can answer them: harness ids are often the
+ * whole question or option text, which agents retype wrong, so each question
+ * gets a short key (q1, q2…) and each option a number (1, 2…).
+ */
+function shapeQuestion(question: RawQuestion, index: number): Json {
+  return {
+    key: `q${index + 1}`,
+    ...(question.header ? { header: question.header } : {}),
+    question: question.prompt ?? question.id,
+    multiSelect: !!question.multiSelect,
+    allowsFreeText: !!question.allowCustom,
+    options: (question.options ?? []).map((option, at) => ({
+      key: String(at + 1),
+      label: option.label ?? option.id,
+      ...(option.description ? { description: option.description } : {}),
+      ...(option.recommended ? { recommended: true } : {}),
+    })),
+  };
+}
+
+function shapeRequest(request: Json): Json {
+  if (request.kind === 'approval')
+    return {
+      kind: 'approval',
+      requestId: request.requestId,
+      label: request.label,
+      ...(request.detail ? { detail: request.detail } : {}),
+      howToAnswer: 'irgatos_respond with decision allow, deny or allowAll',
+    };
+  const prompt = (request.prompt ?? {}) as Json;
+  const questions = Array.isArray(prompt.questions) ? (prompt.questions as RawQuestion[]) : [];
+  return {
+    kind: 'question',
+    requestId: request.requestId,
+    ...(prompt.title ? { title: prompt.title } : {}),
+    questions: questions.map(shapeQuestion),
+    howToAnswer:
+      'irgatos_answer with answers {"q1":["2"]} (question key -> option keys; labels work too), ' +
+      'free text in custom {"q1":"..."} when allowsFreeText, or skip:true',
+  };
+}
+
+const norm = (text: unknown) =>
+  String(text ?? '')
+    .replace(/\s*\(recommended\)\s*$/i, '')
+    .trim()
+    .toLowerCase();
+
+/**
+ * Maps what an agent wrote (q1 / 1 / header / the real id; option 2 / its
+ * label / its id) to the harness's own ids. Throws with the valid choices
+ * rather than let a mismatch go through as a silent skip.
+ */
+export function resolveAnswers(
+  questions: RawQuestion[],
+  answers: Record<string, unknown> = {},
+  custom: Record<string, unknown> = {},
+): { answers: Record<string, string[]>; custom: Record<string, string> } {
+  const findQuestion = (key: string) => {
+    const k = norm(key);
+    const byIndex = /^q?(\d+)$/.exec(k);
+    if (byIndex) return questions[Number(byIndex[1]) - 1];
+    return questions.find(
+      (q) => norm(q.id) === k || norm(q.header) === k || norm(q.prompt) === k,
+    ) ?? (questions.length === 1 ? questions[0] : undefined);
+  };
+  const choices = (q: RawQuestion) =>
+    (q.options ?? []).map((o, i) => `${i + 1}=${o.label ?? o.id}`).join(', ');
+  const outAnswers: Record<string, string[]> = {};
+  const outCustom: Record<string, string> = {};
+  for (const [key, value] of Object.entries(answers)) {
+    const question = findQuestion(key);
+    if (!question)
+      throw new Error(`No question "${key}". Use ${questions.map((_, i) => `q${i + 1}`).join(', ')}.`);
+    const picked = (Array.isArray(value) ? value : [value]).map(String);
+    outAnswers[question.id] = picked.map((pick) => {
+      const p = norm(pick);
+      const options = question.options ?? [];
+      const option = /^\d+$/.test(p)
+        ? options[Number(p) - 1]
+        : options.find((o) => [o.id, o.label, o.wireLabel].some((name) => norm(name) === p));
+      if (!option)
+        throw new Error(
+          `"${pick}" is not an option of ${key}. Options: ${choices(question)}` +
+            (question.allowCustom ? '; or put free text in custom.' : '.'),
+        );
+      return option.id;
+    });
+    if (!question.multiSelect && outAnswers[question.id].length > 1)
+      throw new Error(`${key} takes one option.`);
+  }
+  for (const [key, value] of Object.entries(custom)) {
+    const text = String(value ?? '').trim();
+    if (!text) continue;
+    const question = findQuestion(key);
+    if (!question) throw new Error(`No question "${key}" for custom text.`);
+    if (!question.allowCustom) throw new Error(`${key} takes only its options: ${choices(question)}.`);
+    outCustom[question.id] = text;
+  }
+  const missing = questions
+    .map((q, i) => ({ q, key: `q${i + 1}` }))
+    .filter(({ q }) => !outAnswers[q.id]?.length && !outCustom[q.id]);
+  if (missing.length === questions.length)
+    throw new Error('Nothing answered. Give answers (or custom text), or pass skip:true to skip.');
+  if (missing.length)
+    throw new Error(`Answer every question; missing ${missing.map((m) => m.key).join(', ')}.`);
+  return { answers: outAnswers, custom: outCustom };
+}
+
+export function shapeEntry(entry: Json, names: HostNames = {}): Json {
+  const requests = Array.isArray(entry.requests) ? (entry.requests as Json[]) : [];
+  const project = typeof entry.project === 'string' ? entry.project : '';
+  return {
+    sessionId: entry.sessionId,
+    state: entry.bucket,
+    title: entry.title,
+    harness: entry.harness,
+    project: entry.projectLabel,
+    host: hostOf(project || String(entry.workCwd ?? ''), names),
+    ...(entry.branch ? { branch: entry.branch } : {}),
+    ...(entry.irgat ? { irgat: entry.irgat } : {}),
+    ...(entry.activity ? { doing: clip(entry.activity, 300) } : {}),
+    ...(requests.length ? { waitingOn: requests.map(shapeRequest) } : {}),
+    ...(Array.isArray(entry.editedPaths) && entry.editedPaths.length
+      ? { edited: entry.editedPaths }
+      : {}),
+  };
+}
+
+export function shapeOverview(
+  overview: Json,
+  host?: string,
+  includeIdle = false,
+  names: HostNames = {},
+): Json {
+  const out: Json = {};
+  for (const bucket of BUCKETS) {
+    const rows = (Array.isArray(overview[bucket]) ? (overview[bucket] as Json[]) : [])
+      .map((entry) => shapeEntry(entry, names))
+      .filter((row) => !host || row.host === host);
+    // Idle chats pile up by the hundred; only their count unless asked.
+    if (bucket === 'idle' && !includeIdle) out.idleCount = rows.length;
+    else out[bucket] = rows;
+  }
+  return out;
+}
+
+export function shapeBlock(block: Json): Json {
+  const tool = block.tool as Json | undefined;
+  return {
+    role: block.role,
+    ...(clip(block.text, TEXT_LIMIT) ? { text: clip(block.text, TEXT_LIMIT) } : {}),
+    ...(tool
+      ? {
+          tool: {
+            label: tool.label,
+            ...(tool.status ? { status: tool.status } : {}),
+            ...(clip(tool.detail, TOOL_OUTPUT_LIMIT) ? { detail: clip(tool.detail, TOOL_OUTPUT_LIMIT) } : {}),
+            ...(clip(tool.output, TOOL_OUTPUT_LIMIT) ? { output: clip(tool.output, TOOL_OUTPUT_LIMIT) } : {}),
+          },
+        }
+      : {}),
+    ...(block.approval ? { approval: block.approval } : {}),
+    ...(block.streaming ? { streaming: true } : {}),
+  };
+}
+
+export function shapeSession(session: Json, names: HostNames = {}): Json {
+  const blocks = Array.isArray(session.blocks) ? (session.blocks as Json[]) : [];
+  const requests = Array.isArray(session.requests) ? (session.requests as Json[]) : [];
+  const lastReply = [...blocks].reverse().find((block) => block.role === 'assistant' && block.text);
+  return {
+    sessionId: session.id,
+    title: session.title,
+    harness: session.harness,
+    model: session.model,
+    project: session.projectLabel,
+    host: hostOf(String(session.cwd ?? ''), names),
+    cwd: session.cwd,
+    ...(session.branch ? { branch: session.branch } : {}),
+    state: requests.length ? 'needsInput' : session.busy ? 'running' : 'idle',
+    ...(session.activity ? { doing: clip(session.activity, 300) } : {}),
+    ...(requests.length ? { waitingOn: requests.map(shapeRequest) } : {}),
+    ...(lastReply ? { lastReply: clip(lastReply.text, TEXT_LIMIT) } : {}),
+    olderMessagesOmitted: session.omitted,
+    transcript: blocks.map(shapeBlock),
+  };
+}
+
+// ---------------------------------------------------------------- tools --
+
+type Tool = {
+  name: string;
+  description: string;
+  inputSchema: Json;
+  annotations?: Json;
+  run: (args: Json, ctx: Context) => Promise<unknown>;
+};
+
+export type Context = {
+  instances: () => Instance[];
+  client: (name?: string) => IrgatosClient;
+  /** Remote machine names known to that instance (only the local app's). */
+  hostNames: (name?: string) => HostNames;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+};
+
+const instanceProp = {
+  instance: {
+    type: 'string',
+    description: 'Which Irgatos app to use (see irgatos_instances). Defaults to "local".',
+  },
+};
+const sessionProps = {
+  ...instanceProp,
+  sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
+};
+
+function str(args: Json, key: string, required = true): string {
+  const value = args[key];
+  if (typeof value === 'string' && value.trim()) return value;
+  if (required) throw new Error(`"${key}" is required.`);
+  return '';
+}
+
+function instanceArg(args: Json): string | undefined {
+  return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
+}
+
+async function readSession(ctx: Context, args: Json, limit = 30): Promise<Json> {
+  const session = await ctx
+    .client(instanceArg(args))
+    .read<Json>('session', { id: str(args, 'sessionId'), limit: String(limit) });
+  return shapeSession(session, ctx.hostNames(instanceArg(args)));
+}
+
+export const TOOLS: Tool[] = [
+  {
+    name: 'irgatos_instances',
+    description:
+      'List the Irgatos apps this server can reach (the local Mac plus any configured over ' +
+      'Tailscale) and whether each answers. Start here when unsure which instance to use.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: async (_args, ctx) =>
+      Promise.all(
+        ctx.instances().map(async (instance) => {
+          try {
+            const overview = await ctx.client(instance.name).read<Json>('overview');
+            const counts = Object.fromEntries(
+              BUCKETS.map((bucket) => [bucket, (overview[bucket] as unknown[] | undefined)?.length ?? 0]),
+            );
+            return { name: instance.name, url: instance.url, reachable: true, chats: counts };
+          } catch (error) {
+            return { name: instance.name, url: instance.url, reachable: false, error: String((error as Error).message) };
+          }
+        }),
+      ),
+  },
+  {
+    name: 'irgatos_projects',
+    description:
+      'Projects you can delegate to, grouped by host ("local" or a connected remote machine ' +
+      'id), with the default agent for each, plus every available harness and its models. ' +
+      'Use a project path from here as irgatos_delegate\'s "project".',
+    inputSchema: { type: 'object', properties: { ...instanceProp }, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const [projects, models] = await Promise.all([
+        client.read<Json>('projects'),
+        client.read<Json>('models'),
+      ]);
+      const rows = (projects.projects as Json[]) ?? [];
+      const names = ctx.hostNames(instanceArg(args));
+      const hosts: Record<string, Json[]> = {};
+      for (const project of rows) {
+        const path = String(project.path ?? '');
+        const host = path ? hostOf(path, names) : 'local';
+        const choice = (project.choice ?? {}) as Json;
+        (hosts[host] ??= []).push({
+          project: path || '(free chat, no project)',
+          label: project.label,
+          defaultHarness: choice.harness,
+          defaultModel: choice.model,
+        });
+      }
+      return {
+        hosts,
+        defaultAccessMode: projects.mode,
+        harnesses: ((models.harnesses as Json[]) ?? []).map((entry) => ({
+          harness: entry.harness,
+          title: entry.title,
+          models: ((entry.models as Json[]) ?? []).map((model) => model.id),
+        })),
+      };
+    },
+  },
+  {
+    name: 'irgatos_delegate',
+    description:
+      'Hand a task to Irgatos: it starts a new agent chat in the given project (local or on a ' +
+      'remote host) and returns its sessionId at once. The work runs inside Irgatos and shows ' +
+      'in its Fleet. Follow it with irgatos_wait / irgatos_status. Write a self-contained prompt: ' +
+      'the agent does not see your conversation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        prompt: { type: 'string', description: 'Complete, self-contained instructions.' },
+        project: {
+          type: 'string',
+          description:
+            'Project path from irgatos_projects (e.g. /Users/me/app or remote://host/home/me/app). ' +
+            'Omit for a free chat with no project.',
+        },
+        title: { type: 'string', description: 'Optional short chat title.' },
+        harness: { type: 'string', description: 'Agent harness id from irgatos_projects (e.g. claude, codex).' },
+        model: { type: 'string', description: 'Model id for that harness.' },
+        mode: {
+          type: 'string',
+          enum: ['supervised', 'auto-accept-edits', 'auto', 'full-access'],
+          description: 'Access mode. Supervised asks for approvals, which you answer with irgatos_respond.',
+        },
+        worktree: {
+          type: 'string',
+          description: 'Run in a new git worktree based on this branch, keeping the checkout untouched.',
+        },
+        plan: { type: 'boolean', description: 'Ask the agent to plan first instead of editing.' },
+      },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const body: Json = { text: str(args, 'prompt') };
+      for (const key of ['harness', 'model', 'mode', 'worktree'] as const)
+        if (str(args, key, false)) body[key] = args[key];
+      const project = str(args, 'project', false);
+      if (project) body.cwd = project;
+      if (args.plan === true) body.plan = true;
+      const { sessionId } = await client.write<{ sessionId: string }>('newChat', body);
+      const title = str(args, 'title', false);
+      if (title) await client.write('renameChat', { id: sessionId, title }).catch(() => undefined);
+      return {
+        sessionId,
+        instance: client.instance.name,
+        host: project ? hostOf(project, ctx.hostNames(instanceArg(args))) : 'local',
+      };
+    },
+  },
+  {
+    name: 'irgatos_overview',
+    description:
+      'Every chat Irgatos is tracking, by state: needsYou (blocked on an approval or question), ' +
+      'running, review (finished, unread), interrupted, idle. Filter by host to watch one machine.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        host: { type: 'string', description: 'Only chats on this host ("local" or a remote machine name).' },
+        includeIdle: { type: 'boolean', description: 'List idle chats too (otherwise only their count).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) =>
+      shapeOverview(
+        await ctx.client(instanceArg(args)).read<Json>('overview'),
+        str(args, 'host', false) || undefined,
+        args.includeIdle === true,
+        ctx.hostNames(instanceArg(args)),
+      ),
+  },
+  {
+    name: 'irgatos_status',
+    description:
+      'One chat: state (running / needsInput / idle), what it is doing now, pending approvals or ' +
+      'questions, its last reply and the recent transcript.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        limit: { type: 'number', description: 'How many recent messages to include (1-200, default 30).' },
+      },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) => {
+      const limit = Math.min(200, Math.max(1, Math.floor(Number(args.limit) || 30)));
+      return readSession(ctx, args, limit);
+    },
+  },
+  {
+    name: 'irgatos_wait',
+    description:
+      'Block until a chat stops running or needs input (approval/question), or until the timeout ' +
+      `(max ${WAIT_MAX_SECONDS}s). Returns its status, with only the latest messages. Call again ` +
+      'while state is still "running".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        timeoutSeconds: { type: 'number', description: `0-${WAIT_MAX_SECONDS}, default 40.` },
+      },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) => {
+      const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
+      const deadline = ctx.now() + seconds * 1000;
+      // A chat just delegated may not be busy yet; give it a moment to start.
+      let seenRunning = false;
+      const startedAt = ctx.now();
+      for (;;) {
+        const status = await readSession(ctx, args, 8);
+        if (status.state === 'running') seenRunning = true;
+        const settled =
+          status.state === 'needsInput' ||
+          (status.state === 'idle' && (seenRunning || ctx.now() - startedAt > 6_000));
+        if (settled || ctx.now() >= deadline) return { ...status, timedOut: !settled };
+        await ctx.sleep(Math.min(POLL_MS, Math.max(0, deadline - ctx.now())));
+      }
+    },
+  },
+  {
+    name: 'irgatos_send',
+    description:
+      'Send a follow-up message to a chat (corrections, next step). Queued if it is still running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        text: { type: 'string' },
+        plan: { type: 'boolean', description: 'Ask for a plan instead of edits.' },
+      },
+      required: ['sessionId', 'text'],
+      additionalProperties: false,
+    },
+    run: async (args, ctx) =>
+      ctx.client(instanceArg(args)).write('send', {
+        id: str(args, 'sessionId'),
+        text: str(args, 'text'),
+        ...(args.plan === true ? { plan: true } : {}),
+      }),
+  },
+  {
+    name: 'irgatos_respond',
+    description:
+      'Answer an approval a chat is blocked on (waitingOn kind "approval"). allowAll also switches ' +
+      'the chat to full access so it stops asking.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        requestId: { type: 'number' },
+        decision: { type: 'string', enum: ['allow', 'deny', 'allowAll'] },
+      },
+      required: ['sessionId', 'requestId', 'decision'],
+      additionalProperties: false,
+    },
+    run: async (args, ctx) =>
+      ctx.client(instanceArg(args)).write('approval', {
+        id: str(args, 'sessionId'),
+        requestId: args.requestId,
+        decision: str(args, 'decision'),
+      }),
+  },
+  {
+    name: 'irgatos_answer',
+    description:
+      'Answer a question a chat asked (waitingOn kind "question"). answers maps each question key ' +
+      '(q1, q2…) to the chosen option keys (["2"]); option labels also work. custom maps a ' +
+      'question key to free text when allowsFreeText. Or skip:true to skip the question.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        requestId: { type: 'number' },
+        answers: {
+          type: 'object',
+          description: 'e.g. {"q1":["2"]}',
+          additionalProperties: { type: 'array', items: { type: 'string' } },
+        },
+        custom: { type: 'object', description: 'e.g. {"q1":"free text"}', additionalProperties: { type: 'string' } },
+        skip: { type: 'boolean' },
+      },
+      required: ['sessionId', 'requestId'],
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const id = str(args, 'sessionId');
+      if (args.skip === true) return client.write('answer', { id, requestId: args.requestId, skip: true });
+      const session = await client.read<Json>('session', { id, limit: '1' });
+      const request = ((session.requests as Json[]) ?? []).find(
+        (entry) => entry.kind === 'question' && entry.requestId === Number(args.requestId),
+      );
+      if (!request) throw new Error('That question is no longer open. Check irgatos_status.');
+      const questions = (((request.prompt ?? {}) as Json).questions ?? []) as RawQuestion[];
+      const resolved = resolveAnswers(
+        questions,
+        (args.answers ?? {}) as Json,
+        (args.custom ?? {}) as Json,
+      );
+      return client.write('answer', { id, requestId: Number(args.requestId), ...resolved });
+    },
+  },
+  {
+    name: 'irgatos_stop',
+    description: 'Stop a running chat. Its history and checkout stay; irgatos_send continues it.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...sessionProps },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: true },
+    run: async (args, ctx) => ctx.client(instanceArg(args)).write('stop', { id: str(args, 'sessionId') }),
+  },
+  {
+    name: 'irgatos_delete',
+    description:
+      'Permanently delete a chat you no longer need, stopping it first. On a remote host its ' +
+      'conversation is deleted there too. Cannot be undone; only delete chats you started or were ' +
+      'asked to remove.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...sessionProps },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: true },
+    run: async (args, ctx) =>
+      ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
+  },
+];
+
+// -------------------------------------------------------------- JSON-RPC --
+
+type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json };
+
+export function createContext(fetchImpl: Fetch = fetch): Context {
+  const clients = new Map<string, IrgatosClient>();
+  const find = (name = 'local') => loadInstances().find((entry) => entry.name === name);
+  return {
+    instances: () => loadInstances(),
+    hostNames: (name) => {
+      const tokenFile = find(name)?.tokenFile;
+      return tokenFile ? readHostNames(dirname(tokenFile), (path) => readFileSync(path, 'utf8')) : {};
+    },
+    client: (name = 'local') => {
+      const instance = find(name);
+      if (!instance) throw new Error(`Unknown Irgatos instance "${name}". See irgatos_instances.`);
+      const key = JSON.stringify(instance);
+      let client = clients.get(key);
+      if (!client) clients.set(key, (client = new IrgatosClient(instance, fetchImpl)));
+      return client;
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+  };
+}
+
+const INSTRUCTIONS =
+  'Irgatos runs coding agents (Claude Code, Codex, Gemini, …) on this Mac and on connected ' +
+  'remote hosts. Delegate with irgatos_projects -> irgatos_delegate, then loop irgatos_wait ' +
+  'until state is idle or needsInput; unblock with irgatos_respond / irgatos_answer, correct ' +
+  'with irgatos_send. irgatos_overview shows everything Irgatos is running.';
+
+/** Handles one JSON-RPC message; returns the response, or null for notifications. */
+export async function handleMessage(message: RpcRequest, ctx: Context): Promise<Json | null> {
+  const { id, method, params = {} } = message;
+  const isNotification = id === undefined || id === null;
+  const reply = (result: unknown): Json => ({ jsonrpc: '2.0', id, result });
+  const fail = (code: number, text: string): Json => ({ jsonrpc: '2.0', id, error: { code, message: text } });
+
+  switch (method) {
+    case 'initialize': {
+      const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      return reply({
+        protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+        instructions: INSTRUCTIONS,
+      });
+    }
+    case 'ping':
+      return reply({});
+    case 'tools/list':
+      return reply({
+        tools: TOOLS.map(({ name, description, inputSchema, annotations }) => ({
+          name,
+          description,
+          inputSchema,
+          ...(annotations ? { annotations } : {}),
+        })),
+      });
+    case 'tools/call': {
+      const tool = TOOLS.find((entry) => entry.name === params.name);
+      if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
+      try {
+        const result = await tool.run((params.arguments ?? {}) as Json, ctx);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] });
+      } catch (error) {
+        return reply({
+          content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        });
+      }
+    }
+    default:
+      if (isNotification) return null;
+      return fail(-32601, `Method not found: ${method}`);
+  }
+}
+
+export function serve(ctx = createContext()): void {
+  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const write = (value: Json) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  lines.on('line', (line) => {
+    if (!line.trim()) return;
+    let message: RpcRequest;
+    try {
+      message = JSON.parse(line) as RpcRequest;
+    } catch {
+      write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      return;
+    }
+    void handleMessage(message, ctx).then(
+      (response) => response && write(response),
+      (error) =>
+        write({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: String(error) } }),
+    );
+  });
+  lines.on('close', () => process.exit(0));
+}

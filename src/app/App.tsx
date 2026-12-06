@@ -1062,6 +1062,9 @@ import {
   OPEN_REMOTE_PROJECT_EVENT,
   REMOTE_HISTORY_UPDATED,
   cachedRemoteSessionSummary,
+  loadRemoteSession,
+  remoteMachineFor,
+  remoteRequest,
   rememberRemotePendingWorktree,
   rememberRemoteSession,
   remotePendingWorktree,
@@ -1071,6 +1074,7 @@ import {
 import {
   buildRemotePlan,
   remoteSessionActions,
+  submitWhenRemoteReady,
 } from "../features/connections/model/remoteSessionActions";
 import { remoteSessionState } from "../features/connections/model/remoteSessionState";
 import {
@@ -2877,6 +2881,8 @@ function Workspace({
     () => withRemoteRunning(promptableSessions, remoteRunning),
     [promptableSessions, remoteRunning],
   );
+  const fleetSessionsRef = useRef(fleetSessions);
+  fleetSessionsRef.current = fleetSessions;
   const habitApprovals = useHabitApprovals();
   // Snoozed requests stay out of the badge until they come back.
   const decisionDeferrals = useDecisionDeferrals();
@@ -8161,12 +8167,14 @@ function Workspace({
       const remote = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (remote && remoteProjectFor(remote.cwd))
-        return !!remoteSessionActions(sessionId)?.submit(
-          text,
-          attachments,
-          options,
+      if (remote && remoteProjectFor(remote.cwd)) {
+        const pane = remoteSessionActions(sessionId);
+        if (pane) return !!pane.submit(text, attachments, options);
+        // Launched in the background: its pane has not mounted yet.
+        return submitWhenRemoteReady(sessionId, (ready) =>
+          ready.submit(text, attachments, options),
         );
+      }
       if (editedResends.isActive(sessionId)) return false;
       // Output already received belongs before the submitted user message.
       // Flush before reading the session too, since pending errors can settle it.
@@ -12937,9 +12945,49 @@ function Workspace({
 
   // Browser access: answers the page served to the user's other devices.
   const webAccessDeps = useRef<WebAccessDeps | null>(null);
+  /** The machine and host session behind a remote tab or a tabless Fleet row. */
+  const webRemoteTarget = async (session: Session) => {
+    const stub = remoteRunningTarget(session.id);
+    const project = remoteProjectFor(stub?.project ?? session.cwd);
+    const hostId = stub?.sessionId ?? remoteSessionFor(session.id);
+    if (!project || !hostId) return undefined;
+    const machine = await remoteMachineFor(project.environmentId);
+    return machine ? { project, machine, hostId } : undefined;
+  };
   webAccessDeps.current = {
     ...webAccessDefaults,
     sessions: () => sessionsRef.current,
+    fleetSessions: () => fleetSessionsRef.current,
+    remoteSession: async (session) => {
+      const target = await webRemoteTarget(session);
+      if (!target) return undefined;
+      const snapshot = await loadRemoteSession(target.machine.id, target.hostId);
+      return remoteSessionState(session, snapshot, target.project);
+    },
+    removeRemote: async (session) => {
+      const target = await webRemoteTarget(session);
+      if (!target) return false;
+      const { machine, project, hostId } = target;
+      let snapshot = await loadRemoteSession(machine.id, hostId);
+      if (snapshot.status === "running" && snapshot.runId) {
+        await remoteRequest(machine.id, "commands.dispatch", {
+          type: "cancel",
+          commandId: `stop:${hostId}:${snapshot.runId}`,
+          sessionId: hostId,
+          runId: snapshot.runId,
+        });
+        // The host refuses to delete a session until its run has ended.
+        for (let tries = 0; snapshot.status === "running" && tries < 40; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          snapshot = await loadRemoteSession(machine.id, hostId, snapshot);
+        }
+      }
+      await remoteRequest(machine.id, "sessions.delete", {
+        projectId: project.projectId,
+        sessionId: hostId,
+      });
+      return true;
+    },
     submit: (sessionId, text, attachments, options) =>
       onSubmit(sessionId, text, attachments, options),
     openStored: ensureOpenSession,
@@ -12949,7 +12997,25 @@ function Workspace({
     defaultMode: () => sessionDefaults?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
     approve: onApproval,
     answer: onQuestionReply,
-    stop: onStop,
+    stop: (sessionId) => {
+      // A Fleet row for a run with no tab here stops on its machine.
+      const target = remoteRunningTarget(sessionId);
+      if (!target) return onStop(sessionId);
+      void (async () => {
+        const project = remoteProjectFor(target.project);
+        const machine =
+          project && (await remoteMachineFor(project.environmentId));
+        if (!machine) return;
+        const snapshot = await loadRemoteSession(machine.id, target.sessionId);
+        if (snapshot.status !== "running" || !snapshot.runId) return;
+        await remoteRequest(machine.id, "commands.dispatch", {
+          type: "cancel",
+          commandId: `stop:${target.sessionId}:${snapshot.runId}`,
+          sessionId: target.sessionId,
+          runId: snapshot.runId,
+        });
+      })().catch(console.error);
+    },
     launch: (launch, sessionId) =>
       launchQuickSessionRef.current(launch, sessionId),
     irgatHost: {

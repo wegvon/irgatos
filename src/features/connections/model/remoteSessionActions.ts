@@ -27,3 +27,29 @@ export function buildRemotePlan(shellId: string, blockId: string, target?: PlanB
 export function remoteSessionActions(shellId: string): RemoteActions | undefined {
   return actions.get(shellId);
 }
+
+/**
+ * A remote chat takes turns only once its pane has mounted, reached the
+ * machine and loaded its models. A chat launched in the background (from the
+ * phone page, the MCP server or the quick composer) gets its first turn before
+ * any of that, so keep offering it until the pane takes it. A refused submit
+ * has no side effects, so offering it again cannot send it twice.
+ */
+export async function submitWhenRemoteReady(
+  shellId: string,
+  attempt: (actions: RemoteActions) => boolean | void,
+  {
+    timeoutMs = 45_000,
+    intervalMs = 400,
+    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    now = () => Date.now(),
+  } = {},
+): Promise<boolean> {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    const current = actions.get(shellId);
+    if (current && attempt(current)) return true;
+    if (now() >= deadline) return false;
+    await sleep(intervalMs);
+  }
+}

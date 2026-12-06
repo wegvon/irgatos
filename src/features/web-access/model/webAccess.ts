@@ -171,6 +171,13 @@ import { orchestrator } from "../../orchestration/model/orchestration";
  */
 export type WebAccessDeps = {
   sessions: () => readonly Session[];
+  /** What the desktop Fleet lists: open chats plus runs on other machines. */
+  fleetSessions?: () => readonly Session[];
+  /** A chat in a project on another machine, read from its host: the tab's
+   * own state only fills in while its pane is polling. */
+  remoteSession?: (session: Session) => Promise<Session | undefined>;
+  /** Deletes a remote chat's conversation on its host; false when it has none. */
+  removeRemote?: (session: Session) => Promise<boolean>;
   /** A `plan` turn asks the agent for a plan first, as the composer's Plan does. */
   submit: (
     sessionId: string,
@@ -485,8 +492,15 @@ async function findSession(
   input: Input,
 ): Promise<Session> {
   const id = text(input, "sessionId" in input ? "sessionId" : "id", 200);
-  const session = deps.sessions().find((entry) => entry.id === id);
-  if (session) return session;
+  const session =
+    deps.sessions().find((entry) => entry.id === id) ??
+    // A Fleet row for a run on another machine that has no tab here.
+    deps.fleetSessions?.().find((entry) => entry.id === id);
+  if (session) {
+    if (!deps.remoteSession) return session;
+    // The host has the transcript; an unreachable host falls back to the tab.
+    return (await deps.remoteSession(session).catch(() => undefined)) ?? session;
+  }
   if (deps.irgatsEnabled() && irgatForSession(id)) {
     const loaded = await deps.irgatHost.load(id);
     if (loaded) return loaded;
@@ -718,7 +732,21 @@ export async function handleWebAccess(
   switch (action) {
     case "overview": {
       // Same review marks and teams as the desktop Fleet.
-      const fleet = buildFleet(deps.sessions(), {
+      const listed = (deps.fleetSessions ?? deps.sessions)();
+      const remoteSession = deps.remoteSession;
+      // A remote tab's own busy flag can be stale; its host knows whether the
+      // run still goes on or waits on the user.
+      const fresh = remoteSession
+        ? await Promise.all(
+            listed.map(async (session) =>
+              session.busy && session.cwd.startsWith("remote://")
+                ? ((await remoteSession(session).catch(() => undefined)) ??
+                  session)
+                : session,
+            ),
+          )
+        : listed;
+      const fleet = buildFleet(fresh, {
         irgatName,
         reviews: reviewMarks(),
         runs: orchestrator.snapshot(),
@@ -917,6 +945,20 @@ export async function handleWebAccess(
         throw new Error(
           "This is the Irgat's own chat. Delete the Irgat on your Mac.",
         );
+      // A chat on another machine goes from its host first, so a failure
+      // leaves the tab to try again rather than an orphan on the host.
+      const remote =
+        session.cwd.startsWith("remote://") && deps.removeRemote
+          ? await deps.removeRemote(session)
+          : false;
+      const tabless =
+        !deps.sessions().some((entry) => entry.id === session.id) &&
+        !!deps.fleetSessions?.().some((entry) => entry.id === session.id);
+      if (tabless) {
+        if (!remote)
+          throw new Error("Irgatos could not delete this chat right now.");
+        return { deleted: true };
+      }
       // An Irgat's chat leaves its list only once storage lets it go.
       const removed = irgat
         ? await deleteIrgatChildSession(irgat.id, session.id, () =>
@@ -988,6 +1030,11 @@ export async function handleWebAccess(
         input.skip === true
           ? ({ kind: "skipped" } as const)
           : buildQuestionReply(prompt.questions, answers, custom);
+      // Answers that match no question would reach the agent as a skip.
+      if (input.skip !== true && reply.kind === "skipped")
+        throw new Error(
+          "These answers match none of the questions. Answer with their ids, or skip.",
+        );
       deps.answer(session.id, prompt.requestId, reply);
       return { answered: reply.kind };
     }

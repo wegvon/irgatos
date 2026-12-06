@@ -32,6 +32,9 @@ const WRITE_HEADER: &str = "X-Irgatos-Web";
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_IN_FLIGHT: usize = 16;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// A new chat answers once its first turn is accepted; a chat on a connected
+/// machine first waits for its pane to reach the machine and load its models.
+const LAUNCH_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 const RECV_POLL: Duration = Duration::from_millis(250);
 /// The page is the app's own `web.html` build, served from its bundled assets.
 const PAGE: &str = "web.html";
@@ -445,6 +448,14 @@ struct RelayEvent {
     input: Value,
 }
 
+fn reply_timeout(action: &str) -> Duration {
+    if action == "newChat" {
+        LAUNCH_REPLY_TIMEOUT
+    } else {
+        REPLY_TIMEOUT
+    }
+}
+
 /// Hands one API call to the main window and waits for its answer.
 fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
     let id = uuid::Uuid::new_v4().to_string();
@@ -452,6 +463,7 @@ fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Valu
     if let Ok(mut state) = inner.lock() {
         state.pending.insert(id.clone(), tx);
     }
+    let timeout = reply_timeout(&action);
     let delivered = app.get_webview_window(WINDOW).is_some()
         && app
             .emit_to(
@@ -465,7 +477,7 @@ fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Valu
             )
             .is_ok();
     let reply = if delivered {
-        rx.recv_timeout(REPLY_TIMEOUT).unwrap_or_else(|_| {
+        rx.recv_timeout(timeout).unwrap_or_else(|_| {
             json!({"ok": false, "error": "Irgatos did not answer in time. Is its window open on the Mac?"})
         })
     } else {

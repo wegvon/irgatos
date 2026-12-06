@@ -1,0 +1,77 @@
+# Irgatos MCP server
+
+Lets an outside agent — Google Antigravity, Claude Desktop, Cursor, any MCP
+client — hand work to Irgatos and follow it. Every task it delegates is an
+ordinary Irgatos chat, so it also shows in the desktop Fleet, on the phone page
+and in the island.
+
+It is a zero-dependency stdio server that talks to the app's own browser-access
+API (`http://127.0.0.1:47620`), so the app must be running with
+**Settings > Browser access** turned on (that also creates the access token the
+server reads from the app's data folder).
+
+## Build
+
+```sh
+npm run mcp:build      # -> build/mcp/irgatos-mcp.mjs
+npm run test:mcp
+```
+
+## Connect Google Antigravity
+
+Agent panel → `…` → **MCP Servers** → **Manage MCP Servers** → **View raw
+config**, and add (`~/.gemini/antigravity/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "irgatos": {
+      "command": "node",
+      "args": ["/Users/turel/Documents/GitHub/irgatos/build/mcp/irgatos-mcp.mjs"]
+    }
+  }
+}
+```
+
+The same block works for Claude Desktop, Cursor and others.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `irgatos_instances` | Irgatos apps it can reach and how many chats each has, by state |
+| `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses and models |
+| `irgatos_delegate` | Start an agent chat in a project (local or remote host) → `sessionId` |
+| `irgatos_wait` | Block up to 50 s until the chat finishes or needs input |
+| `irgatos_status` | State, current step, pending approvals/questions, last reply, transcript |
+| `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count); filter by host |
+| `irgatos_send` | Follow-up message to a chat |
+| `irgatos_respond` | Allow / deny / allowAll an approval |
+| `irgatos_answer` | Answer an agent's question |
+| `irgatos_stop` | Stop a running chat |
+| `irgatos_delete` | Delete a chat, on its remote host too |
+
+Usual loop: `irgatos_projects` → `irgatos_delegate` → `irgatos_wait` until
+`state` is `idle` or `needsInput` → `irgatos_respond` / `irgatos_answer` /
+`irgatos_send` → repeat.
+
+## Local and remote hosts
+
+- **Machines connected to this Mac** (Settings > Remote) need nothing extra:
+  their projects appear in `irgatos_projects` under the machine's name, with
+  paths like `remote://<id>/home/me/app`. Delegate with that path as `project`.
+- **Another Mac running Irgatos** is reached over Tailscale (browser access
+  accepts loopback and Tailscale addresses only). Add it to
+  `~/.irgatos/mcp-instances.json` (or the file in `IRGATOS_MCP_CONFIG`) with
+  that Mac's access token, then pass `"instance": "studio"` to any tool:
+
+```json
+{
+  "instances": [
+    { "name": "studio", "url": "http://100.101.102.103:47620", "tokenFile": "/path/to/studio.token" }
+  ]
+}
+```
+
+`token` may be given inline instead of `tokenFile`. `IRGATOS_URL` and
+`IRGATOS_TOKEN` override the local instance.

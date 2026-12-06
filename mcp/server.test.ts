@@ -1,0 +1,297 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  type Context,
+  type Fetch,
+  handleMessage,
+  hostOf,
+  IrgatosClient,
+  loadInstances,
+  readHostNames,
+  shapeOverview,
+  shapeSession,
+} from './server';
+
+type Call = { method: string; url: string; headers: Record<string, string>; body?: unknown };
+
+function fakeApp(answers: Record<string, unknown | ((body: unknown) => unknown)>) {
+  const calls: Call[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const action = new URL(url).pathname.replace('/api/', '');
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method: init.method!, url, headers: init.headers as Record<string, string>, body });
+    const answer = answers[action];
+    if (answer === undefined)
+      return new Response(JSON.stringify({ ok: false, error: 'nope' }), { status: 422 });
+    const result = typeof answer === 'function' ? answer(body) : answer;
+    return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
+  }) as unknown as Fetch;
+  let clock = 0;
+  const ctx: Context = {
+    instances: () => [{ name: 'local', url: 'http://127.0.0.1:47620', token: 't0k' }],
+    client: (name = 'local') => {
+      if (name !== 'local') throw new Error(`Unknown Irgatos instance "${name}".`);
+      return new IrgatosClient({ name, url: 'http://127.0.0.1:47620', token: 't0k' }, fetchImpl);
+    },
+    hostNames: () => ({ box: 'claude-box' }),
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+  };
+  return { ctx, calls };
+}
+
+async function callTool(ctx: Context, name: string, args: Record<string, unknown>) {
+  const response = (await handleMessage(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    ctx,
+  )) as { result: { content: { text: string }[]; isError?: boolean } };
+  const text = response.result.content[0].text;
+  return { isError: !!response.result.isError, text, data: response.result.isError ? null : JSON.parse(text) };
+}
+
+const session = (over: Record<string, unknown> = {}) => ({
+  id: 's1',
+  title: 'Fix login',
+  harness: 'claude',
+  model: 'Opus',
+  cwd: 'remote://box/home/me/app',
+  projectLabel: 'app',
+  busy: false,
+  requests: [],
+  omitted: 0,
+  blocks: [
+    { id: 'b1', role: 'user', text: 'fix it' },
+    { id: 'b2', role: 'tool', text: '', tool: { label: 'Run tests', output: 'x'.repeat(2000) } },
+    { id: 'b3', role: 'assistant', text: 'Done.' },
+  ],
+  ...over,
+});
+
+describe('protocol', () => {
+  it('negotiates the protocol and lists tools', async () => {
+    const { ctx } = fakeApp({});
+    const init = (await handleMessage(
+      { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26' } },
+      ctx,
+    )) as { result: { protocolVersion: string; capabilities: unknown } };
+    expect(init.result.protocolVersion).toBe('2025-03-26');
+    const list = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, ctx)) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(list.result.tools.map((tool) => tool.name)).toContain('irgatos_delegate');
+    expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, ctx)).toBeNull();
+  });
+
+  it('reports app errors as tool errors, not protocol errors', async () => {
+    const { ctx } = fakeApp({});
+    const result = await callTool(ctx, 'irgatos_status', { sessionId: 'gone' });
+    expect(result).toMatchObject({ isError: true, text: 'nope' });
+    const unknown = await callTool(ctx, 'irgatos_status', { sessionId: 's', instance: 'mars' });
+    expect(unknown.isError).toBe(true);
+  });
+});
+
+describe('tools', () => {
+  it('delegates to a remote project with auth and the write header, then names it', async () => {
+    const { ctx, calls } = fakeApp({ newChat: { sessionId: 'new1' }, renameChat: { renamed: true } });
+    const result = await callTool(ctx, 'irgatos_delegate', {
+      prompt: 'Add tests',
+      project: 'remote://box/home/me/app',
+      harness: 'codex',
+      mode: 'auto',
+      title: 'Tests',
+    });
+    expect(result.data).toEqual({ sessionId: 'new1', instance: 'local', host: 'claude-box' });
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      body: { text: 'Add tests', cwd: 'remote://box/home/me/app', harness: 'codex', mode: 'auto' },
+      headers: { Authorization: 'Bearer t0k', 'X-Irgatos-Web': '1' },
+    });
+    expect(calls[1].body).toEqual({ id: 'new1', title: 'Tests' });
+  });
+
+  it('waits until the chat stops running', async () => {
+    let reads = 0;
+    const { ctx } = fakeApp({
+      session: () => session({ busy: ++reads < 3, activity: reads < 3 ? 'Editing' : undefined }),
+    });
+    const result = await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 30 });
+    expect(reads).toBe(3);
+    expect(result.data).toMatchObject({ state: 'idle', lastReply: 'Done.', timedOut: false, host: 'claude-box' });
+  });
+
+  it('returns at once when the chat needs input, and times out while running', async () => {
+    const approval = { kind: 'approval', requestId: 7, label: 'Run rm' };
+    const blocked = fakeApp({ session: session({ busy: true, requests: [approval] }) });
+    const waiting = await callTool(blocked.ctx, 'irgatos_wait', { sessionId: 's1' });
+    expect(waiting.data).toMatchObject({ state: 'needsInput', waitingOn: [approval], timedOut: false });
+
+    const busy = fakeApp({ session: session({ busy: true }) });
+    const timedOut = await callTool(busy.ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
+    expect(timedOut.data).toMatchObject({ state: 'running', timedOut: true });
+  });
+
+  it('answers approvals in the app’s shape', async () => {
+    const { ctx, calls } = fakeApp({ approval: { decided: 'allow' } });
+    await callTool(ctx, 'irgatos_respond', { sessionId: 's1', requestId: 7, decision: 'allow' });
+    expect(calls[0].body).toEqual({ id: 's1', requestId: 7, decision: 'allow' });
+  });
+
+  // Claude Code uses the whole question and option text as ids.
+  const question = {
+    kind: 'question',
+    requestId: 9,
+    prompt: {
+      title: 'Home on reset',
+      questions: [
+        {
+          id: 'What should reset do with the home?',
+          header: 'Home on reset',
+          prompt: 'What should reset do with the home?',
+          multiSelect: false,
+          allowCustom: true,
+          options: [
+            { id: 'Wipe the whole home (Recommended)', label: 'Wipe the whole home', recommended: true },
+            { id: 'Keep files, clear sign-ins', label: 'Keep files, clear sign-ins' },
+          ],
+        },
+      ],
+    },
+  };
+  const realId = 'What should reset do with the home?';
+
+  it('shows questions with short keys', async () => {
+    const { ctx } = fakeApp({ session: session({ requests: [question] }) });
+    const status = await callTool(ctx, 'irgatos_status', { sessionId: 's1' });
+    expect(status.data.waitingOn[0].questions[0]).toMatchObject({
+      key: 'q1',
+      question: realId,
+      allowsFreeText: true,
+      options: [
+        { key: '1', label: 'Wipe the whole home', recommended: true },
+        { key: '2', label: 'Keep files, clear sign-ins' },
+      ],
+    });
+  });
+
+  it('deletes a chat through the app', async () => {
+    const { ctx, calls } = fakeApp({ deleteChat: { deleted: true } });
+    const result = await callTool(ctx, 'irgatos_delete', { sessionId: 's1' });
+    expect(result.isError).toBeFalsy();
+    expect(calls[0]).toMatchObject({ method: 'POST', body: { id: 's1' } });
+    expect(calls[0].url).toContain('/api/deleteChat');
+  });
+
+  it.each([
+    [{ q1: ['1'] }, 'Wipe the whole home (Recommended)'],
+    [{ q1: ['Wipe the whole home'] }, 'Wipe the whole home (Recommended)'],
+    [{ 'Home on reset': ['keep files, clear sign-ins'] }, 'Keep files, clear sign-ins'],
+    [{ [realId]: ['Wipe the whole home (Recommended)'] }, 'Wipe the whole home (Recommended)'],
+  ])('maps %j to the harness ids', async (answers, option) => {
+    const { ctx, calls } = fakeApp({ session: session({ requests: [question] }), answer: { answered: 'answered' } });
+    const result = await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: 9, answers });
+    expect(result.isError).toBe(false);
+    expect(calls.at(-1)!.body).toEqual({ id: 's1', requestId: 9, answers: { [realId]: [option] }, custom: {} });
+  });
+
+  it('refuses answers that match nothing instead of skipping', async () => {
+    const { ctx, calls } = fakeApp({ session: session({ requests: [question] }), answer: { answered: 'answered' } });
+    const wrong = await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: 9, answers: { q1: ['7'] } });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.text).toContain('1=Wipe the whole home');
+    const empty = await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: 9 });
+    expect(empty).toMatchObject({ isError: true, text: expect.stringContaining('skip:true') });
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('sends free text and explicit skips', async () => {
+    const { ctx, calls } = fakeApp({ session: session({ requests: [question] }), answer: { answered: 'answered' } });
+    await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: 9, custom: { q1: 'Wipe, but keep ~/notes' } });
+    expect(calls.at(-1)!.body).toEqual({
+      id: 's1',
+      requestId: 9,
+      answers: {},
+      custom: { [realId]: 'Wipe, but keep ~/notes' },
+    });
+    await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: 9, skip: true });
+    expect(calls.at(-1)!.body).toEqual({ id: 's1', requestId: 9, skip: true });
+  });
+
+  it('groups projects by host', async () => {
+    const choice = { harness: 'claude', model: 'opus' };
+    const { ctx } = fakeApp({
+      projects: {
+        projects: [
+          { path: '', label: 'Chat', choice },
+          { path: '/Users/me/app', label: 'app', choice },
+          { path: 'remote://box/srv/api', label: 'api', choice },
+        ],
+        harnesses: [],
+      },
+      models: { harnesses: [{ harness: 'claude', title: 'Claude', models: [{ id: 'opus', name: 'Opus' }] }] },
+    });
+    const result = await callTool(ctx, 'irgatos_projects', {});
+    expect(Object.keys(result.data.hosts)).toEqual(['local', 'claude-box']);
+    expect(result.data.hosts['claude-box'][0].project).toBe('remote://box/srv/api');
+    expect(result.data.harnesses).toEqual([{ harness: 'claude', title: 'Claude', models: ['opus'] }]);
+  });
+});
+
+describe('shaping', () => {
+  it('reads hosts from remote paths', () => {
+    expect(hostOf('remote://box/home/me')).toBe('box');
+    expect(hostOf('/Users/me/app')).toBe('local');
+    expect(hostOf('remote://box/home/me', { box: 'claude-box' })).toBe('claude-box');
+    const read = () => JSON.stringify([{ environmentId: 'box', name: 'claude-box', token: 'secret' }]);
+    expect(readHostNames('/data', read)).toEqual({ box: 'claude-box' });
+    expect(readHostNames('/data', () => 'not json')).toEqual({});
+  });
+
+  it('clips long tool output', () => {
+    const shaped = shapeSession(session()) as { transcript: { tool?: { output: string } }[] };
+    expect(shaped.transcript[1].tool!.output.length).toBeLessThan(700);
+  });
+
+  it('filters the overview by host', () => {
+    const row = (sessionId: string, project: string) => ({
+      sessionId,
+      bucket: 'running',
+      title: sessionId,
+      harness: 'claude',
+      project,
+      projectLabel: 'x',
+      workCwd: project,
+      requests: [],
+      editedPaths: [],
+    });
+    const overview = { running: [row('a', '/Users/me/x'), row('b', 'remote://box/x')], idle: [row('c', '/x')] };
+    expect(shapeOverview(overview)).toMatchObject({ idleCount: 1 });
+    expect(shapeOverview(overview, undefined, true).idle).toHaveLength(1);
+    expect((shapeOverview(overview, 'box').running as { sessionId: string }[]).map((r) => r.sessionId)).toEqual([
+      'b',
+    ]);
+  });
+});
+
+describe('config', () => {
+  it('adds configured instances after local and lets config override local', () => {
+    const env = { IRGATOS_MCP_CONFIG: '/cfg.json' } as NodeJS.ProcessEnv;
+    const read = () =>
+      JSON.stringify({
+        instances: [
+          { name: 'studio', url: 'http://100.1.2.3:47620/', token: 'abc' },
+          { name: 'bad', url: 'ftp://x' },
+        ],
+      });
+    const instances = loadInstances(read, env);
+    expect(instances.map((entry) => entry.name)).toEqual(['local', 'studio']);
+    expect(instances[1].url).toBe('http://100.1.2.3:47620');
+    const none = loadInstances(() => {
+      throw new Error('ENOENT');
+    }, env);
+    expect(none).toHaveLength(1);
+    expect(none[0].tokenFile).toMatch(/web-access\.token$/);
+  });
+});

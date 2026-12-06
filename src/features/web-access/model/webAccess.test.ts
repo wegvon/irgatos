@@ -336,6 +336,95 @@ describe("handleWebAccess", () => {
     expect(result.branch).toBe("main");
   });
 
+  it("reads a chat on another machine from its host", async () => {
+    const d = deps([chat("a", { title: "Shell" })]);
+    d.remoteSession = async (session) => ({
+      ...session,
+      title: "From host",
+      blocks: [{ id: "r", role: "assistant", text: "PONG" }],
+    });
+    const result = (await handleWebAccess(d, "session", { id: "a" })) as WebSession;
+    expect(result.title).toBe("From host");
+    expect(result.blocks.map((block) => block.text)).toEqual(["PONG"]);
+    d.remoteSession = async () => {
+      throw new Error("offline");
+    };
+    const fallback = (await handleWebAccess(d, "session", { id: "a" })) as WebSession;
+    expect(fallback.title).toBe("Shell");
+  });
+
+  it("asks the host whether a remote chat still runs", async () => {
+    const d = deps([
+      chat("a", { busy: true, cwd: "remote://env/home/me/shop" }),
+    ]);
+    d.remoteSession = async (session) => ({
+      ...session,
+      busy: false,
+      blocks: [
+        { id: "u", role: "user", text: "go" },
+        { id: "r", role: "assistant", text: "done" },
+      ],
+    });
+    const overview = (await handleWebAccess(d, "overview", {})) as WebOverview;
+    expect(overview.running).toEqual([]);
+    expect(overview.idle.map((entry) => entry.sessionId)).toEqual(["a"]);
+  });
+
+  it("deletes a remote chat on its host before its tab", async () => {
+    const d = deps([chat("a", { cwd: "remote://env/home/me/shop" })]);
+    const order: string[] = [];
+    d.removeRemote = vi.fn(async () => {
+      order.push("host");
+      return true;
+    });
+    d.remove = vi.fn(async () => {
+      order.push("tab");
+      return true;
+    });
+    await expect(handleWebAccess(d, "deleteChat", { id: "a" })).resolves.toEqual({
+      deleted: true,
+    });
+    expect(order).toEqual(["host", "tab"]);
+    d.removeRemote = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    await expect(handleWebAccess(d, "deleteChat", { id: "a" })).rejects.toThrow(
+      "offline",
+    );
+    expect(d.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads, stops and deletes a remote run that has no tab here", async () => {
+    const row = chat("remote-running|h1|remote://env/home/me/shop", {
+      cwd: "remote://env/home/me/shop",
+      busy: true,
+    });
+    const d = deps([]);
+    d.fleetSessions = () => [row];
+    d.remoteSession = async (session) => ({
+      ...session,
+      blocks: [{ id: "r", role: "assistant", text: "working" }],
+    });
+    d.removeRemote = vi.fn(async () => true);
+    const view = (await handleWebAccess(d, "session", { id: row.id })) as WebSession;
+    expect(view.blocks.map((block) => block.text)).toEqual(["working"]);
+    await handleWebAccess(d, "stop", { id: row.id });
+    expect(d.stop).toHaveBeenCalledWith(row.id);
+    await expect(handleWebAccess(d, "deleteChat", { id: row.id })).resolves.toEqual({
+      deleted: true,
+    });
+    expect(d.remove).not.toHaveBeenCalled();
+  });
+
+  it("still deletes a saved chat that is not open", async () => {
+    const d = deps([]);
+    d.openStored = vi.fn(async () => chat("old"));
+    d.removeRemote = vi.fn(async () => true);
+    await handleWebAccess(d, "deleteChat", { id: "old" });
+    expect(d.remove).toHaveBeenCalledWith("old");
+    expect(d.removeRemote).not.toHaveBeenCalled();
+  });
+
   it("reaches back further when the page asks for earlier messages", async () => {
     const blocks: Block[] = Array.from({ length: 3_000 }, (_, index) => ({
       id: `m${index}`,
@@ -712,6 +801,12 @@ describe("handleWebAccess", () => {
     await expect(
       handleWebAccess(d, "answer", { sessionId: "a", requestId: 3 }),
     ).rejects.toThrow("already answered");
+    // A mistyped question id must not reach the agent as a skip.
+    d.answer.mockClear();
+    await expect(
+      handleWebAccess(d, "answer", { sessionId: "a", requestId: 9, answers: { database: ["sqlite"] } }),
+    ).rejects.toThrow("match none of the questions");
+    expect(d.answer).not.toHaveBeenCalled();
   });
 
   it("stops only a running chat", async () => {
