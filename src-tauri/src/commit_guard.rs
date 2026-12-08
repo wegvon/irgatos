@@ -194,7 +194,7 @@ pub fn status(app: &AppHandle) -> Value {
 }
 
 /// Settings: turn the check on or off for agents started from now on.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn commit_guard_set(app: AppHandle, enabled: bool) -> Result<Value, String> {
     let dir = data_dir(&app).ok_or("No app data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

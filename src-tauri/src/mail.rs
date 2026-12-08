@@ -635,7 +635,7 @@ fn link_of(dir: &Path, session_id: &str) -> Option<MailLink> {
 
 /// Remembers that `session_id` was started for `thread_id`; from then on that
 /// chat's agent may read the thread and save its reply draft.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mail_link_session(
     app: AppHandle,
     session_id: String,
@@ -663,7 +663,7 @@ pub fn mail_link_session(
 }
 
 /// The thread a chat was started for, if any.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mail_session_link(app: AppHandle, session_id: String) -> Result<Option<MailLink>, String> {
     Ok(link_of(&data_dir(&app)?, &session_id))
 }
@@ -674,7 +674,7 @@ pub(crate) fn is_mail_session(app: &AppHandle, session_id: &str) -> bool {
 }
 
 /// Chats started for a thread, oldest first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mail_thread_sessions(
     app: AppHandle,
     account: String,

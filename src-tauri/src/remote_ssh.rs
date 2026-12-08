@@ -697,28 +697,8 @@ impl Tunnels {
 
 /// How this desktop appears in the host's device list.
 pub fn device_name() -> String {
-    #[cfg(not(windows))]
-    let run = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-    };
-    #[cfg(target_os = "macos")]
-    let name = run("scutil", &["--get", "ComputerName"]).or_else(|| run("hostname", &[]));
-    #[cfg(windows)]
-    let name = std::env::var("COMPUTERNAME").ok();
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let name = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .or_else(|| run("hostname", &[]));
-    let name: String = name
+    let name: String = crate::sys_info::computer_name()
         .unwrap_or_default()
-        .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(80)
