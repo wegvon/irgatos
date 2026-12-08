@@ -747,7 +747,13 @@ export class HostEngine {
             ? source.session.blocks.findIndex((block) => block.id === command.throughBlockId)
             : source.session.blocks.length - 1;
           if (through < 0) throw new Error("Fork point not found");
-          const plan = planFork(source.session, [source.session.blocks[through]]);
+          // A fork keeps whole turns: Claude's transcript copy can only be cut
+          // before a user prompt, so the visible copy ends there too.
+          const nextTurn = source.session.blocks.findIndex(
+            (block, index) => index > through && isUserTurn(block),
+          );
+          const end = nextTurn < 0 ? source.session.blocks.length - 1 : nextTurn - 1;
+          const plan = planFork(source.session, [source.session.blocks[end]]);
           if (!plan) throw new Error("There is no message to fork from yet");
           const providerSessionId = source.session.providerSessionId;
           const native = !!provider.fork && !!providerSessionId;
@@ -803,6 +809,7 @@ export class HostEngine {
           if (value.forking)
             throw new Error("Wait for the fork to finish copying the conversation");
           const editing = command.type === "editLastUserMessage";
+          const original = value.session.blocks;
           const editIndex = editing ? lastUserTurnStartIndex(value.session.blocks) : -1;
           if (editing && !provider.rewindLastTurn)
             throw new Error(
@@ -885,7 +892,8 @@ export class HostEngine {
               ...value.session,
               busy: true,
               pendingQuestion: undefined,
-              handoffCard: undefined,
+              // Compaction sends no message, so a fork's recap waits for the next one.
+              handoffCard: command.type === "compact" ? value.session.handoffCard : undefined,
               queuedMessages: queue?.length ? queue : undefined,
               // A new turn resumes a queue that a stop paused.
               queueStatus: undefined,
@@ -947,7 +955,12 @@ export class HostEngine {
               prompt,
               command.type === "send" ? command.intent : undefined,
               attachments,
-              rewind ? () => provider.rewindLastTurn!(rewind) : undefined,
+              rewind
+                ? {
+                    prepare: () => provider.rewindLastTurn!(rewind),
+                    original,
+                  }
+                : undefined,
             );
             if (firstTurn && command.type === "send") {
               this.generateFirstTurnNames(
@@ -1077,10 +1090,10 @@ export class HostEngine {
     generateTitle: boolean,
   ): void {
     const provider = this.provider(value.session.harness);
-    const { id, cwd, harness, title } = value.session;
+    const { id, cwd, harness, title, providerAccountId } = value.session;
     if (generateTitle && provider.generateTitle) {
       void provider
-        .generateTitle({ sessionId: id, cwd, message })
+        .generateTitle({ sessionId: id, cwd, message, providerAccountId })
         .then((generated) => {
           if (!generated) return;
           this.flush(id);
@@ -1106,7 +1119,7 @@ export class HostEngine {
     const temporary = value.autoWorktreeBranch;
     if (temporary && provider.generateBranchName) {
       void provider
-        .generateBranchName(cwd, message)
+        .generateBranchName(cwd, message, providerAccountId)
         .then(async (fragment) => {
           const branch = fragment ? namedWorktreeBranch(fragment) : null;
           if (!branch) return;
@@ -1140,7 +1153,9 @@ export class HostEngine {
     prompt: string | null,
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
-    prepare?: () => Promise<void>,
+    /** Provider rewind before an edited resend, and the transcript to
+     * restore when the provider refuses it. */
+    rewind?: { prepare: () => Promise<void>; original: Session["blocks"] },
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
@@ -1150,8 +1165,13 @@ export class HostEngine {
     active.done = Promise.resolve()
       .then(async () => {
         let error: string | undefined;
+        let rewindFailed = false;
         try {
-          if (!this.closing && !active.cancelled) await prepare?.();
+          if (!this.closing && !active.cancelled && rewind)
+            await rewind.prepare().catch((reason: unknown) => {
+              rewindFailed = true;
+              throw reason;
+            });
           if (!this.closing && !active.cancelled) {
             const input: HarnessSessionInput = {
               sessionId: session.id,
@@ -1189,7 +1209,10 @@ export class HostEngine {
               ? "Stopped by you."
               : error;
           const settled = this.settled(
-            latest,
+            // The provider never saw the edit, so the original exchange stays.
+            rewindFailed && rewind
+              ? { ...latest, session: { ...latest.session, blocks: rewind.original } }
+              : latest,
             this.closing || active.persistenceFailed ? "interrupted" : "idle",
             message,
           );

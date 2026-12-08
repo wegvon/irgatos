@@ -235,6 +235,54 @@ describe("provider capability parity", () => {
     await finish(2);
   });
 
+  it("keeps the original exchange when Claude refuses the rewind", async () => {
+    const { engine, store, provider, turns, id, send, finish } = setup("claude");
+    vi.mocked(provider.rewindLastTurn!).mockRejectedValueOnce(new Error("cannot rewind"));
+    await send("first", "One");
+    turns[0].input.onEvent({ type: "message.delta", text: "Reply" } as never);
+    await finish(0);
+    const before = store.session(id).session.blocks.filter((block) => block.role !== "system");
+    engine.command({ type: "editLastUserMessage", commandId: "edit", sessionId: id, text: "Uno" });
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(turns).toHaveLength(1);
+    const after = store.session(id).session.blocks;
+    expect(after.slice(0, before.length).map((block) => [block.id, block.text])).toEqual(
+      before.map((block) => [block.id, block.text]),
+    );
+    expect(after.at(-1)).toMatchObject({ role: "system", text: "cannot rewind" });
+  });
+
+  it("forks whole turns, so a prompt's reply travels with it", async () => {
+    const { engine, store, turns, id, send, finish } = setup("vibe");
+    await send("first", "One");
+    turns[0].input.onEvent({ type: "message.delta", text: "Reply one" } as never);
+    await finish(0);
+    await send("second", "Two");
+    await finish(1);
+    const fork = engine.command({ type: "fork", commandId: "fork", sessionId: id, throughBlockId: "first" });
+    const blocks = store.session(fork.sessionId).session.blocks;
+    expect(blocks.some((block) => block.text === "Reply one")).toBe(true);
+    expect(blocks.some((block) => block.text === "Two")).toBe(false);
+  });
+
+  it("keeps a fork's recap through compaction and names chats with the session's account", async () => {
+    const { engine, store, provider, turns, id, send, finish } = setup("claude", "work");
+    provider.compact = vi.fn(async () => {});
+    provider.generateTitle = vi.fn(async () => null);
+    await send("first", "One");
+    expect(provider.generateTitle).toHaveBeenCalledWith(
+      expect.objectContaining({ providerAccountId: "work" }),
+    );
+    turns[0].input.onEvent({ type: "session.providerBound", providerSessionId: "src" });
+    await finish(0);
+    vi.mocked(provider.fork!).mockResolvedValueOnce(null);
+    const fork = engine.command({ type: "fork", commandId: "fork", sessionId: id });
+    await vi.waitFor(() => expect(store.session(fork.sessionId).forking).toBeUndefined());
+    engine.command({ type: "compact", commandId: "compact", sessionId: fork.sessionId });
+    await vi.waitFor(() => expect(store.session(fork.sessionId).status).toBe("idle"));
+    expect(store.session(fork.sessionId).session.handoffCard).toBeTruthy();
+  });
+
   it("refuses to edit where the provider cannot rewind", async () => {
     const { engine, id, send, finish } = setup("antigravity");
     await send("first", "One");

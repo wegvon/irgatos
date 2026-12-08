@@ -82,8 +82,13 @@ export interface HostProvider {
     sessionId: string;
     cwd: string;
     message: string;
+    providerAccountId?: string;
   }): Promise<GeneratedSessionTitle | null>;
-  generateBranchName?(cwd: string, message: string): Promise<string | null>;
+  generateBranchName?(
+    cwd: string,
+    message: string,
+    providerAccountId?: string,
+  ): Promise<string | null>;
 }
 
 export const hostProviders: Record<RemoteProvider, HostProvider> = {
