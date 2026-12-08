@@ -1167,8 +1167,9 @@ fn web_cookie(source: WebCookie) -> Option<objc2::rc::Retained<objc2_foundation:
 
 /// Gives the loaded site's cookies without an end date one, so the sign-ins
 /// made in Browser itself outlive a restart too. Runs on the main thread
-/// after a page loads, at most once a minute per host, and only touches
-/// cookies that the page's host would send; a cookie is rewritten once,
+/// after a page loads, at most once a minute per site, and only touches the
+/// cookies of the page's site, its sibling hosts included (a sign-in kept by
+/// `api.x.com` for a page on `app.x.com`); a cookie is rewritten once,
 /// since it has an end date from then on.
 #[cfg(target_os = "macos")]
 fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
@@ -1178,18 +1179,19 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
 
     static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
     const EVERY: Duration = Duration::from_secs(60);
-    const MAX_HOSTS: usize = 256;
+    const MAX_SITES: usize = 256;
     let Some(host) = page_host(url) else { return };
+    let site = site_of(&host).to_string();
     {
         let Ok(mut last) = LAST.lock() else { return };
         let last = last.get_or_insert_with(HashMap::new);
-        if last.get(&host).is_some_and(|at| at.elapsed() < EVERY) {
+        if last.get(&site).is_some_and(|at| at.elapsed() < EVERY) {
             return;
         }
-        if last.len() >= MAX_HOSTS {
+        if last.len() >= MAX_SITES {
             last.retain(|_, at| at.elapsed() < EVERY);
         }
-        last.insert(host.clone(), Instant::now());
+        last.insert(site.clone(), Instant::now());
     }
     let Ok(store) = cookie_store(window, id) else {
         return;
@@ -1199,7 +1201,7 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
         let until = kept_until();
         for cookie in unsafe { all.as_ref() }.to_vec() {
             if !cookie.isSessionOnly()
-                || !cookie_applies(&host, &cookie_host(&cookie.domain().to_string()))
+                || !in_site(&site, &cookie_host(&cookie.domain().to_string()))
             {
                 continue;
             }
@@ -1240,14 +1242,45 @@ fn page_host(url: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// Whether a cookie for `domain` (a bare host, see `cookie_host`) is one a
-/// page on `host` gets: the same host or one of its parent domains.
+/// The site `host` belongs to: roughly its registrable domain, the last two
+/// labels, or three under a country's public second level such as `co.uk`.
+/// IP addresses and single-label hosts are their own site. WebKit blocks
+/// third-party cookies, so the cookies a site's pages use are its own.
 #[cfg(any(target_os = "macos", test))]
-fn cookie_applies(host: &str, domain: &str) -> bool {
-    !domain.is_empty()
-        && (host == domain
-            || host
-                .strip_suffix(domain)
+fn site_of(host: &str) -> &str {
+    const PUBLIC_SECOND_LEVEL: [&str; 12] = [
+        "ac", "co", "com", "edu", "gob", "go", "gov", "mil", "ne", "net", "or", "org",
+    ];
+    if host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+    {
+        return host;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let keep = match labels.as_slice() {
+        [.., second, top] if top.len() == 2 && PUBLIC_SECOND_LEVEL.contains(second) => 3,
+        _ => 2,
+    };
+    if labels.len() <= keep {
+        return host;
+    }
+    let cut: usize = labels[..labels.len() - keep]
+        .iter()
+        .map(|label| label.len() + 1)
+        .sum();
+    &host[cut..]
+}
+
+/// Whether a cookie for `domain` (a bare host, see `cookie_host`) belongs to
+/// `site`: the site itself or any host under it.
+#[cfg(any(target_os = "macos", test))]
+fn in_site(site: &str, domain: &str) -> bool {
+    !site.is_empty()
+        && (domain == site
+            || domain
+                .strip_suffix(site)
                 .is_some_and(|rest| rest.ends_with('.')))
 }
 
@@ -1434,13 +1467,28 @@ mod tests {
         );
         assert_eq!(page_host("about:blank"), None);
         assert_eq!(page_host("data:text/html,hi"), None);
-        let host = "mail.example.org";
-        assert!(cookie_applies(host, &cookie_host(".example.org")));
-        assert!(cookie_applies(host, &cookie_host("mail.example.org")));
-        assert!(!cookie_applies(host, &cookie_host("other.example.org")));
-        assert!(!cookie_applies(host, &cookie_host("ample.org")));
-        assert!(!cookie_applies(host, &cookie_host("x.mail.example.org")));
-        assert!(!cookie_applies(host, ""));
+        assert_eq!(site_of("mail.example.org"), "example.org");
+        assert_eq!(site_of("a.b.example.org"), "example.org");
+        assert_eq!(site_of("example.org"), "example.org");
+        assert_eq!(site_of("www.bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(site_of("bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(site_of("x.de"), "x.de");
+        assert_eq!(site_of("app.x.de"), "x.de");
+        assert_eq!(site_of("t.co"), "t.co");
+        assert_eq!(site_of("shop.example.com.tr"), "example.com.tr");
+        assert_eq!(site_of("localhost"), "localhost");
+        assert_eq!(site_of("192.168.1.20"), "192.168.1.20");
+        assert_eq!(site_of("[::1]"), "[::1]");
+
+        let site = site_of("app.example.org");
+        assert!(in_site(site, &cookie_host(".example.org")));
+        assert!(in_site(site, &cookie_host("app.example.org")));
+        // A sibling API host's sign-in is kept too.
+        assert!(in_site(site, &cookie_host("api.example.org")));
+        assert!(!in_site(site, &cookie_host("ample.org")));
+        assert!(!in_site(site, &cookie_host("example.org.evil.test")));
+        assert!(!in_site(site, &cookie_host("other.test")));
+        assert!(!in_site("", "example.org"));
     }
 
     #[test]

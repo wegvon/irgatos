@@ -762,7 +762,7 @@ async fn settled(surface: Surface, mut result: Value) -> Result<Value, String> {
     let started = std::time::Instant::now();
     tokio::time::sleep(SETTLE_FIRST).await;
     loop {
-        let last = started.elapsed() + SETTLE_STEP > SETTLE_MAX;
+        let last = is_last_look(started.elapsed());
         // Until the last look, an unchanged page keeps what it looked like
         // before the action, so the next look can still compare with it.
         let call = if last {
@@ -777,9 +777,21 @@ async fn settled(surface: Surface, mut result: Value) -> Result<Value, String> {
             }
             // A page mid-navigation may not answer yet; the action itself succeeded.
             Err(_) if last => return Ok(result),
-            _ => tokio::time::sleep(SETTLE_STEP).await,
+            _ => tokio::time::sleep(until_next_look(started.elapsed())).await,
         }
     }
+}
+
+/// The look at `elapsed` after the action is the last once `SETTLE_MAX` is
+/// reached, however long earlier looks took.
+fn is_last_look(elapsed: Duration) -> bool {
+    elapsed >= SETTLE_MAX
+}
+
+/// The wait before the next look: a step, cut short so the last look lands
+/// on `SETTLE_MAX` rather than before it.
+fn until_next_look(elapsed: Duration) -> Duration {
+    SETTLE_STEP.min(SETTLE_MAX.saturating_sub(elapsed))
 }
 
 /// Where the page is now, added to `result`, when the page answers.
@@ -1125,6 +1137,31 @@ mod tests {
         );
         assert!(!call.contains("const MAX_REFS"));
         assert!(call.len() < 120);
+    }
+
+    #[test]
+    fn the_last_settle_look_waits_for_the_deadline() {
+        // Each look takes a few milliseconds of page work.
+        let look = Duration::from_millis(7);
+        let mut at = SETTLE_FIRST;
+        let mut looks = Vec::new();
+        loop {
+            let last = is_last_look(at);
+            looks.push((at, last));
+            if last {
+                break;
+            }
+            at += look + until_next_look(at + look);
+        }
+        let (final_at, _) = *looks.last().unwrap();
+        assert!(
+            final_at >= SETTLE_MAX && final_at < SETTLE_MAX + look * 2,
+            "{looks:?}"
+        );
+        assert!(looks[..looks.len() - 1]
+            .iter()
+            .all(|&(at, last)| !last && at < SETTLE_MAX));
+        assert!(looks.len() <= 5, "{looks:?}");
     }
 
     #[test]

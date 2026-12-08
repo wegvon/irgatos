@@ -915,7 +915,27 @@ it("follows addresses the page sets itself and ends loading that never finishes"
     );
     expect(spinning()).toBe(true);
     act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
+    await flush();
+    expect(spinning()).toBe(true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
     expect(spinning()).toBe(false);
+    expect(currentBrowserTabs().tabs[0].loadFailed).toBe(true);
+
+    // A load that reports its page right after stopping is not a failure.
+    act(() =>
+      emit({ payload: { id: "main", kind: "loading", url: "https://a.example/z" } }),
+    );
+    act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
+    act(() =>
+      emit({ payload: { id: "main", kind: "loaded", url: "https://a.example/z" } }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(spinning()).toBe(false);
+    expect(currentBrowserTabs().tabs[0].loadFailed).toBe(false);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

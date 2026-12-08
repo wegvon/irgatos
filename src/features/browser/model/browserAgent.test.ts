@@ -92,6 +92,33 @@ describe("browser actions the panel answers", () => {
     });
   });
 
+  it("says when a page did not open instead of reporting the old one", async () => {
+    publishBrowserTabs(
+      [tab("main", { url: "https://a.test/", started: true })],
+      "main",
+    );
+    noteBrowserShown(true);
+    const navigate = vi.fn(async (id: string) => {
+      publishBrowserTabs(
+        [tab(id, { url: "https://a.test/", started: true, loading: true })],
+        id,
+      );
+      publishBrowserTabs(
+        [tab(id, { url: "https://a.test/", started: true, loadFailed: true })],
+        id,
+      );
+    });
+    const result = await handleBrowserAgentRequest(
+      "browser.open",
+      { url: "http://localhost:4999" },
+      host({ navigate }),
+    );
+    expect(result).toMatchObject({
+      url: "https://a.test/",
+      note: expect.stringContaining("did not open"),
+    });
+  });
+
   it("opens through the panel when nothing is started, and says when it is hidden", async () => {
     const target = host();
     const result = await handleBrowserAgentRequest(
