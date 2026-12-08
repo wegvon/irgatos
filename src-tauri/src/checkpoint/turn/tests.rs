@@ -797,8 +797,12 @@ fn undo_deletes_created_untracked_files_and_their_new_directories_only() {
     let f = Fixture::new();
     f.write(".gitignore", "*.log\n");
     f.write("existing/user.txt", "user untracked\n");
+    std::fs::create_dir(f.repo.join("empty-before")).unwrap();
     f.store.begin_turn("session", f.cwd(), "first").unwrap();
+    // Folder birth times are compared with the baseline's whole second.
+    std::thread::sleep(Duration::from_millis(1100));
     f.write("fresh/deep/new.txt", "created\n");
+    f.write("empty-before/new.txt", "created in a user folder\n");
     f.write("existing/agent.txt", "created beside user work\n");
     f.write("top.txt", "created\n");
     f.write("build.log", "ignored output\n");
@@ -811,6 +815,7 @@ fn undo_deletes_created_untracked_files_and_their_new_directories_only() {
             .map(|file| (file.relative.as_str(), file.status.as_str()))
             .collect::<Vec<_>>(),
         [
+            ("empty-before/new.txt", "added"),
             ("existing/agent.txt", "added"),
             ("fresh/deep/new.txt", "added"),
             ("top.txt", "added")
@@ -821,6 +826,9 @@ fn undo_deletes_created_untracked_files_and_their_new_directories_only() {
     assert!(!f.repo.join("top.txt").exists());
     assert!(!f.repo.join("existing/agent.txt").exists());
     assert!(!f.repo.join("fresh").exists());
+    // Git trees cannot record empty folders, but this one predates the turn.
+    assert!(f.repo.join("empty-before").is_dir());
+    assert!(!f.repo.join("empty-before/new.txt").exists());
     assert_eq!(
         std::fs::read_to_string(f.repo.join("existing/user.txt")).unwrap(),
         "user untracked\n"
@@ -926,4 +934,61 @@ fn finishing_a_turn_keeps_only_the_retained_number_of_turns() {
         .unwrap()
         .count();
     assert_eq!(saved, MAX_TURN_CHECKPOINTS);
+}
+
+#[test]
+fn pruning_keeps_an_old_baseline_that_the_latest_review_reuses() {
+    let f = Fixture::new();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let orphan = turn_ref("session", "orphan", "before");
+    dated_ref(&f.repo, &orphan, now - 60);
+    f.store.begin_turn("session", f.cwd(), "latest").unwrap();
+    f.write("a.txt", "latest\n");
+    f.store.finish_turn("session", f.cwd(), "latest").unwrap();
+    // Recovery pairs an orphaned baseline with the latest turn's result.
+    let dir = f.dir.join("checkpoints/session");
+    let mut review = read_review(&dir).unwrap().unwrap();
+    let old = String::from_utf8(run_git(&f.repo, &["rev-parse", &orphan]).unwrap()).unwrap();
+    review.latest.as_mut().unwrap().before = Some(old.trim().to_string());
+    write_review(&dir, &review).unwrap();
+
+    // Later, the recovered baseline's own turn exceeds both limits.
+    let pruned = f
+        .store
+        .prune_session_checkpoints("session", 1, Duration::ZERO)
+        .unwrap();
+    assert!(pruned.is_empty());
+    assert!(run_git(&f.repo, &["rev-parse", "--verify", &orphan]).is_ok());
+}
+
+#[test]
+fn forgetting_a_session_removes_refs_after_its_worktree_is_removed() {
+    let f = Fixture::new();
+    let worktree = f.dir.join("linked");
+    run_git(
+        &f.repo,
+        &["worktree", "add", "--detach", worktree.to_str().unwrap()],
+    )
+    .unwrap();
+    let cwd = worktree.to_str().unwrap();
+    f.store.begin_turn("session", cwd, "first").unwrap();
+    std::fs::write(worktree.join("a.txt"), "worktree change\n").unwrap();
+    f.store.finish_turn("session", cwd, "first").unwrap();
+    assert_eq!(refs(&f.repo, "refs/irgatos/checkpoints/session/").len(), 2);
+
+    run_git(
+        &f.repo,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(f
+        .store
+        .prune_session_checkpoints("session", 0, Duration::ZERO)
+        .unwrap()
+        .is_empty());
+    f.store.forget("session").unwrap();
+    assert!(refs(&f.repo, "refs/irgatos/checkpoints/session/").is_empty());
 }
