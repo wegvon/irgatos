@@ -642,6 +642,15 @@ fn session_for_bot(state: &PhoneState, bot_id: &str) -> Result<String, ApiError>
         .ok_or_else(|| ApiError::new(404, "That chat is no longer on this Mac."))
 }
 
+fn encoded_size(data: &str) -> usize {
+    let padding = if data.ends_with("==") {
+        2
+    } else {
+        usize::from(data.ends_with('='))
+    };
+    (data.len() / 4 * 3).saturating_sub(padding)
+}
+
 fn phone_upload(
     host: &PhoneLinkHost,
     actions: &mut dyn PhoneActions,
@@ -703,7 +712,7 @@ fn phone_upload(
                 "A piece of the file went missing. Attach it again.",
             ));
         }
-        let additional = data.len() / 4 * 3;
+        let additional = encoded_size(data);
         if current + additional > 20 * 1024 * 1024 {
             state.uploads.remove(id);
             return Err(ApiError::new(400, "Files up to 20 MB can be sent."));
@@ -1902,6 +1911,14 @@ mod tests {
         assert_eq!(image_mime(b"GIF89a-rest"), Some("image/gif"));
         assert_eq!(image_mime(b"RIFF1234WEBP-rest"), Some("image/webp"));
         assert_eq!(image_mime(b"plain text"), None);
+    }
+
+    #[test]
+    fn upload_size_excludes_base64_padding() {
+        assert_eq!(encoded_size("TQ=="), 1);
+        assert_eq!(encoded_size("TWE="), 2);
+        assert_eq!(encoded_size("TWFU"), 3);
+        assert_eq!(encoded_size(""), 0);
     }
 
     #[test]
