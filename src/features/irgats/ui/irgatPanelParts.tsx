@@ -333,7 +333,10 @@ export function ColorPicker({
  * Drafts too large to save, by Irgat and file, so leaving the page and
  * coming back keeps them to shorten instead of losing them.
  */
-const oversizedDrafts = new Map<string, string>();
+const oversizedDrafts = new Map<
+  string,
+  { text: string; base: { value: string; hash: string } }
+>();
 
 /**
  * One of the agent's files, edited in place in a box that grows with its
@@ -364,20 +367,20 @@ export function FileField({
   maxBytes?: number;
 }) {
   const draftKey = `${irgatId}:${file}`;
-  const [draft, setDraftText] = useState(
-    () => oversizedDrafts.get(draftKey) ?? value,
-  );
+  const kept = oversizedDrafts.get(draftKey);
+  const [draft, setDraftText] = useState(() => kept?.text ?? value);
+  // The version the draft started from; a newer one replaces a clean draft.
+  // A kept draft keeps its own, so a save over a newer file still conflicts.
+  const base = useRef(kept?.base ?? { value, hash });
   const setDraft = (text: string) => {
     setDraftText(text);
     if (maxBytes !== undefined && new TextEncoder().encode(text).length > maxBytes)
-      oversizedDrafts.set(draftKey, text);
+      oversizedDrafts.set(draftKey, { text, base: base.current });
     else oversizedDrafts.delete(draftKey);
   };
   const [conflict, setConflict] = useState(false);
   const tooLarge =
     maxBytes !== undefined && new TextEncoder().encode(draft).length > maxBytes;
-  // The version the draft started from; a newer one replaces a clean draft.
-  const base = useRef({ value, hash });
   if (base.current.hash !== hash && draft === base.current.value) {
     base.current = { value, hash };
     setDraft(value);

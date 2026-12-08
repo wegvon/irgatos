@@ -171,11 +171,11 @@ export function ingestMemoryBear(args: {
 }
 
 /**
- * Credentials written out in prose, quoted ones whole ("password: \"correct
- * horse\""), Turkish labels too, then the usual secret shapes.
+ * Credentials written out in prose, quoted ones whole, straight or curly
+ * ("password: “correct horse”"), Turkish labels too, then the usual secret shapes.
  */
 const LABELLED_CREDENTIAL =
-  /(?<![\p{L}\p{N}_])(passwords?|passwd|passphrase|pwd|parola(?:s[ıi])?|[şs]ifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|[^\s,;]+)/giu;
+  /(?<![\p{L}\p{N}_])(passwords?|passwd|passphrase|pwd|parola(?:s[ıi])?|[şs]ifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’|«[^»\n]*»|[^\s,;]+)/giu;
 
 export function scrubForMemory(text: string): string {
   // Whole private keys and known shapes first: a label in front of a key

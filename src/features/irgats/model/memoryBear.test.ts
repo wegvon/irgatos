@@ -164,6 +164,8 @@ it("strips labelled credentials whole, quoted and in Turkish", () => {
   for (const [text, secret, kept] of [
     ['the password: "correct horse battery staple" works', "horse", "works"],
     ["sunucu şifresi = Gizli123!, tamam", "Gizli123", "tamam"],
+    ["the password is “correct horse battery” ok", "battery", "ok"],
+    ["token: ‘one two three’ end", "three", "end"],
     ["api key is sk-live-abc and more", "sk-live", "and more"],
     [
       "private key: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY----- done",

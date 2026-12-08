@@ -503,7 +503,7 @@ fn strip_credentials(text: &str) -> String {
     static LABELLED: OnceLock<Regex> = OnceLock::new();
     let labelled = LABELLED.get_or_init(|| {
         Regex::new(
-            r#"(?i)\b(passwords?|passwd|passphrase|pwd|parola(?:sı)?|şifre(?:si)?|sifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;]+)"#,
+            r#"(?i)\b(passwords?|passwd|passphrase|pwd|parola(?:sı)?|şifre(?:si)?|sifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\r\n]+"|'[^'\r\n]+'|“[^”\r\n]+”|‘[^’\r\n]+’|«[^»\r\n]+»|[^\s,;]+)"#,
         )
         .expect("valid credential pattern")
     });
@@ -1082,7 +1082,7 @@ mod tests {
         let messages = vec![
             IngestMessage {
                 role: "user".into(),
-                content: "deploy with password: hunter2-secret and sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE1234 please\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----".into(),
+                content: "şifre: “doğru at pil zımbası” then deploy with password: hunter2-secret and sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE1234 please\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----".into(),
                 dialog_at: Some("2026-12-09T10:00:00+01:00".into()),
             },
             IngestMessage {
@@ -1114,6 +1114,7 @@ mod tests {
         assert_eq!(sent.len(), 2);
         let first = sent[0]["content"].as_str().unwrap();
         assert!(!first.contains("hunter2"), "{first}");
+        assert!(!first.contains("pil"), "{first}");
         assert!(!first.contains("sk-ant-"), "{first}");
         assert!(!first.contains("abc"), "{first}");
         assert!(first.contains("password: [REDACTED]"), "{first}");
