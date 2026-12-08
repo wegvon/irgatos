@@ -21,7 +21,8 @@ export type WorktreeSettings = {
   defaultPortRange: [number, number];
 };
 
-export type WorktreeSetupStatus = "running" | "succeeded" | "failed";
+/** `needs_trust`: the repository's committed setup waits for the user to trust it. */
+export type WorktreeSetupStatus = "running" | "succeeded" | "failed" | "needs_trust";
 
 export type WorktreeSetupEvent = {
   path: string;
@@ -33,6 +34,8 @@ export type WorktreeSetupEvent = {
   port: number | null;
   startedAt: number;
   finishedAt: number | null;
+  /** SHA-256 of `command`, set while it waits to be trusted. */
+  sha256?: string | null;
 };
 
 export const WORKTREE_SETUP_EVENT = "worktree-setup";
@@ -50,8 +53,16 @@ export const worktreePort = (cwd: string) =>
 export const worktreeSetupStatus = (path: string) =>
   invoke<WorktreeSetupEvent | null>("worktree_setup_status", { path });
 
-export const runWorktreeSetup = (path: string) =>
-  invoke<string | null>("worktree_setup_run", { path });
+/**
+ * Runs the worktree's setup again. With `trustSha256`, the hash of the
+ * command the user was shown, that exact committed command is trusted in
+ * this clone first.
+ */
+export const runWorktreeSetup = (path: string, trustSha256?: string) =>
+  invoke<string | null>(
+    "worktree_setup_run",
+    trustSha256 ? { path, trust: true, sha256: trustSha256 } : { path },
+  );
 
 export const listenWorktreeSetup = (
   handler: (event: WorktreeSetupEvent) => void,
@@ -173,6 +184,7 @@ export function subscribeSetupEvents(listener: () => void) {
 export function setupSummary(event: WorktreeSetupEvent): string {
   if (event.status === "running") return `Running ${event.command}`;
   if (event.status === "succeeded") return `Setup finished: ${event.command}`;
+  if (event.status === "needs_trust") return `Setup waits for your trust: ${event.command}`;
   const code = event.exitCode == null ? "" : ` (exit ${event.exitCode})`;
   return `Setup failed${code}: ${event.command}`;
 }

@@ -937,6 +937,7 @@ pub fn run() {
         }
         tauri::RunEvent::Exit => {
             handle.state::<remote::RemoteConnections>().shutdown();
+            worktree_lifecycle::stop_all_setups();
             reap_harness_children(handle);
             handoff_transcript::clear();
         }

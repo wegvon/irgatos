@@ -248,7 +248,7 @@ pub async fn git_worktree_create(
         let mut tree = create(&expand_home(&cwd), &branch, &base, existing)?;
         let path = PathBuf::from(&tree.path);
         tree.port = crate::worktree_lifecycle::ensure_port(&path);
-        tree.setup_command = crate::worktree_lifecycle::start_setup(app, &path);
+        tree.setup_command = crate::worktree_lifecycle::start_setup(app, &path, None);
         Ok(tree)
     })
     .await
@@ -293,7 +293,7 @@ fn copy_checkout_state(source: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn path_contains_symlink(root: &Path, relative: &str) -> bool {
+pub(crate) fn path_contains_symlink(root: &Path, relative: &str) -> bool {
     let mut current = root.to_path_buf();
     for part in relative.split('/') {
         current.push(part);
