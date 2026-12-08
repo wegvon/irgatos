@@ -266,6 +266,7 @@ struct EnginePhone {
     refresh_lock: Mutex<()>,
     refreshing: AtomicBool,
     dirty: AtomicU64,
+    headless: AtomicBool,
     hello: Mutex<Value>,
 }
 
@@ -1555,6 +1556,17 @@ pub(crate) fn local_engine_event(app: &AppHandle) {
     let Some(host) = app.try_state::<PhoneLinkHost>() else {
         return;
     };
+    if app.get_webview_window(WINDOW).is_some() {
+        if host.engine.headless.swap(false, Ordering::SeqCst) {
+            let _ = host.events.send(json!({"type":"resync"}));
+        }
+        return;
+    }
+    if !host.engine.headless.swap(true, Ordering::SeqCst) {
+        // The window projection and the native one have independent revision
+        // domains. Force a fresh hello instead of mixing them mid-stream.
+        let _ = host.events.send(json!({"type":"resync"}));
+    }
     if host.events.receiver_count() == 0 {
         return;
     }
