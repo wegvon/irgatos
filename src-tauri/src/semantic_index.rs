@@ -18,7 +18,7 @@ mod store;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -121,20 +121,24 @@ pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
     (config.enabled && !config.endpoint.trim().is_empty()).then_some(config.endpoint)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_settings(app: AppHandle) -> Result<Settings, String> {
     settings(&data_dir(&app)?)
 }
 
 /// `key`: None leaves the stored key alone, "" removes it. Semantic search
 /// only turns on with both an endpoint and a key.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_save_settings(
     app: AppHandle,
     enabled: bool,
     endpoint: String,
     key: Option<String>,
 ) -> Result<Settings, String> {
+    // The key and the endpoint live in two files; one save writes both
+    // before the next starts, so they always pair up.
+    static SAVES: Mutex<()> = Mutex::new(());
+    let _save = SAVES.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = data_dir(&app)?;
     let endpoint = endpoint.trim().to_string();
     if !endpoint.is_empty() {
@@ -209,7 +213,7 @@ fn status(store: &Store, root: &str, scope: &str) -> Result<ProjectStatus, Strin
 }
 
 /// Starts (or rebuilds) a project's index in the background.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_build(app: AppHandle, root: String, rebuild: bool) -> Result<(), String> {
     start(&app, &folder_key(&root)?, rebuild).map(|_| ())
 }

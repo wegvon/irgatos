@@ -90,7 +90,7 @@ pub struct ChatMeaningResult {
 }
 
 /// Starts a background refresh when the last one is stale. Cheap to call.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_semantic_warm(app: AppHandle) {
     if crate::semantic_index::embeddings_on(&app) && refresh_due() {
         spawn_refresh(app);
