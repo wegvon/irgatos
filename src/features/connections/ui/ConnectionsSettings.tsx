@@ -116,15 +116,16 @@ export function ConnectionsSettings() {
       clearTimeout(timer);
     };
   }, [jobId, updatingMachine]);
+  const promptId = job?.prompt?.id;
   useEffect(() => {
     setAnswer("");
     setAnswering(false);
-    if (job?.prompt)
+    if (promptId !== undefined)
       progress.current?.scrollIntoView?.({
         block: "nearest",
         behavior: "smooth",
       });
-  }, [job?.prompt?.id]);
+  }, [promptId]);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -151,10 +152,14 @@ export function ConnectionsSettings() {
                 !host.capabilities?.includes("usage.claudeCode");
               const questionsOutdated =
                 !host.capabilities?.includes("questions.longIds");
+              const liveUpdatesOutdated =
+                !host.capabilities?.includes("events.sse") ||
+                !host.capabilities?.includes("providers.refresh");
               const update =
                 filesOutdated ||
                 questionsOutdated ||
                 usageOutdated ||
+                liveUpdatesOutdated ||
                 !host.capabilities?.includes("git.worktreeCreate.busy") ||
                 !host.capabilities?.includes("git.worktreeRemove");
               if (filesOutdated)
@@ -168,8 +173,10 @@ export function ConnectionsSettings() {
               else if (questionsOutdated)
                 label =
                   "Connected · host update needed to answer long questions";
-              else if (update)
+              else if (!host.capabilities?.includes("git.worktreeRemove"))
                 label = "Connected · host update needed to delete worktrees";
+              else if (liveUpdatesOutdated)
+                label = "Connected · host update needed for live updates";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,

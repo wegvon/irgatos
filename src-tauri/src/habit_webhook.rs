@@ -265,7 +265,7 @@ pub(crate) fn sync(
 
 /// The app passes every habit trigger token it knows; an empty list closes
 /// the port.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn habit_webhook_sync(app: AppHandle, tokens: Vec<String>) -> HabitWebhookInfo {
     sync(tokens, move |event| {
         let _ = app.emit(HABIT_WEBHOOK_EVENT, event);

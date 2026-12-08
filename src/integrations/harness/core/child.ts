@@ -27,6 +27,12 @@ export function hasHeadlessChildBackend(): boolean {
   return backend !== undefined;
 }
 
+/** Shared MCP bridge launches (Settings > MCP) from the desktop, or from the
+ * headless host, which has them only when it runs beside the desktop. */
+export function sharedMcpSpecs<T>(): Promise<T> {
+  return invoke<T>("shared_mcp_specs");
+}
+
 /** Provider-owned transcript files are read on the machine running the child. */
 export function readHarnessTextFile(path: string): Promise<string> {
   return invoke<string>(backend ? "harness_read_text_file" : "read_text_file", {

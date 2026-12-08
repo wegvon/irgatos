@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { irgatSessionIds as allIrgatSessionIds, listIrgats } from "../../irgats/model/irgat";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  irgatSessionIds as allIrgatSessionIds,
+  irgatsView,
+  subscribeIrgats,
+} from "../../irgats/model/irgat";
 import type { Session } from "../../sessions/model/session";
 import {
   REMOTE_AGENT_SESSIONS_CHANGED,
@@ -71,9 +75,13 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
 
   const sessionIdsKey = sessions.map((session) => session.id).join("\u0000");
   // A card linked to a session on another machine follows it from there.
-  const [remoteKnown, setRemoteKnown] = useState(0);
+  // Rewrapped whenever another machine's sessions change, so the links re-read it.
+  const [remoteKnown, setRemoteKnown] = useState(() => ({
+    projectOf: remoteAgentSessionProject,
+  }));
   useEffect(() => {
-    const changed = () => setRemoteKnown((value) => value + 1);
+    const changed = () =>
+      setRemoteKnown({ projectOf: remoteAgentSessionProject });
     window.addEventListener(REMOTE_AGENT_SESSIONS_CHANGED, changed);
     return () =>
       window.removeEventListener(REMOTE_AGENT_SESSIONS_CHANGED, changed);
@@ -83,15 +91,15 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
     return [...links.values()].flatMap((link) => {
       const cwd = local.has(link.sessionId)
         ? undefined
-        : remoteAgentSessionProject(link.sessionId);
+        : remoteKnown.projectOf(link.sessionId);
       return cwd ? [{ sessionId: link.sessionId, cwd, project: link.project }] : [];
     });
   }, [links, sessionIdsKey, remoteKnown]);
   const remoteStates = useRemoteAgentSessionStates(remoteLinked);
-  // The roster only changes alongside the set of loaded sessions.
+  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const irgatSessionIds = useMemo(
-    () => new Set(listIrgats().flatMap(allIrgatSessionIds)),
-    [sessionIdsKey],
+    () => new Set(roster.flatMap(allIrgatSessionIds)),
+    [roster],
   );
 
   const live = useMemo(() => {

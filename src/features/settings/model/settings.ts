@@ -22,6 +22,7 @@ export type SettingsSectionId =
   | "connections"
   | "appearance"
   | "keybindings"
+  | "diagnostics"
   | "chat"
   | "voice"
   | "adhd"
@@ -85,6 +86,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "Every shortcut the workspace handles, from the app menu and the key handler.",
     keywords: "shortcut hotkey keyboard binding",
+  },
+  {
+    id: "diagnostics",
+    group: "app",
+    label: "Diagnostics",
+    description:
+      "What Irgatos is running and storing right now, and a report to share when something goes wrong. It never includes a token, password or key.",
+    keywords:
+      "health status debug report processes terminal pty engine database sqlite wal snapshot ssh tunnel phone relay browser access",
   },
   {
     id: "chat",
@@ -326,6 +336,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Headless browser for Irgats",
     keywords:
       "lightpanda headless browser cdp habits background research scraping playwright",
+  },
+  {
+    id: "local-engine",
+    section: "connections",
+    label: "Local engine",
+    keywords:
+      "local engine host background loopback claude antigravity vibe keep running window closed",
   },
   {
     id: "new-chat-worktree",
@@ -1153,6 +1170,31 @@ export function subscribeNewChatWorktree(onStoreChange: () => void) {
     window.removeEventListener(NEW_CHAT_WORKTREE_CHANGE_EVENT, onStoreChange);
 }
 
+const LOCAL_ENGINE_MODE_KEY = "irgat.localEngineMode";
+
+/** Fired on `window` when the local engine is turned on or off. */
+export const LOCAL_ENGINE_MODE_CHANGE_EVENT = "irgat:local-engine-mode-change";
+
+/** Whether local Claude, Antigravity and Vibe chats run in the desktop's
+ * bundled host instead of this window. Off by default until it replaces the
+ * in-window adapters; turning it off falls straight back to them. */
+export function loadLocalEngineMode(): boolean {
+  return readFlag(LOCAL_ENGINE_MODE_KEY) ?? false;
+}
+
+export function saveLocalEngineMode(value: boolean) {
+  writeFlag(LOCAL_ENGINE_MODE_KEY, value);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(LOCAL_ENGINE_MODE_CHANGE_EVENT));
+}
+
+export function subscribeLocalEngineMode(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(LOCAL_ENGINE_MODE_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(LOCAL_ENGINE_MODE_CHANGE_EVENT, onStoreChange);
+}
+
 const IRGATS_ENABLED_KEY = "irgat.monosEnabled";
 
 export const IRGATS_ENABLED_DEFAULT = true;
@@ -1812,8 +1854,9 @@ export function subscribeKeybindings(onStoreChange: () => void) {
   };
 }
 
-export function currentKeybindings(): KeybindingRow[] {
-  const overrides = loadKeybindingOverrides();
+export function currentKeybindings(
+  overrides: KeybindingOverrides = loadKeybindingOverrides(),
+): KeybindingRow[] {
   return KEYBINDINGS.map((row) => {
     if (row.command === "App: Quick Composer") {
       return {

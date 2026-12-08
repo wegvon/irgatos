@@ -306,11 +306,16 @@ export function ProjectRail({
     onOpenNotificationSettings,
     onOpen: () => setInboxMenu(null),
   });
+  const {
+    dismiss: dismissProjectMenu,
+    close: closeProjectMenu,
+    isOpen: projectMenuOpen,
+  } = projectMenu;
   useEffect(() => {
     if (visible) return;
-    projectMenu.dismiss();
+    dismissProjectMenu();
     setInboxMenu(null);
-  }, [visible]);
+  }, [visible, dismissProjectMenu]);
   const notificationPreferences = useProjectNotificationPreferences();
   const allProjects = useMemo(
     () => collectRailProjects(recents, cwd),
@@ -385,12 +390,12 @@ export function ProjectRail({
   }, [allProjects]);
 
   useEffect(() => {
-    if (!projectMenu.isOpen) return;
-    const onScroll = () => projectMenu.close();
+    if (!projectMenuOpen) return;
+    const onScroll = () => closeProjectMenu();
     const scrollParent = scrollRef.current ?? window;
     scrollParent.addEventListener("scroll", onScroll, true);
     return () => scrollParent.removeEventListener("scroll", onScroll, true);
-  }, [projectMenu.isOpen]);
+  }, [projectMenuOpen, closeProjectMenu]);
 
   const onProjectContextMenu = (
     path: string,

@@ -275,6 +275,8 @@ export function IrgatComposer({
     setComposerDraft(sessionId, next);
     onDraftChange?.(next);
   };
+  const updateRef = useRef(update);
+  updateRef.current = update;
   const emojiButton = useRef<HTMLButtonElement>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   // Where the pick goes: the field's selection when the picker opened.
@@ -307,7 +309,7 @@ export function IrgatComposer({
     );
     consumedQuote.current = next.consumedId;
     if (next.changed) {
-      update(next.draft);
+      updateRef.current(next.draft);
       if (enabled) field.current?.focus();
     }
     if (next.consumedId != null) onQuoteRequestConsumed?.(next.consumedId);

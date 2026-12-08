@@ -42,7 +42,7 @@ The same block works for Claude Desktop, Cursor and others.
 | `irgatos_instances` | Irgatos apps it can reach and how many chats each has, by state |
 | `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses, models and their effort levels |
 | `irgatos_delegate` | Start an agent chat in a project (local or remote host), optionally on a `model` (id, short or display name) and `effort` → `sessionId` |
-| `irgatos_wait` | Block up to 50 s until the chat finishes or needs input |
+| `irgatos_wait` | Block up to 50 s until the chat finishes or needs input (woken by the app's `/api/events` stream, polling every 1.5 s without it) |
 | `irgatos_status` | State, current step, pending approvals/questions, last reply, transcript |
 | `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count); filter by host |
 | `irgatos_send` | Follow-up message to a chat |

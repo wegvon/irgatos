@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { WebReadAction, WebWriteAction } from "../../../contracts/actions";
 import {
   agentDurationMs,
   agentSummary,
@@ -239,7 +240,7 @@ export const WEB_AGENTS_READS = [
   "irgat",
   "irgatOptions",
   "voice",
-] as const;
+] as const satisfies readonly WebReadAction[];
 export const WEB_AGENTS_WRITES = [
   "automationRun",
   "automationEnabled",
@@ -255,7 +256,7 @@ export const WEB_AGENTS_WRITES = [
   "dictateChunk",
   "dictateFinish",
   "live",
-] as const;
+] as const satisfies readonly WebWriteAction[];
 const ACTIONS = new Set<string>([...WEB_AGENTS_READS, ...WEB_AGENTS_WRITES]);
 
 export function isWebAgentsAction(action: string): boolean {

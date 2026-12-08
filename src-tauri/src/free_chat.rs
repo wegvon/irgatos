@@ -37,7 +37,7 @@ pub(crate) fn ensure_scratch_dir(home: Option<&Path>, temp: &Path) -> Result<Pat
     Ok(dir)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn free_chat_scratch_dir() -> Result<String, String> {
     let home = crate::dirs_home().map(PathBuf::from);
     ensure_scratch_dir(home.as_deref(), &std::env::temp_dir())

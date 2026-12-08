@@ -9,7 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { UserQuestionReply } from "../../../integrations/harness";
 import { loadRemoteSession, remoteRequest } from "../../connections/model/connections";
-import type { RemoteMachine } from "../../connections/model/protocol";
+import type { HostSession, RemoteMachine } from "../../connections/model/protocol";
 import {
   listRemoteAgentSessions,
   remoteAgentMachine,
@@ -83,15 +83,53 @@ async function running(sessionId: string) {
   return { machine, runId: snapshot.runId };
 }
 
-/** The app's other machines, through its own connections. */
+/**
+ * The host's own refusal (a revoked credential, a changed identity, a machine the user
+ * removed), which is final. Anything else failed on the way to it, such as an unreachable
+ * machine, a down SSH tunnel or a timeout, and keeps the last good read.
+ */
+export function hostRefused(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.startsWith("Host rejected request") ||
+    message.startsWith("Host identity changed") ||
+    message.startsWith("Machine is no longer connected") ||
+    (/^Host returned HTTP 4\d\d\b/.test(message) && !/^Host returned HTTP (408|429)\b/.test(message))
+  );
+}
+
+/**
+ * The app's other machines, through its own connections. A read that fails on the way keeps
+ * the last good one; a host's answer, its refusal, or the user removing the machine drops it.
+ */
 export function appRemoteHost(): RemoteHost {
+  /** The last chats shown per remote project. */
+  let shownBy = new Map<string, RemoteChat[]>();
+  /** The last snapshot per chat, so a refresh only syncs what changed. */
+  let known = new Map<string, HostSession>();
   return {
     async chats() {
-      const machines = await invoke<RemoteMachine[]>("remote_machines").catch(() => [] as RemoteMachine[]);
-      const out: RemoteChat[] = [];
+      // Without the machine list nothing is known for sure; the phone keeps what it has.
+      const machines = await invoke<RemoteMachine[]>("remote_machines");
+      const nextShown = new Map<string, RemoteChat[]>();
+      const nextKnown = new Map<string, HostSession>();
+      const keep = (chat: RemoteChat, into: RemoteChat[]) => {
+        into.push(chat);
+        const snapshot = known.get(chat.sessionId);
+        if (snapshot) nextKnown.set(chat.sessionId, snapshot);
+      };
       for (const machine of machines) {
         for (const project of remoteProjectsOn(machine.environmentId)) {
-          const listed = await listRemoteAgentSessions(project.key).catch(() => []);
+          const previous = shownBy.get(project.key) ?? [];
+          const chats: RemoteChat[] = [];
+          nextShown.set(project.key, chats);
+          let listed;
+          try {
+            listed = await listRemoteAgentSessions(project.key);
+          } catch (error) {
+            if (!hostRefused(error)) for (const chat of previous) keep(chat, chats);
+            continue;
+          }
           const shown = listed
             .filter((chat) => !chat.archived)
             .sort((a, b) => Number(b.busy) - Number(a.busy))
@@ -99,16 +137,21 @@ export function appRemoteHost(): RemoteHost {
           const section = `${machine.name} · ${label(project.cwd)}`;
           for (const chat of shown) {
             try {
-              const snapshot = await loadRemoteSession(machine.id, chat.id);
+              const snapshot = await loadRemoteSession(machine.id, chat.id, known.get(chat.id));
+              nextKnown.set(chat.id, snapshot);
               const session = remoteAgentSession(project.key, snapshot);
-              out.push({ sessionId: chat.id, section, session: remoteWebSession(session, section) });
-            } catch {
-              // A chat that can't be read now is left out until it can.
+              chats.push({ sessionId: chat.id, section, session: remoteWebSession(session, section) });
+            } catch (error) {
+              // Still listed but unreachable now: shown as last read until it can be read.
+              const last = previous.find((entry) => entry.sessionId === chat.id);
+              if (last && !hostRefused(error)) keep(last, chats);
             }
           }
         }
       }
-      return out;
+      shownBy = nextShown;
+      known = nextKnown;
+      return [...nextShown.values()].flat();
     },
     async send(sessionId, text, requestId) {
       await sendRemoteAgentSession(sessionId, text, requestId);

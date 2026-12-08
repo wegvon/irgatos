@@ -214,7 +214,11 @@ export function FeedView({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const interests = overview?.interests ?? [];
+  const overviewInterests = overview?.interests;
+  const interests = useMemo(
+    () => overviewInterests ?? [],
+    [overviewInterests],
+  );
   const titleOf = useCallback(
     (id: string | null) => interests.find((i) => i.id === id)?.title ?? "",
     [interests],

@@ -52,7 +52,12 @@ export function useWorkspaceNavigation(options: Options) {
   const mounted = useRef(true);
   const moving = useRef(new Set<string>());
   const memory = useRef(new Map<string, string>());
-  const [revision, refreshPins] = useState(0);
+  // A new wrapper each time a pin changes, so views reading the live map
+  // know when to read it again.
+  const [pinned, setPinned] = useState(() => ({
+    map: options.pins as ReadonlyMap<string, string>,
+    revision: 0,
+  }));
   const [pending, setPending] = useState<Request | null>(null);
   const [error, setError] = useState<{
     project: string;
@@ -180,7 +185,10 @@ export function useWorkspaceNavigation(options: Options) {
           // superseded move never changes focus or pins an unrelated tab.
           if (view.pins.get(tabId) !== path) {
             view.pins.set(tabId, path);
-            refreshPins((value) => value + 1);
+            setPinned((value) => ({
+              map: view.pins,
+              revision: value.revision + 1,
+            }));
           }
           memory.current.set(key, tabId);
           setWorktreeFocus(next.project, next.focus);
@@ -242,7 +250,10 @@ export function useWorkspaceNavigation(options: Options) {
     const path = worktreeFocus(project)?.path ?? project;
     if (view.pins.get(tab.id) !== path) {
       view.pins.set(tab.id, path);
-      refreshPins((value) => value + 1);
+      setPinned((value) => ({
+              map: view.pins,
+              revision: value.revision + 1,
+            }));
     }
     memory.current.set(workspaceKey(project, path), tab.id);
   }, [options.project, options.activeTabId, focusedId]);
@@ -283,6 +294,7 @@ export function useWorkspaceNavigation(options: Options) {
     isSwitching,
     pending,
     error,
-    revision,
+    revision: pinned.revision,
+    pinned,
   };
 }

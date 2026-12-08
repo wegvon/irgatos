@@ -13,12 +13,17 @@ import type {
   HarnessEvent,
   HarnessSessionInput,
 } from "../src/integrations/harness/core/types";
+import { planFork, forkedSession } from "../src/features/sessions/model/forkSession";
+import { lastUserTurnStartIndex } from "../src/features/sessions/model/editLastTurn";
+import { wrapHandoffPrompt } from "../src/features/sessions/model/handoff";
 import {
   HARNESS_LABEL,
   RUNTIME_MODES,
   canReplaceSessionTitle,
   formatSessionTitle,
   titleFromPrompt,
+  type Attachment,
+  type QueuedMessage,
   type Session,
 } from "../src/features/sessions/model/session";
 import { namedWorktreeBranch } from "../src/features/source-control/model/worktrees";
@@ -28,10 +33,14 @@ import {
   type HostSession,
   type CommandReceipt,
   type RemoteProvider,
+  type SessionSync,
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
 import { HostStore } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
+import { isNamedAccountId } from "./claude-accounts";
+
+const MAX_QUEUED = 20;
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -74,6 +83,31 @@ function modelSettings(value: unknown): Record<string, string> {
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
+/** A user message and its uploaded files; text may be empty only with files. */
+function message(v: Record<string, unknown>) {
+  const attachments = parseRemoteAttachments(v.attachments);
+  if (
+    typeof v.text !== "string" ||
+    v.text.length > 256_000 ||
+    v.text.includes("\0") ||
+    (!v.text.trim() && attachments.length === 0)
+  )
+    throw new Error("Invalid prompt");
+  return { text: v.text, ...(attachments.length ? { attachments } : {}) };
+}
+
+const isUserTurn = (block: Session["blocks"][number]) =>
+  block.role === "user" && !block.draft;
+
+/** Images small enough for a vision model travel inline. */
+function withImageData(attachments: Attachment[] = []): Attachment[] {
+  return attachments.map((file) =>
+    isVisionImage(file.mimeType) && file.path && file.size <= 20 * 1024 * 1024
+      ? { ...file, data: readFileSync(file.path).toString("base64") }
+      : file,
+  );
+}
+
 export function parseCommand(input: unknown): HostCommand {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Invalid command");
@@ -92,6 +126,18 @@ export function parseCommand(input: unknown): HostCommand {
         !/^irgat\/[a-z0-9]{8}$/.test(v.autoWorktreeBranch))
     )
       throw new Error("Invalid automatically created worktree branch");
+    const account =
+      v.providerAccountId === undefined || v.providerAccountId === "default"
+        ? undefined
+        : v.providerAccountId;
+    if (account !== undefined && (v.harness !== "claude" || !isNamedAccountId(account)))
+      throw new Error("Invalid provider account");
+    if (
+      v.resumeProviderSessionId !== undefined &&
+      (typeof v.resumeProviderSessionId !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,200}$/.test(v.resumeProviderSessionId))
+    )
+      throw new Error("Invalid provider session to resume");
     return {
       type: "create",
       commandId,
@@ -108,9 +154,37 @@ export function parseCommand(input: unknown): HostCommand {
         ? { modelSettings: modelSettings(v.modelSettings) }
         : {}),
       runtimeMode: v.runtimeMode as Session["runtimeMode"],
+      ...(account ? { providerAccountId: account } : {}),
+      ...(v.resumeProviderSessionId !== undefined
+        ? { resumeProviderSessionId: v.resumeProviderSessionId as string }
+        : {}),
     };
   }
   const sessionId = text(v.sessionId, "session ID");
+  if (v.type === "queue") {
+    if (v.intent !== undefined && !["default", "plan", "build"].includes(String(v.intent)))
+      throw new Error("Invalid turn intent");
+    return {
+      type: "queue",
+      commandId,
+      sessionId,
+      ...message(v),
+      ...(v.intent ? { intent: v.intent as "default" | "plan" | "build" } : {}),
+    };
+  }
+  if (v.type === "unqueue")
+    return { type: "unqueue", commandId, sessionId, queuedId: text(v.queuedId, "queued message ID") };
+  if (v.type === "fork")
+    return {
+      type: "fork",
+      commandId,
+      sessionId,
+      ...(v.throughBlockId !== undefined
+        ? { throughBlockId: text(v.throughBlockId, "block ID") }
+        : {}),
+    };
+  if (v.type === "editLastUserMessage")
+    return { type: "editLastUserMessage", commandId, sessionId, ...message(v) };
   if (v.type === "configure") {
     if (!RUNTIME_MODES.includes(v.runtimeMode as never))
       throw new Error("Invalid permission mode");
@@ -184,6 +258,8 @@ export function parseCommand(input: unknown): HostCommand {
   const runId = text(v.runId, "run ID");
   if (v.type === "cancel")
     return { type: "cancel", commandId, sessionId, runId };
+  if (v.type === "steer")
+    return { type: "steer", commandId, sessionId, runId, ...message(v) };
   if (!Number.isSafeInteger(v.requestId) || Number(v.requestId) < 0)
     throw new Error("Invalid request ID");
   const requestId = Number(v.requestId);
@@ -254,8 +330,25 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+/** A persisted session change, published once its revision is committed.
+ * `rev` is the session's revision, which the event journal is keyed by. */
+export type HostLiveEvent =
+  | {
+      type: "session";
+      sessionId: string;
+      projectId: string;
+      rev: number;
+      /** What changed since revision `rev - 1`. */
+      sync: SessionSync;
+    }
+  | { type: "deleted"; sessionId: string; projectId: string; rev: number };
+
+/** Below the desktop's 30-second RPC timeout, so a queued write never starts
+ * after its caller has given up on it. */
+const GIT_QUEUE_WAIT_MS = 10_000;
+
 export class HostEngine {
-  private switchingProjects = new Set<string>();
+  private switchingProjects = new Map<string, Promise<void>>();
   private running = new Map<
     string,
     { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean }
@@ -271,6 +364,7 @@ export class HostEngine {
   >();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private closing = false;
+  private listeners = new Set<(event: HostLiveEvent) => void>();
 
   constructor(
     readonly store: HostStore,
@@ -290,11 +384,15 @@ export class HostEngine {
           { type: "interrupted" },
         );
       }
+      // A fork still copying when the host stopped starts from its recap.
+      if (value.forking)
+        this.save({ ...this.store.session(value.session.id), forking: undefined }, { type: "session.forked", native: false });
       if (value.session.providerSessionId)
         this.provider(value.session.harness).bind(
           value.session.id,
           value.session.providerSessionId,
           value.session.cwd,
+          value.session.providerAccountId,
         );
     }
   }
@@ -308,25 +406,63 @@ export class HostEngine {
     return this.store.addProject(cwd, basename(cwd));
   }
 
+  /** Runs `action` while no turn uses any of the projects, which together
+   * expose one checkout. Concurrent Git writes queue behind each other instead
+   * of failing, and new turns are refused until the queue drains. A write that
+   * waits longer than `waitMs` fails rather than starting after the desktop
+   * has stopped waiting for it. */
   async withIdleProject<T>(
-    projectId: string,
+    projectIds: string | readonly string[],
     action: () => Promise<T>,
+    waitMs = GIT_QUEUE_WAIT_MS,
   ): Promise<T> {
-    if (this.switchingProjects.has(projectId))
-      throw new Error("A branch switch is already in progress");
-    if (
-      this.store
-        .summaries(projectId)
-        .some((session) => session.status === "running")
-    )
-      throw new Error(
-        "Wait for running host sessions before switching branches",
-      );
-    this.switchingProjects.add(projectId);
+    const ids = [...new Set(typeof projectIds === "string" ? [projectIds] : projectIds)];
+    const idle = () => {
+      if (
+        ids.some((id) =>
+          this.store.summaries(id).some((session) => session.status === "running"),
+        )
+      )
+        throw new Error(
+          "Wait for running host sessions before changing this working copy",
+        );
+    };
+    idle();
+    const previous = ids.flatMap((id) => this.switchingProjects.get(id) ?? []);
+    let timedOut = false;
+    const run = (async () => {
+      if (previous.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          Promise.all(previous).then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), waitMs);
+          }),
+        ]);
+        clearTimeout(timer);
+        timedOut = !finished;
+        if (timedOut)
+          throw new Error(
+            "Another Git operation is still running on the host. Try again shortly.",
+          );
+        idle();
+      }
+      return action();
+    })();
+    // Later writes wait for earlier ones even when this one gave up early.
+    const tail = Promise.all([...previous, run.catch(() => {})]).then(() => {});
+    for (const id of ids) this.switchingProjects.set(id, tail);
+    const release = () => {
+      for (const id of ids)
+        if (this.switchingProjects.get(id) === tail)
+          this.switchingProjects.delete(id);
+    };
     try {
-      return await action();
+      return await run;
     } finally {
-      this.switchingProjects.delete(projectId);
+      // A write that gave up early holds its place until those before it end.
+      if (timedOut) void tail.then(release);
+      else release();
     }
   }
 
@@ -336,21 +472,61 @@ export class HostEngine {
     return provider;
   }
 
+  /** Receives every committed session change until the returned function
+   * is called. Listeners run synchronously and must not throw. */
+  subscribe(listener: (event: HostLiveEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(event: HostLiveEvent): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.debug("[irgat] live event listener", error);
+      }
+    }
+  }
+
+  /** Publishes the stored state of a session just after it was committed. */
+  private publish(saved: HostSession): void {
+    if (!this.listeners.size) return;
+    const id = saved.session.id;
+    this.emit({
+      type: "session",
+      sessionId: id,
+      projectId: saved.projectId,
+      rev: saved.revision,
+      sync: this.store.sync(id, saved.revision > 1 ? saved.revision - 1 : undefined),
+    });
+  }
+
   private save(value: HostSession, event: unknown): HostSession {
-    return this.store.transaction(() =>
+    const saved = this.store.transaction(() =>
       this.store.save(
         { ...value, revision: value.revision + 1, updatedAt: Date.now() },
         event,
       ),
     );
+    this.publish(saved);
+    return saved;
   }
 
   updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1]) {
     this.flush(id);
     const summary = this.store.updateSession(id, patch);
+    const saved = this.store.session(id);
     const live = this.live.get(id);
-    if (live) live.value = this.store.session(id);
+    if (live) live.value = saved;
+    this.publish(saved);
     return summary;
+  }
+
+  deleteSession(id: string): void {
+    const { projectId, revision } = this.store.session(id);
+    this.store.deleteSession(id);
+    this.emit({ type: "deleted", sessionId: id, projectId, rev: revision });
   }
 
   private flush(id: string): void {
@@ -408,6 +584,7 @@ export class HostEngine {
               id,
               latest.session.providerSessionId,
               latest.session.cwd,
+              latest.session.providerAccountId,
             );
         } catch (error) {
           console.error(
@@ -430,6 +607,16 @@ export class HostEngine {
       .digest("hex");
     const previous = this.store.receipt(command.commandId, signature);
     if (previous) return previous;
+    return this.execute(command, signature);
+  }
+
+  /** Applies a command. Follow-ups the host sends from a session's queue
+   * carry no receipt: no client can retry them. */
+  private execute(
+    command: HostCommand,
+    signature?: string,
+    queued?: QueuedMessage,
+  ): CommandReceipt {
     // Commands apply to the latest state, including batched stream output.
     if (command.type !== "create") this.flush(command.sessionId);
     let effect: ((saved: HostSession) => void) | undefined;
@@ -438,8 +625,8 @@ export class HostEngine {
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
-          throw new Error("Wait for the branch switch to finish");
-        this.provider(command.harness);
+          throw new Error("Wait for the Git operation on the host to finish");
+        const provider = this.provider(command.harness);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
         value = {
@@ -456,21 +643,41 @@ export class HostEngine {
             model: command.model,
             runtimeMode: command.runtimeMode,
             modelSettings: command.modelSettings ?? {},
+            ...(command.providerAccountId
+              ? { providerAccountId: command.providerAccountId }
+              : {}),
             title: "New remote session",
             ...(command.autoWorktreeBranch
               ? { branch: command.autoWorktreeBranch, worktreeCwd: cwd }
               : {}),
+            ...(command.resumeProviderSessionId
+              ? { providerSessionId: command.resumeProviderSessionId }
+              : {}),
             blocks: [],
           },
         };
+        // Continues a conversation the desktop started before it used this
+        // host, so the provider keeps its context.
+        const resume = command.resumeProviderSessionId;
+        if (resume)
+          effect = (saved) =>
+            provider.bind(
+              saved.session.id,
+              resume,
+              saved.session.cwd,
+              saved.session.providerAccountId,
+            );
       } else {
         value = this.store.session(command.sessionId);
         if (
-          (command.type === "send" || command.type === "compact") &&
+          (command.type === "send" ||
+            command.type === "compact" ||
+            command.type === "editLastUserMessage") &&
           this.switchingProjects.has(value.projectId)
         )
-          throw new Error("Wait for the branch switch to finish");
+          throw new Error("Wait for the Git operation on the host to finish");
         const provider = this.provider(value.session.harness);
+        const sessionId = value.session.id;
         if (command.type === "configure") {
           if (value.status === "running")
             throw new Error(
@@ -532,9 +739,120 @@ export class HostEngine {
               ),
             },
           };
-        } else if (command.type === "send" || command.type === "compact") {
+        } else if (command.type === "queue") {
+          value = this.enqueue(value, {
+            id: command.commandId,
+            text: command.text,
+            attachments: resolveAttachments(this.store, command.attachments ?? []),
+            ...(command.intent ? { intent: command.intent } : {}),
+          });
+          // Adding a follow-up resumes a queue that a stop paused.
+          value = { ...value, session: { ...value.session, queueStatus: undefined } };
+          effect = () => this.drainQueue(sessionId);
+        } else if (command.type === "unqueue") {
+          const queue = value.session.queuedMessages ?? [];
+          if (!queue.some((item) => item.id === command.queuedId))
+            throw new Error("Queued message not found");
+          const rest = queue.filter((item) => item.id !== command.queuedId);
+          value = {
+            ...value,
+            session: {
+              ...value.session,
+              queuedMessages: rest.length ? rest : undefined,
+              ...(rest.length ? {} : { queueStatus: undefined }),
+            },
+          };
+        } else if (command.type === "fork") {
+          const source = value;
+          if (source.session.worktreeRemoved)
+            throw new Error("Select a working copy before forking this session");
+          const through = command.throughBlockId
+            ? source.session.blocks.findIndex((block) => block.id === command.throughBlockId)
+            : source.session.blocks.length - 1;
+          if (through < 0) throw new Error("Fork point not found");
+          // A fork keeps whole turns: Claude's transcript copy can only be cut
+          // before a user prompt, so the visible copy ends there too.
+          const nextTurn = source.session.blocks.findIndex(
+            (block, index) => index > through && isUserTurn(block),
+          );
+          const end = nextTurn < 0 ? source.session.blocks.length - 1 : nextTurn - 1;
+          const plan = planFork(source.session, [source.session.blocks[end]]);
+          if (!plan) throw new Error("There is no message to fork from yet");
+          const providerSessionId = source.session.providerSessionId;
+          const native = !!provider.fork && !!providerSessionId;
+          const now = Date.now();
+          value = {
+            projectId: source.projectId,
+            revision: 0,
+            status: "idle",
+            createdAt: now,
+            updatedAt: now,
+            ...(source.folder ? { folder: source.folder } : {}),
+            ...(native ? { forking: true } : {}),
+            session: forkedSession({
+              source: source.session,
+              plan,
+              fresh: {
+                id: randomUUID(),
+                cwd: source.session.cwd,
+                harness: source.session.harness,
+                model: source.session.model,
+                runtimeMode: source.session.runtimeMode,
+                modelSettings: source.session.modelSettings,
+                title: "",
+                blocks: [],
+              },
+              dividerId: randomUUID(),
+              // The recap stays until the provider copy is in place.
+              providerSessionId: null,
+            }),
+          };
+          if (native)
+            effect = (saved) => {
+              void provider
+                .fork!({
+                  providerSessionId: providerSessionId!,
+                  providerAccountId: source.session.providerAccountId,
+                  keepTurns: plan.keepTurns,
+                  nextPrompt: plan.nextPrompt,
+                })
+                .catch((error) => {
+                  console.debug("[irgat] provider fork", error);
+                  return null;
+                })
+                .then((forkId) => this.finishFork(saved.session.id, forkId));
+            };
+        } else if (
+          command.type === "send" ||
+          command.type === "compact" ||
+          command.type === "editLastUserMessage"
+        ) {
           if (value.status === "running")
             throw new Error("This session is already running");
+          if (value.forking)
+            throw new Error("Wait for the fork to finish copying the conversation");
+          const editing = command.type === "editLastUserMessage";
+          const original = value.session.blocks;
+          const editIndex = editing ? lastUserTurnStartIndex(value.session.blocks) : -1;
+          if (editing && !provider.rewindLastTurn)
+            throw new Error(
+              `${HARNESS_LABEL[value.session.harness]} cannot edit the last message`,
+            );
+          if (editing && editIndex < 0) throw new Error("There is no message to edit");
+          const replaced = editing ? value.session.blocks[editIndex] : undefined;
+          const kept = editing
+            ? value.session.blocks.slice(0, editIndex)
+            : value.session.blocks;
+          const rewind = replaced
+            ? {
+                sessionId,
+                cwd: value.session.cwd,
+                providerSessionId: value.session.providerSessionId,
+                providerAccountId: value.session.providerAccountId,
+                keepTurns: kept.filter(isUserTurn).length,
+                replacedPrompt: replaced.text,
+              }
+            : undefined;
           if (command.type === "compact" && !provider.compact)
             throw new Error(
               "Context compaction is unavailable for this provider",
@@ -564,15 +882,20 @@ export class HostEngine {
               plan.plan?.status === "built")
           )
             throw new Error("Plan is not ready to build");
-          const attachments =
-            command.type === "send"
-              ? (draft?.attachments ??
-                resolveAttachments(this.store, command.attachments ?? []))
-              : [];
+          const attachments: Attachment[] =
+            command.type === "compact"
+              ? []
+              : (queued?.attachments ??
+                (command.type === "send" ? draft?.attachments : undefined) ??
+                resolveAttachments(this.store, command.attachments ?? []));
           const runId = randomUUID();
           const firstTurn =
             command.type === "send" &&
             !value.session.blocks.some((block) => !block.draft);
+          const handoff = command.type === "compact" ? undefined : value.session.handoffCard;
+          const queue = queued
+            ? value.session.queuedMessages?.filter((item) => item.id !== queued.id)
+            : value.session.queuedMessages;
           const placeholderTitle =
             value.session.title === "New remote session" ||
             canReplaceSessionTitle(
@@ -592,6 +915,11 @@ export class HostEngine {
               ...value.session,
               busy: true,
               pendingQuestion: undefined,
+              // Compaction sends no message, so a fork's recap waits for the next one.
+              handoffCard: command.type === "compact" ? value.session.handoffCard : undefined,
+              queuedMessages: queue?.length ? queue : undefined,
+              // A new turn resumes a queue that a stop paused.
+              queueStatus: undefined,
               title:
                 firstTurn && placeholderTitle
                   ? titleFromPrompt(
@@ -601,7 +929,7 @@ export class HostEngine {
                     )
                   : value.session.title,
               blocks: [
-                ...value.session.blocks
+                ...kept
                   .filter((block) => !block.draft)
                   .map((block) =>
                     block === plan
@@ -633,16 +961,29 @@ export class HostEngine {
               ],
             },
           };
+          const typed =
+            command.type === "compact"
+              ? null
+              : firstTurn && command.type === "send" && command.context
+                ? `${command.text}\n\n${command.context}`
+                : command.text;
+          // A fork the provider could not copy opens with the source's recap.
+          const prompt =
+            typed !== null && handoff
+              ? wrapHandoffPrompt(handoff.brief, handoff.from, typed)
+              : typed;
           effect = (saved) => {
             this.run(
               saved,
-              command.type === "compact"
-                ? null
-                : firstTurn && command.context
-                  ? `${command.text}\n\n${command.context}`
-                  : command.text,
+              prompt,
               command.type === "send" ? command.intent : undefined,
               attachments,
+              rewind
+                ? {
+                    prepare: () => provider.rewindLastTurn!(rewind),
+                    original,
+                  }
+                : undefined,
             );
             if (firstTurn && command.type === "send") {
               this.generateFirstTurnNames(
@@ -657,7 +998,46 @@ export class HostEngine {
             throw new Error(
               "This request belongs to a finished or replaced turn",
             );
-          if (command.type === "cancel") {
+          if (command.type === "steer") {
+            const attachments = resolveAttachments(this.store, command.attachments ?? []);
+            if (provider.steer) {
+              const steer = provider.steer;
+              const input = {
+                sessionId,
+                cwd: value.session.cwd,
+                model: value.session.model,
+                modelSettings: value.session.modelSettings,
+                text: command.text,
+                attachments: withImageData(attachments),
+              };
+              value = {
+                ...value,
+                session: {
+                  ...value.session,
+                  blocks: [
+                    ...value.session.blocks,
+                    {
+                      id: command.commandId,
+                      role: "user",
+                      text: command.text,
+                      ...(attachments.length ? { attachments } : {}),
+                      startedAt: Date.now(),
+                    },
+                  ],
+                },
+              };
+              effect = () =>
+                void steer(input).catch((error) =>
+                  this.requeueSteer(sessionId, command.commandId, error),
+                );
+            } else {
+              value = this.enqueue(value, {
+                id: command.commandId,
+                text: command.text,
+                attachments,
+              });
+            }
+          } else if (command.type === "cancel") {
             effect = () => {
               const active = this.running.get(command.sessionId);
               if (active) active.cancelled = true;
@@ -716,11 +1096,12 @@ export class HostEngine {
         sessionId: saved.session.id,
         revision: saved.revision,
       };
-      this.store.recordReceipt(signature, result);
+      if (signature) this.store.recordReceipt(signature, result);
       return { receipt: result, saved };
     });
     const live = this.live.get(saved.session.id);
     if (live) live.value = saved;
+    this.publish(saved);
     // A receipt means durable host acceptance, not provider completion.
     effect?.(saved);
     return receipt;
@@ -732,10 +1113,10 @@ export class HostEngine {
     generateTitle: boolean,
   ): void {
     const provider = this.provider(value.session.harness);
-    const { id, cwd, harness, title } = value.session;
+    const { id, cwd, harness, title, providerAccountId } = value.session;
     if (generateTitle && provider.generateTitle) {
       void provider
-        .generateTitle({ sessionId: id, cwd, message })
+        .generateTitle({ sessionId: id, cwd, message, providerAccountId })
         .then((generated) => {
           if (!generated) return;
           this.flush(id);
@@ -761,7 +1142,7 @@ export class HostEngine {
     const temporary = value.autoWorktreeBranch;
     if (temporary && provider.generateBranchName) {
       void provider
-        .generateBranchName(cwd, message)
+        .generateBranchName(cwd, message, providerAccountId)
         .then(async (fragment) => {
           const branch = fragment ? namedWorktreeBranch(fragment) : null;
           if (!branch) return;
@@ -795,6 +1176,9 @@ export class HostEngine {
     prompt: string | null,
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
+    /** Provider rewind before an edited resend, and the transcript to
+     * restore when the provider refuses it. */
+    rewind?: { prepare: () => Promise<void>; original: Session["blocks"] },
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
@@ -804,13 +1188,20 @@ export class HostEngine {
     active.done = Promise.resolve()
       .then(async () => {
         let error: string | undefined;
+        let rewindFailed = false;
         try {
+          if (!this.closing && !active.cancelled && rewind)
+            await rewind.prepare().catch((reason: unknown) => {
+              rewindFailed = true;
+              throw reason;
+            });
           if (!this.closing && !active.cancelled) {
             const input: HarnessSessionInput = {
               sessionId: session.id,
               cwd: session.cwd,
               model: session.model,
               modelSettings: session.modelSettings,
+              providerAccountId: session.providerAccountId,
               runtimeMode: session.runtimeMode,
               intent,
               onEvent: (event) => this.event(session.id, runId!, event),
@@ -820,16 +1211,7 @@ export class HostEngine {
               await provider.send({
                 ...input,
                 text: prompt,
-                attachments: attachments?.map((file) =>
-                  isVisionImage(file.mimeType) &&
-                  file.path &&
-                  file.size <= 20 * 1024 * 1024
-                    ? {
-                        ...file,
-                        data: readFileSync(file.path).toString("base64"),
-                      }
-                    : file,
-                ),
+                attachments: withImageData(attachments),
               });
           }
         } catch (reason) {
@@ -849,21 +1231,31 @@ export class HostEngine {
               : active.cancelled
               ? "Stopped by you."
               : error;
-          this.save(
-            this.settled(
-              latest,
-              this.closing || active.persistenceFailed ? "interrupted" : "idle",
-              message,
-            ),
-            { type: "settled", error, cancelled: active.cancelled },
+          const settled = this.settled(
+            // The provider never saw the edit, so the original exchange stays.
+            rewindFailed && rewind
+              ? { ...latest, session: { ...latest.session, blocks: rewind.original } }
+              : latest,
+            this.closing || active.persistenceFailed ? "interrupted" : "idle",
+            message,
           );
+          // A stopped or failed turn holds its follow-ups for the user.
+          if (message && settled.session.queuedMessages?.length)
+            settled.session = { ...settled.session, queueStatus: "paused" };
+          this.save(settled, { type: "settled", error, cancelled: active.cancelled });
         }
         this.running.delete(session.id);
         // stop/forget releases callbacks and native resources; bind only retained
         // provider conversation identity for an explicit future follow-up.
         const persisted = this.store.session(session.id).session;
         if (persisted.providerSessionId)
-          provider.bind(session.id, persisted.providerSessionId, persisted.cwd);
+          provider.bind(
+            session.id,
+            persisted.providerSessionId,
+            persisted.cwd,
+            persisted.providerAccountId,
+          );
+        this.drainQueue(session.id);
       })
       .catch((error) => {
         clearTimeout(this.live.get(session.id)?.timer);
@@ -874,6 +1266,125 @@ export class HostEngine {
         void provider.stop(session.id);
         this.retrySettlement(session.id, runId!, provider);
       });
+  }
+
+  private enqueue(value: HostSession, item: QueuedMessage): HostSession {
+    const queue = value.session.queuedMessages ?? [];
+    if (queue.length >= MAX_QUEUED)
+      throw new Error("Too many queued messages for this session");
+    return {
+      ...value,
+      session: { ...value.session, queuedMessages: [...queue, item] },
+    };
+  }
+
+  /** Applies a host-side change to the latest state of a session. */
+  private mutate(
+    id: string,
+    change: (value: HostSession) => HostSession | undefined,
+    event: unknown,
+  ): void {
+    this.flush(id);
+    const next = change(this.store.session(id));
+    if (!next) return;
+    const saved = this.save(next, event);
+    const live = this.live.get(id);
+    if (live) live.value = saved;
+  }
+
+  /** A message the provider refused mid-turn waits for the turn to end. */
+  private requeueSteer(id: string, blockId: string, error: unknown): void {
+    try {
+      this.mutate(
+        id,
+        (value) => {
+          const block = value.session.blocks.find((item) => item.id === blockId);
+          if (!block) return undefined;
+          const queued = this.enqueue(value, {
+            id: block.id,
+            text: block.text,
+            attachments: block.attachments ?? [],
+          });
+          return {
+            ...queued,
+            session: {
+              ...queued.session,
+              blocks: queued.session.blocks.filter((item) => item !== block),
+            },
+          };
+        },
+        {
+          type: "steer.queued",
+          blockId,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+      );
+      this.drainQueue(id);
+    } catch (reason) {
+      console.debug("[irgat] queue steered message", reason);
+    }
+  }
+
+  /** Sends the next queued follow-up once the session is free. */
+  private drainQueue(id: string): void {
+    if (this.closing) return;
+    try {
+      const value = this.store.session(id);
+      const next = value.session.queuedMessages?.[0];
+      if (
+        !next ||
+        value.status === "running" ||
+        value.forking ||
+        value.session.queueStatus === "paused"
+      )
+        return;
+      this.execute(
+        {
+          type: "send",
+          commandId: next.id,
+          sessionId: id,
+          text: next.text,
+          ...(next.intent === "plan" || next.intent === "build"
+            ? { intent: next.intent }
+            : {}),
+        },
+        undefined,
+        next,
+      );
+    } catch (error) {
+      console.debug("[irgat] queued follow-up", error);
+    }
+  }
+
+  private finishFork(id: string, providerSessionId: string | null): void {
+    try {
+      this.mutate(
+        id,
+        (value) =>
+          value.forking
+            ? {
+                ...value,
+                forking: undefined,
+                session: providerSessionId
+                  ? { ...value.session, providerSessionId, handoffCard: undefined }
+                  : value.session,
+              }
+            : undefined,
+        { type: "session.forked", native: !!providerSessionId },
+      );
+      const { session } = this.store.session(id);
+      if (providerSessionId)
+        this.provider(session.harness).bind(
+          id,
+          providerSessionId,
+          session.cwd,
+          session.providerAccountId,
+        );
+      this.drainQueue(id);
+    } catch (error) {
+      // The fork may have been deleted while its copy was written.
+      console.debug("[irgat] finish fork", error);
+    }
   }
 
   private event(id: string, runId: string, event: HarnessEvent): void {

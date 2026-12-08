@@ -1,5 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { hasHeadlessChildBackend } from "./child";
+import { sharedMcpSpecs } from "./child";
 
 /** One MCP server the user shares with every agent (Settings > MCP). Agents
  * start it as a local stdio command, the Irgatos bridge, which reaches the
@@ -11,13 +10,12 @@ export type SharedMcpLaunch = {
   env: [string, string][];
 };
 
-/** The shared servers for a new agent session. Headless hosts run on other
- * machines, where the bridge does not exist, so they get none; a failure
+/** The shared servers for a new agent session. A remote host has no bridge
+ * and gets none; the desktop's local engine gets the desktop's. A failure
  * here never stops a session from starting. */
 export async function sharedMcpLaunches(): Promise<SharedMcpLaunch[]> {
   try {
-    if (hasHeadlessChildBackend()) return [];
-    const launches = await invoke<SharedMcpLaunch[]>("shared_mcp_specs");
+    const launches = await sharedMcpSpecs<SharedMcpLaunch[]>();
     return Array.isArray(launches) ? launches : [];
   } catch {
     return [];

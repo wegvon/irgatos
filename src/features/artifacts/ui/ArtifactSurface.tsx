@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Artifacts } from "../../../shared/ui/icons";
 import type { ArtifactTabSource } from "../../workspace/model/layout";
 import { getSession } from "../../sessions/data/sessionStore";
@@ -39,6 +39,8 @@ export function ArtifactSurface({
   restored?: boolean;
 }) {
   const artifact = useRegisteredArtifact(source.id);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const [lookup, setLookup] = useState<Lookup>(() =>
     restored && source.sessionId ? "loading" : "idle",
   );
@@ -46,7 +48,7 @@ export function ArtifactSurface({
     if (artifact || !restored || !source.sessionId) return;
     let current = true;
     setLookup("loading");
-    void restoreArtifact(source).then((found) => {
+    void restoreArtifact(sourceRef.current).then((found) => {
       if (current) setLookup(found ? "idle" : "missing");
     });
     return () => {

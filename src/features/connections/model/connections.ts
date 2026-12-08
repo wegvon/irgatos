@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import {
   applySessionSync,
@@ -12,6 +13,7 @@ import {
 } from "./protocol";
 import { remoteProjectFor } from "./remoteProjects";
 import { withRemoteAttachmentPreviews } from "./remoteAttachmentPreviews";
+import type { RemoteRpcMethod } from "../../../contracts/actions";
 
 const CHANGE = "irgat:remote-machines";
 export const REMOTE_HISTORY_CHANGE = "irgat:remote-history";
@@ -152,7 +154,7 @@ export const clearPendingRemoteCommand = (
 
 export function remoteRequest<T>(
   machineId: string,
-  method: string,
+  method: RemoteRpcMethod,
   params: unknown = {},
 ): Promise<T> {
   return invoke<T>("remote_request", { machineId, method, params });
@@ -204,6 +206,75 @@ export async function loadRemoteSession(
   }
   return withRemoteAttachmentPreviews(machineId, snapshot, known,
     (params) => remoteRequest(machineId, "attachments.read", params));
+}
+
+/** Applies a pushed sync to `known`; throws when it does not apply, and the
+ * session must be read again with `loadRemoteSession`. */
+export function applyRemoteSessionSync(
+  machineId: string,
+  known: HostSession | undefined,
+  sync: SessionSync,
+): Promise<HostSession> {
+  const snapshot = applySessionSync(known, sync);
+  return withRemoteAttachmentPreviews(machineId, snapshot, known,
+    (params) => remoteRequest(machineId, "attachments.read", params));
+}
+
+/** Frames of every native `GET /events` reader, told apart by stream ID. */
+const REMOTE_EVENTS = "irgat:remote-events";
+type RemoteEventMessage = {
+  streamId: string;
+  event: string;
+  data?: string;
+  error?: string;
+};
+
+/** Subscribes to a host's live session changes (`events.sse`). The native
+ * side adds the credential. `onEnd` runs only when the stream stops on its
+ * own; the returned function stops it without calling `onEnd`. */
+export async function openRemoteSessionEvents(
+  machineId: string,
+  sessionId: string,
+  afterRev: number | undefined,
+  handlers: {
+    onEvent: (event: string, data: unknown) => void;
+    onEnd: (error?: string) => void;
+  },
+): Promise<() => void> {
+  const streamId = crypto.randomUUID();
+  let closed = false;
+  let unlisten = () => {};
+  const stop = () => {
+    closed = true;
+    unlisten();
+  };
+  unlisten = await listen<RemoteEventMessage>(REMOTE_EVENTS, ({ payload }) => {
+    if (closed || payload?.streamId !== streamId) return;
+    if (payload.event === "end") {
+      stop();
+      handlers.onEnd(payload.error);
+      return;
+    }
+    let data: unknown;
+    try {
+      data = payload.data === undefined ? undefined : JSON.parse(payload.data);
+    } catch {
+      return;
+    }
+    handlers.onEvent(payload.event, data);
+  });
+  if (closed) unlisten();
+  try {
+    await invoke("remote_events_open", { machineId, streamId, sessionId, afterRev });
+  } catch (reason) {
+    stop();
+    throw reason;
+  }
+  return () => {
+    if (closed) return;
+    stop();
+    void invoke("remote_events_close", { streamId }).catch(() => {});
+  };
 }
 
 /** The connected machine for an environment, from the last machine list read. */
@@ -414,25 +485,28 @@ export function useRemoteProjectSessions(
   );
   const [loaded, setLoaded] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const hasRemote = !!remote;
+  const projectId = remote?.projectId;
+  const machineId = machine?.id;
   useEffect(() => {
-    if (!remote) return;
+    if (!hasRemote) return;
     const changed = () => setRefresh((value) => value + 1);
     window.addEventListener(REMOTE_HISTORY_CHANGE, changed);
     return () => window.removeEventListener(REMOTE_HISTORY_CHANGE, changed);
-  }, [!!remote]);
+  }, [hasRemote]);
   useEffect(() => {
-    setSessions(remote ? cachedSessions(project) : []);
+    setSessions(projectId !== undefined ? cachedSessions(project) : []);
     setLoaded(false);
-    if (!remote || !machine) return;
+    if (projectId === undefined || machineId === undefined) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     const poll = async () => {
       try {
         const next = await remoteRequest<HostSessionSummary[]>(
-          machine.id,
+          machineId,
           "sessions.list",
-          { projectId: remote.projectId },
+          { projectId },
         );
         if (disposed) return;
         failures = 0;
@@ -459,6 +533,6 @@ export function useRemoteProjectSessions(
       disposed = true;
       clearTimeout(timer);
     };
-  }, [project, remote?.projectId, machine?.id, refresh]);
+  }, [project, projectId, machineId, refresh]);
   return { machine, sessions, loaded };
 }

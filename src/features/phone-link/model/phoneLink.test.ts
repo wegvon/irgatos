@@ -1,4 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
+
+const linkWindow = vi.hoisted(() => ({
+  handler: undefined as undefined | ((event: { payload: unknown }) => Promise<void>),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    label: "main",
+    listen: async (_event: string, handler: (event: { payload: unknown }) => Promise<void>) => {
+      linkWindow.handler = handler;
+      return () => {};
+    },
+  }),
+}));
 import type { FleetEntry } from "../../fleet/model/fleet";
 import type {
   WebBlock,
@@ -8,7 +22,16 @@ import type {
 } from "../../web-access/model/protocol";
 import type { IrgatGroupMessage } from "../../irgats/model/irgatGroups";
 import { blockTimes, sessionBot, sessionEntries, splitEntryId, swatch } from "./codync";
-import { answer, PhoneLinkServer, type RunAction } from "./phoneLink";
+import {
+  answer,
+  connectPhoneLink,
+  driveTicks,
+  PhoneLinkServer,
+  TICK_MS,
+  type RunAction,
+} from "./phoneLink";
+import { ChangeFeed } from "../../web-access/model/changes";
+import type { RemoteHost } from "./remote";
 import { Projection } from "./projection";
 
 function block(id: string, role: WebBlock["role"], text: string, extra: Partial<WebBlock> = {}): WebBlock {
@@ -143,7 +166,7 @@ function fakeMac() {
     irgatSession: (id) => (id === "ada" ? "main" : undefined),
     rooms,
   });
-  return { server, chats, calls, emitted, rooms, uploadCalls };
+  return { server, run, chats, calls, emitted, rooms, uploadCalls };
 }
 
 describe("codync model", () => {
@@ -415,6 +438,61 @@ describe("phone link server", () => {
     await expect(server.call("updateBot", { id: "r-far", name: "x" })).rejects.toThrow("on the Mac");
   });
 
+  it("keeps other machines' chats through a failed read and drops them when the machine says so", async () => {
+    const { server } = fakeMac();
+    const remoteChat = session("far", [block("x1", "user", "deploy")]);
+    const chats = vi.fn(async () => [{ sessionId: "far", section: "boss · api", session: remoteChat }]);
+    (server as unknown as { deps: { remote: unknown } }).deps.remote = { chats };
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await server.catchUp(0);
+      expect(server.projection.bot("r-far")).toBeDefined();
+      const reread = async () => {
+        now += 10_000;
+        await server.refresh();
+        await (server as unknown as { remoteLoading: Promise<void> | null }).remoteLoading;
+        return server.refresh();
+      };
+      chats.mockRejectedValueOnce(new Error("timed out"));
+      const events = await reread();
+      expect(chats).toHaveBeenCalledTimes(2);
+      expect(events).not.toContainEqual(expect.objectContaining({ bot: expect.objectContaining({ id: "r-far", deleted: true }) }));
+      expect(server.projection.bot("r-far")).toBeDefined();
+
+      chats.mockResolvedValueOnce([]);
+      expect(await reread()).toContainEqual(expect.objectContaining({ bot: expect.objectContaining({ id: "r-far", deleted: true }) }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps one remote host for the whole connection", async () => {
+    const { run } = fakeMac();
+    const hosts: RemoteHost[] = [];
+    const makeHost = () => {
+      const host = { chats: vi.fn(async () => []) } as unknown as RemoteHost;
+      hosts.push(host);
+      return host;
+    };
+    // The app builds its deps afresh on every read.
+    const stop = connectPhoneLink(() => ({ run, remote: makeHost() }), async () => false);
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await vi.waitFor(() => expect(linkWindow.handler).toBeDefined());
+      await linkWindow.handler!({ payload: { id: "1", kind: "catchUp", body: { since: 0 } } });
+      now += 10_000;
+      await linkWindow.handler!({ payload: { id: "2", kind: "catchUp", body: { since: 0 } } });
+    } finally {
+      clock.mockRestore();
+      stop();
+    }
+    const read = hosts.filter((host) => vi.mocked(host.chats).mock.calls.length);
+    expect(read).toEqual([hosts[0]]);
+    expect(hosts[0].chats).toHaveBeenCalledTimes(2);
+  });
+
   it("carries plan limits in the stream's hello and the usage call", async () => {
     const { server } = fakeMac();
     const [hello] = await server.catchUp(0);
@@ -439,5 +517,101 @@ describe("phone link server", () => {
     });
     await server.tick();
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe("event-driven snapshots", () => {
+  it("sends a chat's change within the note's debounce, then only beats every TICK_MS", async () => {
+    vi.useFakeTimers();
+    try {
+      const work = session("work", [block("u1", "user", "run the tests")], { busy: true });
+      const run = vi.fn<RunAction>(async (action, input) => {
+        if (action === "irgats") return { enabled: false, irgats: [] };
+        if (action === "overview")
+          return { needsYou: [], running: [fleet("work", "running")], review: [], interrupted: [], idle: [] };
+        if (action === "session") return input?.sessionId === "work" ? work : null;
+        return {};
+      });
+      const emitted: unknown[][] = [];
+      const server = new PhoneLinkServer({
+        run,
+        emit: async (events) => void emitted.push(events),
+        listening: async () => true,
+        helloFields: async () => ({}),
+        askPairing: async () => false,
+      });
+      await server.catchUp(0);
+      const feed = new ChangeFeed();
+      const stop = driveTicks(() => server.tick(), (listener) => feed.subscribe(listener));
+      try {
+        work.blocks = [...work.blocks, block("a1", "assistant", "All green")];
+        feed.note({ type: "session", sessionId: "work" });
+        await vi.advanceTimersByTimeAsync(90);
+        expect(emitted).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(20);
+        expect(emitted).toHaveLength(1);
+        expect(JSON.stringify(emitted[0])).toContain("All green");
+
+        // Nothing changes: no snapshot until the heartbeat.
+        const reads = run.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(TICK_MS - 500);
+        expect(run.mock.calls.length).toBe(reads);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(run.mock.calls.length).toBeGreaterThan(reads);
+        expect(emitted).toHaveLength(1);
+      } finally {
+        stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads other machines only while a phone listens, and says when their chats changed", async () => {
+    let listening = false;
+    const chats = vi.fn(async () => [] as never[]);
+    const server = new PhoneLinkServer({
+      run: async () => ({}),
+      emit: async () => {},
+      listening: async () => listening,
+      helloFields: async () => ({}),
+      askPairing: async () => false,
+      remote: { chats } as unknown as RemoteHost,
+    });
+    await expect(server.pollRemote()).resolves.toBe(false);
+    expect(chats).not.toHaveBeenCalled();
+    listening = true;
+    await expect(server.pollRemote()).resolves.toBe(false);
+    chats.mockResolvedValueOnce([{ sessionId: "x" }] as never[]);
+    await expect(server.pollRemote()).resolves.toBe(true);
+    expect(chats).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs one tick at a time and once more for changes during it", async () => {
+    vi.useFakeTimers();
+    try {
+      const feed = new ChangeFeed(0);
+      let release = () => {};
+      const tick = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+      const stop = driveTicks(tick, (listener) => feed.subscribe(listener));
+      feed.note({ type: "overview" });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(tick).toHaveBeenCalledTimes(1);
+      feed.note({ type: "overview" });
+      await vi.advanceTimersByTimeAsync(1);
+      feed.note({ type: "session", sessionId: "a" });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(tick).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(tick).toHaveBeenCalledTimes(2);
+      release();
+      stop();
+      feed.note({ type: "overview" });
+      await vi.advanceTimersByTimeAsync(TICK_MS * 2);
+      expect(tick).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

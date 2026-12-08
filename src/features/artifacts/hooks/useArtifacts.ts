@@ -90,7 +90,8 @@ export function useStoredSessionArtifacts(
   const [loadTick, setLoadTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [storedVersion, setStoredVersion] = useState(0);
+  // A new wrapper after each batch lands, so the lists re-read the cache.
+  const [storedView, setStoredView] = useState(() => ({ entries: stored }));
   const generation = useRef(0);
   useEffect(() => {
     if (!enabled) {
@@ -130,7 +131,7 @@ export function useStoredSessionArtifacts(
             }),
           });
         });
-        setStoredVersion((value) => value + 1);
+        setStoredView({ entries: stored });
       }
       if (run !== generation.current) return;
       setLoading(false);
@@ -146,12 +147,11 @@ export function useStoredSessionArtifacts(
     if (!enabled) return [];
     const out: WorkspaceArtifact[][] = [];
     for (const summary of wanted) {
-      const entry = stored.get(summary.id);
+      const entry = storedView.entries.get(summary.id);
       if (entry) out.push(entry.artifacts);
     }
     return out;
-    // storedVersion re-reads the module cache after a batch lands.
-  }, [enabled, wanted, storedVersion]);
+  }, [enabled, wanted, storedView]);
 
   const retry = useCallback(() => {
     setError(null);

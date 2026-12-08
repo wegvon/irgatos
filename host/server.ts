@@ -9,12 +9,18 @@ import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   HOST_PROTOCOL_VERSION,
+  readHostRpcRequest,
+  type HostRpcResponse,
+} from "../src/contracts/hostRpc";
+import {
+  REMOTE_PROVIDERS,
   type HostModelCatalog,
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
-import { HostEngine } from "./engine";
+import { HostEngine, type HostLiveEvent } from "./engine";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
+import type { SessionMetadataPatch } from "./store";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
@@ -150,6 +156,161 @@ async function body(
   return value as Record<string, unknown>;
 }
 
+const EVENT_KEEPALIVE_MS = 15_000;
+/** Larger changes are read through `sessions.sync`, which chunks them. */
+const MAX_EVENT_BYTES = 1024 * 1024;
+/** A client this far behind reading is told to resync instead of buffering. */
+const MAX_PENDING_EVENT_BYTES = 4 * 1024 * 1024;
+
+const bearer = (request: IncomingMessage) =>
+  request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+
+/**
+ * `GET /events?afterRev=<n>&sessionId=<id>`: committed session changes as
+ * server-sent events, for desktops that would otherwise poll `sessions.sync`.
+ *
+ * Every `session` event carries the session's revision as `rev` (and SSE
+ * `id`) and a `sync` that applies on top of revision `rev - 1`. With a
+ * `sessionId` and `afterRev`, the stream first catches the client up from the
+ * event journal; a client outside that window, or one the host cannot keep up
+ * with, receives `resync` and reads `sessions.sync` again. Without a
+ * `sessionId`, every session's changes are sent live and an `afterRev` only
+ * yields `resync`, because revisions are per session.
+ */
+function serveEvents(
+  engine: HostEngine,
+  request: IncomingMessage,
+  response: ServerResponse,
+  serialized: WeakMap<HostLiveEvent, string>,
+  keepaliveMs: number,
+): void {
+  const deny = (status: number, error: string) =>
+    response
+      .writeHead(status, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      })
+      .end(JSON.stringify({ error } satisfies HostRpcResponse));
+  // As with `/rpc`: desktop native HTTP only, never a browser origin.
+  if (request.headers.origin || request.method !== "GET")
+    return void deny(403, "Unsupported request origin or route");
+  const token = bearer(request);
+  if (!token || !engine.store.authenticated(token))
+    return void deny(401, "Device credential is invalid or revoked");
+  const query = new URL(request.url ?? "", "http://host").searchParams;
+  const environmentId = query.get("environmentId");
+  if (environmentId !== null && environmentId !== engine.store.environmentId)
+    return void deny(409, "Host identity changed; reconnect this machine explicitly");
+  const cursor = query.get("afterRev");
+  if (cursor !== null && !/^\d{1,15}$/.test(cursor))
+    return void deny(400, "Invalid event cursor");
+  const afterRev = cursor === null ? undefined : Number(cursor);
+  const sessionId = query.get("sessionId") ?? undefined;
+  if (
+    sessionId !== undefined &&
+    (!sessionId || sessionId.length > 128 || sessionId.includes("\0"))
+  )
+    return void deny(400, "Invalid session ID");
+  let current: number | undefined;
+  if (sessionId) {
+    try {
+      current = engine.store.session(sessionId).revision;
+    } catch {
+      return void deny(404, "Session not found on this machine");
+    }
+  }
+
+  // Close-delimited rather than chunked: the desktop reads it with short read
+  // timeouts, and a timeout between chunk headers could desynchronize it.
+  response.removeHeader("Transfer-Encoding");
+  response.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Accel-Buffering": "no",
+    Connection: "close",
+  });
+  request.socket.setNoDelay(true);
+  response.flushHeaders();
+
+  /** The last revision this client holds, per session. */
+  const known = new Map<string, number>();
+  let behind = false;
+  const write = (frame: string) => {
+    if (!response.write(frame) && response.writableLength > MAX_PENDING_EVENT_BYTES)
+      behind = true;
+  };
+  const resync = (reason: string, id = sessionId) => {
+    if (id) known.delete(id);
+    else known.clear();
+    write(`event: resync\ndata: ${JSON.stringify({ sessionId: id, reason })}\n\n`);
+  };
+  const frame = (event: HostLiveEvent) => {
+    let data = serialized.get(event);
+    if (data === undefined) {
+      data = JSON.stringify(event);
+      serialized.set(event, data);
+    }
+    return data;
+  };
+  const deliver = (event: HostLiveEvent) => {
+    if ((sessionId && event.sessionId !== sessionId) || behind) return;
+    // A revoked device gets nothing more, not even until the next keepalive.
+    if (!engine.store.authenticated(token)) return void response.end();
+    if (event.type === "deleted") {
+      known.delete(event.sessionId);
+      write(`event: deleted\ndata: ${frame(event)}\n\n`);
+      return;
+    }
+    const last = known.get(event.sessionId);
+    if (last !== undefined && event.rev <= last) return;
+    // A missed revision cannot be applied as a delta on what the client has.
+    if (last !== undefined && event.sync.kind === "delta" && event.sync.base !== last)
+      return resync("gap", event.sessionId);
+    const data = frame(event);
+    if (data.length > MAX_EVENT_BYTES) return resync("large", event.sessionId);
+    known.set(event.sessionId, event.rev);
+    write(`id: ${event.rev}\nevent: session\ndata: ${data}\n\n`);
+  };
+  // Subscribing and reading the catch-up happen in one turn of the event
+  // loop, so no commit can fall between them.
+  const unsubscribe = engine.subscribe(deliver);
+  const onDrain = () => {
+    if (!behind) return;
+    behind = false;
+    resync("overflow");
+  };
+  response.on("drain", onDrain);
+  const keepalive = setInterval(() => {
+    // A device revoked while streaming loses the stream with its credential.
+    if (!engine.store.authenticated(token)) return void response.end();
+    response.write(": keepalive\n\n");
+  }, keepaliveMs);
+  keepalive.unref?.();
+  response.once("close", () => {
+    clearInterval(keepalive);
+    unsubscribe();
+    response.off("drain", onDrain);
+  });
+
+  if (afterRev !== undefined) {
+    if (!sessionId) resync("cursor");
+    else if (!engine.store.journalCovers(sessionId, afterRev)) resync("window");
+    else if (afterRev < current!) {
+      const value = engine.store.session(sessionId);
+      deliver({
+        type: "session",
+        sessionId,
+        projectId: value.projectId,
+        rev: current!,
+        sync: engine.store.sync(sessionId, afterRev),
+      });
+    } else known.set(sessionId, afterRev);
+  }
+  write(`event: ready\ndata: ${JSON.stringify({ sessionId, rev: current })}\n\n`);
+}
+
 /** Identifies each installed provider CLI. An update changes its real path or
  * modification time, which invalidates the catalog the old version reported. */
 async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
@@ -166,19 +327,54 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
   return binaries.join("\n");
 }
 
+/** The provider CLIs installed on this host right now. */
+export async function detectHostProviders(
+  resolve: (provider: RemoteProvider) => Promise<unknown> = (provider) =>
+    resolveBinary[provider](),
+): Promise<RemoteProvider[]> {
+  const found = await Promise.all(
+    REMOTE_PROVIDERS.map((provider) =>
+      resolve(provider).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return REMOTE_PROVIDERS.filter((_, index) => found[index]);
+}
+
 export function createHostServer(
   engine: HostEngine,
-  providers: RemoteProvider[],
+  initialProviders: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
+  detectProviders: () => Promise<RemoteProvider[]> = detectHostProviders,
+  options: { keepaliveMs?: number } = {},
 ) {
+  let providers = initialProviders;
+  let refreshing: Promise<RemoteProvider[]> | undefined;
+  // A CLI installed after the host started appears without a restart.
+  const refreshProviders = () =>
+    (refreshing ??= detectProviders()
+      .then((found) => (providers = found))
+      .finally(() => {
+        refreshing = undefined;
+      }));
+  // Older clients validate this list against Codex and Claude only.
+  const reported = (supported: unknown) =>
+    providers.filter((provider) =>
+      Array.isArray(supported)
+        ? supported.includes(provider)
+        : provider === "codex" || provider === "claude",
+    );
   const catalogs = new Map<
     string,
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
   >();
   const transfers = new SyncTransfers();
+  const serialized = new WeakMap<HostLiveEvent, string>();
   const workspace = new WorkspaceCommands(
     engine.store,
-    (projectId, action) => engine.withIdleProject(projectId, action),
+    (projectIds, action) => engine.withIdleProject(projectIds, action),
   );
   const models = async (projectId?: unknown) => {
     const cwd =
@@ -233,6 +429,16 @@ export function createHostServer(
         lifecycle(request, response);
         return;
       }
+      if (request.url?.split("?")[0] === "/events") {
+        serveEvents(
+          engine,
+          request,
+          response,
+          serialized,
+          options.keepaliveMs ?? EVENT_KEEPALIVE_MS,
+        );
+        return;
+      }
       response.setHeader("Content-Type", "application/json");
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("X-Content-Type-Options", "nosniff");
@@ -251,9 +457,7 @@ export function createHostServer(
             );
           return;
         }
-        const token = request.headers.authorization?.match(
-          /^Bearer ([A-Za-z0-9_-]{43})$/,
-        )?.[1];
+        const token = bearer(request);
         if (!token || !engine.store.authenticated(token)) {
           response.writeHead(401).end(
             JSON.stringify({
@@ -271,39 +475,28 @@ export function createHostServer(
           }));
           return;
         }
-        if (input.version !== HOST_PROTOCOL_VERSION)
-          throw new Error("Incompatible protocol version");
+        const { method, environmentId, params } = readHostRpcRequest(input);
         if (
-          input.method !== "environment.describe" &&
-          input.environmentId !== engine.store.environmentId
+          method !== "environment.describe" &&
+          environmentId !== engine.store.environmentId
         )
           throw new Error(
             "Host identity changed; reconnect this machine explicitly",
           );
-        const params =
-          input.params &&
-          typeof input.params === "object" &&
-          !Array.isArray(input.params)
-            ? (input.params as Record<string, unknown>)
-            : {};
         let result: unknown;
-        switch (input.method) {
+        switch (method) {
           case "environment.describe":
             result = {
               protocolVersion: HOST_PROTOCOL_VERSION,
               environmentId: engine.store.environmentId,
               name: hostname(),
               platform: process.platform,
-              // Older clients validate this list against Codex and Claude only.
-              providers: providers.filter((provider) =>
-                Array.isArray(params.supportedProviders)
-                  ? params.supportedProviders.includes(provider)
-                  : provider === "codex" || provider === "claude"
-              ),
+              providers: reported(params.supportedProviders),
               capabilities: [
                 "sessions",
                 "projects.browse",
                 "models.list",
+                "providers.refresh",
                 "approvals",
                 "questions",
                 // Answers keyed by full question text (Claude), up to 10,000 characters.
@@ -331,9 +524,21 @@ export function createHostServer(
                 "attachments.read",
                 "sessions.draft",
                 "sessions.plan",
+                // `commands.dispatch` types: steer, queue/unqueue, fork, editLastUserMessage.
+                "sessions.steer",
+                "sessions.queue",
+                "sessions.fork",
+                "sessions.editLast",
+                // `sessions.list` with `query`, and folder/worktreeRemoved metadata.
+                "sessions.search",
+                "sessions.metadata",
+                // `create.providerAccountId` for named Claude logins.
+                "accounts.claude",
                 "usage.claude",
                 // Usage on a setup-token or ended login, read through Claude Code.
                 "usage.claudeCode",
+                // `GET /events`: live session changes as server-sent events.
+                "events.sse",
               ],
             };
             break;
@@ -349,10 +554,19 @@ export function createHostServer(
           case "models.list":
             result = await models(params.projectId);
             break;
+          case "providers.refresh":
+            await refreshProviders();
+            result = { providers: reported(params.supportedProviders) };
+            break;
           case "sessions.list": {
             const projectId = String(params.projectId ?? "");
             const project = engine.store.project(projectId);
-            const summaries = engine.store.summaries(projectId);
+            if (params.query !== undefined && (typeof params.query !== "string" || params.query.length > 1_000))
+              throw new Error("Invalid search query");
+            // A query searches titles, metadata and messages with SQLite FTS5.
+            const summaries = typeof params.query === "string" && params.query.trim()
+              ? engine.store.search(projectId, params.query)
+              : engine.store.summaries(projectId);
             const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
             const branches = new Map(await Promise.all(paths.map(async (cwd) => {
               return [cwd, await branchOf(cwd)] as const;
@@ -371,7 +585,7 @@ export function createHostServer(
             const current = engine.store.session(sessionId);
             if (current.projectId !== params.projectId)
               throw new Error("Session does not belong to this project");
-            const patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
+            const patch: SessionMetadataPatch = {};
             if (params.title !== undefined) {
               if (typeof params.title !== "string") throw new Error("Invalid session title");
               patch.title = params.title;
@@ -383,6 +597,14 @@ export function createHostServer(
             if (params.pinned !== undefined) {
               if (typeof params.pinned !== "boolean") throw new Error("Invalid pin value");
               patch.pinned = params.pinned;
+            }
+            if (params.folder !== undefined) {
+              if (params.folder !== null && typeof params.folder !== "string") throw new Error("Invalid session folder");
+              patch.folder = params.folder;
+            }
+            if (params.worktreeRemoved !== undefined) {
+              if (typeof params.worktreeRemoved !== "boolean") throw new Error("Invalid worktree value");
+              patch.worktreeRemoved = params.worktreeRemoved;
             }
             if (params.linkedWorkItem !== undefined) {
               const item = params.linkedWorkItem;
@@ -408,7 +630,7 @@ export function createHostServer(
             const current = engine.store.session(sessionId);
             if (current.projectId !== params.projectId)
               throw new Error("Session does not belong to this project");
-            engine.store.deleteSession(sessionId);
+            engine.deleteSession(sessionId);
             result = { deleted: true };
             break;
           }
@@ -498,8 +720,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              switchHostBranch(cwd, params.branch, params.remote),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => switchHostBranch(cwd, params.branch, params.remote),
+              project.id,
             );
             break;
           }
@@ -508,8 +732,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostBranch(cwd, params.branch),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => createHostBranch(cwd, params.branch),
+              project.id,
             );
             break;
           }
@@ -658,14 +884,17 @@ export function createHostServer(
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
             result =
-              (await engine.withIdleProject(project.id, () =>
-                hostGitAction(
-                  cwd,
-                  params.action,
-                  params.path,
-                  params.message,
-                  params.content,
-                ),
+              (await workspace.withIdleCheckout(
+                cwd,
+                () =>
+                  hostGitAction(
+                    cwd,
+                    params.action,
+                    params.path,
+                    params.message,
+                    params.content,
+                  ),
+                project.id,
               )) ?? null;
             break;
           }
@@ -678,14 +907,14 @@ export function createHostServer(
           default:
             throw new Error("Unsupported host method");
         }
-        response.end(JSON.stringify({ result }));
+        response.end(JSON.stringify({ result } satisfies HostRpcResponse));
       } catch (error) {
         if (!response.destroyed)
           response.writeHead(400).end(
             JSON.stringify({
               error:
                 error instanceof Error ? error.message : "Host request failed",
-            }),
+            } satisfies HostRpcResponse),
           );
       }
     },

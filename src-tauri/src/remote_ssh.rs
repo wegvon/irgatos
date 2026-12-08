@@ -416,8 +416,8 @@ fn powershell_quote(value: &str) -> String {
 
 /// The host code built into this app (`npm run host:build`, see build.rs).
 /// Empty when the app was compiled without it.
-const HOST_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/irgat-host.mjs"));
-const PROVIDER_GUARD: &[u8] = include_bytes!("../../host/provider-guard.mjs");
+pub(crate) const HOST_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/irgat-host.mjs"));
+pub(crate) const PROVIDER_GUARD: &[u8] = include_bytes!("../../host/provider-guard.mjs");
 const HOST_RUNTIMES: &str = include_str!("../../host/runtimes.json");
 
 pub fn bootstrap_script(platform: HostPlatform) -> Result<String, String> {
@@ -693,32 +693,26 @@ impl Tunnels {
         let old = std::mem::take(&mut *self.slots());
         drop(old);
     }
+    /// Tunnels whose `ssh` is still running. A slot busy reconnecting is
+    /// skipped rather than waited for.
+    pub fn active(&self) -> usize {
+        let slots: Vec<_> = self.slots().values().cloned().collect();
+        slots
+            .iter()
+            .filter(|slot| {
+                slot.try_lock()
+                    .ok()
+                    .and_then(|mut slot| slot.tunnel.as_mut().map(Tunnel::alive))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
 }
 
 /// How this desktop appears in the host's device list.
 pub fn device_name() -> String {
-    #[cfg(not(windows))]
-    let run = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-    };
-    #[cfg(target_os = "macos")]
-    let name = run("scutil", &["--get", "ComputerName"]).or_else(|| run("hostname", &[]));
-    #[cfg(windows)]
-    let name = std::env::var("COMPUTERNAME").ok();
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let name = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .or_else(|| run("hostname", &[]));
-    let name: String = name
+    let name: String = crate::sys_info::computer_name()
         .unwrap_or_default()
-        .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(80)

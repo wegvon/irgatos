@@ -291,12 +291,13 @@ export function BrowserPanel({
     },
   });
 
+  const { setPaneRef } = resize;
   const setPanelRef = useCallback(
     (element: HTMLElement | null) => {
       panelRef.current = element;
-      resize.setPaneRef(element);
+      setPaneRef(element);
     },
-    [resize.setPaneRef],
+    [setPaneRef],
   );
 
   const updateTab = useCallback(

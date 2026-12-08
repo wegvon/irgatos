@@ -16,6 +16,8 @@ use crate::fs::{
 };
 use crate::state_file;
 
+/// Copy limit of the manifest fallback for folders without Git. Git
+/// workspaces store turn snapshots as Git trees and have no file limit.
 const MAX_SNAPSHOT_FILES: usize = 500;
 
 mod turn;
@@ -50,7 +52,16 @@ impl CheckpointStore {
         self.root.join(session_id)
     }
 
+    /// Start session review. Git workspaces are recorded per turn as Git
+    /// trees, so only folders without Git copy files into a manifest.
     fn ensure(&self, session_id: &str, cwd: &str) -> Result<(), String> {
+        if turn::is_git_workspace(&project_root(cwd)?) {
+            return Ok(());
+        }
+        self.ensure_manifest(session_id, cwd)
+    }
+
+    fn ensure_manifest(&self, session_id: &str, cwd: &str) -> Result<(), String> {
         let root = project_root(cwd)?;
         let dir = self.session_dir(session_id);
         if let Some(manifest) = read_manifest(&dir)? {
@@ -103,6 +114,9 @@ impl CheckpointStore {
             Some(manifest) if same_cwd(&manifest.cwd, cwd) => manifest,
             _ => return Ok(()),
         };
+        if paths.len() > MAX_SNAPSHOT_FILES {
+            return Err("Too many paths".into());
+        }
 
         let mut dirty = false;
         for path in paths {
@@ -158,6 +172,9 @@ impl CheckpointStore {
             Some(manifest) if same_cwd(&manifest.cwd, cwd) => manifest,
             _ => return Ok(()),
         };
+        if paths.len() > MAX_SNAPSHOT_FILES {
+            return Err("Too many paths".into());
+        }
 
         let mut dirty = false;
         for path in paths {
@@ -478,6 +495,28 @@ impl CheckpointStore {
         self.status(session_id, cwd)
     }
 
+    fn prune_all_sessions(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let session_id = entry.file_name().to_string_lossy().into_owned();
+            if validate_id(&session_id, "session").is_err() {
+                continue;
+            }
+            let pruned = self.exclusive(|store| {
+                store.prune_session_checkpoints(
+                    &session_id,
+                    turn::MAX_TURN_CHECKPOINTS,
+                    turn::MAX_CHECKPOINT_AGE,
+                )
+            });
+            if let Err(error) = pruned {
+                eprintln!("Checkpoint cleanup will need a retry: {error}");
+            }
+        }
+    }
+
     fn load_matching(&self, session_id: &str, cwd: &str) -> Result<Option<Manifest>, String> {
         let dir = self.session_dir(session_id);
         let Some(manifest) = read_manifest(&dir)? else {
@@ -607,8 +646,29 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .join("checkpoints");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    app.manage(CheckpointStore::new(dir));
+    let store = CheckpointStore::new(dir);
+    app.manage(store.clone());
+    // Sessions that have been idle since their checkpoints aged out are only
+    // reached here; active sessions are also pruned after every turn.
+    tauri::async_runtime::spawn_blocking(move || store.prune_all_sessions());
     Ok(())
+}
+
+/// Remove a deleted session's checkpoint refs and saved snapshots.
+pub fn prune_deleted_session(app: &AppHandle, session_id: &str) {
+    if validate_id(session_id, "session").is_err() {
+        return;
+    }
+    let Some(store) = app.try_state::<CheckpointStore>() else {
+        return;
+    };
+    let store = store.inner().clone();
+    let session_id = session_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = store.exclusive(|store| store.forget(&session_id)) {
+            eprintln!("Checkpoint cleanup for a deleted session failed: {error}");
+        }
+    });
 }
 
 #[tauri::command]
@@ -674,9 +734,6 @@ pub async fn session_checkpoint_prepare(
     paths: Vec<String>,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
-    if paths.len() > MAX_SNAPSHOT_FILES {
-        return Err("Too many paths".into());
-    }
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         store.exclusive(|store| store.prepare(&session_id, &cwd, &paths))
@@ -693,9 +750,6 @@ pub async fn session_checkpoint_capture(
     paths: Vec<String>,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
-    if paths.len() > MAX_SNAPSHOT_FILES {
-        return Err("Too many paths".into());
-    }
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         store.exclusive(|store| store.capture(&session_id, &cwd, &paths))
@@ -1636,7 +1690,7 @@ mod tests {
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
 
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::write(repo.0.join("user.txt"), "agent-on-user\n").unwrap();
         std::fs::write(repo.0.join("clean.txt"), "agent-on-clean\n").unwrap();
@@ -1669,7 +1723,7 @@ mod tests {
         std::fs::write(repo.0.join("keep.txt"), "user\n").unwrap();
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::write(repo.0.join("edit.txt"), "agent\n").unwrap();
         std::fs::write(repo.0.join("created.txt"), "new\n").unwrap();
@@ -1699,10 +1753,10 @@ mod tests {
         std::fs::write(repo.0.join("a.txt"), "user\n").unwrap();
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("a.txt"), "agent-1\n").unwrap();
         record(&store, "s1", &cwd, &["a.txt"]);
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("b.txt"), "agent-2\n").unwrap();
         record(&store, "s1", &cwd, &["b.txt"]);
 
@@ -1722,7 +1776,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("a.txt"), "agent\n").unwrap();
         std::fs::write(repo.0.join("b.txt"), "new\n").unwrap();
         record(&store, "s1", &cwd, &["a.txt", "b.txt"]);
@@ -1748,7 +1802,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("a.txt"), "agent-a\n").unwrap();
         std::fs::write(repo.0.join("b.txt"), "agent-b\n").unwrap();
         record(&store, "s1", &cwd, &["a.txt", "b.txt"]);
@@ -1777,11 +1831,11 @@ mod tests {
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
 
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("plan.md"), "session-one\n").unwrap();
         record(&store, "s1", &cwd, &["plan.md"]);
 
-        store.ensure("s2", &cwd).unwrap();
+        store.ensure_manifest("s2", &cwd).unwrap();
         assert!(store.status("s2", &cwd).unwrap().files.is_empty());
     }
 
@@ -1794,7 +1848,7 @@ mod tests {
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
 
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("plan.md"), "session-one\n").unwrap();
         record(&store, "s1", &cwd, &["plan.md"]);
         assert_eq!(
@@ -1802,7 +1856,7 @@ mod tests {
             vec!["plan.md"]
         );
 
-        store.ensure("s2", &cwd).unwrap();
+        store.ensure_manifest("s2", &cwd).unwrap();
         std::fs::write(repo.0.join("readme.md"), "session-two\n").unwrap();
         record(&store, "s2", &cwd, &["readme.md"]);
 
@@ -1834,8 +1888,8 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("writer", &cwd).unwrap();
-        store.ensure("reader", &cwd).unwrap();
+        store.ensure_manifest("writer", &cwd).unwrap();
+        store.ensure_manifest("reader", &cwd).unwrap();
 
         store.prepare("writer", &cwd, &["app.ts".into()]).unwrap();
         std::fs::write(repo.0.join("app.ts"), "writer\n").unwrap();
@@ -1857,7 +1911,7 @@ mod tests {
         std::fs::write(repo.0.join("app.ts"), "user-one\nuser-two\n").unwrap();
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         store.prepare("s1", &cwd, &["app.ts".into()]).unwrap();
         std::fs::write(repo.0.join("app.ts"), "user-one\nuser-two\nagent\n").unwrap();
         store.capture("s1", &cwd, &["app.ts".into()]).unwrap();
@@ -1890,8 +1944,8 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
-        store.ensure("s2", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
+        store.ensure_manifest("s2", &cwd).unwrap();
 
         store.prepare("s1", &cwd, &["app.ts".into()]).unwrap();
         std::fs::write(repo.0.join("app.ts"), "session-one\n").unwrap();
@@ -1941,7 +1995,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         store.prepare("s1", &cwd, &["app.ts".into()]).unwrap();
         std::fs::write(repo.0.join("app.ts"), "agent\n").unwrap();
         store.capture("s1", &cwd, &["app.ts".into()]).unwrap();
@@ -1957,11 +2011,73 @@ mod tests {
     }
 
     #[test]
+    fn folders_without_git_fall_back_to_manifest_copies() {
+        let project = tmp("nongit-fallback");
+        let cwd = project.0.to_string_lossy().into_owned();
+        std::fs::write(project.0.join("edit.txt"), "before\n").unwrap();
+        let (root, store) = store();
+        // The production entry point records a Git tree only inside Git.
+        store.begin_turn("s1", &cwd, "turn").unwrap();
+        assert!(root.0.join("s1/manifest.json").exists());
+        assert!(!root.0.join("s1/turn-review.json").exists());
+
+        let edit = project.0.join("edit.txt").to_string_lossy().into_owned();
+        let made = project.0.join("made.txt").to_string_lossy().into_owned();
+        let paths = [edit, made];
+        store.prepare("s1", &cwd, &paths).unwrap();
+        std::fs::write(project.0.join("edit.txt"), "after\n").unwrap();
+        std::fs::write(project.0.join("made.txt"), "new\n").unwrap();
+        store.capture("s1", &cwd, &paths).unwrap();
+        store.finish_turn("s1", &cwd, "turn").unwrap();
+        assert!(root.0.join("s1/files/edit.txt").exists());
+
+        let status = store.status("s1", &cwd).unwrap();
+        assert_eq!(
+            status
+                .files
+                .iter()
+                .map(|file| (file.relative.as_str(), file.undoable))
+                .collect::<Vec<_>>(),
+            [("edit.txt", true), ("made.txt", true)]
+        );
+        let diff = store.file_diff("s1", &cwd, "edit.txt").unwrap();
+        assert_eq!(
+            (diff.original.as_str(), diff.current.as_str()),
+            ("before\n", "after\n")
+        );
+        let too_many: Vec<String> = (0..=MAX_SNAPSHOT_FILES)
+            .map(|index| format!("{index}.txt"))
+            .collect();
+        assert!(store.prepare("s1", &cwd, &too_many).is_err());
+
+        store.undo("s1", &cwd, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(project.0.join("edit.txt")).unwrap(),
+            "before\n"
+        );
+        assert!(!project.0.join("made.txt").exists());
+        assert!(store.status("s1", &cwd).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn git_workspaces_do_not_copy_files_into_a_manifest() {
+        let repo = tmp("git-no-manifest");
+        if !init_git_commit(&repo.0, &[("a.txt", "head\n")]) {
+            return;
+        }
+        std::fs::write(repo.0.join("a.txt"), "dirty\n").unwrap();
+        let cwd = repo.0.to_string_lossy().into_owned();
+        let (root, store) = store();
+        store.ensure("s1", &cwd).unwrap();
+        assert!(!root.0.join("s1").exists());
+    }
+
+    #[test]
     fn capture_missing_path_lets_non_git_undo_delete() {
         let project = tmp("nongit");
         let cwd = project.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         store
             .prepare(
                 "s1",
@@ -2029,7 +2145,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         std::fs::write(repo.0.join("a.txt"), "agent\n").unwrap();
         store.capture("s1", &cwd, &["a.txt".into()]).unwrap();
         assert!(store.status("s1", &cwd).unwrap().files.is_empty());
@@ -2041,7 +2157,7 @@ mod tests {
 
         // A later structured edit in that same session replaces the
         // untrusted completion-only claim with a real boundary.
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
         store.capture("s1", &cwd, &["a.txt".into()]).unwrap();
         store.prepare("s1", &cwd, &["a.txt".into()]).unwrap();
         std::fs::write(repo.0.join("a.txt"), "same-session-valid\n").unwrap();
@@ -2055,7 +2171,7 @@ mod tests {
 
         // An old/unprepared claim is not ownership and must not block a later
         // session that recorded a trustworthy before/after pair.
-        store.ensure("s2", &cwd).unwrap();
+        store.ensure_manifest("s2", &cwd).unwrap();
         store.prepare("s2", &cwd, &["a.txt".into()]).unwrap();
         std::fs::write(repo.0.join("a.txt"), "second-session\n").unwrap();
         store.capture("s2", &cwd, &["a.txt".into()]).unwrap();
@@ -2075,7 +2191,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::write(repo.0.join("edit.txt"), "agent\n").unwrap();
         std::fs::write(repo.0.join("created.txt"), "new\n").unwrap();
@@ -2105,7 +2221,7 @@ mod tests {
         std::fs::write(repo.0.join("loose.txt"), "user\n").unwrap();
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::remove_file(repo.0.join("loose.txt")).unwrap();
         record(&store, "s1", &cwd, &["loose.txt"]);
@@ -2123,7 +2239,7 @@ mod tests {
         }
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::write(repo.0.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         record(&store, "s1", &cwd, &["a.txt"]);
@@ -2146,7 +2262,7 @@ mod tests {
         std::fs::write(repo.0.join("b.txt"), "user\n").unwrap();
         let cwd = repo.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("s1", &cwd).unwrap();
+        store.ensure_manifest("s1", &cwd).unwrap();
 
         std::fs::write(repo.0.join("a.txt"), "a\nA\n").unwrap();
         record(&store, "s1", &cwd, &["a.txt"]);
@@ -2177,7 +2293,7 @@ mod tests {
         let to = target.0.to_string_lossy().into_owned();
         let (_root, store) = store();
 
-        store.ensure("worker", &from).unwrap();
+        store.ensure_manifest("worker", &from).unwrap();
         assert!(store.cleanup_safe("worker", &from).unwrap());
         store.prepare("worker", &from, &["a.txt".into()]).unwrap();
         std::fs::write(source.0.join("a.txt"), "worker result\n").unwrap();
@@ -2210,7 +2326,7 @@ mod tests {
         let from = source.0.to_string_lossy().into_owned();
         let to = target.0.to_string_lossy().into_owned();
         let (_root, store) = store();
-        store.ensure("worker", &from).unwrap();
+        store.ensure_manifest("worker", &from).unwrap();
         store.prepare("worker", &from, &["a.txt".into()]).unwrap();
         std::fs::write(source.0.join("a.txt"), "worker\n").unwrap();
         store.capture("worker", &from, &["a.txt".into()]).unwrap();

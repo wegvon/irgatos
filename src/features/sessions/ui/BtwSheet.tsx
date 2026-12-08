@@ -503,7 +503,14 @@ export function BtwSheet({
   const { open, rendered, tabs, activeTabId, messages, persisted, running } =
     btw;
   const harness = btw.harness;
-  const finishClose = btw.finishClose;
+  // The morph reads these when it starts; they are rebuilt every render.
+  const finishCloseRef = useRef(btw.finishClose);
+  finishCloseRef.current = btw.finishClose;
+  const originRef = useRef(origin);
+  originRef.current = origin;
+  const closeRef = useRef(btw.close);
+  closeRef.current = btw.close;
+  const seedKey = btw.seed.key;
   // The side thread renders through the main transcript, so it anchors,
   // follows, and folds its work exactly like the conversation behind it.
   const threadBlocks = useMemo(
@@ -542,7 +549,8 @@ export function BtwSheet({
       (layer): layer is HTMLDivElement => layer != null,
     );
     if (!rendered || !sheet || !overlay || layers.length === 0) return;
-    const originBox = origin?.() ?? null;
+    const finishClose = finishCloseRef.current;
+    const originBox = originRef.current?.() ?? null;
     const clips = morphClips(sheet, originBox);
     const running = motionRef.current;
     if (!clips || reducedMotion() || typeof sheet.animate !== "function") {
@@ -658,6 +666,7 @@ export function BtwSheet({
   useEffect(() => {
     const sheet = sheetRef.current;
     if (!open || !visible || !sheet) return;
+    const close = closeRef.current;
     const frame = requestAnimationFrame(() => {
       if (!sheet.contains(document.activeElement)) {
         sheet.querySelector<HTMLTextAreaElement>("textarea")?.focus();
@@ -672,14 +681,14 @@ export function BtwSheet({
         return;
       }
       event.preventDefault();
-      btw.close();
+      close();
     };
     window.addEventListener("keydown", onKey);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, visible, activeTabId, btw.seed.key]);
+  }, [open, visible, activeTabId, seedKey]);
 
   if (!rendered) return null;
 

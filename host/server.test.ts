@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -175,6 +177,14 @@ describe("remote host API", () => {
     expect((await s.call("sessions.list", { projectId: s.project.id })).value.result[0])
       .toMatchObject({ id: sessionId, title: "Codex · Card title", pinned: true, model: "codex:test" });
     expect((await s.call("sessions.update", {
+      projectId: s.project.id, sessionId, folder: "Board", worktreeRemoved: true,
+    })).value.result).toMatchObject({ folder: "Board", worktreeRemoved: true });
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: "card board" })).value.result
+      .map((item: { id: string }) => item.id)).toEqual([sessionId]);
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: "unrelated" })).value.result)
+      .toEqual([]);
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: 7 })).status).not.toBe(200);
+    expect((await s.call("sessions.update", {
       projectId: "wrong-project", sessionId, archived: true,
     })).status).not.toBe(200);
     expect((await s.call("sessions.delete", {
@@ -311,6 +321,90 @@ describe("remote host API", () => {
         .value.error,
     ).toContain("Wait for running host sessions");
   });
+  it("refuses writing Git workspace commands while a host turn is running", async () => {
+    const s = await setup();
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: s.project.cwd });
+    git("init", "-q", "-b", "main");
+    git("config", "core.autocrlf", "false");
+    writeFileSync(join(s.project.cwd, ".gitignore"), "host.db*\n");
+    writeFileSync(join(s.project.cwd, "file.txt"), "initial\n");
+    git("add", ".gitignore", "file.txt");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initial");
+    writeFileSync(join(s.project.cwd, "file.txt"), "changed\n");
+    const opened = await s.call("commands.dispatch", {
+      type: "create",
+      commandId: "git-lock",
+      projectId: s.project.id,
+      harness: "codex",
+      model: "codex:test",
+      runtimeMode: "supervised",
+    });
+    await s.call("commands.dispatch", {
+      type: "send",
+      commandId: "git-lock-turn",
+      sessionId: opened.value.result.sessionId,
+      text: "Work",
+    });
+    expect(s.store.session(opened.value.result.sessionId).status).toBe("running");
+    const cwd = s.project.cwd;
+    const writes: Array<[string, Record<string, unknown>]> = [
+      ["git_stage_contents", { cwd, relative: "file.txt", contents: "x\n" }],
+      ["git_stage_file", { cwd, relative: "file.txt" }],
+      ["git_unstage_file", { cwd, relative: "file.txt" }],
+      ["git_discard_file", { cwd, relative: "file.txt" }],
+      ["git_discard_all", { cwd }],
+      ["git_stage_all", { cwd }],
+      ["git_unstage_all", { cwd }],
+      ["git_commit", { cwd, message: "nope" }],
+      ["git_push", { cwd }],
+      ["git_pull", { cwd }],
+      ["git_sync", { cwd }],
+      ["git_stash", { cwd }],
+    ];
+    for (const [command, args] of writes)
+      expect(
+        (await s.call("workspace.run", { command, args })).value.error,
+        command,
+      ).toContain("Wait for running host sessions");
+    expect(readFileSync(join(cwd, "file.txt"), "utf8")).toBe("changed\n");
+    // Reading stays available during the turn.
+    expect(
+      (await s.call("workspace.run", { command: "git_diff_index", args: { cwd } }))
+        .value.result.files,
+    ).toEqual([expect.objectContaining({ relative: "file.txt" })]);
+    s.finish();
+    await vi.waitFor(() =>
+      expect(s.store.session(opened.value.result.sessionId).status).not.toBe("running"),
+    );
+    expect(
+      (await s.call("workspace.run", { command: "git_stage_all", args: { cwd } })).status,
+    ).toBe(200);
+  });
+  it("detects a provider CLI installed after the host started", async () => {
+    const s = await setup([]);
+    const supportedProviders = ["codex"];
+    expect(
+      (await s.call("environment.describe", { supportedProviders })).value.result.providers,
+    ).toEqual([]);
+    const fake = join(s.directory, "codex");
+    writeFileSync(fake, "#!/bin/sh\necho codex-cli 1.0.0\n");
+    chmodSync(fake, 0o755);
+    binaries.codex = fake;
+    cleanups.push(async () => {
+      delete binaries.codex;
+      modelProbe.mockClear();
+    });
+    const refreshed = await s.call("providers.refresh", { supportedProviders });
+    expect(refreshed.value.result.providers).toEqual(["codex"]);
+    expect(
+      (await s.call("environment.describe", { supportedProviders })).value.result.providers,
+    ).toEqual(["codex"]);
+    modelProbe.mockResolvedValueOnce([{ id: "codex:test", name: "Test" }]);
+    expect(
+      (await s.call("models.list", { projectId: s.project.id })).value.result.models.codex,
+    ).toEqual([{ id: "codex:test", name: "Test" }]);
+  });
   it("retries model discovery after a provider becomes available", async () => {
     const s = await setup();
     modelProbe.mockRejectedValueOnce(new Error("Login required"));
@@ -335,6 +429,7 @@ describe("remote host API", () => {
     const s = await setup();
     cleanups.push(async () => {
       delete binaries.codex;
+      modelProbe.mockClear();
     });
     writeFileSync(join(s.directory, "codex-1"), "");
     writeFileSync(join(s.directory, "codex-2"), "");

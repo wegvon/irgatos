@@ -23,6 +23,12 @@ import type {
   RuntimeMode,
 } from "../../sessions/model/session";
 import type { ThemePalette } from "../../settings/model/appearance";
+import type {
+  WebModelsWire,
+  WebOverviewWire,
+  WebProjectsWire,
+  WebSessionWire,
+} from "../../../contracts/webAccess";
 
 export type WebAppearance = {
   preference: "system" | "dark" | "light";
@@ -718,3 +724,13 @@ export type WebGoal = {
 };
 
 export type WebGoals = { goals: WebGoal[]; at: number };
+
+type Expect<T extends true> = T;
+type Fits<Full, Wire> = Full extends Wire ? true : false;
+/** Outside clients (the MCP server) read these shapes through the wire types. */
+export type WebWireCompatibility = [
+  Expect<Fits<WebOverview, WebOverviewWire>>,
+  Expect<Fits<WebSession, WebSessionWire>>,
+  Expect<Fits<WebModels, WebModelsWire>>,
+  Expect<Fits<WebProjects, WebProjectsWire>>,
+];

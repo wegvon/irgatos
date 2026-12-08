@@ -22,6 +22,7 @@ mod cursor_usage;
 mod dev_environment;
 mod devin_config;
 mod devin_usage;
+mod diagnostics;
 mod external_claude;
 mod external_editor;
 mod feed;
@@ -45,6 +46,7 @@ mod jsonc;
 mod kanban;
 mod kept;
 mod lightpanda;
+mod local_engine;
 mod agent_chrome;
 mod linear;
 mod link_preview;
@@ -56,6 +58,7 @@ mod mac_tools;
 mod mail;
 mod mcp;
 mod menu;
+mod net_guard;
 mod notes;
 mod notifications;
 mod opened_files;
@@ -82,6 +85,7 @@ pub mod shared_mcp;
 mod skills;
 pub mod ssh_askpass;
 mod state_file;
+mod sys_info;
 #[cfg(target_os = "macos")]
 mod trackpad_zoom;
 #[cfg(target_os = "windows")]
@@ -299,6 +303,7 @@ pub fn run() {
         .manage(lightpanda::LightpandaHost::default())
         .manage(pty::PtyHost::new())
         .manage(remote::RemoteConnections::default())
+        .manage(local_engine::LocalEngine::default())
         .manage(window_transfer::WindowTransferState::new())
         .setup(|app| {
             // macOS hands files over as an Opened event instead.
@@ -312,6 +317,7 @@ pub fn run() {
             secrets::init(app.handle());
             handoff_transcript::clear();
             commit_guard::init(app.handle());
+            local_engine::init(app.handle());
             shared_mcp::init(app.handle())?;
             web_access::init(app.handle())?;
             phone_link::init(app.handle())?;
@@ -348,11 +354,19 @@ pub fn run() {
             remote::remote_disconnect,
             remote::remote_rename,
             remote::remote_request,
+            remote::remote_events_open,
+            remote::remote_events_close,
             remote::remote_ssh_begin,
             remote::remote_ssh_reconnect,
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            diagnostics::app_diagnostics,
+            local_engine::local_engine_status,
+            local_engine::local_engine_set_enabled,
+            local_engine::local_engine_request,
+            local_engine::local_engine_events_open,
+            local_engine::local_engine_events_close,
             control::control_enable,
             control::control_disable,
             control::control_reply,
@@ -526,6 +540,7 @@ pub fn run() {
             worktree_lifecycle::worktree_port,
             worktree_lifecycle::worktree_setup_status,
             worktree_lifecycle::worktree_setup_run,
+            worktree_lifecycle::worktree_setup_trust,
             worktree_lifecycle::worktree_prepare_worker,
             check_command::check_command_run,
             check_command::check_command_cancel,
@@ -602,6 +617,7 @@ pub fn run() {
             web_access::web_access_set_enabled,
             web_access::web_access_rotate_token,
             web_access::web_access_reply,
+            web_access::web_access_emit,
             phone_link::phone_link_status,
             phone_link::phone_link_set_enabled,
             phone_link::phone_link_pairing,
@@ -913,6 +929,8 @@ pub fn run() {
                 .iter()
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
+            remote::window_closed(handle, &label);
+            local_engine::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             irgat_chat::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
@@ -936,6 +954,9 @@ pub fn run() {
         }
         tauri::RunEvent::Exit => {
             handle.state::<remote::RemoteConnections>().shutdown();
+            // Interrupts the engine's turns cleanly and closes its database.
+            handle.state::<local_engine::LocalEngine>().shutdown();
+            worktree_lifecycle::stop_all_setups();
             reap_harness_children(handle);
             handoff_transcript::clear();
         }

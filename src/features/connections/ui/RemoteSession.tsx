@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { SessionPaneProps } from "../../sessions/ui/SessionPane";
 import type {
   Attachment,
@@ -23,8 +30,10 @@ import { useProjectBranchesState } from "../../source-control/hooks/useProjectBr
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import { withStandingPrompt } from "../../sessions/model/standingPrompt";
 import {
+  applyRemoteSessionSync,
   clearPendingRemoteCommand,
   loadRemoteSession,
+  openRemoteSessionEvents,
   OPEN_CONNECTIONS_EVENT,
   pendingRemoteCommand,
   pendingRemoteFollowup,
@@ -58,6 +67,7 @@ import {
   type RemoteAttachment,
   type RemoteMachine,
   type RemoteProvider,
+  type SessionSync,
 } from "../model/protocol";
 
 export type RemoteSessionOverrides = Partial<SessionPaneProps> & {
@@ -74,6 +84,17 @@ type Configuration = {
   settings: Record<string, string>;
   mode: RuntimeMode;
 };
+
+/** Equal for configurations that `sameModelSettings` and the model and mode
+ * treat as the same change, whatever order the settings were written in. */
+export function configurationSignature(
+  configuration: Pick<Configuration, "model" | "mode" | "settings">,
+) {
+  const settings = Object.entries(configuration.settings ?? {}).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  return JSON.stringify([configuration.model, configuration.mode, settings]);
+}
 
 type OptimisticTurn = {
   commandId: string;
@@ -228,7 +249,7 @@ function ConnectedRemoteSession({
     window.addEventListener(REMOTE_HISTORY_CHANGE, changed);
     changed();
     return () => window.removeEventListener(REMOTE_HISTORY_CHANGE, changed);
-  }, [shell.id, machine.id]);
+  }, [shell.id, machine.id, machine.environmentId, project.key]);
   const [snapshot, setSnapshot] = useState<HostSession | undefined>(() =>
     sessionId
       ? cachedSessionSnapshots.get(snapshotKey(machine.id, sessionId))
@@ -300,15 +321,16 @@ function ConnectedRemoteSession({
         shell.id,
       ),
     );
-  }, [project.key, machine.environmentId, sessionId]);
+  }, [project.key, machine.environmentId, sessionId, shell.id]);
 
   const hostSession =
     snapshot && snapshot.session.id === sessionId
       ? snapshot.session
       : undefined;
+  const hostSessionId = hostSession?.id;
   useEffect(() => {
-    if (hostSession) rememberRemotePendingWorktree(shell.id);
-  }, [hostSession?.id, shell.id]);
+    if (hostSessionId) rememberRemotePendingWorktree(shell.id);
+  }, [hostSessionId, shell.id]);
   const executionCwd = hostSession?.cwd ?? selectedCwd;
   const { branches } = useProjectBranchesState(
     remotePath(machine.environmentId, executionCwd),
@@ -332,7 +354,11 @@ function ConnectedRemoteSession({
   // An accepted turn stays on screen until a sync shows the host's copy, so
   // the transcript never drops it for a moment in between.
   useEffect(() => {
-    if (starting && !starting.failed && hasHostBlock(starting.commandId))
+    if (
+      starting &&
+      !starting.failed &&
+      hostSession?.blocks.some((block) => block.id === starting.commandId)
+    )
       setStarting(undefined);
   }, [hostSession, starting]);
   // A draft being removed leaves the transcript at once, as it does locally,
@@ -356,9 +382,16 @@ function ConnectedRemoteSession({
       );
   }, [hostSession, unseenSend]);
 
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const wasVisible = useRef(visible);
+  // Asks the effect below for a sync now: after a command, or when a hidden
+  // tab becomes visible. A live event stream makes both unnecessary.
+  const syncNow = useRef<() => void>(noop);
+  const [restart, setRestart] = useState(0);
   useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let failed = 0;
     const version = bindingVersion.current;
     const stale = () => disposed || version !== bindingVersion.current ||
@@ -366,11 +399,90 @@ function ConnectedRemoteSession({
     // Every request carries the expected host identity; describe again only
     // after a failure, when the host may have been replaced.
     let described = false;
+    let host = cachedDescriptors.get(machine.id);
+    // A host with `events.sse` pushes each committed change. `sessions.sync`
+    // then only loads the session, catches up after a reconnect or `resync`,
+    // and serves hosts without the stream.
+    let closeStream: (() => void) | undefined;
+    let opening = false;
+    let streamFailures = 0;
+    let streamRetryAt = 0;
+    // Syncs and pushed changes apply one at a time, in arrival order.
+    let queue = Promise.resolve();
+    const serially = (task: () => Promise<void>) => {
+      queue = queue.then(task).catch(() => {});
+    };
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (!disposed) timer = setTimeout(() => serially(poll), delay);
+    };
+    const show = (next: HostSession) => {
+      if (next.projectId !== project.projectId)
+        throw new Error("This session belongs to a different host project");
+      rememberSessionSnapshot(snapshotKey(machine.id, next.session.id), next);
+      setSnapshot(next);
+      onSnapshot?.(shell.id, next);
+    };
+    const streamEnded = () => {
+      closeStream = undefined;
+      streamFailures = Math.min(4, streamFailures + 1);
+      streamRetryAt = Date.now() + 1_000 * 2 ** streamFailures;
+      // Catch up on whatever the dropped stream missed, then reopen it.
+      schedule(250);
+    };
+    const pushed = (event: string, data: unknown) => {
+      if (event === "ready") {
+        streamFailures = 0;
+        return;
+      }
+      if (event !== "session") return serially(poll);
+      serially(async () => {
+        if (stale()) return;
+        const known = snapshotRef.current?.session.id === sessionId
+          ? snapshotRef.current
+          : undefined;
+        let next: HostSession;
+        try {
+          next = await applyRemoteSessionSync(
+            machine.id,
+            known,
+            (data as { sync: SessionSync }).sync,
+          );
+        } catch {
+          return poll();
+        }
+        if (!stale()) show(next);
+      });
+    };
+    const openStream = async (id: string, revision: number) => {
+      opening = true;
+      let ended = false;
+      try {
+        const close = await openRemoteSessionEvents(machine.id, id, revision, {
+          onEvent: pushed,
+          onEnd: () => {
+            ended = true;
+            if (!disposed && closeStream) streamEnded();
+          },
+        });
+        if (disposed) return close();
+        if (ended) return streamEnded();
+        closeStream = close;
+        clearTimeout(timer);
+      } catch {
+        // Polling continues; the stream is tried again later.
+        streamFailures = Math.min(4, streamFailures + 1);
+        streamRetryAt = Date.now() + 1_000 * 2 ** streamFailures;
+      } finally {
+        opening = false;
+      }
+    };
     const poll = async () => {
+      if (stale()) return;
       let active = false;
       try {
         if (!described) {
-          const host = requireHostDescriptor(
+          host = requireHostDescriptor(
             await remoteRequest<HostDescriptor>(
               machine.id,
               "environment.describe",
@@ -401,47 +513,74 @@ function ConnectedRemoteSession({
         // A catalog request that failed while offline is retried on recovery.
         if (failed) setCatalogRefresh((value) => value + 1);
         failed = 0;
-        if (next && sessionId)
-          rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
-        setSnapshot(next);
-        if (next) onSnapshot?.(shell.id, next);
+        if (next) show(next);
+        else setSnapshot(next);
         active = !!next?.session.busy;
-      } catch (reason) {
+        if (
+          next &&
+          sessionId &&
+          !closeStream &&
+          !opening &&
+          Date.now() >= streamRetryAt &&
+          host?.capabilities.includes("events.sse")
+        )
+          await openStream(sessionId, next.revision);
+      } catch {
         if (stale()) return;
+        closeStream?.();
+        closeStream = undefined;
         setOnline(false);
         reportRemoteMachineStatus(machine.id, false);
         described = false;
         failed++;
       }
-      if (!disposed)
-        timer = setTimeout(
-          () => void poll(),
-          failed
-            ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
-            : active
-              ? 750
-              : visible
-                ? 3_000
-                : 10_000,
-        );
+      if (closeStream || stale()) return;
+      schedule(
+        failed
+          ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
+          : active
+            ? 750
+            : visibleRef.current
+              ? 3_000
+              : 10_000,
+      );
     };
-    void poll();
+    syncNow.current = () => {
+      if (disposed) return;
+      if (version !== bindingVersion.current) return setRestart((value) => value + 1);
+      // The stream already delivers the change a command made.
+      if (closeStream) return;
+      clearTimeout(timer);
+      serially(poll);
+    };
+    serially(poll);
     return () => {
       disposed = true;
+      syncNow.current = noop;
       clearTimeout(timer);
+      closeStream?.();
+      closeStream = undefined;
     };
   }, [
     machine.id,
     machine.environmentId,
     project.projectId,
     sessionId,
-    refresh,
-    visible,
+    restart,
     onSnapshot,
+    shell.id,
   ]);
-
   useEffect(() => {
-    if (!descriptor) return;
+    if (refresh) syncNow.current();
+  }, [refresh]);
+  useEffect(() => {
+    if (visible && !wasVisible.current) syncNow.current();
+    wasVisible.current = visible;
+  }, [visible]);
+
+  const descriptorEnvironment = descriptor?.environmentId;
+  useEffect(() => {
+    if (descriptorEnvironment === undefined) return;
     let disposed = false;
     void remoteRequest<HostModelCatalog>(machine.id, "models.list", {
       projectId: project.projectId,
@@ -460,7 +599,7 @@ function ConnectedRemoteSession({
     };
   }, [
     machine.id,
-    descriptor?.environmentId,
+    descriptorEnvironment,
     project.projectId,
     catalogRefresh,
   ]);
@@ -589,25 +728,30 @@ function ConnectedRemoteSession({
       if (!alive.current || version !== bindingVersion.current) return receipt;
       if (command.type === "draft") {
         // Accepted drafts are actionable before the next snapshot arrives.
-        setSnapshot((current) => ({
-          ...(current?.session.id === command.sessionId ? current : {
-            projectId: project.projectId, revision: 0, updatedAt: Date.now(),
-          }),
-          status: "idle",
-          session: {
-            ...(current?.session.id === command.sessionId ? current.session : shell),
-            id: command.sessionId, cwd: selectedCwd,
-            harness: configuration.harness, model: configuration.model,
-            modelSettings: configuration.settings, runtimeMode: configuration.mode,
-            busy: false,
-            blocks: [
-              ...(current?.session.id === command.sessionId ? current.session.blocks : [])
-                .filter((block) => !block.draft && block.id !== command.commandId),
-              { id: command.commandId, role: "user", text: command.text,
-                draft: true, attachments: optimistic?.attachments ?? [] },
-            ],
-          },
-        }));
+        setSnapshot((current) => {
+          const known = current?.session.id === command.sessionId ? current : undefined;
+          // A pushed change can arrive before the receipt with the host's copy.
+          if (known && known.revision >= receipt.revision) return known;
+          return {
+            ...(known ?? {
+              projectId: project.projectId, revision: 0, updatedAt: Date.now(),
+            }),
+            status: "idle",
+            session: {
+              ...(known?.session ?? shell),
+              id: command.sessionId, cwd: known?.session.cwd ?? selectedCwd,
+              harness: configuration.harness, model: configuration.model,
+              modelSettings: configuration.settings, runtimeMode: configuration.mode,
+              busy: false,
+              blocks: [
+                ...(known?.session.blocks ?? [])
+                  .filter((block) => !block.draft && block.id !== command.commandId),
+                { id: command.commandId, role: "user", text: command.text,
+                  draft: true, attachments: optimistic?.attachments ?? [] },
+              ],
+            },
+          };
+        });
         setStarting(undefined);
       }
       setPending(
@@ -685,21 +829,27 @@ function ConnectedRemoteSession({
   const applying = useRef(false);
   // The last change the host accepted, until a sync reflects it.
   const applied = useRef<Configuration>(undefined);
-  useEffect(() => {
+  // The change the host turned down (or that never got an answer), by
+  // signature. It is not sent again on its own, only once the user changes
+  // it or asks to retry, so a refusal cannot become a stream of requests.
+  const failedSignatureRef = useRef<string>(undefined);
+  const [configureFailed, setConfigureFailed] = useState(false);
+  const [configureTick, setConfigureTick] = useState(0);
+  const changesSignature = changes && configurationSignature(changes);
+  const savedSignature = saved && configurationSignature(saved);
+  const applyChanges = useEffectEvent(() => {
     if (!changes || !saved || !hostSession) return;
-    const same = (a: Configuration, b: Configuration) =>
-      a.model === b.model &&
-      a.mode === b.mode &&
-      sameModelSettings(a.settings, b.settings);
-    if (same(changes, saved)) {
+    if (changesSignature === savedSignature) {
       applied.current = undefined;
       setChanges(undefined);
       return;
     }
-    if (applied.current && same(changes, applied.current)) return;
+    if (applied.current && configurationSignature(applied.current) === changesSignature) return;
+    if (failedSignatureRef.current === changesSignature) return;
     if (busy || !online || pending || applying.current) return;
     applying.current = true;
     const sent = changes;
+    const signature = changesSignature;
     void run({
       type: "configure",
       commandId: crypto.randomUUID(),
@@ -709,12 +859,32 @@ function ConnectedRemoteSession({
       runtimeMode: changes.mode,
     })
       .then((receipt) => {
-        if (receipt) applied.current = sent;
+        if (receipt) {
+          applied.current = sent;
+          return;
+        }
+        failedSignatureRef.current = signature;
+        if (alive.current) setConfigureFailed(true);
       })
       .finally(() => {
         applying.current = false;
+        // A change made while this one was out goes next.
+        if (alive.current) setConfigureTick((value) => value + 1);
       });
   });
+  useEffect(() => {
+    if (failedSignatureRef.current !== undefined && failedSignatureRef.current !== changesSignature) {
+      failedSignatureRef.current = undefined;
+      setConfigureFailed(false);
+    }
+    applyChanges();
+  }, [changesSignature, savedSignature, hostSessionId, busy, online, pending, configureTick]);
+  const retryConfigure = () => {
+    failedSignatureRef.current = undefined;
+    setConfigureFailed(false);
+    setError("");
+    setConfigureTick((value) => value + 1);
+  };
 
   const dispatchTurn = async (
     id: string,
@@ -911,11 +1081,14 @@ function ConnectedRemoteSession({
   };
 
 
+  const hostHarness = hostSession?.harness;
+  const hostModel = hostSession?.model;
+  const hostModelSettings = hostSession?.modelSettings;
   const modelSource = useMemo<ModelSource>(() => {
     const models = (harness: HarnessId) =>
       catalog?.models[harness as RemoteProvider] ?? [];
-    const savedModel = hostSession?.model;
-    const savedSettings = hostSession?.modelSettings ?? {};
+    const savedModel = hostModel;
+    const savedSettings = hostModelSettings ?? {};
     return {
       id: `remote:${machine.environmentId}`,
       modelsFor: models,
@@ -947,7 +1120,7 @@ function ConnectedRemoteSession({
           .find((m) => m.id === id),
       available: (harness) =>
         providers.includes(harness as RemoteProvider) &&
-        (!hostSession || hostSession.harness === harness),
+        (hostHarness === undefined || hostHarness === harness),
       probed: () => !!descriptor,
       // The host re-probes when a provider CLI changes or its catalog ages,
       // so each picker opening asks again.
@@ -955,13 +1128,12 @@ function ConnectedRemoteSession({
     };
   }, [
     catalog,
-    catalogError,
     descriptor,
     providers,
     machine.environmentId,
-    hostSession?.harness,
-    hostSession?.model,
-    hostSession?.modelSettings,
+    hostHarness,
+    hostModel,
+    hostModelSettings,
   ]);
 
   // Show a message the host has not confirmed yet in the transcript.
@@ -1074,7 +1246,9 @@ function ConnectedRemoteSession({
       : error
           ? {
               text: error,
-              action: { label: "Dismiss", run: () => setError("") },
+              action: configureFailed
+                ? { label: "Retry", run: retryConfigure }
+                : { label: "Dismiss", run: () => setError("") },
             }
           : catalogProblem
             ? {
@@ -1161,6 +1335,7 @@ function ConnectedRemoteSession({
   };
   const saveDraft = (text: string, attachments: Attachment[]) =>
     submit(text, attachments, undefined, true);
+  // Registered again on every render, so the actions always see this one.
   useEffect(
     () => registerRemoteSessionActions(shell.id, {
       buildPlan,
@@ -1171,7 +1346,6 @@ function ConnectedRemoteSession({
       approve,
       answer,
     }),
-    [shell.id, buildPlan, saveDraft, stopTurn, compact, approve, answer],
   );
 
   const hostFilePath = (path: string) => {

@@ -18,16 +18,16 @@ import {
   configureChildBackend,
   acquireHarnessBridge,
 } from "../src/integrations/harness/core/child";
-import { HostChildBackend } from "./child-backend";
+import {
+  HOST_ONLY_ENV,
+  HostChildBackend,
+  hostChildOptionsFromEnv,
+} from "./child-backend";
 import { HostStore } from "./store";
 import { acquireHostOwner } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
-import { createHostServer } from "./server";
-import {
-  REMOTE_PROVIDERS,
-  type RemoteProvider,
-} from "../src/features/connections/model/protocol";
+import { createHostServer, detectHostProviders } from "./server";
 import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
@@ -51,6 +51,37 @@ const directory = resolve(
   option("data-dir", join(homedir(), ".irgat-host")),
 );
 const port = Number(option("port", "3774"));
+/** Desktop local engine: the token arrives as stdin's first line, the chosen
+ * port is announced on stdout, and stdin closing stops the host. */
+const localEngine = args.includes("--local-token-stdin");
+const READY_PREFIX = "IRGAT_HOST_READY ";
+const readLocalToken = () =>
+  new Promise<string>((resolve, reject) => {
+    let buffer = "";
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const end = buffer.indexOf("\n");
+      if (end < 0) {
+        if (buffer.length > 256) fail(new Error("Invalid local token"));
+        return;
+      }
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      process.stdin.pause();
+      const token = buffer.slice(0, end).trim();
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token))
+        return reject(new Error("Invalid local token"));
+      resolve(token);
+    };
+    const onEnd = () => fail(new Error("Missing local token"));
+    const fail = (error: Error) => {
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      reject(error);
+    };
+    process.stdin.on("data", onData);
+    process.stdin.once("end", onEnd);
+  });
 const statePath = join(directory, "running.json");
 type Running = { pid: number; port: number; secret: string };
 /**
@@ -117,11 +148,16 @@ async function main() {
   pair --name <device>  Issue a device credential (shown once)
   devices               List paired devices
   revoke <device-id>    Revoke a device credential
-Options: --data-dir <directory> --port <port> (default 3774)
+Options: --data-dir <directory> --port <port> (default 3774; serve accepts 0)
+         --local-token-stdin  serve: desktop local engine mode (token on stdin)
 Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535)
+  if (
+    !Number.isInteger(port) ||
+    port < (command === "serve" ? 0 : 1) ||
+    port > 65535
+  )
     throw new Error("Invalid port");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (process.platform === "win32") await protectWindowsDirectory(directory);
@@ -249,8 +285,13 @@ Connect another computer using an SSH forward to the loopback port.`);
     store.close();
     throw new Error("Unknown command; run with --help");
   }
+  const localToken = localEngine ? await readLocalToken() : undefined;
   const releaseOwner = await acquireHostOwner(directory);
-  const backend = new HostChildBackend();
+  const childOptions = hostChildOptionsFromEnv();
+  // Grants reach provider children only through the backend, never through
+  // the environment of Git, workspace commands or other host processes.
+  for (const key of HOST_ONLY_ENV) delete process.env[key];
+  const backend = new HostChildBackend({}, childOptions);
   const cleanup = () => {
     rmSync(statePath, { force: true });
     store.close();
@@ -259,16 +300,11 @@ Connect another computer using an SSH forward to the loopback port.`);
   try {
     configureChildBackend(backend);
     const release = await acquireHarnessBridge();
-    const available: RemoteProvider[] = [];
-    for (const provider of REMOTE_PROVIDERS) {
-      try {
-        await backend.resolve(provider);
-        available.push(provider);
-      } catch {
-        /* report via descriptor */
-      }
-    }
+    const detect = () =>
+      detectHostProviders((provider) => backend.resolve(provider));
+    const available = await detect();
     const engine = new HostEngine(store, hostProviders);
+    if (localToken) store.allowSessionToken(localToken);
     const secret = randomBytes(32).toString("base64url");
     let stopping = false;
     let stop: () => Promise<void>;
@@ -295,13 +331,16 @@ Connect another computer using an SSH forward to the loopback port.`);
             response.writeHead(400).end();
             return;
           }
-          response.end("{}");
-          if (action === "stop") void stop();
+          // Stop only once the reply is flushed: closing connections first
+          // would reset the socket before the caller reads its answer.
+          response.end("{}", () => {
+            if (action === "stop") void stop();
+          });
         } catch {
           response.writeHead(400).end();
         }
       });
-    });
+    }, detect);
     stop = async () => {
       if (stopping) return;
       stopping = true;
@@ -320,7 +359,23 @@ Connect another computer using an SSH forward to the loopback port.`);
       server.once("error", reject);
       server.listen(port, "127.0.0.1", resolve);
     });
-    writeRunning({ pid: process.pid, port, secret });
+    const address = server.address();
+    const bound =
+      address && typeof address === "object" ? address.port : port;
+    writeRunning({ pid: process.pid, port: bound, secret });
+    if (localEngine) {
+      // The desktop owns this host: when it goes away, so does the host.
+      process.stdin.once("end", () => void stop());
+      process.stdin.once("close", () => void stop());
+      process.stdin.resume();
+      console.log(
+        `${READY_PREFIX}${JSON.stringify({
+          port: bound,
+          environmentId: store.environmentId,
+          pid: process.pid,
+        })}`,
+      );
+    }
     process.once("SIGTERM", () => {
       void stop();
     });
@@ -328,7 +383,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       void stop();
     });
     console.log(
-      `Irgatos Host ${store.environmentId} listening on 127.0.0.1:${port}`,
+      `Irgatos Host ${store.environmentId} listening on 127.0.0.1:${bound}`,
     );
     console.log(
       `Providers: ${available.join(", ") || "none found; install and authenticate a supported provider on this host"}`,

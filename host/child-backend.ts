@@ -5,11 +5,11 @@ import {
 } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { ChildBackend } from "../src/integrations/harness/core/child";
 import { devinAskEditsConfig } from "../src/integrations/harness/providers/devin/devinProtocol";
@@ -18,6 +18,165 @@ import {
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
+import { claudeAccountEnv } from "./claude-accounts";
+
+export type HostEndpointGrant = { endpoint: string; token: string };
+
+export type HostChildOptions = {
+  /** Irgatos control endpoint (`/operator`), when the host runs beside the
+   * desktop on the same Mac. */
+  control?: HostEndpointGrant;
+  /** Irgatos app endpoint (the vault and app CLI), likewise local only. */
+  app?: HostEndpointGrant;
+  /** Git hooks directory every agent commit runs through (commit_guard). */
+  commitGuardHooks?: string;
+  /** JSON file of the desktop's shared MCP bridge launches (Settings > MCP),
+   * kept current by the desktop that started this host. */
+  sharedMcpFile?: string;
+};
+
+/** Variables only the host process reads; children never inherit them. */
+export const HOST_ONLY_ENV = [
+  "IRGAT_HOST_CONTROL_ENDPOINT",
+  "IRGAT_HOST_CONTROL_TOKEN",
+  "IRGAT_HOST_APP_ENDPOINT",
+  "IRGAT_HOST_APP_TOKEN",
+  "IRGAT_HOST_COMMIT_GUARD_HOOKS",
+  "IRGAT_HOST_SHARED_MCP_FILE",
+] as const;
+
+function grant(endpoint?: string, token?: string): HostEndpointGrant | undefined {
+  return endpoint && token ? { endpoint, token } : undefined;
+}
+
+/** Local-mode passthrough the desktop sets when it starts a host itself. */
+export function hostChildOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): HostChildOptions {
+  const control = grant(env.IRGAT_HOST_CONTROL_ENDPOINT, env.IRGAT_HOST_CONTROL_TOKEN);
+  const app = grant(env.IRGAT_HOST_APP_ENDPOINT, env.IRGAT_HOST_APP_TOKEN);
+  return {
+    ...(control ? { control } : {}),
+    ...(app ? { app } : {}),
+    ...(env.IRGAT_HOST_COMMIT_GUARD_HOOKS
+      ? { commitGuardHooks: env.IRGAT_HOST_COMMIT_GUARD_HOOKS }
+      : {}),
+    ...(env.IRGAT_HOST_SHARED_MCP_FILE
+      ? { sharedMcpFile: env.IRGAT_HOST_SHARED_MCP_FILE }
+      : {}),
+  };
+}
+
+/** The host, not the provider child, exchanges its bootstrap credential for
+ * one bound to the session's live turn. */
+async function sessionGrant(
+  options: HostChildOptions,
+  sessionId: string,
+  cwd: unknown,
+): Promise<string | undefined> {
+  const bootstrap = options.control;
+  if (!bootstrap || !options.app) return undefined;
+  const parsed = new URL(
+    bootstrap.endpoint.includes("://")
+      ? bootstrap.endpoint
+      : `tcp://${bootstrap.endpoint}`,
+  );
+  if (!["127.0.0.1", "::1", "localhost"].includes(parsed.hostname)) {
+    throw new Error("Irgatos control only connects to localhost");
+  }
+  return new Promise((resolve, reject) => {
+    const socket = connect({
+      host: parsed.hostname,
+      port: Number(parsed.port),
+    });
+    let raw = "";
+    const fail = (error: Error) => {
+      socket.destroy();
+      reject(error);
+    };
+    const timer = setTimeout(
+      () => fail(new Error("Irgatos session grant timed out")),
+      5_000,
+    );
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token: bootstrap.token,
+        namespace: "engine",
+        action: "session.grant",
+        sessionId,
+        input: { cwd: typeof cwd === "string" ? cwd : "" },
+        requestId: randomUUID(),
+      })}\n`);
+    });
+    socket.on("data", (chunk) => {
+      raw += chunk.toString("utf8");
+      const end = raw.indexOf("\n");
+      if (end < 0) return;
+      try {
+        const reply = JSON.parse(raw.slice(0, end));
+        const token = reply.result?.token;
+        if (reply.ok !== true || typeof token !== "string") {
+          throw new Error(reply.error ?? "Irgatos refused the session grant");
+        }
+        clearTimeout(timer);
+        socket.end();
+        resolve(token);
+      } catch (error) {
+        clearTimeout(timer);
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("close", () => clearTimeout(timer));
+  });
+}
+
+/** The environment of a provider process (harness.rs `harness_spawn`). */
+export function providerChildEnv(
+  base: NodeJS.ProcessEnv,
+  account: { provider?: string; id?: string } | undefined,
+  options: HostChildOptions = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, IRGAT_HOST: "1" };
+  for (const key of [
+    ...HOST_ONLY_ENV,
+    "IRGAT_CONTROL_ENDPOINT",
+    "IRGAT_CONTROL_TOKEN",
+    "IRGAT_APP_ENDPOINT",
+    "IRGAT_APP_TOKEN",
+    "IRGAT_SESSION_ID",
+  ])
+    delete env[key];
+  if (account?.id && account.id !== "default") {
+    if (account.provider !== "claude")
+      throw new Error("Named provider accounts are only supported for Claude on this host");
+    for (const [key, value] of Object.entries(claudeAccountEnv(account.id))) {
+      if (value === null) delete env[key];
+      else env[key] = value;
+    }
+  }
+  if (options.control) {
+    env.IRGAT_CONTROL_ENDPOINT = options.control.endpoint;
+    env.IRGAT_CONTROL_TOKEN = options.control.token;
+  }
+  if (options.app) {
+    env.IRGAT_APP_ENDPOINT = options.app.endpoint;
+    env.IRGAT_APP_TOKEN = options.app.token;
+  }
+  if (options.commitGuardHooks) {
+    // Appended after any Git config pairs the agent already carries.
+    const index = Number.parseInt(env.GIT_CONFIG_COUNT?.trim() ?? "", 10);
+    const next = Number.isSafeInteger(index) && index > 0 ? index : 0;
+    env.GIT_CONFIG_COUNT = String(next + 1);
+    env[`GIT_CONFIG_KEY_${next}`] = "core.hooksPath";
+    env[`GIT_CONFIG_VALUE_${next}`] = options.commitGuardHooks;
+  }
+  // send_guard.rs: set last so no inherited or account value can unset it.
+  // gog reads its `--gmail-no-send` default from here, so agents cannot send mail.
+  env.GOG_GMAIL_NO_SEND = "1";
+  return env;
+}
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -107,6 +266,7 @@ export class HostChildBackend implements ChildBackend {
 
   constructor(
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
+    private readonly options: HostChildOptions = {},
   ) {
     this.events.setMaxListeners(0);
   }
@@ -162,6 +322,7 @@ export class HostChildBackend implements ChildBackend {
         const launch = await providerLaunch(commandPath, args.args as string[]);
         const { stdout } = await exec(launch.command, launch.args, {
           cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+          env: providerChildEnv(process.env, undefined),
           timeout: 10_000,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
@@ -227,6 +388,8 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_spawn":
         return (await this.start(id, args)) as T;
+      case "shared_mcp_specs":
+        return (await this.sharedMcp()) as T;
       case "harness_write": {
         const child = this.children.get(id);
         if (!child || child.stdin.destroyed)
@@ -252,6 +415,18 @@ export class HostChildBackend implements ChildBackend {
         return undefined as T;
       default:
         throw new Error(`Unsupported headless process operation: ${command}`);
+    }
+  }
+
+  /** A remote host has no desktop bridge, so it shares nothing; a local
+   * engine reads what its desktop shares. */
+  private async sharedMcp(): Promise<unknown[]> {
+    if (!this.options.sharedMcpFile) return [];
+    try {
+      const value: unknown = JSON.parse(await readFile(this.options.sharedMcpFile, "utf8"));
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
     }
   }
 
@@ -325,11 +500,19 @@ export class HostChildBackend implements ChildBackend {
     if (this.closing) throw new Error("Host is stopping");
     await this.kill(id);
     if (this.closing) throw new Error("Host is stopping");
-    const account = args.account as { id?: string } | undefined;
-    if (account?.id && account.id !== "default")
-      throw new Error(
-        "Named provider accounts are not supported by this host yet",
-      );
+    const env = providerChildEnv(
+      process.env,
+      args.account as { provider?: string; id?: string } | undefined,
+      { ...this.options, control: undefined, app: undefined },
+    );
+    const grant = await sessionGrant(this.options, id, args.cwd);
+    if (grant && this.options.control && this.options.app) {
+      env.IRGAT_CONTROL_ENDPOINT = this.options.control.endpoint;
+      env.IRGAT_CONTROL_TOKEN = grant;
+      env.IRGAT_APP_ENDPOINT = this.options.app.endpoint;
+      env.IRGAT_APP_TOKEN = grant;
+    }
+    env.IRGAT_SESSION_ID = id;
     let commandArgs = args.args as string[];
     if (args.devinAskEdits) {
       if (
@@ -355,7 +538,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, IRGAT_HOST: "1" },
+        env,
       },
     );
     this.children.set(id, child);

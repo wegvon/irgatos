@@ -23,7 +23,8 @@ function fakeApp(answers: Record<string, unknown | ((body: unknown) => unknown)>
     const answer = answers[action];
     if (answer === undefined)
       return new Response(JSON.stringify({ ok: false, error: 'nope' }), { status: 422 });
-    const result = typeof answer === 'function' ? answer(body) : answer;
+    const result = await (typeof answer === 'function' ? answer(body) : answer);
+    if (result instanceof Response) return result;
     return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
   }) as unknown as Fetch;
   let clock = 0;
@@ -91,6 +92,20 @@ describe('protocol', () => {
     const unknown = await callTool(ctx, 'irgatos_status', { sessionId: 's', instance: 'mars' });
     expect(unknown.isError).toBe(true);
   });
+
+  it('reads any reply that is not an envelope as an HTTP error', async () => {
+    const client = (body: string, status = 200) =>
+      new IrgatosClient(
+        { name: 'local', url: 'http://127.0.0.1:47620', token: 't0k' },
+        (async () => new Response(body, { status })) as unknown as Fetch,
+      );
+    await expect(client('null', 502).read('overview')).rejects.toThrow('HTTP 502');
+    await expect(client('{"ok":false,"error":"Busy, try again"}', 503).read('overview')).rejects.toThrow(
+      'Busy, try again',
+    );
+    await expect(client('not json', 500).read('overview')).rejects.toThrow('answered HTTP 500');
+    await expect(client('{"ok":true,"result":{"a":1}}').read('overview')).resolves.toEqual({ a: 1 });
+  });
 });
 
 describe('tools', () => {
@@ -131,6 +146,91 @@ describe('tools', () => {
     const busy = fakeApp({ session: session({ busy: true }) });
     const timedOut = await callTool(busy.ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
     expect(timedOut.data).toMatchObject({ state: 'running', timedOut: true });
+  });
+
+  it('wakes on the change stream instead of polling', async () => {
+    let busy = true;
+    let reads = 0;
+    let push: (text: string) => void = () => {};
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const action = new URL(url).pathname.replace('/api/', '');
+      seen.push({ url, headers: init.headers as Record<string, string> });
+      if (action === 'events') {
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            push = (text) => controller.enqueue(encoder.encode(text));
+            init.signal?.addEventListener('abort', () => controller.close());
+            push('retry: 3000\n: connected\n\n');
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      reads++;
+      return new Response(JSON.stringify({ ok: true, result: session({ busy }) }), { status: 200 });
+    }) as unknown as Fetch;
+    const ctx: Context = {
+      instances: () => [],
+      client: () => new IrgatosClient({ name: 'local', url: 'http://127.0.0.1:47620', token: 't0k' }, fetchImpl),
+      hostNames: () => ({}),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      now: () => Date.now(),
+    };
+    const started = Date.now();
+    const waiting = callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 30 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(reads).toBe(1);
+    // A note for another chat, and a keepalive, do not wake it.
+    push('data: {"type":"session","sessionId":"other"}\n\n: keepalive\n\n');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads).toBe(1);
+    busy = false;
+    push('data: {"type":"session",');
+    push('"sessionId":"s1"}\r\n\r\n');
+    const result = await waiting;
+    expect(result.data).toMatchObject({ state: 'idle', timedOut: false });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(reads).toBe(2);
+    expect(seen[0].url).toBe('http://127.0.0.1:47620/api/events');
+    expect(seen[0].headers.Authorization).toBe('Bearer t0k');
+  });
+
+  it('does not wait for a change stream that never answers', async () => {
+    const approval = { kind: 'approval', requestId: 7, label: 'Run rm' };
+    const { ctx } = fakeApp({
+      events: () => new Promise(() => {}),
+      session: session({ busy: true, requests: [approval] }),
+    });
+    const waiting = await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
+    expect(waiting.data).toMatchObject({ state: 'needsInput', timedOut: false });
+
+    const busy = fakeApp({ events: () => new Promise(() => {}), session: session({ busy: true }) });
+    const timedOut = await callTool(busy.ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
+    expect(timedOut.data).toMatchObject({ state: 'running', timedOut: true });
+  });
+
+  it('polls when the app has no change stream', async () => {
+    let reads = 0;
+    const slept: number[] = [];
+    const { ctx, calls } = fakeApp({
+      events: () => new Response(JSON.stringify({ ok: false, error: 'Not found' }), { status: 404 }),
+      session: () => session({ busy: ++reads < 3 }),
+    });
+    const sleep = ctx.sleep;
+    ctx.sleep = async (ms) => {
+      slept.push(ms);
+      await sleep(ms);
+    };
+    const result = await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 30 });
+    expect(result.data).toMatchObject({ state: 'idle', timedOut: false });
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      '/api/events',
+      '/api/session',
+      '/api/session',
+      '/api/session',
+    ]);
+    expect(slept).toEqual([1_500, 1_500]);
   });
 
   it('answers approvals in the app’s shape', async () => {
@@ -186,6 +286,55 @@ describe('tools', () => {
       'current',
       undefined,
     ]);
+  });
+
+  it('picks a remote project\'s model from that machine\'s catalog', async () => {
+    const project = 'remote://box/home/me/app';
+    const hostModels = {
+      harnesses: [{ harness: 'vibe', title: 'Mistral Vibe', models: [{ id: 'vibe:devstral', name: 'Devstral' }] }],
+    };
+    const { ctx, calls } = fakeApp({ models: hostModels, newChat: { sessionId: 's9' } });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project, model: 'devstral' });
+    expect(calls[0]).toMatchObject({ method: 'GET' });
+    expect(new URL(calls[0].url).searchParams.get('cwd')).toBe(project);
+    expect(calls[1].body).toMatchObject({ cwd: project, harness: 'vibe', model: 'vibe:devstral' });
+
+    // A model only the local Mac has is refused before anything starts.
+    const missing = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project, model: 'opus' });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain('No model "opus". Use one of: vibe:devstral (Devstral).');
+    expect(calls.filter((call) => call.url.includes('/api/newChat'))).toHaveLength(1);
+
+    // A local project keeps reading the local catalog.
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', model: 'devstral' });
+    expect(calls.at(-2)!.url).not.toContain('cwd=');
+  });
+
+  it('switches a remote chat\'s model from that machine\'s catalog', async () => {
+    const hostModels = {
+      harnesses: [
+        { harness: 'vibe', title: 'Mistral Vibe', models: [{ id: 'vibe:devstral', name: 'Devstral' }] },
+        { harness: 'antigravity', title: 'Antigravity', models: [{ id: 'antigravity:devstral', name: 'Devstral' }] },
+      ],
+    };
+    const { ctx, calls } = fakeApp({
+      session: session({ harness: 'vibe', cwd: 'remote://box/home/me/app' }),
+      models: hostModels,
+      setModel: { model: 'vibe:devstral' },
+    });
+    const done = await callTool(ctx, 'irgatos_set_model', { sessionId: 's1', model: 'devstral' });
+    expect(done.isError).toBe(false);
+    expect(new URL(calls[0].url).searchParams.get('limit')).toBe('1');
+    expect(new URL(calls[1].url).pathname).toBe('/api/models');
+    expect(new URL(calls[1].url).searchParams.get('cwd')).toBe('remote://box/home/me/app');
+    // The chat's own provider settles a name both of the host's providers list.
+    expect(calls[2].body).toEqual({ id: 's1', harness: 'vibe', model: 'vibe:devstral' });
+
+    // A model only the local Mac has is refused before anything changes.
+    const missing = await callTool(ctx, 'irgatos_set_model', { sessionId: 's1', model: 'opus' });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain('No model "opus" for vibe. Use one of: vibe:devstral (Devstral).');
+    expect(calls.filter((call) => call.url.includes('/api/setModel'))).toHaveLength(1);
   });
 
   it('lists and deletes worktrees on a host', async () => {
@@ -327,8 +476,15 @@ describe('tools', () => {
   });
 
   it('changes the model and effort of a chat', async () => {
-    const { ctx, calls } = fakeApp({ models, setModel: { model: 'claude:sonnet' }, setEffort: { effort: 'low' } });
+    const { ctx, calls } = fakeApp({
+      session: session({ cwd: '/Users/me/app' }),
+      models,
+      setModel: { model: 'claude:sonnet' },
+      setEffort: { effort: 'low' },
+    });
     await callTool(ctx, 'irgatos_set_model', { sessionId: 's1', model: 'Sonnet 5.5', effort: 'max' });
+    // A chat on this Mac keeps reading the local catalog.
+    expect(calls.find((call) => call.url.includes('/api/models'))!.url).not.toContain('cwd=');
     expect(calls.at(-1)).toMatchObject({
       method: 'POST',
       body: { id: 's1', harness: 'claude', model: 'claude:sonnet', effort: 'max' },

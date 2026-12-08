@@ -181,6 +181,18 @@ export function subscribeInboxSeen(listener: Listener): () => void {
   };
 }
 
+/** The seen store's reader, rewrapped on every change so memos read it again. */
+export function useInboxSeen(): {
+  isUnseen: (entry: InboxSeenEntry) => boolean;
+} {
+  const [view, setView] = useState(() => ({ isUnseen: isInboxEntryUnseen }));
+  useEffect(
+    () => subscribeInboxSeen(() => setView({ isUnseen: isInboxEntryUnseen })),
+    [],
+  );
+  return view;
+}
+
 export function useInboxSeenTick(): number {
   const [tick, setTick] = useState(0);
   useEffect(() => subscribeInboxSeen(() => setTick((value) => value + 1)), []);

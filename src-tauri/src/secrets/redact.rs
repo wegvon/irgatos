@@ -100,6 +100,9 @@ fn encodings(value: &str) -> Vec<String> {
         forms.extend(engines);
     }
     let percent: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    // A URL path or query writes a space as %20 (as `secrets.http` fills a
+    // value into a URL), a form as `+`; a literal `+` is %2B in both.
+    forms.push(percent.replace('+', "%20"));
     forms.push(percent);
     if let Ok(quoted) = serde_json::to_string(value) {
         forms.push(quoted[1..quoted.len() - 1].to_string());
@@ -279,5 +282,16 @@ mod tests {
         json(&mut value, &|text| all(text, &[VALUE]));
         let text = value.to_string();
         assert!(!text.contains(VALUE), "{text}");
+    }
+
+    #[test]
+    fn a_value_with_spaces_is_removed_however_a_url_encodes_it() {
+        let value = "FAKE pass phrase+42";
+        let text = "error: GET https://api.example.com/v1?key=FAKE%20pass%20phrase%2B42 and form key=FAKE+pass+phrase%2B42";
+        let out = values(text, &[value]);
+        for leaked in ["FAKE%20pass", "FAKE+pass", "phrase%2B42"] {
+            assert!(!out.contains(leaked), "{leaked} leaked: {out}");
+        }
+        assert_eq!(out.matches(REDACTED).count(), 2, "{out}");
     }
 }

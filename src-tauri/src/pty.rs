@@ -52,6 +52,14 @@ pub struct PtyHost {
 }
 
 impl PtyHost {
+    /// Terminals running now.
+    pub(crate) fn live_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub(crate) fn has_working_dir(&self, path: &std::path::Path) -> bool {
         self.sessions
             .lock()
@@ -124,7 +132,7 @@ impl Drop for PtyHost {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_spawn(
     app: AppHandle,
     host: State<PtyHost>,

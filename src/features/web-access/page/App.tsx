@@ -5,6 +5,7 @@ import type { WebInbox } from "../model/protocol";
 import { SignedOut, onSignedOut, read, usePoll } from "./client";
 import { clearSettledBanners, resyncPush } from "./push";
 import { decisionKey } from "../../notifications/model/decisionUrgency";
+import { useStableValue } from "../../../shared/hooks/useStableValue";
 import { navigate, openSheet, useRoute, type Screen } from "./route";
 import { applyAppearance, useMediaQuery } from "./theme";
 import { ChatView } from "./ui/ChatView";
@@ -178,19 +179,20 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       ),
     )
     .join("\n");
+  const overviewLoaded = overview.data != null;
   useEffect(() => {
-    if (!overview.data) return;
+    if (!overviewLoaded) return;
     void clearSettledBanners(
       new Set(pendingDecisions ? pendingDecisions.split("\n") : []),
     ).catch(() => {});
-  }, [pendingDecisions, overview.data != null]);
+  }, [pendingDecisions, overviewLoaded]);
   const now = useNow(overview.data?.at);
   const connected = !overview.error;
   const needsYou = overview.data?.needsYou.length ?? 0;
   const mac = macTone(services.data?.services, connected);
 
-  const appearance = overview.data?.appearance;
-  const appearanceKey = JSON.stringify(appearance ?? null);
+  // Keeps its identity across polls until the Mac's theme actually changes.
+  const appearance = useStableValue(overview.data?.appearance);
   useEffect(() => {
     if (!appearance) return;
     applyAppearance(appearance);
@@ -198,8 +200,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
     const follow = () => applyAppearance(appearance);
     scheme.addEventListener("change", follow);
     return () => scheme.removeEventListener("change", follow);
-    // Only when the Mac's theme actually changes, not on every poll.
-  }, [appearanceKey]);
+  }, [appearance]);
 
   useEffect(() => {
     document.title = needsYou ? `(${needsYou}) Irgatos` : "Irgatos";

@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { irgatLook, listIrgats, irgatsSnapshot, subscribeIrgats } from "../model/irgat";
+import { irgatLook, irgatsView, subscribeIrgats } from "../model/irgat";
 import { loadIrgatFiles, subscribeIrgatFiles } from "../model/irgatFiles";
 import { soulRole } from "../model/irgatGroupContext";
 import type { GroupRunState, IrgatGroupRunner } from "../model/irgatGroupRunner";
 import {
-  findIrgatGroup,
   groupMembers,
+  irgatGroupMessagesView,
   irgatGroupName,
-  irgatGroupsSnapshot,
-  irgatGroupTranscriptSnapshot,
-  loadIrgatGroupMessages,
+  irgatGroupsView,
   subscribeIrgatGroups,
   type IrgatGroup,
   type IrgatGroupMessage,
@@ -30,13 +28,12 @@ export function useIrgatGroup(groupId: string): {
   name: string;
   members: GroupMemberView[];
 } {
-  const groupsSnap = useSyncExternalStore(subscribeIrgatGroups, irgatGroupsSnapshot);
-  const rosterSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
-  const roles = useMemberRoles(groupId, groupsSnap);
+  const groups = useSyncExternalStore(subscribeIrgatGroups, irgatGroupsView);
+  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
+  const roles = useMemberRoles(groupId, groups);
   return useMemo(() => {
-    const group = findIrgatGroup(groupId);
+    const group = groups.find((entry) => entry.id === groupId);
     if (!group) return { name: "Group chat", members: [] };
-    const roster = listIrgats();
     return {
       group,
       name: irgatGroupName(group, roster),
@@ -51,16 +48,16 @@ export function useIrgatGroup(groupId: string): {
         };
       }),
     };
-  }, [groupId, groupsSnap, rosterSnap, roles]);
+  }, [groupId, groups, roster, roles]);
 }
 
 /** Each member's role line from its SOUL.md, reloaded when a file changes. */
-function useMemberRoles(groupId: string, groupsSnap: string) {
+function useMemberRoles(groupId: string, groups: readonly IrgatGroup[]) {
   const [roles, setRoles] = useState<ReadonlyMap<string, string>>(new Map());
   const [filesVersion, setFilesVersion] = useState(0);
   useEffect(() => subscribeIrgatFiles(() => setFilesVersion((v) => v + 1)), []);
   useEffect(() => {
-    const ids = findIrgatGroup(groupId)?.memberIds ?? [];
+    const ids = groups.find((group) => group.id === groupId)?.memberIds ?? [];
     let current = true;
     void Promise.all(
       ids.map((id) =>
@@ -79,16 +76,17 @@ function useMemberRoles(groupId: string, groupsSnap: string) {
     return () => {
       current = false;
     };
-  }, [groupId, groupsSnap, filesVersion]);
+  }, [groupId, groups, filesVersion]);
   return roles;
 }
 
 /** What was said in the room. */
-export function useIrgatGroupMessages(groupId: string): IrgatGroupMessage[] {
-  const snapshot = useSyncExternalStore(subscribeIrgatGroups, () =>
-    irgatGroupTranscriptSnapshot(groupId),
+export function useIrgatGroupMessages(
+  groupId: string,
+): readonly IrgatGroupMessage[] {
+  return useSyncExternalStore(subscribeIrgatGroups, () =>
+    irgatGroupMessagesView(groupId),
   );
-  return useMemo(() => loadIrgatGroupMessages(groupId), [groupId, snapshot]);
 }
 
 /** Who is replying in the room now, and who is next. */

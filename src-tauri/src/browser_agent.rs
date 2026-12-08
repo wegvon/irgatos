@@ -110,13 +110,13 @@ fn agent_browser_status(app: &AppHandle) -> AgentBrowserSettings {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_browser_settings(app: AppHandle) -> AgentBrowserSettings {
     agent_browser_status(&app)
 }
 
 /// `surface`: "chrome" (Irgatos Chrome) or "panel" (the Browser panel).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_browser_set_surface(
     app: AppHandle,
     surface: String,
