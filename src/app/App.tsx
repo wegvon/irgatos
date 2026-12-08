@@ -1067,6 +1067,7 @@ import {
   REMOTE_HISTORY_UPDATED,
   cachedRemoteSessionSummary,
   loadRemoteSession,
+  refreshRemoteProjectSessions,
   remoteMachineFor,
   remoteRequest,
   rememberRemotePendingWorktree,
@@ -1094,7 +1095,13 @@ import {
   remotePath,
   remoteProjectFor,
 } from "../features/connections/model/remoteProjects";
-import type { HostSession } from "../features/connections/model/protocol";
+import {
+  REMOTE_PROVIDERS,
+  requireHostDescriptor,
+  type HostDescriptor,
+  type HostModelCatalog,
+  type HostSession,
+} from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
@@ -13103,6 +13110,47 @@ function Workspace({
         sessionId: hostId,
       });
       return true;
+    },
+    remote: {
+      catalog: async (cwd) => {
+        const project = remoteProjectFor(cwd);
+        const machine =
+          project && (await remoteMachineFor(project.environmentId));
+        if (!project || !machine)
+          throw new Error("Connect this project's machine first.");
+        const [host, catalog] = await Promise.all([
+          remoteRequest<HostDescriptor>(machine.id, "environment.describe", {
+            supportedProviders: REMOTE_PROVIDERS,
+          }).then(requireHostDescriptor),
+          remoteRequest<HostModelCatalog>(machine.id, "models.list", {
+            projectId: project.projectId,
+          }),
+        ]);
+        return { harnesses: host.providers, models: catalog.models };
+      },
+      configure: async (session, config) => {
+        const target = await webRemoteTarget(session);
+        if (!target) throw new Error("Connect this chat's machine first.");
+        await remoteRequest(target.machine.id, "commands.dispatch", {
+          type: "configure",
+          commandId: crypto.randomUUID(),
+          sessionId: target.hostId,
+          ...config,
+        });
+      },
+      rename: async (session, title) => {
+        const target = await webRemoteTarget(session);
+        if (!target) throw new Error("Connect this chat's machine first.");
+        await remoteRequest(target.machine.id, "sessions.update", {
+          projectId: target.project.projectId,
+          sessionId: target.hostId,
+          title,
+        });
+        refreshRemoteProjectSessions();
+        // An open tab shows its own title; it follows the host's.
+        if (sessionsRef.current.some((entry) => entry.id === session.id))
+          await onRenameHistorySession(session.id, title);
+      },
     },
     newChatWorktree: loadNewChatWorktree,
     worktrees: async (cwd) => {

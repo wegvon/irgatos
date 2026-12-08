@@ -39,6 +39,10 @@ import {
   deleteIrgatChildSession,
   ensureIrgatSession,
 } from "../../irgats/model/irgatWorkspace";
+import {
+  carryModelSettings,
+  findRemoteModel,
+} from "../../connections/model/remoteModels";
 import { hiddenTextNotice } from "../../mail/model/hiddenText";
 import {
   MAIL_FOLDERS,
@@ -191,6 +195,9 @@ export type WebAccessDeps = {
   remoteSession?: (session: Session) => Promise<Session | undefined>;
   /** Deletes a remote chat's conversation on its host; false when it has none. */
   removeRemote?: (session: Session) => Promise<boolean>;
+  /** Settings, titles and catalogs of chats and projects on another machine:
+   * they change on its host, which reports its own errors. */
+  remote?: WebRemoteDeps;
   /** Settings > Worktrees: new chats in a git project start in a worktree. */
   newChatWorktree?: () => boolean;
   /** The project's git worktrees, on this Mac or on its machine. */
@@ -295,6 +302,27 @@ export type WebAccessDeps = {
   workspace?: WorkspaceDeps;
   /** Goals: orchestration runs, gate results and Resume, from the app. */
   goals?: Omit<WebGoalsDeps, "sessions">;
+};
+
+/** The providers and models a machine offers, as its host lists them. */
+export type WebRemoteCatalog = {
+  harnesses: HarnessId[];
+  models: Partial<Record<HarnessId, AgentModel[]>>;
+};
+
+export type WebRemoteConfig = {
+  model: string;
+  modelSettings: Record<string, string>;
+  runtimeMode: RuntimeMode;
+};
+
+export type WebRemoteDeps = {
+  /** The catalog of the machine behind a `remote://` project path. */
+  catalog: (cwd: string) => Promise<WebRemoteCatalog>;
+  /** The host's `configure` command; throws what the host refuses. */
+  configure: (session: Session, config: WebRemoteConfig) => Promise<void>;
+  /** The host's `sessions.update` with a new title. */
+  rename: (session: Session, title: string) => Promise<void>;
 };
 
 type IrgatHost = Parameters<typeof ensureIrgatSession>[1];
@@ -864,11 +892,19 @@ export async function handleWebAccess(
       return result;
     }
     case "models": {
+      // A project on another machine lists what its host can run.
+      const cwd = typeof input.cwd === "string" ? input.cwd : "";
+      const catalog = isRemotePath(cwd)
+        ? await remoteCatalog(deps, cwd)
+        : undefined;
       const result: WebModels = {
-        harnesses: deps.harnesses().map((harness) => ({
+        harnesses: (catalog?.harnesses ?? deps.harnesses()).map((harness) => ({
           harness,
           title: HARNESS_TITLE[harness] ?? harness,
-          models: deps.models(harness).map((model) => {
+          models: (catalog
+            ? (catalog.models[harness] ?? [])
+            : deps.models(harness)
+          ).map((model) => {
             const effort = modelEffortSetting(model);
             return {
               id: model.id,
@@ -921,17 +957,36 @@ export async function handleWebAccess(
     case "setModel": {
       const session = await findSession(deps, input);
       const harness = text(input, "harness", 100) as HarnessId;
-      const model = text(input, "model", 300);
-      if (!deps.harnesses().includes(harness))
-        throw new Error("That provider is not available on your Mac.");
-      const known = deps.models(harness);
-      if (known.length && !known.some((entry) => entry.id === model))
-        throw new Error("That model is not available on your Mac.");
+      const asked = text(input, "model", 300);
+      const remote = isRemotePath(session.cwd);
+      const catalog = remote ? await remoteCatalog(deps, session.cwd) : undefined;
+      // A chat on another machine keeps its provider: its host only
+      // switches models within it.
+      if (remote && harness !== session.harness)
+        throw new Error(
+          `A chat on another machine keeps its provider (${session.harness}).`,
+        );
+      if (!(catalog?.harnesses ?? deps.harnesses()).includes(harness))
+        throw new Error(
+          remote
+            ? "That provider is not available on this chat's machine."
+            : "That provider is not available on your Mac.",
+        );
+      const known = catalog ? (catalog.models[harness] ?? []) : deps.models(harness);
+      const listed = remote
+        ? findRemoteModel(known, asked)
+        : known.find((entry) => entry.id === asked);
+      if (known.length && !listed)
+        throw new Error(
+          remote
+            ? "That model is not available on this chat's machine."
+            : "That model is not available on your Mac.",
+        );
+      const model = listed?.id ?? asked;
       // An effort given with the model is checked against the new model and
       // applied with it, so the switch and the level land as one change.
       const effort = typeof input.effort === "string" ? input.effort.trim() : "";
-      const picked =
-        known.find((entry) => entry.id === model) ?? resolveModel(harness, model);
+      const picked = listed ?? resolveModel(harness, model);
       const setting = effort ? modelEffortSetting(picked) : undefined;
       if (effort && !setting)
         throw new Error("This model has no effort levels to choose from.");
@@ -939,6 +994,21 @@ export async function handleWebAccess(
         throw new Error(
           `No effort "${effort}". Use one of: ${setting.options.map((option) => option.value).join(", ")}.`,
         );
+      if (remote) {
+        // The chat's own values carry over where the new model takes them;
+        // what the Mac used last has no say on another machine.
+        const saved = session.modelSettings ?? {};
+        const modelSettings = listed
+          ? carryModelSettings(listed.settings ?? [], saved)
+          : saved;
+        await configureRemote(deps, session, {
+          model,
+          modelSettings: setting
+            ? { ...modelSettings, [setting.id]: effort }
+            : modelSettings,
+        });
+        return setting ? { model, effort } : { model };
+      }
       deps.setModel(session.id, harness, model);
       if (setting)
         deps.setModelSettings(session.id, {
@@ -949,14 +1019,21 @@ export async function handleWebAccess(
     }
     case "setEffort": {
       const session = await findSession(deps, input);
-      const effort = effortOf(deps, session).effort;
+      const remote = isRemotePath(session.cwd);
+      const effort = remote
+        ? effortOf(
+            deps,
+            session,
+            (await remoteCatalog(deps, session.cwd)).models[session.harness] ??
+              [],
+          ).effort
+        : effortOf(deps, session).effort;
       const value = text(input, "value", 100);
       if (!effort || !effort.options.some((option) => option.value === value))
         throw new Error("This model has no such effort level.");
-      deps.setModelSettings(session.id, {
-        ...session.modelSettings,
-        [effort.id]: value,
-      });
+      const modelSettings = { ...session.modelSettings, [effort.id]: value };
+      if (remote) await configureRemote(deps, session, { modelSettings });
+      else deps.setModelSettings(session.id, modelSettings);
       return { effort: value };
     }
     case "setMode": {
@@ -964,7 +1041,9 @@ export async function handleWebAccess(
       const mode = runtimeMode(input.mode);
       if (!mode || NO_ACCESS_MODES.includes(session.harness))
         throw new Error("Pick one of the access modes.");
-      deps.setRuntimeMode(session.id, mode);
+      if (isRemotePath(session.cwd))
+        await configureRemote(deps, session, { runtimeMode: mode });
+      else deps.setRuntimeMode(session.id, mode);
       return { mode };
     }
     case "reviewMark": {
@@ -981,7 +1060,8 @@ export async function handleWebAccess(
       const session = await findSession(deps, input);
       const title = text(input, "title", 200).trim();
       if (!title) throw new Error("Give the chat a name.");
-      await deps.rename(session.id, title);
+      if (isRemotePath(session.cwd)) await remoteDeps(deps).rename(session, title);
+      else await deps.rename(session.id, title);
       return { renamed: true };
     }
     case "forkChat": {
@@ -1066,6 +1146,12 @@ export async function handleWebAccess(
         deps.approve(session.id, id, decision);
         return { decided: decision };
       }
+      // A host changes a chat's access only between turns, and a request
+      // waits inside one: allowing all cannot be honored there.
+      if (isRemotePath(session.cwd))
+        throw new Error(
+          "A chat on another machine cannot switch to full access while it runs. Allow this request, then change its access when the turn ends.",
+        );
       // Full access stops the asking for the rest of this chat, as the
       // composer's access picker does; what already waits is allowed too.
       if (!NO_ACCESS_MODES.includes(session.harness))
@@ -1155,33 +1241,49 @@ export async function handleWebAccess(
         throw new Error("Pick one of your projects.");
       const cwd = path || (await deps.freeChatDir());
       const fallback = deps.choice(path || undefined);
+      // A project on another machine runs what its host offers, not this Mac.
+      const remote = isRemotePath(path);
+      const catalog = remote ? await remoteCatalog(deps, path) : undefined;
+      const harnesses = catalog?.harnesses ?? deps.harnesses();
       const askedHarness =
         typeof input.harness === "string" ? input.harness.trim() : "";
-      if (askedHarness && !deps.harnesses().includes(askedHarness as HarnessId))
+      if (askedHarness && !harnesses.includes(askedHarness as HarnessId))
         throw new Error(
-          `No provider "${askedHarness}". Use one of: ${deps.harnesses().join(", ")}.`,
+          `No provider "${askedHarness}"${remote ? " on this project's machine" : ""}. Use one of: ${harnesses.join(", ")}.`,
         );
-      const harness = (askedHarness as HarnessId) || fallback.harness;
+      // Left unasked, the project's default provider stays where its host
+      // has it; otherwise the host's own first provider takes the chat.
+      const harness =
+        (askedHarness as HarnessId) ||
+        (harnesses.includes(fallback.harness) || !harnesses.length
+          ? fallback.harness
+          : (harnesses.find((entry) => catalog?.models[entry]?.length) ??
+            harnesses[0]));
       const picked = typeof input.model === "string" ? input.model.trim() : "";
-      const known = deps.models(harness);
+      const known = catalog ? (catalog.models[harness] ?? []) : deps.models(harness);
+      const find = (id: string) =>
+        remote
+          ? findRemoteModel(known, id)
+          : known.find((entry) => entry.id === id);
+      const preferred =
+        harness === fallback.harness ? fallback.model : resolveModel(harness).id;
       // A model asked for by name must exist: falling back quietly would
       // run the work on a model nobody chose.
-      if (picked && known.length && !known.some((entry) => entry.id === picked))
+      if (picked && known.length && !find(picked))
         throw new Error(
-          `No model "${picked}" for ${harness}. Use one of: ${known.map((entry) => entry.id).join(", ")}.`,
+          `No model "${picked}" for ${harness}${remote ? " on this project's machine" : ""}. Use one of: ${known.map((entry) => entry.id).join(", ")}.`,
         );
       const model = picked
-        ? picked
-        : harness === fallback.harness
-          ? fallback.model
-          : resolveModel(harness).id;
+        ? (find(picked)?.id ?? picked)
+        : remote && known.length && !find(preferred)
+          ? known[0].id
+          : (find(preferred)?.id ?? preferred);
       const askedEffort =
         typeof input.effort === "string" ? input.effort.trim() : "";
       let modelSettings: Record<string, string> | undefined;
       if (askedEffort) {
         const setting = modelEffortSetting(
-          known.find((entry) => entry.id === model) ??
-            resolveModel(harness, model),
+          find(model) ?? resolveModel(harness, model),
         );
         if (!setting)
           throw new Error("This model has no effort levels to choose from.");
@@ -1516,10 +1618,10 @@ function strings(value: unknown): Record<string, string> {
   return out;
 }
 
-function transcriptLimit(value: unknown): number {
-  const asked = Math.floor(Number(value));
-  return Number.isFinite(asked) && asked > WEB_TRANSCRIPT_LIMIT
-    ? Math.min(asked, WEB_TRANSCRIPT_MAX)
+export function transcriptLimit(value: unknown): number {
+  const asked = Number(value);
+  return Number.isFinite(asked) && asked > 0
+    ? Math.max(1, Math.min(Math.trunc(asked), WEB_TRANSCRIPT_MAX))
     : WEB_TRANSCRIPT_LIMIT;
 }
 
@@ -1527,12 +1629,47 @@ function runtimeMode(value: unknown): RuntimeMode | undefined {
   return RUNTIME_MODES.find((mode) => mode === value);
 }
 
+function isRemotePath(path: string): boolean {
+  return path.startsWith("remote://");
+}
+
+function remoteDeps(deps: WebAccessDeps): WebRemoteDeps {
+  if (!deps.remote)
+    throw new Error("Chats on another machine cannot be changed from here.");
+  return deps.remote;
+}
+
+function remoteCatalog(
+  deps: WebAccessDeps,
+  cwd: string,
+): Promise<WebRemoteCatalog> {
+  return remoteDeps(deps).catalog(cwd);
+}
+
+/** Sends the chat's whole configuration with one part changed, as the
+ * host's `configure` takes it. */
+function configureRemote(
+  deps: WebAccessDeps,
+  session: Session,
+  change: Partial<WebRemoteConfig>,
+): Promise<void> {
+  return remoteDeps(deps).configure(session, {
+    model: session.model,
+    modelSettings: session.modelSettings ?? {},
+    runtimeMode: session.runtimeMode,
+    ...change,
+  });
+}
+
 function effortOf(
   deps: WebAccessDeps,
   session: Session,
+  remoteModels?: AgentModel[],
 ): { effort?: WebEffort } {
   const model =
-    deps.models(session.harness).find((entry) => entry.id === session.model) ??
+    (remoteModels
+      ? findRemoteModel(remoteModels, session.model)
+      : deps.models(session.harness).find((entry) => entry.id === session.model)) ??
     resolveModel(session.harness, session.model);
   const setting = modelEffortSetting(model);
   if (!setting) return {};
