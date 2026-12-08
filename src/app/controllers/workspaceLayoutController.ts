@@ -1,3 +1,4 @@
+import { useEffect, useRef, type RefObject } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import type { Tab as TitleTab } from "../shell/TitleBar";
 import {
@@ -37,7 +38,22 @@ import {
   remotePendingWorktree,
   remoteSessionFor,
 } from "../../features/connections/model/connections";
-import { isBlankSession } from "../../features/projects/model/projectReturn";
+import {
+  isBlankSession,
+  reconcileProjectReturn,
+  type ProjectReturnMemory,
+} from "../../features/projects/model/projectReturn";
+import type {
+  DockSide,
+  ProjectTerminalDock as ProjectTerminal,
+} from "../../features/projects/model/projectTerminal";
+import {
+  saveWorkspaceSnapshot,
+} from "../../features/sessions/data/sessionStore";
+import {
+  collectWorkspaceSnapshot,
+  workspaceSnapshotKey,
+} from "../../features/workspace/model/workspaceSnapshot";
 
 export function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   const ids = new Set<string>();
@@ -297,4 +313,74 @@ export function dropOpenFiles(
     });
   }
   return { ...tab, layout, focusedId, editorPanes };
+}
+
+export type WorkspaceSnapshotSync = {
+  /** A window handed a transfer does not own the saved workspace. */
+  enabled: boolean;
+  tabs: WorkspaceTab[];
+  sessions: Session[];
+  activeTabId: string;
+  projectCwd: string;
+  projectReturnRef: RefObject<ProjectReturnMemory>;
+  projectTerminals: ProjectTerminal[];
+  lastDockSide: DockSide | null;
+  keepWorkspaceTab: (tab: WorkspaceTab) => boolean;
+  /** Changes that reshape the workspace without touching the lists above. */
+  worktree: string | undefined;
+  navigationRevision: number;
+};
+
+/** Saves the tab and split layout shortly after it settles. */
+export function useWorkspaceSnapshotSync({
+  enabled,
+  tabs,
+  sessions,
+  activeTabId,
+  projectCwd,
+  projectReturnRef,
+  projectTerminals,
+  lastDockSide,
+  keepWorkspaceTab,
+  worktree,
+  navigationRevision,
+}: WorkspaceSnapshotSync): void {
+  const workspaceSyncKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const snapshot = collectWorkspaceSnapshot(
+      tabs,
+      sessions,
+      activeTabId,
+      projectCwd,
+      reconcileProjectReturn({
+        memory: projectReturnRef.current,
+        tabs,
+        sessions,
+        activeTabId,
+      }),
+      projectTerminals,
+      lastDockSide ?? undefined,
+      keepWorkspaceTab,
+    );
+    const key = workspaceSnapshotKey(snapshot);
+    if (workspaceSyncKey.current === key) return;
+    workspaceSyncKey.current = key;
+    const timer = window.setTimeout(() => {
+      void saveWorkspaceSnapshot(snapshot).catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    enabled,
+    tabs,
+    sessions,
+    activeTabId,
+    projectCwd,
+    projectReturnRef,
+    projectTerminals,
+    lastDockSide,
+    keepWorkspaceTab,
+    worktree,
+    navigationRevision,
+  ]);
 }

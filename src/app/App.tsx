@@ -583,10 +583,6 @@ import {
   type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
-import {
-  activeTurnSnapshotDue,
-  persistDelay,
-} from "../features/sessions/model/persistSchedule";
 
 import {
   canDispatchQueuedHead,
@@ -634,8 +630,6 @@ import {
   listSessionsByProject,
   persistFingerprint,
   rebaseProjectSessions,
-  replaceInFlightSessions,
-  saveWorkspaceSnapshot,
   setSessionArchived,
   setSessionLinkedWorkItem,
   setSessionPinned,
@@ -1052,9 +1046,6 @@ import {
 } from "../features/sessions/data/sessionHistory";
 import {
   CONTINUE_PROMPT,
-  inFlightRefs,
-  inFlightSnapshotKey,
-  shouldWriteInFlightSnapshot,
   wasTurnInterrupted,
 } from "../features/sessions/model/inFlight";
 import {
@@ -1078,10 +1069,6 @@ import {
   planProjectOpenRun,
   type ProjectOpenStep,
 } from "../features/projects/model/projectOpenRun";
-import {
-  collectWorkspaceSnapshot,
-  workspaceSnapshotKey,
-} from "../features/workspace/model/workspaceSnapshot";
 import type { InstalledUpdate } from "./model/updateNotice";
 import {
   freeChatBadge,
@@ -1118,12 +1105,13 @@ import {
   userTurnCards,
   withHarnessChoice,
   withPlanBuildTarget,
-  lastUserBlockId,
   providerSignInRequestKey,
   trackSessionEdits,
   nudgeWorkspace,
   nudgeOpenEditors,
   sameSettings,
+  SessionPersistence,
+  useInFlightSessionSync,
 } from "./controllers/sessionController";
 import {
   openSessionIds,
@@ -1140,6 +1128,7 @@ import {
   isBlankWorkspaceTab,
   toTitleTab,
   dropOpenFiles,
+  useWorkspaceSnapshotSync,
 } from "./controllers/workspaceLayoutController";
 import { useSurfaceBridge } from "./controllers/surfaceBridgeController";
 import {
@@ -1980,16 +1969,8 @@ function Workspace({
   });
   const turnGen = useRef(new Map<string, number>());
   const editedResends = useRef(createEditedResendCoordinator()).current;
-  const lastPersisted = useRef(new Map<string, string>());
-  const lastBoundProvider = useRef(new Map<string, string>());
-  const lastPersistedUserBlock = useRef(new Map<string, string>());
-  const inFlightSyncKey = useRef<string | null>(null);
-  const sawInFlight = useRef(false);
-  const workspaceSyncKey = useRef<string | null>(null);
-  const observedSessions = useRef(new Map<string, Session>());
-  const pendingPersist = useRef(new Map<string, Session>());
-  const pendingPersistSince = useRef<number | undefined>(undefined);
-  const activeTurnSnapshots = useRef(new Map<string, number>());
+  const persistence = useRef<SessionPersistence>(null!);
+  persistence.current ??= new SessionPersistence();
   const removingSessionIds = useRef(new Set<string>());
   const loadedSessionCache = useRef(new Map<string, Session>());
   const sessionLoads = useRef(new Map<string, Promise<Session | null>>());
@@ -2081,15 +2062,7 @@ function Workspace({
     const imported = windowTransfer?.sessions ?? resumed?.sessions;
     if (!imported?.length) return;
     importedSessionsApplied.current = true;
-    for (const session of imported) {
-      observedSessions.current.set(session.id, session);
-      lastPersisted.current.set(session.id, persistFingerprint(session));
-      const userId = lastUserBlockId(session);
-      if (userId) lastPersistedUserBlock.current.set(session.id, userId);
-      if (session.providerSessionId) {
-        lastBoundProvider.current.set(session.id, session.providerSessionId);
-      }
-    }
+    persistence.current.seed(imported);
   }, [windowTransfer, resumed]);
 
   const flushHarnessEvents = harnessEvents.flush;
@@ -2880,172 +2853,58 @@ function Workspace({
       switchingWorktrees.current.has(session.id)
     )
       return;
-    const fingerprint = persistFingerprint(session);
-    // Leaving a session flushes it. An unchanged one would still rewrite and
-    // re-diff its whole transcript under the store lock, stalling the next load.
-    if (lastPersisted.current.get(session.id) === fingerprint) return;
-    void upsertSession(session)
-      .then((summary) => {
-        if (!summary) return;
-        lastPersisted.current.set(session.id, fingerprint);
-        if (summary.cwd === sidebarCwdRef.current) {
-          setHistory((current) => mergeProjectHistorySummary(current, summary));
-        }
-      })
-      .catch(() => undefined);
+    void persistence.current.save(session, (summary) => {
+      if (summary.cwd === sidebarCwdRef.current) {
+        setHistory((current) => mergeProjectHistorySummary(current, summary));
+      }
+    });
   }, []);
 
   useEffect(() => {
-    const liveIds = new Set(sessions.map((session) => session.id));
-    const visibleIds = openSessionIds(tabsRef.current);
-    const now = Date.now();
-    for (const session of sessions) {
-      if (
-        removingSessionIds.current.has(session.id) ||
-        switchingWorktrees.current.has(session.id)
-      )
-        continue;
-      const previouslyObserved = observedSessions.current.get(session.id);
-      if (previouslyObserved === session) continue;
-      observedSessions.current.set(session.id, session);
-      const queueChanged =
-        previouslyObserved?.queuedMessages !== session.queuedMessages ||
-        previouslyObserved?.queueStatus !== session.queueStatus;
-      const parked = !visibleIds.has(session.id);
-      const newlyBound =
-        !!session.providerSessionId &&
-        lastBoundProvider.current.get(session.id) !== session.providerSessionId;
-      const lastUserId = lastUserBlockId(session);
-      const newUserTurn =
-        !!lastUserId &&
-        lastPersistedUserBlock.current.get(session.id) !== lastUserId;
-      if (newlyBound && session.providerSessionId) {
-        lastBoundProvider.current.set(session.id, session.providerSessionId);
-      }
-      if (newUserTurn && lastUserId) {
-        lastPersistedUserBlock.current.set(session.id, lastUserId);
-      }
-      if (
-        (newlyBound || newUserTurn || queueChanged) &&
-        shouldPersistSession(session)
-      ) {
-        persistSession(session);
-      }
-      if (
-        shouldPersistSession(session) &&
-        (!session.busy ||
-          parked ||
-          newlyBound ||
-          newUserTurn ||
-          !lastPersisted.current.has(session.id))
-      ) {
-        pendingPersist.current.set(session.id, session);
-      } else if (shouldPersistSession(session)) {
-        // A running turn is saved every few seconds, so a crash mid-reply
-        // keeps what had streamed in.
-        const pending = pendingPersist.current.has(session.id);
-        const due = activeTurnSnapshotDue(
-          activeTurnSnapshots.current.get(session.id),
-          now,
-        );
-        if (due && !pending) activeTurnSnapshots.current.set(session.id, now);
-        if (due || pending) pendingPersist.current.set(session.id, session);
-      }
-      if (!session.busy) activeTurnSnapshots.current.delete(session.id);
-    }
-    for (const sessionId of observedSessions.current.keys()) {
-      if (liveIds.has(sessionId)) continue;
-      observedSessions.current.delete(sessionId);
-      pendingPersist.current.delete(sessionId);
-      activeTurnSnapshots.current.delete(sessionId);
-    }
-    if (pendingPersist.current.size === 0) {
-      pendingPersistSince.current = undefined;
-      return;
-    }
-    pendingPersistSince.current ??= now;
+    const skip = (sessionId: string) =>
+      removingSessionIds.current.has(sessionId) ||
+      switchingWorktrees.current.has(sessionId);
+    const delay = persistence.current.observe(sessions, {
+      visibleIds: openSessionIds(tabsRef.current),
+      now: Date.now(),
+      skip,
+      persist: persistSession,
+    });
+    if (delay === undefined) return;
 
     const timer = window.setTimeout(() => {
-      const dirty = [...pendingPersist.current.values()];
-      pendingPersist.current.clear();
-      pendingPersistSince.current = undefined;
+      const dirty = persistence.current.takePending();
       void Promise.all(
         dirty.map(async (session) => {
-          if (
-            removingSessionIds.current.has(session.id) ||
-            switchingWorktrees.current.has(session.id)
-          )
-            return;
-          const fingerprint = persistFingerprint(session);
-          if (lastPersisted.current.get(session.id) === fingerprint) return;
-          const summary = await upsertSession(session).catch(() => null);
-          if (!summary) return;
-          lastPersisted.current.set(session.id, fingerprint);
-          if (summary.cwd === sidebarCwdRef.current) {
-            setHistory((current) =>
-              mergeProjectHistorySummary(current, summary),
-            );
-          }
+          if (skip(session.id)) return;
+          await persistence.current.save(session, (summary) => {
+            if (summary.cwd === sidebarCwdRef.current) {
+              setHistory((current) =>
+                mergeProjectHistorySummary(current, summary),
+              );
+            }
+          });
         }),
       );
-    }, persistDelay(pendingPersistSince.current, now));
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [persistSession, sessions]);
 
-  useEffect(() => {
-    const refs = inFlightRefs(sessions, tabs);
-    if (refs.length > 0) sawInFlight.current = true;
-    const key = inFlightSnapshotKey(refs);
-    if (
-      !shouldWriteInFlightSnapshot(
-        key,
-        refs,
-        inFlightSyncKey.current,
-        sawInFlight.current,
-      )
-    ) {
-      return;
-    }
-    inFlightSyncKey.current = key;
-    void replaceInFlightSessions(refs).catch(() => undefined);
-  }, [sessions, tabs]);
+  useInFlightSessionSync(sessions, tabs);
 
-  useEffect(() => {
-    if (windowTransfer) return;
-    const snapshot = collectWorkspaceSnapshot(
-      tabs,
-      sessions,
-      activeTabId,
-      projectCwd,
-      reconcileProjectReturn({
-        memory: projectReturnRef.current,
-        tabs,
-        sessions,
-        activeTabId,
-      }),
-      projectTerminals,
-      lastDockSide ?? undefined,
-      keepWorkspaceTab,
-    );
-    const key = workspaceSnapshotKey(snapshot);
-    if (workspaceSyncKey.current === key) return;
-    workspaceSyncKey.current = key;
-    const timer = window.setTimeout(() => {
-      void saveWorkspaceSnapshot(snapshot).catch(() => undefined);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [
+  useWorkspaceSnapshotSync({
+    enabled: !windowTransfer,
     tabs,
     sessions,
     activeTabId,
     projectCwd,
+    projectReturnRef,
     projectTerminals,
     lastDockSide,
-    windowTransfer,
     keepWorkspaceTab,
-    projectWorktree?.path,
-    workspaceNavigation.revision,
-  ]);
+    worktree: projectWorktree?.path,
+    navigationRevision: workspaceNavigation.revision,
+  });
 
   useEffect(() => {
     if (lastProjectPath()) return;
@@ -3502,7 +3361,7 @@ function Workspace({
       const occupyPaneId =
         occupying && isBlankSession(occupying) ? occupying.id : undefined;
       if (occupyPaneId && occupying) {
-        lastPersisted.current.delete(occupyPaneId);
+        persistence.current.lastPersisted.delete(occupyPaneId);
         void forgetHarnessSession(occupying.harness, occupyPaneId);
         setSessions((prev) =>
           prev.filter((session) => session.id !== occupyPaneId),
@@ -4922,7 +4781,7 @@ function Workspace({
         );
     if (!paneId || paneId === session.id) return false;
 
-    lastPersisted.current.delete(paneId);
+    persistence.current.lastPersisted.delete(paneId);
     {
       const blank = sessionsRef.current.find((entry) => entry.id === paneId);
       if (blank) void forgetHarnessSession(blank.harness, paneId);
@@ -4963,7 +4822,7 @@ function Workspace({
     (sessionId: string, clean?: Session) => {
       loadedSessionCache.current.delete(sessionId);
       // Adopting the stored copy is not a change to save back.
-      if (clean) lastPersisted.current.set(sessionId, persistFingerprint(clean));
+      if (clean) persistence.current.lastPersisted.set(sessionId, persistFingerprint(clean));
     },
     [],
   );
@@ -5026,7 +4885,7 @@ function Workspace({
       );
       if (appeared) return appeared;
       bindResumedSessions([restored]);
-      lastPersisted.current.set(restored.id, persistFingerprint(restored));
+      persistence.current.lastPersisted.set(restored.id, persistFingerprint(restored));
       if (!sessionsRef.current.some((session) => session.id === restored.id)) {
         const next = [...sessionsRef.current, restored];
         sessionsRef.current = next;
@@ -5587,7 +5446,7 @@ function Workspace({
         throw new Error("This conversation is already being reset.");
 
       removingSessionIds.current.add(sessionId);
-      pendingPersist.current.delete(sessionId);
+      persistence.current.pending.delete(sessionId);
       invalidateLoadedSession(sessionId);
       try {
         await resetIrgatSession(current, {
@@ -5618,10 +5477,10 @@ function Workspace({
             );
           },
           replace: (fresh) => {
-            pendingPersist.current.delete(sessionId);
-            lastPersisted.current.delete(sessionId);
-            lastPersistedUserBlock.current.delete(sessionId);
-            lastBoundProvider.current.delete(sessionId);
+            persistence.current.pending.delete(sessionId);
+            persistence.current.lastPersisted.delete(sessionId);
+            persistence.current.lastPersistedUserBlock.delete(sessionId);
+            persistence.current.lastBoundProvider.delete(sessionId);
             invalidateLoadedSession(sessionId);
             sessionsRef.current = sessionsRef.current.map((session) =>
               session.id === sessionId ? fresh : session,
@@ -5887,7 +5746,7 @@ function Workspace({
         );
 
       if (replaceTarget) {
-        lastPersisted.current.delete(targetId);
+        persistence.current.lastPersisted.delete(targetId);
         const blank = sessionsRef.current.find(
           (entry) => entry.id === targetId,
         );
@@ -6034,7 +5893,7 @@ function Workspace({
       if (!result) return;
 
       if (blankTarget) {
-        lastPersisted.current.delete(blankTarget.id);
+        persistence.current.lastPersisted.delete(blankTarget.id);
         void forgetHarnessSession(blankTarget.harness, blankTarget.id);
       }
       sessionsRef.current = result.sessions;
@@ -6080,7 +5939,7 @@ function Workspace({
         const saved = await upsertSession(updated).catch(() => null);
         if (saved) {
           rememberLoadedSession(loadedSessionCache.current, updated);
-          lastPersisted.current.set(sessionId, persistFingerprint(updated));
+          persistence.current.lastPersisted.set(sessionId, persistFingerprint(updated));
         }
       }
       void refreshHistory(sidebarCwd);
@@ -6149,7 +6008,7 @@ function Workspace({
         for (const id of ids) {
           removingSessionIds.current.add(id);
           lockedIds.add(id);
-          pendingPersist.current.delete(id);
+          persistence.current.pending.delete(id);
           invalidateLoadedSession(id);
         }
         for (const id of ids) {
@@ -6185,8 +6044,8 @@ function Workspace({
         }
         for (const id of affected) {
           invalidateLoadedSession(id);
-          pendingPersist.current.delete(id);
-          lastPersisted.current.delete(id);
+          persistence.current.pending.delete(id);
+          persistence.current.lastPersisted.delete(id);
         }
         sessionsRef.current = sessionsRef.current.map((session) =>
           affected.has(session.id)
@@ -6293,7 +6152,7 @@ function Workspace({
         if (choice.deleteWorktree) deleteWorktreePath = unusedWorktree;
       }
       invalidateLoadedSession(sessionId);
-      pendingPersist.current.delete(sessionId);
+      persistence.current.pending.delete(sessionId);
       try {
         const remover = createSessionRemover({
           mode,
@@ -6339,8 +6198,8 @@ function Workspace({
                 for (const id of sessionLoads.current.keys()) {
                   invalidateLoadedSession(id);
                 }
-                for (const [id, pending] of pendingPersist.current) {
-                  pendingPersist.current.set(
+                for (const [id, pending] of persistence.current.pending) {
+                  persistence.current.pending.set(
                     id,
                     releaseOrchestrationWorker(pending, change.leadId),
                   );
@@ -6357,8 +6216,8 @@ function Workspace({
               }
 
               const { removal } = change;
-              lastPersisted.current.delete(sessionId);
-              pendingPersist.current.delete(sessionId);
+              persistence.current.lastPersisted.delete(sessionId);
+              persistence.current.pending.delete(sessionId);
               const closingFiles = filesInWorkspaceTabs(removal.closedTabs);
               setDirtyFiles((current) => {
                 const next = new Set(current);
@@ -6948,7 +6807,7 @@ function Workspace({
         );
       }
       switchingWorktrees.current.set(sessionId, tree.path);
-      pendingPersist.current.delete(sessionId);
+      persistence.current.pending.delete(sessionId);
       try {
         const listed = await listWorktrees(current.cwd);
         if (!isCurrent()) return;
@@ -7008,7 +6867,7 @@ function Workspace({
         else workspacePins.current.delete(sessionId);
         if (latest.worktreeRemoved)
           await keepSessionChanges(sessionId, target.path);
-        pendingPersist.current.delete(sessionId);
+        persistence.current.pending.delete(sessionId);
         if (shouldPersistSession(next)) await upsertSession(next);
         if (!isCurrent()) return;
         invalidateLoadedSession(sessionId);
@@ -7236,7 +7095,7 @@ function Workspace({
           invalidateLoadedSession(sessionId);
         }
         for (const session of projectSessions) {
-          pendingPersist.current.delete(session.id);
+          persistence.current.pending.delete(session.id);
           if (session.busy) {
             turnGen.current.set(
               session.id,
@@ -7249,7 +7108,7 @@ function Workspace({
           for (const id of sessionChildHarnesses(session)) {
             void forgetHarnessSession(id, session.id);
           }
-          lastPersisted.current.delete(session.id);
+          persistence.current.lastPersisted.delete(session.id);
         }
         void removeProjectData(normalized);
       } else {
@@ -7259,7 +7118,7 @@ function Workspace({
             rememberLoadedSession(loadedSessionCache.current, session);
           }
           persistSession(session);
-          pendingPersist.current.delete(session.id);
+          persistence.current.pending.delete(session.id);
           for (const id of sessionChildHarnesses(session)) {
             void forgetHarnessSession(id, session.id);
           }
@@ -7364,9 +7223,9 @@ function Workspace({
           loadedSessionCache.current.set(id, { ...session, cwd: to });
         }
       }
-      for (const [id, session] of pendingPersist.current) {
+      for (const [id, session] of persistence.current.pending) {
         if (sameProjectPath(session.cwd, from)) {
-          pendingPersist.current.set(id, { ...session, cwd: to });
+          persistence.current.pending.set(id, { ...session, cwd: to });
         }
       }
       setHistory((current) =>
@@ -7844,9 +7703,9 @@ function Workspace({
       if (!withoutDraft) return false;
 
       if (!shouldPersistSession(withoutDraft)) {
-        pendingPersist.current.delete(sessionId);
-        lastPersisted.current.delete(sessionId);
-        lastPersistedUserBlock.current.delete(sessionId);
+        persistence.current.pending.delete(sessionId);
+        persistence.current.lastPersisted.delete(sessionId);
+        persistence.current.lastPersistedUserBlock.delete(sessionId);
         invalidateLoadedSession(sessionId);
         setHistory((history) =>
           history.filter((session) => session.id !== sessionId),
