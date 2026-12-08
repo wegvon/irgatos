@@ -192,12 +192,12 @@ pub fn specs(app: &AppHandle) -> Vec<LaunchSpec> {
     launch_specs(&load(&dir).servers, &exe.to_string_lossy(), bridge)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shared_mcp_list(app: AppHandle) -> Result<Vec<Server>, String> {
     Ok(load(&data_dir(&app)?).servers)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shared_mcp_save(app: AppHandle, server: Server) -> Result<Server, String> {
     let dir = data_dir(&app)?;
     let mut config = load(&dir);
@@ -206,7 +206,7 @@ pub fn shared_mcp_save(app: AppHandle, server: Server) -> Result<Server, String>
     Ok(saved)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shared_mcp_remove(app: AppHandle, id: String) -> Result<(), String> {
     let dir = data_dir(&app)?;
     let mut config = load(&dir);
@@ -214,14 +214,14 @@ pub fn shared_mcp_remove(app: AppHandle, id: String) -> Result<(), String> {
     save(&dir, &config)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shared_mcp_specs(app: AppHandle) -> Vec<LaunchSpec> {
     specs(&app)
 }
 
 /// The Executor Mail is connected to, ready to share: its MCP URL. None
 /// until Mail has an endpoint and a key.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shared_mcp_executor_url(app: AppHandle) -> Option<String> {
     crate::mail::executor_mcp_url(&app)
 }

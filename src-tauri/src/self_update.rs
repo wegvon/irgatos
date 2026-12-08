@@ -1543,7 +1543,7 @@ fn check(version: String, repo: Option<&str>, source_dir: Option<&str>) -> Updat
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn self_update_info(app: AppHandle, source_dir: Option<String>) -> BuildInfo {
     build_info(
         app.package_info().version.to_string(),

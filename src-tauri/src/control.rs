@@ -403,7 +403,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
     let _ = writeln!(stream, "{response}");
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn control_enable(
     window: WebviewWindow,
     host: State<'_, ControlHost>,
@@ -524,7 +524,7 @@ fn configure_worker_scratch(cmd: &mut Command, path: &Path) {
     cmd.env("TMPDIR", path).env("TMP", path).env("TEMP", path);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn control_authorize_turn(
     window: WebviewWindow,
     host: State<'_, ControlHost>,
@@ -734,7 +734,7 @@ fn resolve_scope(root: &Path, value: &str) -> Result<String, String> {
 
 /// Resolve reported writes as well as scopes: aliases and symlinks must not
 /// turn a private scratch directory into an exemption for another worker's files.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn control_write_path(path: String) -> Result<String, String> {
     let path = Path::new(&path);
     if !path.is_absolute() {
@@ -762,7 +762,7 @@ pub fn control_write_path(path: String) -> Result<String, String> {
     Ok(resolved.to_string_lossy().replace('\\', "/"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn control_scopes(cwd: String, files: Vec<String>) -> Result<Vec<String>, String> {
     if files.len() > 64 {
         return Err("At most 64 write scopes per task".into());

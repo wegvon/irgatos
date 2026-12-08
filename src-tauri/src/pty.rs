@@ -124,7 +124,7 @@ impl Drop for PtyHost {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_spawn(
     app: AppHandle,
     host: State<PtyHost>,

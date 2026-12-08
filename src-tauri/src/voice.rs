@@ -177,7 +177,7 @@ pub async fn voice_cancel(app: AppHandle, capture: String) {
 
 /// Stores the transcription service key next to the other integration
 /// tokens, readable only by this user. An empty key removes it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_set_cloud_key(app: AppHandle, key: String) -> Result<bool, String> {
     store_secret(&key_path(&app)?, &key)
 }
@@ -204,7 +204,7 @@ pub async fn voice_live_key_status(app: AppHandle) -> Result<LiveKeyStatus, Stri
 }
 
 /// Stores the Gemini key beside the transcription key. An empty key removes it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_set_live_key(app: AppHandle, key: String) -> Result<bool, String> {
     store_secret(&secret_path(&app, LIVE_KEY_FILE)?, &key)
 }

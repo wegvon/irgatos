@@ -121,14 +121,14 @@ pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
     (config.enabled && !config.endpoint.trim().is_empty()).then_some(config.endpoint)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_settings(app: AppHandle) -> Result<Settings, String> {
     settings(&data_dir(&app)?)
 }
 
 /// `key`: None leaves the stored key alone, "" removes it. Semantic search
 /// only turns on with both an endpoint and a key.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_save_settings(
     app: AppHandle,
     enabled: bool,
@@ -209,7 +209,7 @@ fn status(store: &Store, root: &str, scope: &str) -> Result<ProjectStatus, Strin
 }
 
 /// Starts (or rebuilds) a project's index in the background.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_index_build(app: AppHandle, root: String, rebuild: bool) -> Result<(), String> {
     start(&app, &folder_key(&root)?, rebuild).map(|_| ())
 }

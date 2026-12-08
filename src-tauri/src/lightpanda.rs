@@ -493,10 +493,10 @@ pub async fn lightpanda_sidecar_start(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn lightpanda_sidecar_stop(host: State<'_, LightpandaHost>) -> SidecarStatus {
+#[tauri::command(async)]
+pub fn lightpanda_sidecar_stop(host: State<'_, LightpandaHost>) -> Result<SidecarStatus, String> {
     host.stop();
-    host.status()
+    Ok(host.status())
 }
 
 #[tauri::command]
