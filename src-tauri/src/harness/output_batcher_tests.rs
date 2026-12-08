@@ -1,0 +1,64 @@
+use super::*;
+
+type Batches = Arc<Mutex<Vec<Vec<String>>>>;
+
+fn collect() -> (mpsc::Sender<String>, mpsc::Receiver<()>, Batches) {
+    let batches = Arc::new(Mutex::new(Vec::new()));
+    let sink = batches.clone();
+    let (tx, drained) = spawn_output_batcher(move |batch| sink.lock().unwrap().push(batch));
+    (tx, drained, batches)
+}
+
+#[test]
+fn an_idle_stream_sends_its_first_line_at_once() {
+    let (tx, _drained, batches) = collect();
+    tx.send("first".into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while batches.lock().unwrap().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*batches.lock().unwrap(), vec![vec!["first".to_string()]]);
+}
+
+#[test]
+fn a_burst_shares_one_event_and_drains_before_done() {
+    let (tx, drained, batches) = collect();
+    tx.send("lead".into()).unwrap();
+    while batches.lock().unwrap().is_empty() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    for i in 0..100 {
+        tx.send(format!("line {i}")).unwrap();
+    }
+    drop(tx);
+    drained.recv_timeout(Duration::from_secs(5)).unwrap();
+    let batches = batches.lock().unwrap();
+    assert!(batches.len() <= 3, "{} batches", batches.len());
+    let lines: Vec<String> = batches.iter().flatten().cloned().collect();
+    let expected: Vec<String> = std::iter::once("lead".to_string())
+        .chain((0..100).map(|i| format!("line {i}")))
+        .collect();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn a_large_line_closes_its_batch() {
+    let (tx, drained, batches) = collect();
+    tx.send("x".repeat(OUTPUT_BATCH_BYTES)).unwrap();
+    tx.send("after".into()).unwrap();
+    drop(tx);
+    drained.recv_timeout(Duration::from_secs(5)).unwrap();
+    let batches = batches.lock().unwrap();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[1], vec!["after".to_string()]);
+}
+
+#[test]
+fn sse_events_split_on_blank_lines() {
+    let stream = ": ping\ndata: one\n\ndata: two\ndata: lines\n\n";
+    let mut events = Vec::new();
+    read_sse(stream.as_bytes(), &AtomicBool::new(false), |data| {
+        events.push(data)
+    });
+    assert_eq!(events, vec!["one".to_string(), "two\nlines".to_string()]);
+}
