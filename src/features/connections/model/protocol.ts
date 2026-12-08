@@ -57,6 +57,10 @@ export type HostSession = {
   updatedAt: number;
   archived?: boolean;
   pinned?: boolean;
+  /** Sidebar folder the session is filed under. */
+  folder?: string;
+  /** Host-only: a native provider fork is still being copied. */
+  forking?: boolean;
   /** Temporary branch created by the composer for automatic first-turn naming. */
   autoWorktreeBranch?: string;
   /** Host-only: the revision at which each block last changed. */
@@ -76,6 +80,7 @@ export type HostSessionSummary = Omit<
   createdAt?: number;
   linkedWorkItem?: LinkedWorkItem;
   needsInput?: boolean;
+  worktreeRemoved?: boolean;
   branch?: string;
   worktreeCwd?: string;
   repo?: string;
@@ -155,6 +160,8 @@ export type HostCommand =
       model: string;
       modelSettings?: Record<string, string>;
       runtimeMode: RuntimeMode;
+      /** Named Claude credential profile; absent uses the default login. */
+      providerAccountId?: string;
     }
   | {
       type: "configure";
@@ -190,7 +197,42 @@ export type HostCommand =
       sessionId: string;
       draftBlockId: string;
     }
+  | {
+      /** Follow-up delivered when the running turn ends. */
+      type: "queue";
+      commandId: string;
+      sessionId: string;
+      text: string;
+      attachments?: RemoteAttachment[];
+      intent?: "default" | "plan" | "build";
+    }
+  | { type: "unqueue"; commandId: string; sessionId: string; queuedId: string }
+  | {
+      /** Copies the conversation through `throughBlockId` (default: all) into
+       * a new session; the receipt names the fork. */
+      type: "fork";
+      commandId: string;
+      sessionId: string;
+      throughBlockId?: string;
+    }
+  | {
+      /** Rewinds the provider before the last user message and resends it edited. */
+      type: "editLastUserMessage";
+      commandId: string;
+      sessionId: string;
+      text: string;
+      attachments?: RemoteAttachment[];
+    }
   | { type: "cancel"; commandId: string; sessionId: string; runId: string }
+  | {
+      /** Mid-turn message; queued instead when the provider cannot steer. */
+      type: "steer";
+      commandId: string;
+      sessionId: string;
+      runId: string;
+      text: string;
+      attachments?: RemoteAttachment[];
+    }
   | {
       type: "approve";
       commandId: string;

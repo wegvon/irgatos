@@ -18,6 +18,90 @@ import {
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
+import { claudeAccountEnv } from "./claude-accounts";
+
+export type HostEndpointGrant = { endpoint: string; token: string };
+
+export type HostChildOptions = {
+  /** Irgatos control endpoint (`/operator`), when the host runs beside the
+   * desktop on the same Mac. */
+  control?: HostEndpointGrant;
+  /** Irgatos app endpoint (the vault and app CLI), likewise local only. */
+  app?: HostEndpointGrant;
+  /** Git hooks directory every agent commit runs through (commit_guard). */
+  commitGuardHooks?: string;
+};
+
+/** Variables only the host process reads; children never inherit them. */
+export const HOST_ONLY_ENV = [
+  "IRGAT_HOST_CONTROL_ENDPOINT",
+  "IRGAT_HOST_CONTROL_TOKEN",
+  "IRGAT_HOST_APP_ENDPOINT",
+  "IRGAT_HOST_APP_TOKEN",
+  "IRGAT_HOST_COMMIT_GUARD_HOOKS",
+] as const;
+
+function grant(endpoint?: string, token?: string): HostEndpointGrant | undefined {
+  return endpoint && token ? { endpoint, token } : undefined;
+}
+
+/** Local-mode passthrough the desktop sets when it starts a host itself. */
+export function hostChildOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): HostChildOptions {
+  const control = grant(env.IRGAT_HOST_CONTROL_ENDPOINT, env.IRGAT_HOST_CONTROL_TOKEN);
+  const app = grant(env.IRGAT_HOST_APP_ENDPOINT, env.IRGAT_HOST_APP_TOKEN);
+  return {
+    ...(control ? { control } : {}),
+    ...(app ? { app } : {}),
+    ...(env.IRGAT_HOST_COMMIT_GUARD_HOOKS
+      ? { commitGuardHooks: env.IRGAT_HOST_COMMIT_GUARD_HOOKS }
+      : {}),
+  };
+}
+
+/** The environment of a provider process (harness.rs `harness_spawn`). */
+export function providerChildEnv(
+  base: NodeJS.ProcessEnv,
+  account: { provider?: string; id?: string } | undefined,
+  options: HostChildOptions = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, IRGAT_HOST: "1" };
+  for (const key of [
+    ...HOST_ONLY_ENV,
+    "IRGAT_CONTROL_ENDPOINT",
+    "IRGAT_CONTROL_TOKEN",
+    "IRGAT_APP_ENDPOINT",
+    "IRGAT_APP_TOKEN",
+  ])
+    delete env[key];
+  if (account?.id && account.id !== "default") {
+    if (account.provider !== "claude")
+      throw new Error("Named provider accounts are only supported for Claude on this host");
+    for (const [key, value] of Object.entries(claudeAccountEnv(account.id))) {
+      if (value === null) delete env[key];
+      else env[key] = value;
+    }
+  }
+  if (options.control) {
+    env.IRGAT_CONTROL_ENDPOINT = options.control.endpoint;
+    env.IRGAT_CONTROL_TOKEN = options.control.token;
+  }
+  if (options.app) {
+    env.IRGAT_APP_ENDPOINT = options.app.endpoint;
+    env.IRGAT_APP_TOKEN = options.app.token;
+  }
+  if (options.commitGuardHooks) {
+    // Appended after any Git config pairs the agent already carries.
+    const index = Number.parseInt(env.GIT_CONFIG_COUNT?.trim() ?? "", 10);
+    const next = Number.isSafeInteger(index) && index > 0 ? index : 0;
+    env.GIT_CONFIG_COUNT = String(next + 1);
+    env[`GIT_CONFIG_KEY_${next}`] = "core.hooksPath";
+    env[`GIT_CONFIG_VALUE_${next}`] = options.commitGuardHooks;
+  }
+  // send_guard.rs: set last so no inherited or account value can unset it.
+  // gog reads its `--gmail-no-send` default from here, so agents cannot send mail.
+  env.GOG_GMAIL_NO_SEND = "1";
+  return env;
+}
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -107,6 +191,7 @@ export class HostChildBackend implements ChildBackend {
 
   constructor(
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
+    private readonly options: HostChildOptions = {},
   ) {
     this.events.setMaxListeners(0);
   }
@@ -162,6 +247,7 @@ export class HostChildBackend implements ChildBackend {
         const launch = await providerLaunch(commandPath, args.args as string[]);
         const { stdout } = await exec(launch.command, launch.args, {
           cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+          env: providerChildEnv(process.env, undefined),
           timeout: 10_000,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
@@ -325,11 +411,11 @@ export class HostChildBackend implements ChildBackend {
     if (this.closing) throw new Error("Host is stopping");
     await this.kill(id);
     if (this.closing) throw new Error("Host is stopping");
-    const account = args.account as { id?: string } | undefined;
-    if (account?.id && account.id !== "default")
-      throw new Error(
-        "Named provider accounts are not supported by this host yet",
-      );
+    const env = providerChildEnv(
+      process.env,
+      args.account as { provider?: string; id?: string } | undefined,
+      this.options,
+    );
     let commandArgs = args.args as string[];
     if (args.devinAskEdits) {
       if (
@@ -355,7 +441,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, IRGAT_HOST: "1" },
+        env,
       },
     );
     this.children.set(id, child);

@@ -14,6 +14,7 @@ import type {
   SendTurnInput,
   CompactContextInput,
   ApprovalDecision,
+  SteerTurnInput,
 } from "../src/integrations/harness/core/types";
 import type { UserQuestionReply } from "../src/features/sessions/model/userQuestion";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
@@ -34,21 +35,60 @@ import {
   OMP_FLAVOR,
 } from "../src/integrations/harness/providers/pi/piFlavor";
 import { respondQuestion as respondPiQuestion } from "../src/integrations/harness/providers/pi/piFamily";
+import { forkClaudeTranscript } from "./claude-accounts";
+
+export type HostForkInput = {
+  providerSessionId: string;
+  providerAccountId?: string;
+  /** User turns the copy keeps; absent keeps the whole conversation. */
+  keepTurns?: number;
+  /** The first user message left out, to check the cut. */
+  nextPrompt?: string;
+};
+
+export type HostRewindInput = {
+  sessionId: string;
+  cwd: string;
+  providerSessionId?: string;
+  providerAccountId?: string;
+  /** User turns before the message being replaced. */
+  keepTurns: number;
+  /** The text of the message being replaced. */
+  replacedPrompt: string;
+};
 
 export interface HostProvider {
   send(input: SendTurnInput): Promise<void>;
   compact?(input: CompactContextInput): Promise<void>;
   cancel(id: string): Promise<void>;
   stop(id: string): Promise<void>;
-  bind(id: string, providerId: string, cwd: string): void;
+  bind(
+    id: string,
+    providerId: string,
+    cwd: string,
+    providerAccountId?: string,
+  ): void;
+  /** Adds a message to the running turn. Providers without it get the
+   * message queued until the turn ends. */
+  steer?(input: SteerTurnInput): Promise<void>;
+  /** Copies the provider conversation; resolves the copy's id, or null when
+   * it cannot be placed (the fork then starts from a recap). */
+  fork?(input: HostForkInput): Promise<string | null>;
+  /** Leaves the provider ready to take a replacement for the last message. */
+  rewindLastTurn?(input: HostRewindInput): Promise<void>;
   approve(id: string, request: number, decision: ApprovalDecision): void;
   answer(id: string, request: number, reply: UserQuestionReply): void;
   generateTitle?(input: {
     sessionId: string;
     cwd: string;
     message: string;
+    providerAccountId?: string;
   }): Promise<GeneratedSessionTitle | null>;
-  generateBranchName?(cwd: string, message: string): Promise<string | null>;
+  generateBranchName?(
+    cwd: string,
+    message: string,
+    providerAccountId?: string,
+  ): Promise<string | null>;
 }
 
 export const hostProviders: Record<RemoteProvider, HostProvider> = {
@@ -69,6 +109,9 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     cancel: claude.cancelClaudeTurn,
     stop: claude.forgetClaudeSession,
     bind: claude.bindClaudeSession,
+    steer: claude.steerClaudeTurn,
+    fork: forkClaudeTranscript,
+    rewindLastTurn: rewindClaudeLastTurn,
     approve: claude.respondClaudeApproval,
     answer: claude.respondClaudeQuestion,
     generateTitle: generateClaudeSessionTitle,
@@ -138,6 +181,8 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     cancel: vibe.cancelVibeTurn,
     stop: vibe.forgetVibeSession,
     bind: vibe.bindVibeSession,
+    // Vibe takes one prompt at a time (steerVibeTurn always defers), so
+    // follow-ups sent mid-turn queue on the host.
     approve: vibe.respondVibeApproval,
     answer: unsupportedQuestion,
   },
@@ -155,7 +200,9 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     stop: antigravity.forgetAntigravitySession,
     bind: antigravity.bindAntigravitySession,
     approve: antigravity.respondAntigravityApproval,
-    answer: unsupportedQuestion,
+    // Antigravity cannot take a message mid-turn (canSteer: false), so
+    // follow-ups queue; its ask_question cards are answered here.
+    answer: antigravity.respondAntigravityQuestion,
   },
   devin: {
     send: devin.sendDevinTurn,
@@ -171,6 +218,25 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
         .then((title) => (title ? { title, workItem: null } : null)),
   },
 };
+
+/** Claude rewinds by resuming a copy of its transcript that ends before the
+ * replaced prompt; editing the first message starts a fresh conversation. */
+async function rewindClaudeLastTurn(input: HostRewindInput): Promise<void> {
+  if (!input.providerSessionId || input.keepTurns === 0) {
+    await claude.forgetClaudeSession(input.sessionId);
+    return;
+  }
+  const fork = await forkClaudeTranscript({
+    providerSessionId: input.providerSessionId,
+    providerAccountId: input.providerAccountId,
+    keepTurns: input.keepTurns,
+    nextPrompt: input.replacedPrompt,
+  });
+  if (!fork)
+    throw new Error("Claude Code could not rewind this conversation; fork it instead");
+  await claude.forgetClaudeSession(input.sessionId);
+  claude.bindClaudeSession(input.sessionId, fork, input.cwd, input.providerAccountId);
+}
 
 function unsupportedQuestion(): never {
   throw new Error("This provider does not support questions");

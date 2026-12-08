@@ -626,6 +626,7 @@ pub fn session_delete(
     drop(conn);
     announce_revisions(&app, &released);
     crate::secrets::end_session(&app, &session_id);
+    crate::checkpoint::prune_deleted_session(&app, &session_id);
     if !image_paths.is_empty() {
         if let Err(error) = crate::fs::delete_generated_images_sync(&app, &image_paths) {
             eprintln!("Generated image cleanup will need a retry: {error}");
