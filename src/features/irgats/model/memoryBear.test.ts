@@ -165,6 +165,11 @@ it("strips labelled credentials whole, quoted and in Turkish", () => {
     ['the password: "correct horse battery staple" works', "horse", "works"],
     ["sunucu şifresi = Gizli123!, tamam", "Gizli123", "tamam"],
     ["api key is sk-live-abc and more", "sk-live", "and more"],
+    [
+      "private key: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY----- done",
+      "b3BlbnNzaC1rZXktdjEAAAA",
+      "done",
+    ],
   ]) {
     const clean = scrubForMemory(text);
     expect(clean).not.toContain(secret);

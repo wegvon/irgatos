@@ -330,6 +330,12 @@ export function ColorPicker({
 }
 
 /**
+ * Drafts too large to save, by Irgat and file, so leaving the page and
+ * coming back keeps them to shorten instead of losing them.
+ */
+const oversizedDrafts = new Map<string, string>();
+
+/**
  * One of the agent's files, edited in place in a box that grows with its
  * text. Saves on blur over the version it opened, so a change the agent made
  * meanwhile is never overwritten without asking.
@@ -357,7 +363,16 @@ export function FileField({
   /** Refuse to save past this many UTF-8 bytes; the draft stays to shorten. */
   maxBytes?: number;
 }) {
-  const [draft, setDraft] = useState(value);
+  const draftKey = `${irgatId}:${file}`;
+  const [draft, setDraftText] = useState(
+    () => oversizedDrafts.get(draftKey) ?? value,
+  );
+  const setDraft = (text: string) => {
+    setDraftText(text);
+    if (maxBytes !== undefined && new TextEncoder().encode(text).length > maxBytes)
+      oversizedDrafts.set(draftKey, text);
+    else oversizedDrafts.delete(draftKey);
+  };
   const [conflict, setConflict] = useState(false);
   const tooLarge =
     maxBytes !== undefined && new TextEncoder().encode(draft).length > maxBytes;

@@ -178,7 +178,9 @@ const LABELLED_CREDENTIAL =
   /(?<![\p{L}\p{N}_])(passwords?|passwd|passphrase|pwd|parola(?:s[ıi])?|[şs]ifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|[^\s,;]+)/giu;
 
 export function scrubForMemory(text: string): string {
-  return redactSecrets(text.replace(LABELLED_CREDENTIAL, "$1$2[REDACTED]"));
+  // Whole private keys and known shapes first: a label in front of a key
+  // must not take its opening marker and leave the body behind.
+  return redactSecrets(text).replace(LABELLED_CREDENTIAL, "$1$2[REDACTED]");
 }
 
 function clip(text: string, max: number): string {
