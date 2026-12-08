@@ -177,6 +177,14 @@ describe("remote host API", () => {
     expect((await s.call("sessions.list", { projectId: s.project.id })).value.result[0])
       .toMatchObject({ id: sessionId, title: "Codex · Card title", pinned: true, model: "codex:test" });
     expect((await s.call("sessions.update", {
+      projectId: s.project.id, sessionId, folder: "Board", worktreeRemoved: true,
+    })).value.result).toMatchObject({ folder: "Board", worktreeRemoved: true });
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: "card board" })).value.result
+      .map((item: { id: string }) => item.id)).toEqual([sessionId]);
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: "unrelated" })).value.result)
+      .toEqual([]);
+    expect((await s.call("sessions.list", { projectId: s.project.id, query: 7 })).status).not.toBe(200);
+    expect((await s.call("sessions.update", {
       projectId: "wrong-project", sessionId, archived: true,
     })).status).not.toBe(200);
     expect((await s.call("sessions.delete", {
