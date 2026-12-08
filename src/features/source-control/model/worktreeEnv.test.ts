@@ -10,6 +10,7 @@ import {
   portUrl,
   rememberSetupEvent,
   runWorktreeSetup,
+  trustWorktreeSetup,
   setupEventFor,
   setupSummary,
   type WorktreeSettings,
@@ -162,6 +163,8 @@ describe("trusting a committed setup command", () => {
     });
     await runWorktreeSetup("/repo-worktrees/a");
     expect(invoke).toHaveBeenLastCalledWith("worktree_setup_run", { path: "/repo-worktrees/a" });
+    await trustWorktreeSetup("/repo", "ab12");
+    expect(invoke).toHaveBeenLastCalledWith("worktree_setup_trust", { cwd: "/repo", sha256: "ab12" });
   });
 });
 

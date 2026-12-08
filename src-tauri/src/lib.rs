@@ -527,6 +527,7 @@ pub fn run() {
             worktree_lifecycle::worktree_port,
             worktree_lifecycle::worktree_setup_status,
             worktree_lifecycle::worktree_setup_run,
+            worktree_lifecycle::worktree_setup_trust,
             worktree_lifecycle::worktree_prepare_worker,
             check_command::check_command_run,
             check_command::check_command_cancel,

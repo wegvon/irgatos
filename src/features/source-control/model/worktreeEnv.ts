@@ -19,6 +19,11 @@ export type WorktreeSettings = {
   local: WorktreeConfig;
   effective: WorktreeConfig;
   defaultPortRange: [number, number];
+  /**
+   * SHA-256 of the committed setup command when new worktrees would run it
+   * and this clone has not trusted it yet.
+   */
+  setupAwaitingTrust?: string | null;
 };
 
 /** `needs_trust`: the repository's committed setup waits for the user to trust it. */
@@ -46,6 +51,10 @@ export const loadWorktreeSettings = (cwd: string) =>
 
 export const saveWorktreeSettings = (cwd: string, local: WorktreeConfig) =>
   invoke<WorktreeSettings>("worktree_settings_save", { cwd, local });
+
+/** Trusts the committed setup command the user was shown, by its hash. */
+export const trustWorktreeSetup = (cwd: string, sha256: string) =>
+  invoke<WorktreeSettings>("worktree_setup_trust", { cwd, sha256 });
 
 export const worktreePort = (cwd: string) =>
   invoke<number | null>("worktree_port", { cwd });
