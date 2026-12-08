@@ -5,8 +5,9 @@
 //! which answers from the live session state, so the browser and the app
 //! always show the same thing: there is only one Irgatos.
 //!
-//! Who may connect: loopback and Tailscale addresses only (100.64.0.0/10 and
-//! fd7a:115c:a1e0::/48), and every request needs the access token, sent as a
+//! Who may connect: loopback, and Tailscale addresses (100.64.0.0/10 and
+//! fd7a:115c:a1e0::/48) while this Mac is on a tailnet itself; every request
+//! needs the access token, sent as a
 //! cookie set by `/?token=…` or as `Authorization: Bearer …`. Writes also
 //! need an `X-Irgatos-Web` header, which a cross-site form cannot send.
 
@@ -16,7 +17,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +38,13 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// machine first waits for its pane to reach the machine and load its models.
 const LAUNCH_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 const RECV_POLL: Duration = Duration::from_millis(250);
+/// How long a look at the Tailscale interface and CLI is reused, so neither
+/// runs per request or per status poll.
+const TAILSCALE_TTL: Duration = Duration::from_secs(5);
+/// How long a stop waits for the listener, and a start for the port to come
+/// free: tiny_http's accept thread lets go of the socket a moment after the
+/// server is dropped.
+const LISTENER_WAIT: Duration = Duration::from_secs(2);
 /// The page is the app's own `web.html` build, served from its bundled assets.
 const PAGE: &str = "web.html";
 /// Files the page loads besides its hashed `/assets/…` bundles; `sw.js` is
@@ -168,6 +177,43 @@ struct Config {
 
 struct Running {
     stop: Arc<AtomicBool>,
+    /// Disconnects once the listener has dropped its server.
+    stopped: mpsc::Receiver<()>,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Stops the listener and waits for it to drop its server, at most
+    /// `LISTENER_WAIT`, so a client stalling a reply cannot hold up the
+    /// lifecycle lock.
+    fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if self.stopped.recv_timeout(LISTENER_WAIT) == Err(mpsc::RecvTimeoutError::Disconnected) {
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
+        }
+    }
+}
+
+/// One of the `MAX_IN_FLIGHT` request slots, given back when dropped, even
+/// if serving the request panics.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(in_flight: &Arc<AtomicUsize>) -> Option<Self> {
+        if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(Arc::clone(in_flight)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Default)]
@@ -181,6 +227,48 @@ struct Inner {
 #[derive(Default)]
 pub struct WebAccess {
     inner: Arc<Mutex<Inner>>,
+    /// Held across a whole start or stop, so two toggles cannot interleave.
+    lifecycle: Mutex<()>,
+}
+
+impl WebAccess {
+    /// Brings the server to the state `enabled` reads, checked once this
+    /// transition holds the lifecycle lock. Transitions run one at a time,
+    /// and a stop waits for the listener to let go of the port.
+    fn transition(
+        &self,
+        enabled: impl FnOnce() -> bool,
+        start: impl FnOnce() -> Result<Running, String>,
+    ) {
+        let _transition = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let enabled = enabled();
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if !enabled {
+            let running = state.running.take();
+            state.error = None;
+            drop(state);
+            if let Some(running) = running {
+                running.stop();
+            }
+            return;
+        }
+        if state.running.is_some() {
+            return;
+        }
+        drop(state);
+        let started = start();
+        if let Ok(mut state) = self.inner.lock() {
+            match started {
+                Ok(running) => {
+                    state.running = Some(running);
+                    state.error = None;
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -232,18 +320,24 @@ fn valid_token(token: &str) -> bool {
     (32..=128).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Loopback, or an address Tailscale hands out to devices on the tailnet.
-fn allowed_peer(ip: IpAddr) -> bool {
+fn tailnet_address(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            v4.is_loopback() || (a == 100 && (b & 0xC0) == 64)
+            a == 100 && (b & 0xC0) == 64
         }
         IpAddr::V6(v6) => {
             let s = v6.segments();
-            v6.is_loopback() || (s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0)
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
         }
     }
+}
+
+/// Loopback always; an address Tailscale hands out to tailnet devices only
+/// while this Mac is on a tailnet (`tailnet`). Without Tailscale, the same
+/// range is carrier-grade NAT, shared with strangers.
+fn allowed_peer(ip: IpAddr, tailnet: bool) -> bool {
+    ip.to_canonical().is_loopback() || (tailnet && tailnet_address(ip))
 }
 
 /// Constant-time comparison, so response timing says nothing about the token.
@@ -336,7 +430,7 @@ fn route(
     presented: Option<&str>,
     write_header: bool,
 ) -> Route {
-    if !peer.is_some_and(allowed_peer) {
+    if !peer.is_some_and(|ip| allowed_peer(ip, true)) {
         return Route::Reject(403, "Only this Mac and your Tailscale devices can connect.");
     }
     let path = url.split('?').next().unwrap_or_default();
@@ -536,7 +630,11 @@ fn serve(mut request: tiny_http::Request, app: &AppHandle, inner: &Arc<Mutex<Inn
         Ok(state) => state.token.clone(),
         Err(_) => return respond_json(request, 500, json!({"ok": false, "error": "Unavailable"})),
     };
-    let peer = request.remote_addr().map(SocketAddr::ip);
+    // A tailnet address only counts while this Mac is on the tailnet.
+    let peer = request
+        .remote_addr()
+        .map(SocketAddr::ip)
+        .filter(|ip| allowed_peer(*ip, tailscale_ip().is_some()));
     let presented = presented_token(&request);
     let route = route(
         request.method().as_str(),
@@ -630,17 +728,28 @@ fn escape_html(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn start(app: &AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<Running, String> {
-    // Every address, so Tailscale devices can reach it; `allowed_peer` keeps
-    // everyone else out before the token is even looked at.
-    let server = tiny_http::Server::http(("0.0.0.0", PORT))
-        .map_err(|error| format!("Port {PORT} is not free: {error}"))?;
+/// Listens on `port` on every address and hands each request to `handle`
+/// on its own thread, at most `MAX_IN_FLIGHT` at once.
+fn listen(
+    port: u16,
+    handle: impl Fn(tiny_http::Request) + Send + Sync + 'static,
+) -> Result<Running, String> {
+    let deadline = Instant::now() + LISTENER_WAIT;
+    let server = loop {
+        match tiny_http::Server::http(("0.0.0.0", port)) {
+            Ok(server) => break server,
+            // The previous server's accept thread may still be letting go.
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(format!("Port {port} is not free: {error}")),
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
+    let (stopped_tx, stopped) = mpsc::channel::<()>();
     let in_flight = Arc::new(AtomicUsize::new(0));
-    let app = app.clone();
-    let inner = inner.clone();
-    std::thread::Builder::new()
+    let turning_away = Arc::new(AtomicUsize::new(0));
+    let handle = Arc::new(handle);
+    let listener = std::thread::Builder::new()
         .name("web-access".into())
         .spawn(move || {
             while !stopping.load(Ordering::SeqCst) {
@@ -653,68 +762,108 @@ fn start(app: &AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<Running, String> 
                     }
                 };
                 // Relayed calls wait on the window; run them beside the listener.
-                if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
-                    in_flight.fetch_sub(1, Ordering::SeqCst);
-                    respond_json(
-                        request,
-                        503,
-                        json!({"ok": false, "error": "Busy, try again"}),
-                    );
+                let Some(slot) = Slot::take(&in_flight) else {
+                    // Answering reads what is left of the request, which a
+                    // client can stall, so it happens beside the listener too.
+                    let busy = move |request| {
+                        respond_json(request, 503, json!({"ok": false, "error": "Busy, try again"}))
+                    };
+                    match Slot::take(&turning_away) {
+                        Some(slot) => {
+                            std::thread::spawn(move || {
+                                let _slot = slot;
+                                busy(request);
+                            });
+                        }
+                        None => busy(request),
+                    }
                     continue;
-                }
-                let (app, inner, in_flight) = (app.clone(), inner.clone(), in_flight.clone());
+                };
+                let handle = Arc::clone(&handle);
                 std::thread::spawn(move || {
-                    serve(request, &app, &inner);
-                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let _slot = slot;
+                    handle(request);
                 });
             }
+            drop(server);
+            drop(stopped_tx);
         })
         .map_err(|error| error.to_string())?;
-    Ok(Running { stop })
+    Ok(Running {
+        stop,
+        stopped,
+        listener: Some(listener),
+    })
 }
 
-fn apply(app: &AppHandle, host: &WebAccess, enabled: bool) {
-    let Ok(mut state) = host.inner.lock() else {
-        return;
-    };
-    if !enabled {
-        if let Some(running) = state.running.take() {
-            running.stop.store(true, Ordering::SeqCst);
+fn start(app: &AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<Running, String> {
+    // Every address, so Tailscale devices can reach it; `allowed_peer` keeps
+    // everyone else out before the token is even looked at.
+    let (app, inner) = (app.clone(), inner.clone());
+    listen(PORT, move |request| serve(request, &app, &inner))
+}
+
+/// Starts or stops the server to match the saved setting, read under the
+/// lifecycle lock so the last toggle saved is the one that wins.
+fn apply(app: &AppHandle, host: &WebAccess) {
+    host.transition(
+        || data_dir(app).map(|dir| read_config(&dir).enabled).unwrap_or(false),
+        || start(app, &host.inner),
+    );
+}
+
+/// A probe result reused for `TAILSCALE_TTL`. Probes run outside any lock
+/// the request path takes.
+struct Cached<T> {
+    value: Mutex<Option<(Instant, T)>>,
+}
+
+impl<T: Clone> Cached<T> {
+    const fn new() -> Self {
+        Self {
+            value: Mutex::new(None),
         }
-        state.error = None;
-        return;
     }
-    if state.running.is_some() {
-        return;
-    }
-    drop(state);
-    let started = start(app, &host.inner);
-    if let Ok(mut state) = host.inner.lock() {
-        match started {
-            Ok(running) => {
-                state.running = Some(running);
-                state.error = None;
+
+    fn get(&self, probe: impl FnOnce() -> T) -> T {
+        if let Some((at, value)) = &*self.value.lock().unwrap_or_else(|e| e.into_inner()) {
+            if at.elapsed() < TAILSCALE_TTL {
+                return value.clone();
             }
-            Err(error) => state.error = Some(error),
         }
+        let value = probe();
+        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), value.clone()));
+        value
     }
 }
+
+static TAILSCALE_IP: Cached<Option<String>> = Cached::new();
+static TAILSCALE_HTTPS: Cached<Option<String>> = Cached::new();
 
 /// This Mac's Tailscale IPv4 address, read from the interface list.
 fn tailscale_ip() -> Option<String> {
-    let output = std::process::Command::new("/sbin/ifconfig").output().ok()?;
-    tailscale_ip_in(&String::from_utf8_lossy(&output.stdout))
+    TAILSCALE_IP.get(|| {
+        let output = std::process::Command::new("/sbin/ifconfig").output().ok()?;
+        tailscale_ip_in(&String::from_utf8_lossy(&output.stdout))
+    })
 }
 
+/// A tailnet address on one of Tailscale's `utun` interfaces. The same range
+/// on another interface is an ISP's carrier-grade NAT, not a tailnet.
 fn tailscale_ip_in(ifconfig: &str) -> Option<String> {
+    let mut on_utun = false;
     ifconfig.lines().find_map(|line| {
+        if !line.starts_with(char::is_whitespace) {
+            on_utun = line.starts_with("utun");
+            return None;
+        }
         let address = line
             .trim()
             .strip_prefix("inet ")?
             .split_whitespace()
             .next()?;
         let ip: IpAddr = address.parse().ok()?;
-        (allowed_peer(ip) && !ip.is_loopback()).then(|| address.to_string())
+        (on_utun && tailnet_address(ip)).then(|| address.to_string())
     })
 }
 
@@ -729,12 +878,14 @@ const TAILSCALE_CLIS: [&str; 4] = [
 /// The `https://…ts.net/` address when Tailscale Serve forwards to this
 /// page. Phones need it: browsers offer Web Push only on a secure page.
 fn tailscale_https_url() -> Option<String> {
-    TAILSCALE_CLIS.iter().find_map(|cli| {
-        let output = std::process::Command::new(cli)
-            .args(["serve", "status", "--json"])
-            .output()
-            .ok()?;
-        serve_url_in(&String::from_utf8_lossy(&output.stdout))
+    TAILSCALE_HTTPS.get(|| {
+        TAILSCALE_CLIS.iter().find_map(|cli| {
+            let output = std::process::Command::new(cli)
+                .args(["serve", "status", "--json"])
+                .output()
+                .ok()?;
+            serve_url_in(&String::from_utf8_lossy(&output.stdout))
+        })
     })
 }
 
@@ -760,10 +911,8 @@ fn serve_url_in(status_json: &str) -> Option<String> {
 fn status(app: &AppHandle, host: &WebAccess) -> Result<WebAccessStatus, String> {
     let dir = data_dir(app)?;
     let enabled = read_config(&dir).enabled;
-    let state = host
-        .inner
-        .lock()
-        .map_err(|_| "Browser access unavailable")?;
+    // Probed before the state lock, so a slow Tailscale CLI never holds up
+    // requests that need it.
     let tailscale = tailscale_ip();
     let mut urls = Vec::new();
     if let Some(url) = tailscale.as_ref().and_then(|_| tailscale_https_url()) {
@@ -773,6 +922,10 @@ fn status(app: &AppHandle, host: &WebAccess) -> Result<WebAccessStatus, String> 
         urls.push(format!("http://{ip}:{PORT}/"));
     }
     urls.push(format!("http://127.0.0.1:{PORT}/"));
+    let state = host
+        .inner
+        .lock()
+        .map_err(|_| "Browser access unavailable")?;
     Ok(WebAccessStatus {
         enabled,
         running: state.running.is_some(),
@@ -790,15 +943,14 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     if let Ok(mut state) = host.inner.lock() {
         state.token = load_token(&dir)?;
     }
-    let enabled = read_config(&dir).enabled;
-    if enabled {
-        apply(app, &host, true);
+    if read_config(&dir).enabled {
+        apply(app, &host);
     }
     app.manage(host);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn web_access_status(
     app: AppHandle,
     host: State<'_, WebAccess>,
@@ -806,7 +958,7 @@ pub fn web_access_status(
     status(&app, &host)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn web_access_set_enabled(
     app: AppHandle,
     host: State<'_, WebAccess>,
@@ -815,12 +967,12 @@ pub fn web_access_set_enabled(
     let dir = data_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     crate::state_file::write_json_atomic(&dir.join(CONFIG_FILE), &Config { enabled }, true)?;
-    apply(&app, &host, enabled);
+    apply(&app, &host);
     status(&app, &host)
 }
 
 /// A new token signs every browser out.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn web_access_rotate_token(
     app: AppHandle,
     host: State<'_, WebAccess>,
@@ -874,7 +1026,7 @@ mod tests {
             "fd7a:115c:a1e0::1",
             "::ffff:100.100.1.1",
         ] {
-            assert!(allowed_peer(ok.parse().unwrap()), "{ok}");
+            assert!(allowed_peer(ok.parse().unwrap(), true), "{ok}");
         }
         for no in [
             "192.168.1.10",
@@ -885,8 +1037,64 @@ mod tests {
             "fe80::1",
             "fd7a:115c:a1e1::1",
         ] {
-            assert!(!allowed_peer(no.parse().unwrap()), "{no}");
+            assert!(!allowed_peer(no.parse().unwrap(), true), "{no}");
         }
+    }
+
+    #[test]
+    fn tailnet_addresses_need_tailscale_on_this_mac() {
+        for loopback in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert!(allowed_peer(loopback.parse().unwrap(), false), "{loopback}");
+        }
+        for cgnat in ["100.64.0.1", "100.101.102.103", "fd7a:115c:a1e0::1", "::ffff:100.100.1.1"] {
+            assert!(!allowed_peer(cgnat.parse().unwrap(), false), "{cgnat}");
+        }
+        // Carrier-grade NAT on Wi-Fi is not a tailnet.
+        let isp = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 100.72.1.9 netmask 0xffc00000\n";
+        assert_eq!(tailscale_ip_in(isp), None);
+    }
+
+    #[test]
+    fn a_panicking_request_gives_its_slot_back() {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<Slot> = (0..MAX_IN_FLIGHT).map(|_| Slot::take(&in_flight).unwrap()).collect();
+        assert!(Slot::take(&in_flight).is_none());
+        drop(slots);
+        let held = Slot::take(&in_flight).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _slot = held;
+            panic!("serving failed");
+        }));
+        assert!(result.is_err());
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    fn get(port: u16) -> Option<u16> {
+        ureq::get(&format!("http://127.0.0.1:{port}/"))
+            .timeout(Duration::from_secs(2))
+            .call()
+            .ok()
+            .map(|response| response.status())
+    }
+
+    #[test]
+    fn turning_access_off_and_on_quickly_reuses_the_port() {
+        let host = WebAccess::default();
+        let port = free_port();
+        let start = || listen(port, |request| respond(request, 204, "text/plain", String::new()));
+        for _ in 0..10 {
+            host.transition(|| true, start);
+            assert_eq!(host.inner.lock().unwrap().error, None);
+            assert_eq!(get(port), Some(204));
+            host.transition(|| false, start);
+            assert!(host.inner.lock().unwrap().running.is_none());
+        }
+        // A stop returns once the port is let go.
+        assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok());
     }
 
     #[test]
