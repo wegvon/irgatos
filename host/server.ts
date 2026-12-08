@@ -20,6 +20,7 @@ import {
 import { HostEngine, type HostLiveEvent } from "./engine";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
+import type { SessionMetadataPatch } from "./store";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
@@ -523,6 +524,16 @@ export function createHostServer(
                 "attachments.read",
                 "sessions.draft",
                 "sessions.plan",
+                // `commands.dispatch` types: steer, queue/unqueue, fork, editLastUserMessage.
+                "sessions.steer",
+                "sessions.queue",
+                "sessions.fork",
+                "sessions.editLast",
+                // `sessions.list` with `query`, and folder/worktreeRemoved metadata.
+                "sessions.search",
+                "sessions.metadata",
+                // `create.providerAccountId` for named Claude logins.
+                "accounts.claude",
                 "usage.claude",
                 // Usage on a setup-token or ended login, read through Claude Code.
                 "usage.claudeCode",
@@ -550,7 +561,12 @@ export function createHostServer(
           case "sessions.list": {
             const projectId = String(params.projectId ?? "");
             const project = engine.store.project(projectId);
-            const summaries = engine.store.summaries(projectId);
+            if (params.query !== undefined && (typeof params.query !== "string" || params.query.length > 1_000))
+              throw new Error("Invalid search query");
+            // A query searches titles, metadata and messages with SQLite FTS5.
+            const summaries = typeof params.query === "string" && params.query.trim()
+              ? engine.store.search(projectId, params.query)
+              : engine.store.summaries(projectId);
             const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
             const branches = new Map(await Promise.all(paths.map(async (cwd) => {
               return [cwd, await branchOf(cwd)] as const;
@@ -569,7 +585,7 @@ export function createHostServer(
             const current = engine.store.session(sessionId);
             if (current.projectId !== params.projectId)
               throw new Error("Session does not belong to this project");
-            const patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
+            const patch: SessionMetadataPatch = {};
             if (params.title !== undefined) {
               if (typeof params.title !== "string") throw new Error("Invalid session title");
               patch.title = params.title;
@@ -581,6 +597,14 @@ export function createHostServer(
             if (params.pinned !== undefined) {
               if (typeof params.pinned !== "boolean") throw new Error("Invalid pin value");
               patch.pinned = params.pinned;
+            }
+            if (params.folder !== undefined) {
+              if (params.folder !== null && typeof params.folder !== "string") throw new Error("Invalid session folder");
+              patch.folder = params.folder;
+            }
+            if (params.worktreeRemoved !== undefined) {
+              if (typeof params.worktreeRemoved !== "boolean") throw new Error("Invalid worktree value");
+              patch.worktreeRemoved = params.worktreeRemoved;
             }
             if (params.linkedWorkItem !== undefined) {
               const item = params.linkedWorkItem;

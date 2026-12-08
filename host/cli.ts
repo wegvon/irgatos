@@ -18,7 +18,11 @@ import {
   configureChildBackend,
   acquireHarnessBridge,
 } from "../src/integrations/harness/core/child";
-import { HostChildBackend } from "./child-backend";
+import {
+  HOST_ONLY_ENV,
+  HostChildBackend,
+  hostChildOptionsFromEnv,
+} from "./child-backend";
 import { HostStore } from "./store";
 import { acquireHostOwner } from "./owner";
 import { HostEngine } from "./engine";
@@ -246,7 +250,11 @@ Connect another computer using an SSH forward to the loopback port.`);
     throw new Error("Unknown command; run with --help");
   }
   const releaseOwner = await acquireHostOwner(directory);
-  const backend = new HostChildBackend();
+  const childOptions = hostChildOptionsFromEnv();
+  // Grants reach provider children only through the backend, never through
+  // the environment of Git, workspace commands or other host processes.
+  for (const key of HOST_ONLY_ENV) delete process.env[key];
+  const backend = new HostChildBackend({}, childOptions);
   const cleanup = () => {
     rmSync(statePath, { force: true });
     store.close();

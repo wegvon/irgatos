@@ -15,6 +15,48 @@ import { sessionNeedsInput } from "../src/features/sessions/model/session";
 const CACHED_SESSIONS = 32;
 const RECEIPT_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const RECEIPT_PRUNE_BATCH = 1_000;
+/** Searchable conversation text kept per session. */
+const SEARCH_TEXT_MAX = 200_000;
+const SEARCH_RESULTS_MAX = 200;
+
+export type SessionMetadataPatch = {
+  title?: string;
+  archived?: boolean;
+  pinned?: boolean;
+  folder?: string | null;
+  worktreeRemoved?: boolean;
+  linkedWorkItem?: LinkedWorkItem | null;
+};
+
+/** unicode61 strips diacritics but keeps Turkish dotless/dotted I apart. */
+const fold = (text: string) => text.replace(/[ıİ]/g, "i");
+
+/** Every word of a user query, matched as a prefix. Quoting each token keeps
+ * FTS5 operators in the query from being interpreted. */
+export function searchQuery(input: string): string | null {
+  const tokens = fold(input.normalize("NFKC"))
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter(Boolean)
+    .slice(0, 16);
+  return tokens.length ? tokens.map((token) => `"${token}"*`).join(" ") : null;
+}
+
+function searchText(value: HostSession): { title: string; body: string } {
+  const { session } = value;
+  const meta = [
+    value.folder,
+    session.branch,
+    session.linkedWorkItem?.repo,
+    session.linkedWorkItem ? `#${session.linkedWorkItem.number}` : undefined,
+  ];
+  let body = meta.filter(Boolean).join("\n");
+  for (const block of session.blocks) {
+    if (body.length >= SEARCH_TEXT_MAX) break;
+    if ((block.role === "user" || block.role === "assistant" || block.role === "plan") && block.text)
+      body += `\n${block.text}`;
+  }
+  return { title: fold(session.title), body: fold(body.slice(0, SEARCH_TEXT_MAX)) };
+}
 
 export class HostStore {
   readonly db: DatabaseSync;
@@ -36,7 +78,9 @@ export class HostStore {
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, signature TEXT NOT NULL, receipt TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (session_id TEXT NOT NULL REFERENCES sessions(id), revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session_id, revision));
-      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE);`);
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE);
+      CREATE VIRTUAL TABLE IF NOT EXISTS session_search USING fts5(session_id UNINDEXED, project_id UNINDEXED, title, body, tokenize="unicode61 remove_diacritics 2");
+      CREATE TABLE IF NOT EXISTS session_search_state (session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);`);
     const columns = this.db.prepare("PRAGMA table_info(sessions)").all();
     if (!columns.some((column) => column.name === "summary"))
       this.db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
@@ -136,7 +180,8 @@ export class HostStore {
         if (
           cached?.model &&
           cached.needsInput !== undefined &&
-          cached.providerSessionId !== undefined
+          cached.providerSessionId !== undefined &&
+          cached.worktreeRemoved !== undefined
         )
           return cached;
         const fresh = summary(this.session(String(row.id)));
@@ -147,6 +192,44 @@ export class HostStore {
         return fresh;
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** Sessions of a project whose title, folder, linked item or messages
+   * match every word of `query`, best match first. Snapshots are indexed
+   * lazily here rather than on every streamed save. */
+  search(projectId: string, query: string): HostSessionSummary[] {
+    const match = searchQuery(query);
+    if (!match) return this.summaries(projectId);
+    this.transaction(() => {
+      const stale = this.db
+        .prepare(
+          `SELECT s.id FROM sessions s LEFT JOIN session_search_state st ON st.session_id=s.id
+           WHERE s.project_id=? AND (st.revision IS NULL OR s.summary IS NULL OR st.revision<>json_extract(s.summary, '$.revision'))`,
+        )
+        .all(projectId);
+      for (const row of stale) this.index(this.session(String(row.id)));
+    });
+    const ids = this.db
+      .prepare(
+        "SELECT session_id FROM session_search WHERE session_search MATCH ? AND project_id=? ORDER BY bm25(session_search, 0, 0, 5, 1) LIMIT ?",
+      )
+      .all(match, projectId, SEARCH_RESULTS_MAX)
+      .map((row) => String(row.session_id));
+    const byId = new Map(this.summaries(projectId).map((item) => [item.id, item]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  private index(value: HostSession): void {
+    const { title, body } = searchText(value);
+    this.db.prepare("DELETE FROM session_search WHERE session_id=?").run(value.session.id);
+    this.db
+      .prepare("INSERT INTO session_search (session_id, project_id, title, body) VALUES (?, ?, ?, ?)")
+      .run(value.session.id, value.projectId, title, body);
+    this.db
+      .prepare(
+        "INSERT INTO session_search_state VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision",
+      )
+      .run(value.session.id, value.revision);
   }
 
   sync(id: string, revision?: number): SessionSync {
@@ -211,23 +294,27 @@ export class HostStore {
     return this.remember(value);
   }
 
-  updateSession(
-    id: string,
-    patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null },
-  ): HostSessionSummary {
+  updateSession(id: string, patch: SessionMetadataPatch): HostSessionSummary {
     return this.transaction(() => {
       const current = this.session(id);
       if (patch.title !== undefined && (!patch.title.trim() || patch.title.length > 200))
         throw new Error("Invalid session title");
+      const folder = patch.folder?.trim();
+      if (patch.folder != null && (!folder || folder.length > 200 || folder.includes("\0")))
+        throw new Error("Invalid session folder");
       const next = this.save(
         {
           ...current,
           revision: current.revision + 1,
           archived: patch.archived ?? current.archived,
           pinned: patch.pinned ?? current.pinned,
+          folder: patch.folder === undefined ? current.folder : folder || undefined,
           session: {
             ...current.session,
             ...(patch.title === undefined ? {} : { title: patch.title.trim() }),
+            ...(patch.worktreeRemoved === undefined
+              ? {}
+              : { worktreeRemoved: patch.worktreeRemoved || undefined }),
             ...(patch.linkedWorkItem === undefined
               ? {}
               : { linkedWorkItem: patch.linkedWorkItem ?? undefined }),
@@ -245,6 +332,8 @@ export class HostStore {
       if (current.status === "running")
         throw new Error("Stop this session before deleting it");
       this.db.prepare("DELETE FROM events WHERE session_id=?").run(id);
+      this.db.prepare("DELETE FROM session_search WHERE session_id=?").run(id);
+      this.db.prepare("DELETE FROM session_search_state WHERE session_id=?").run(id);
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
       this.cache.delete(id);
     });
@@ -375,6 +464,8 @@ export function summary(value: HostSession): HostSessionSummary {
     createdAt: value.createdAt ?? value.updatedAt,
     archived: value.archived,
     pinned: value.pinned,
+    folder: value.folder,
+    worktreeRemoved: value.session.worktreeRemoved === true,
     linkedWorkItem: value.session.linkedWorkItem,
     needsInput: sessionNeedsInput(value.session),
     draft: value.session.blocks.some((block) => block.role === "user" && block.draft),
