@@ -27,7 +27,7 @@ const SECRETS: RegExp[] = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi,
+  /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
 ];
 
 /** Anything that looks like a credential, replaced before it reaches disk. */

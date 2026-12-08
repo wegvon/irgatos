@@ -343,6 +343,7 @@ export function FileField({
   author,
   placeholder,
   autoFocus = false,
+  maxBytes,
 }: {
   irgatId: string;
   file: IrgatFile;
@@ -353,9 +354,13 @@ export function FileField({
   author: string;
   placeholder: string;
   autoFocus?: boolean;
+  /** Refuse to save past this many UTF-8 bytes; the draft stays to shorten. */
+  maxBytes?: number;
 }) {
   const [draft, setDraft] = useState(value);
   const [conflict, setConflict] = useState(false);
+  const tooLarge =
+    maxBytes !== undefined && new TextEncoder().encode(draft).length > maxBytes;
   // The version the draft started from; a newer one replaces a clean draft.
   const base = useRef({ value, hash });
   if (base.current.hash !== hash && draft === base.current.value) {
@@ -364,6 +369,7 @@ export function FileField({
   }
   const save = async (overwrite = false) => {
     const text = draft;
+    if (tooLarge) return;
     try {
       const next = await saveIrgatFile(
         irgatId,
@@ -392,6 +398,13 @@ export function FileField({
           if (draft !== base.current.value) void save();
         }}
       />
+      {tooLarge ? (
+        <p role="alert" className="mt-2 px-2 text-[11px] leading-4 text-red-400">
+          This is longer than {Math.round(maxBytes! / 1024)} KB, so {author}{" "}
+          would not see the end of it. Shorten it to save; your text is kept
+          here until then.
+        </p>
+      ) : null}
       {conflict ? (
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[11px] leading-4 text-content/60">
           <span className="min-w-0 flex-1">

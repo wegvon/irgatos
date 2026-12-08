@@ -86,8 +86,10 @@ export function withinBytes(
   return { text: kept.join("\n"), cut: true };
 }
 
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-const FENCE = /^\s*(```|~~~)/;
+/** An ATX heading: up to three spaces of indent, then 1-6 `#`. */
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/** A code fence opening or closing: up to three spaces, then ``` or ~~~ or longer. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 /**
  * The document with its `## sectionHeading` section replaced by `body`, or
@@ -112,15 +114,31 @@ export function patchMarkdownSection(
   const want = heading.toLowerCase();
   let start = -1;
   let end = lines.length;
-  let fenced = false;
+  // The open fence's marker; only the same marker, at least as long and
+  // with nothing after it, closes it.
+  let fence: string | undefined;
   for (let index = 0; index < lines.length; index++) {
-    if (FENCE.test(lines[index])) fenced = !fenced;
-    if (fenced) continue;
+    const marker = lines[index].match(FENCE);
+    if (fence) {
+      if (
+        marker &&
+        marker[1][0] === fence[0] &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      )
+        fence = undefined;
+      continue;
+    }
+    if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
     const match = lines[index].match(HEADING);
     if (!match) continue;
     const level = match[1].length;
     if (start < 0) {
-      if (level === 2 && match[2].toLowerCase() === want) start = index;
+      if (level === 2 && (match[2] ?? "").trim().toLowerCase() === want)
+        start = index;
     } else if (level <= 2) {
       end = index;
       break;
@@ -311,6 +329,8 @@ type Handed = {
   stateHash?: string;
   /** Turns since STATE.md and PLAYBOOK.md were last handed. */
   turnsSinceState?: number;
+  /** Which of them had text when last handed, so clearing one is said. */
+  liveShown?: { state: boolean; playbook: boolean };
 };
 
 function readHanded(): Record<string, Handed> {
@@ -358,6 +378,8 @@ export type AgentContextPlan = {
   memory: boolean;
   /** STATE.md and PLAYBOOK.md, when changed or due for a refresh. */
   state: boolean;
+  /** Files the session saw with text that are now empty; absent when none. */
+  cleared?: ("state" | "playbook")[];
 };
 
 export type AgentContextOptions = {
@@ -368,7 +390,11 @@ export type AgentContextOptions = {
 };
 
 type ContextFiles = Pick<IrgatFiles, "soulHash" | "memoryHash"> &
-  Partial<Pick<IrgatFiles, "stateHash" | "playbookHash">>;
+  Partial<Pick<IrgatFiles, "stateHash" | "playbookHash" | "state" | "playbook">>;
+
+function shown(files: ContextFiles): { state: boolean; playbook: boolean } {
+  return { state: !!files.state?.trim(), playbook: !!files.playbook?.trim() };
+}
 
 /**
  * What this turn has to carry. A native session that already holds the soul
@@ -399,10 +425,15 @@ export function planAgentContext(
       handedState(files.stateHash ?? "", files.playbookHash ?? "") ||
     turns >= STATE_REFRESH_TURNS ||
     (ratio >= STATE_REFRESH_RATIO && turns >= STATE_REFRESH_TURNS_FULL);
+  const now = shown(files);
+  const cleared = (["state", "playbook"] as const).filter(
+    (file) => !soul && handed.liveShown?.[file] && !now[file],
+  );
   return {
     soul,
     memory: soul || handed.memoryHash !== handedMemory(files.memoryHash),
     state,
+    ...(state && cleared.length ? { cleared } : {}),
   };
 }
 
@@ -429,6 +460,7 @@ export function recordAgentContext(
         ? handedState(files.stateHash ?? "", files.playbookHash ?? "")
         : previous?.stateHash,
       turnsSinceState: stateHanded ? 0 : (previous?.turnsSinceState ?? 0) + 1,
+      liveShown: stateHanded ? shown(files) : previous?.liveShown,
     },
   };
   try {
@@ -534,7 +566,7 @@ export function irgatContext(
       `<board_rules>\nThe user follows all work, across every project, on the Kanban board, not in sessions. Keep it current: when you take on a piece of work (yours or a session you start), file a card with app kanban.add {"title":"...","project":"...","sessionId":"<the session, if any>"}; use kanban.move as it progresses and kanban.done once it is finished and checked. Use kanban.list to find existing cards before adding one, so the same work never gets two cards. Titles are short and plain, in the user's language, saying what the work is, not how it is done. Keep each card's brief current with kanban.update {"cardId":"...","brief":{"goal":"...","now":"...","questions":["..."],"assumptions":["..."]}}: one sentence each for goal and now, in the user's language and plain words; questions lists what still needs the user's decision, assumptions what you decided on your own. Update "now" whenever the work moves on. When work splits into parts, file a card per part with "parentId" set to the main card, and when one part must wait for another, set "blockedBy" to the cards it waits on; do not start a card while kanban.list shows it still waitingOn something.\n</board_rules>`,
     );
   }
-  if (plan.state) parts.push(...liveStateBlocks(files));
+  if (plan.state) parts.push(...liveStateBlocks(files, plan.cleared));
   if (plan.memory) {
     const team = teamMemoryForTurn();
     if (team)
@@ -565,8 +597,18 @@ Besides memory you keep two files of your own. STATE.md is your live inventory a
 /** STATE.md and PLAYBOOK.md as this turn carries them; nothing for an empty file. */
 export function liveStateBlocks(
   files: Pick<IrgatFiles, "state" | "playbook">,
+  /** Files the session saw with text that are empty now: say so once. */
+  cleared: readonly ("state" | "playbook")[] = [],
 ): string[] {
   const blocks: string[] = [];
+  if (cleared.includes("state") && !files.state?.trim())
+    blocks.push(
+      "<live_state>\nSTATE.md is now empty: nothing from an earlier version of it holds any more.\n</live_state>",
+    );
+  if (cleared.includes("playbook") && !files.playbook?.trim())
+    blocks.push(
+      "<playbook>\nPLAYBOOK.md is now empty: the procedures and rules from an earlier version of it no longer apply.\n</playbook>",
+    );
   const state = withinBytes(files.state ?? "", STATE_MAX_BYTES);
   if (state.text)
     blocks.push(

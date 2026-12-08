@@ -12,6 +12,7 @@ import {
   recallForIrgatTurn,
   resetMemoryBearCache,
   saveMemoryBearSettings,
+  scrubForMemory,
   searchMemoryBear,
   type MemoryBearSettings,
 } from "./memoryBear";
@@ -76,6 +77,7 @@ it("recalls own and team memory into one capped block", async () => {
     includeTeam: true,
     strategy: null,
     timeoutMs: 3000,
+    auto: true,
   });
   expect(await recallForIrgatTurn({ ...turn, query: "/compact" })).toBeNull();
   expect(
@@ -156,4 +158,25 @@ it("searches deeper for memory.search and reports an unreachable server", async 
   expect(
     await searchMemoryBear({ irgatId: "irgat-1", irgatName: "Ops", query: "nginx", deep: false }),
   ).toEqual({ error: "Could not reach MemoryBear" });
+});
+
+it("strips labelled credentials whole, quoted and in Turkish", () => {
+  for (const [text, secret, kept] of [
+    ['the password: "correct horse battery staple" works', "horse", "works"],
+    ["sunucu şifresi = Gizli123!, tamam", "Gizli123", "tamam"],
+    ["api key is sk-live-abc and more", "sk-live", "and more"],
+  ]) {
+    const clean = scrubForMemory(text);
+    expect(clean).not.toContain(secret);
+    expect(clean).toContain(kept);
+  }
+});
+
+it("asks the backend to enforce automatic recall", async () => {
+  backend(settings());
+  await recallForIrgatTurn(turn);
+  expect(invoke).toHaveBeenCalledWith(
+    "memory_bear_recall",
+    expect.objectContaining({ auto: true }),
+  );
 });

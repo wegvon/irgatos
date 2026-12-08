@@ -143,6 +143,11 @@ it("searches STATE.md and PLAYBOOK.md, and MemoryBear alongside when it is on", 
     memoryBear: { error: "MemoryBear did not answer in time" },
   });
 
+  // MemoryBear cannot filter by date, so a dated search stays local.
+  memoryBear.mockClear();
+  await run("memory.search", { query: "sunucu", since: "7d" });
+  expect(memoryBear).not.toHaveBeenCalled();
+
   const off = fixture("irgat", async () => null);
   expect(await off.run("memory.search", { query: "nothing here" })).toEqual({
     hits: [],

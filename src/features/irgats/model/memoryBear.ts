@@ -51,12 +51,32 @@ export const RECALL_MAX_CHARS = 4_000;
 const MESSAGE_MAX_CHARS = 10_000;
 const QUERY_MAX_CHARS = 2_000;
 
+/** Emitted to every window by `memory_bear_save_settings`. */
+const SETTINGS_EVENT = "memory-bear:settings";
+
 /** undefined until loaded; null when the backend could not say. */
 let cached: MemoryBearSettings | null | undefined;
 let loading: Promise<MemoryBearSettings | null> | undefined;
+let listening = false;
 
-/** The settings, read once per window and kept current by saves here. */
+/** Follow saves made in any window, so none keeps a stale copy. */
+function followSaves(): void {
+  if (listening) return;
+  listening = true;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) =>
+      listen<MemoryBearSettings>(SETTINGS_EVENT, (event) => {
+        cached = event.payload;
+      }),
+    )
+    .catch(() => {
+      // Without events (tests, a plain browser) the cache follows this window's saves.
+    });
+}
+
+/** The settings, read once per window and kept current by saves in any window. */
 export function memoryBearSettingsCached(): Promise<MemoryBearSettings | null> {
+  followSaves();
   if (cached !== undefined) return Promise.resolve(cached);
   loading ??= invoke<MemoryBearSettings>("memory_bear_settings")
     .then(
@@ -109,6 +129,8 @@ export function recallMemoryBear(args: {
   includeTeam: boolean;
   strategy?: MemoryBearStrategy;
   timeoutMs?: number;
+  /** A turn's automatic recall, which the backend refuses while it is off. */
+  auto?: boolean;
 }): Promise<MemoryBearRecall> {
   return invoke<MemoryBearRecall>("memory_bear_recall", {
     irgatId: args.irgatId,
@@ -117,6 +139,7 @@ export function recallMemoryBear(args: {
     includeTeam: args.includeTeam,
     strategy: args.strategy ?? null,
     timeoutMs: args.timeoutMs ?? null,
+    auto: args.auto ?? null,
   });
 }
 
@@ -140,11 +163,22 @@ export function ingestMemoryBear(args: {
     messages: args.messages.map((message) => ({
       role: message.role,
       // The backend scrubs again; this is defense in depth.
-      content: clip(redactSecrets(message.content), MESSAGE_MAX_CHARS),
+      content: clip(scrubForMemory(message.content), MESSAGE_MAX_CHARS),
       dialogAt: message.dialogAt ?? new Date().toISOString(),
     })),
     team: args.team ?? null,
   });
+}
+
+/**
+ * Credentials written out in prose, quoted ones whole ("password: \"correct
+ * horse\""), Turkish labels too, then the usual secret shapes.
+ */
+const LABELLED_CREDENTIAL =
+  /(?<![\p{L}\p{N}_])(passwords?|passwd|passphrase|pwd|parola(?:s[ıi])?|[şs]ifre(?:si)?|tokens?|api[ _-]?keys?|secrets?|access[ _-]?keys?|private[ _-]?keys?|client[ _-]?secret)(\s*(?:[:=]|\bis\b|\bwas\b)\s*)("[^"\n]*"|'[^'\n]*'|“[^”\n]*”|[^\s,;]+)/giu;
+
+export function scrubForMemory(text: string): string {
+  return redactSecrets(text.replace(LABELLED_CREDENTIAL, "$1$2[REDACTED]"));
 }
 
 function clip(text: string, max: number): string {
@@ -221,6 +255,7 @@ export async function recallForIrgatTurn(args: {
         ...args,
         includeTeam: true,
         timeoutMs: AUTO_RECALL_TIMEOUT_MS,
+        auto: true,
       }),
       AUTO_RECALL_TIMEOUT_MS + 500,
     );

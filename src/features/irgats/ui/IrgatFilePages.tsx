@@ -7,6 +7,8 @@ import {
   IrgatFileConflict,
   editIrgatFile,
   loadIrgatFiles,
+  PLAYBOOK_MAX_BYTES,
+  STATE_MAX_BYTES,
   subscribeIrgatFiles,
   type IrgatFiles,
 } from "../model/irgatFiles";
@@ -130,6 +132,7 @@ function LiveFilePage({
               label={`${agent.name} ${title.toLowerCase()}`}
               author={agent.name}
               placeholder={placeholder}
+              maxBytes={file === "state" ? STATE_MAX_BYTES : PLAYBOOK_MAX_BYTES}
             />
           </>
         ) : (

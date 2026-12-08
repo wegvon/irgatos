@@ -9,6 +9,7 @@
 //! and everything sent is scrubbed of secrets first.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use time::format_description::well_known::Rfc3339;
 use url::{Host, Url};
 
@@ -38,6 +39,8 @@ const MAX_ITEMS: usize = 12;
 const MAX_ITEM_CHARS: usize = 1_500;
 const MAX_ERROR_CHARS: usize = 200;
 pub const STRATEGIES: [&str; 4] = ["express", "quick", "normal", "deep"];
+/// Sent to every window when the settings change, so none keeps a stale copy.
+pub const SETTINGS_EVENT: &str = "memory-bear:settings";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -186,11 +189,8 @@ pub(crate) fn base_url(endpoint: &str) -> Result<Url, String> {
 /// `*.ts.net`) or a single-label MagicDNS name.
 fn private_host(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback() || ip.is_private() || (a == 100 && (b & 0xc0) == 64)
-        }
-        Some(Host::Ipv6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Some(Host::Ipv4(ip)) => private_ip(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => private_ip(IpAddr::V6(ip)),
         Some(Host::Domain(domain)) => {
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();
             domain == "localhost"
@@ -201,6 +201,32 @@ fn private_host(url: &Url) -> bool {
         }
         None => false,
     }
+}
+
+/// Loopback, RFC 1918, Tailscale's CGNAT range or an IPv6 unique-local address.
+fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => private_ip(IpAddr::V4(v4)),
+            None => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+/// A plain-http name only goes where it resolves privately: the key and the
+/// memories would otherwise cross the internet in the clear.
+fn only_private(addrs: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    if addrs.is_empty() || addrs.iter().any(|addr| !private_ip(addr.ip())) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the MemoryBear host name resolves to a public address; use https",
+        ));
+    }
+    Ok(addrs)
 }
 
 fn api(base: &Url, route: &str) -> String {
@@ -264,11 +290,19 @@ impl Client {
         if key.is_empty() {
             return Err("Add a MemoryBear API key first".into());
         }
+        let base = base_url(endpoint)?;
+        // A redirect could carry the key to another host.
+        let mut agent = ureq::AgentBuilder::new().redirects(0);
+        if base.scheme() == "http" && matches!(base.host(), Some(Host::Domain(_))) {
+            // Checked on the addresses actually connected to, so a name that
+            // looks private but resolves publicly never gets the key.
+            agent =
+                agent.resolver(|netloc: &str| only_private(netloc.to_socket_addrs()?.collect()));
+        }
         Ok(Self {
-            base: base_url(endpoint)?,
+            base,
             key: key.to_string(),
-            // A redirect could carry the key to another host.
-            agent: ureq::AgentBuilder::new().redirects(0).build(),
+            agent: agent.build(),
         })
     }
 
@@ -614,7 +648,9 @@ pub fn memory_bear_save_settings(
     crate::state_file::write_json_atomic(&dir.join(CONFIG_FILE), &config, true)?;
     // Another endpoint or key may be another workspace with other end users.
     forget_end_users();
-    settings(&dir)
+    let saved = settings(&dir)?;
+    let _ = app.emit(SETTINGS_EVENT, &saved);
+    Ok(saved)
 }
 
 /// Creates (or finds) the team's end user: reachability, the key and the
@@ -666,8 +702,12 @@ pub fn memory_bear_recall(
     include_team: bool,
     strategy: Option<String>,
     timeout_ms: Option<u64>,
+    auto: Option<bool>,
 ) -> Result<MemoryBearRecallResult, String> {
     let (config, key) = active(&data_dir(&app)?)?;
+    if auto == Some(true) && !config.auto_recall {
+        return Err("Automatic recall is off in Settings".into());
+    }
     let scrub = |value: &mut Value| crate::secrets::scrub_for_model(&app, value);
     recall_with(
         &config,
@@ -727,6 +767,10 @@ pub fn memory_bear_ingest(
     team: Option<bool>,
 ) -> Result<(), String> {
     let (config, key) = active(&data_dir(&app)?)?;
+    // Every write is automatic; the setting decides, whatever a window cached.
+    if !config.auto_ingest {
+        return Ok(());
+    }
     let scrub = |value: &mut Value| crate::secrets::scrub_for_model(&app, value);
     ingest_with(
         &config,
@@ -1183,6 +1227,32 @@ mod tests {
         assert!(strategy_or(Some("DEEP"), "quick").is_ok());
         assert!(strategy_or(Some("fast"), "quick").is_err());
         assert!(irgat_other_id("../x").is_err());
+    }
+
+    #[test]
+    fn plain_http_names_must_resolve_privately() {
+        let addr = |text: &str| text.parse::<SocketAddr>().unwrap();
+        assert!(only_private(vec![addr("100.101.1.2:8002"), addr("127.0.0.1:8002")]).is_ok());
+        assert!(only_private(vec![addr("[fd7a:115c:a1e0::1]:8002")]).is_ok());
+        assert!(only_private(vec![addr("[::ffff:192.168.1.2]:80")]).is_ok());
+        assert!(only_private(vec![addr("10.0.0.1:80"), addr("8.8.8.8:80")]).is_err());
+        assert!(only_private(vec![addr("[2001:db8::1]:80")]).is_err());
+        assert!(only_private(Vec::new()).is_err());
+        // An http name goes through the checking resolver; localhost resolves privately.
+        let server = bear(Duration::ZERO);
+        let port = server.url.rsplit(':').next().unwrap();
+        let result = recall_with(
+            &config(&format!("http://localhost:{port}")),
+            "k",
+            "irgat-g",
+            "G",
+            "q",
+            false,
+            None,
+            Some(5_000),
+            &no_saved,
+        );
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[test]

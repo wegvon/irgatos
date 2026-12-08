@@ -837,9 +837,10 @@ async function handleMemory(
         ...files.topics.map((topic) => `memory/${topic}.md` as const),
         "memory/archive.md",
       ];
-      // MemoryBear runs alongside the local search and never fails it.
+      // MemoryBear runs alongside the local search and never fails it. It
+      // cannot filter by date, so a dated search stays local.
       const bear =
-        query.trim() && host.memoryBear
+        query.trim() && !since && host.memoryBear
           ? host
               .memoryBear(irgatId, query, input.deep === true)
               .catch((error: unknown) => ({

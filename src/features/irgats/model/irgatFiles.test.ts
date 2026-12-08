@@ -352,3 +352,50 @@ it("carries STATE.md and PLAYBOOK.md as their own blocks when they have text", (
   expect(new TextEncoder().encode(cut).length).toBeLessThan(STATE_MAX_BYTES + 400);
   expect(cut).toContain("longer than what loads");
 });
+
+it("keeps indented peer headings and nested code fences intact when patching", () => {
+  const indented = "## Servers\n- web-1\n  ## Deploys\n- v1\n";
+  expect(patchMarkdownSection(indented, "Servers", "- web-2")).toBe(
+    "## Servers\n\n- web-2\n\n  ## Deploys\n- v1\n",
+  );
+  const nested = [
+    "## Notes",
+    "````md",
+    "```sh",
+    "## Not a heading",
+    "```",
+    "````",
+    "## Servers",
+    "- web-1",
+    "",
+  ].join("\n");
+  expect(patchMarkdownSection(nested, "Notes", "- short")).toBe(
+    "## Notes\n\n- short\n\n## Servers\n- web-1\n",
+  );
+  expect(patchMarkdownSection(nested, "Servers", "- web-2")).toBe(
+    `${nested.replace("## Servers\n- web-1\n", "## Servers\n\n- web-2\n")}`,
+  );
+});
+
+it("tells a running session when its playbook or state was cleared", () => {
+  const live = (playbook: string, state = "## Servers\n- web-1") => ({
+    ...files(),
+    state,
+    stateHash: `st:${state}`,
+    playbook,
+    playbookHash: `pb:${playbook}`,
+  });
+  recordAgentContext("chat", "native-1", live("## Deploy\n1. Take it offline"));
+  const plan = planAgentContext("chat", "native-1", live(""));
+  expect(plan).toMatchObject({ state: true, cleared: ["playbook"] });
+  const look = { name: "Ops", mascot: "skull", color: "#fff", projects: [] };
+  const context = irgatContext(look, live(""), plan);
+  expect(context).toContain("PLAYBOOK.md is now empty");
+  expect(context).not.toContain("STATE.md is now empty");
+  recordAgentContext("chat", "native-1", live(""), plan);
+  // Said once; later refreshes leave the empty file out.
+  expect(planAgentContext("chat", "native-1", live(""), { refreshLiveState: true }).cleared).toBeUndefined();
+  // A file that was always empty is never mentioned.
+  recordAgentContext("fresh", "native-2", live("", ""));
+  expect(planAgentContext("fresh", "native-2", live("", ""), { refreshLiveState: true }).cleared).toBeUndefined();
+});

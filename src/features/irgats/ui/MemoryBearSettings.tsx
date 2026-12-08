@@ -141,7 +141,10 @@ export function MemoryBearSettings() {
             placeholder="http://<tailscale-ip>:8002 or https://memory.turel.se"
             spellCheck={false}
             autoComplete="off"
-            onChange={(event) => setEndpoint(event.target.value)}
+            onChange={(event) => {
+              setEndpoint(event.target.value);
+              setTest(undefined);
+            }}
           />
         </label>
         <label>
@@ -159,7 +162,10 @@ export function MemoryBearSettings() {
               value={key}
               disabled={busy}
               placeholder={settings.hasKey ? "Enter a new key to replace it" : "MemoryBear API key"}
-              onChange={(event) => setKey(event.target.value)}
+              onChange={(event) => {
+                setKey(event.target.value);
+                setTest(undefined);
+              }}
             />
             {settings.hasKey ? (
               <button
@@ -183,7 +189,20 @@ export function MemoryBearSettings() {
           <button
             type="button"
             className={`${button} flex items-center gap-2`}
-            disabled={testing || busy || !settings.endpoint || !settings.hasKey}
+            // The test runs on the saved settings; save edits first.
+            disabled={
+              testing ||
+              busy ||
+              endpointChanged ||
+              !!key.trim() ||
+              !settings.endpoint ||
+              !settings.hasKey
+            }
+            title={
+              endpointChanged || key.trim()
+                ? "Save your changes to test them"
+                : undefined
+            }
             onClick={() => void runTest()}
           >
             {testing ? <Loader className="size-4 animate-spin" /> : null}

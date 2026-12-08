@@ -2458,6 +2458,13 @@ export function submitSessionTurn(
       // for something the user pasted. A command must stay first.
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
       else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
+      // Stopped while the turn was being put together (memory recall, files,
+      // the browser page): it must not reach the provider at all.
+      if (turnGen.current.get(sessionId) !== gen) {
+        memoryBearIrgat = undefined;
+        recoverEditedResend();
+        return;
+      }
       await sendTurn(sendText);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
