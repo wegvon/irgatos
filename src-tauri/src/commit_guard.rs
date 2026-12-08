@@ -56,7 +56,12 @@ pub fn hook_script() -> String {
 name=$(basename "$0")
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)
 
-if [ "$name" = "pre-commit" ]; then
+# A long-lived agent (the local engine's) keeps this folder after the user
+# turns the check off in Settings, so the setting is read at commit time too.
+off=
+grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false' "$here/../{SETTINGS_FILE}" 2>/dev/null && off=1
+
+if [ "$name" = "pre-commit" ] && [ -z "$off" ]; then
   gl=$(command -v gitleaks 2>/dev/null)
   for c in /opt/homebrew/bin/gitleaks /usr/local/bin/gitleaks; do
     [ -z "$gl" ] && [ -x "$c" ] && gl="$c"
@@ -178,9 +183,11 @@ pub fn configure_child(app: &AppHandle, cmd: &mut Command) {
     }
 }
 
-/// The hooks folder agents started now should use, while the check is active.
+/// The hooks folder for the local engine, whose agents outlive a change of
+/// the setting: given whenever gitleaks is installed, since the hooks read the
+/// setting themselves when a commit runs.
 pub fn hooks_dir(app: &AppHandle) -> Option<PathBuf> {
-    if !active(app) {
+    if !cfg!(unix) || gitleaks().is_none() {
         return None;
     }
     write_hooks(app).ok()
@@ -237,5 +244,40 @@ mod tests {
         assert!(script.contains(r#"dir="$HOME/${dir#\~/}""#));
         assert!(HOOKS.contains(&"pre-commit"));
         assert!(!HOOKS.contains(&"reference-transaction"));
+    }
+
+    /// The local engine keeps its hooks folder after the setting changes, so
+    /// the hook itself honors the setting when a commit runs.
+    #[cfg(unix)]
+    #[test]
+    fn hook_skips_the_scan_once_the_setting_is_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let hooks = data.path().join(HOOKS_DIR);
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, hook_script()).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = data.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("gitleaks");
+        std::fs::write(&fake, format!("#!/bin/sh\nexit {LEAK_EXIT}\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = data.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = || {
+            Command::new(&hook)
+                .current_dir(&repo)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap()
+                .status
+                .code()
+        };
+        let setting = data.path().join(SETTINGS_FILE);
+        std::fs::write(&setting, "{\n  \"enabled\": true\n}").unwrap();
+        assert_eq!(run(), Some(1), "a leak stops the commit");
+        std::fs::write(&setting, "{\n  \"enabled\": false\n}").unwrap();
+        assert_eq!(run(), Some(0), "turned off, the scan is skipped");
     }
 }

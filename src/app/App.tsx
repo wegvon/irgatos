@@ -7,6 +7,7 @@ import {
   localEngineStatus,
   setLocalEngineEnabled,
 } from "../features/local-engine/model/localEngine";
+import { localEngineTransport } from "../features/local-engine/model/localEngineTransport";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
@@ -1802,6 +1803,9 @@ function Workspace({
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
       await orchestrator.stopForSession(sessionId);
+      // A turn the local engine runs (from any window) stops there first, so
+      // a deleted chat's agent cannot go on editing its files.
+      await localEngineTransport().stopHosted(sessionId);
       const open = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );

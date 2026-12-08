@@ -82,9 +82,17 @@ struct Inner {
     closed: bool,
 }
 
+/// Why the engine itself ended a stream, which its chat must hear about.
+const TURNED_OFF: &str = "The local engine was turned off";
+const QUITTING: &str = "Irgatos is quitting";
+
+/// Set when the engine stops: the stream's reader then reports it as the end.
+type StreamEnd = Arc<Mutex<Option<&'static str>>>;
+
 struct EventStream {
     generation: u64,
     stop: Arc<AtomicBool>,
+    ended: StreamEnd,
     /// The window that opened it; closing the window stops the stream.
     owner: String,
 }
@@ -326,7 +334,7 @@ impl LocalEngine {
             .lock()
             .map_err(|_| "The local engine is unavailable")?;
         if inner.closed {
-            return Err("Irgatos is quitting".into());
+            return Err(QUITTING.into());
         }
         reap(&mut inner);
         Ok(inner.running.as_ref().map(Running::connection))
@@ -366,7 +374,7 @@ impl LocalEngine {
             Ok(running) if inner.epoch != epoch || inner.closed => {
                 drop(inner);
                 stop_process(running);
-                Err("The local engine was turned off".into())
+                Err(TURNED_OFF.into())
             }
             Ok(running) => {
                 let connection = running.connection();
@@ -385,6 +393,9 @@ impl LocalEngine {
     fn stop(&self, close: bool) {
         if let Ok(mut streams) = self.streams.lock() {
             for (_, stream) in streams.drain() {
+                if let Ok(mut ended) = stream.ended.lock() {
+                    *ended = Some(if close { QUITTING } else { TURNED_OFF });
+                }
                 stream.stop.store(true, Ordering::SeqCst);
             }
         }
@@ -449,8 +460,9 @@ impl LocalEngine {
         &self,
         stream_id: &str,
         owner: &str,
-    ) -> Result<(u64, Arc<AtomicBool>), String> {
+    ) -> Result<(u64, Arc<AtomicBool>, StreamEnd), String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let ended: StreamEnd = Arc::new(Mutex::new(None));
         let generation = self.stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let mut streams = self
             .streams
@@ -461,12 +473,13 @@ impl LocalEngine {
             EventStream {
                 generation,
                 stop: stop.clone(),
+                ended: ended.clone(),
                 owner: owner.to_string(),
             },
         ) {
             old.stop.store(true, Ordering::SeqCst);
         }
-        Ok((generation, stop))
+        Ok((generation, stop, ended))
     }
 
     /// Whether this reader still owns `stream_id`; removes it when it does.
@@ -587,6 +600,16 @@ fn private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The servers the user shares with every agent (Settings > MCP), where the
+/// engine's providers read them. Rewritten before each command, so a server
+/// shared after the engine started reaches the next chat.
+fn write_shared_mcp(app: &AppHandle) -> Result<PathBuf, String> {
+    let path = base_dir(app)?.join("shared-mcp.json");
+    let specs = serde_json::to_vec(&crate::shared_mcp::specs(app)).map_err(|e| e.to_string())?;
+    write_if_changed(&path, &specs)?;
+    Ok(path)
+}
+
 fn launch(app: &AppHandle) -> Result<Launch, String> {
     let base = base_dir(app)?;
     let runtime = base.join("runtime");
@@ -605,6 +628,12 @@ fn launch(app: &AppHandle) -> Result<Launch, String> {
         env.push(("IRGAT_HOST_CONTROL_TOKEN".into(), token.clone()));
         env.push(("IRGAT_HOST_APP_ENDPOINT".into(), endpoint));
         env.push(("IRGAT_HOST_APP_TOKEN".into(), token));
+    }
+    if let Ok(file) = write_shared_mcp(app) {
+        env.push((
+            "IRGAT_HOST_SHARED_MCP_FILE".into(),
+            file.to_string_lossy().into_owned(),
+        ));
     }
     if let Some(hooks) = crate::commit_guard::hooks_dir(app) {
         env.push((
@@ -704,6 +733,9 @@ pub fn local_engine_request(
     if !local_method(&method) {
         return Err("Unsupported local engine request".into());
     }
+    if method == "commands.dispatch" {
+        let _ = write_shared_mcp(&app);
+    }
     state.request(&|| launch(&app), &method, params)
 }
 
@@ -751,7 +783,7 @@ pub fn local_engine_events_open(
     if !app.webview_windows().contains_key(&owner) {
         return Err("The window that opened this stream has closed".into());
     }
-    let (generation, stop) = state.register_stream(&stream_id, &owner)?;
+    let (generation, stop, ended) = state.register_stream(&stream_id, &owner)?;
     std::thread::spawn(move || {
         let target = EventTarget::webview_window(owner);
         let result =
@@ -768,9 +800,12 @@ pub fn local_engine_events_open(
                 );
             });
         let state = app.state::<LocalEngine>();
-        if !state.finish_stream(&stream_id, generation) || stop.load(Ordering::SeqCst) {
-            return;
-        }
+        let owned = state.finish_stream(&stream_id, generation);
+        let error = match ended.lock().ok().and_then(|mut ended| ended.take()) {
+            Some(reason) => Some(reason.to_string()),
+            None if !owned || stop.load(Ordering::SeqCst) => return,
+            None => result.err().map(local_error),
+        };
         let _ = app.emit_to(
             target,
             EVENTS,
@@ -778,7 +813,7 @@ pub fn local_engine_events_open(
                 stream_id: &stream_id,
                 event: "end",
                 data: None,
-                error: result.err().map(local_error).as_deref(),
+                error: error.as_deref(),
             },
         );
     });
@@ -1071,8 +1106,8 @@ cat > /dev/null
     #[test]
     fn streams_belong_to_their_window_and_a_replacement_wins() {
         let engine = LocalEngine::default();
-        let (first, first_stop) = engine.register_stream("s1", "main").unwrap();
-        let (second, _) = engine.register_stream("s1", "main").unwrap();
+        let (first, first_stop, _) = engine.register_stream("s1", "main").unwrap();
+        let (second, _, second_ended) = engine.register_stream("s1", "main").unwrap();
         assert!(
             first_stop.load(Ordering::SeqCst),
             "the replaced reader stops"
@@ -1081,12 +1116,23 @@ cat > /dev/null
             !engine.finish_stream("s1", first),
             "an old reader cannot remove the new one"
         );
-        let (_, other_stop) = engine.register_stream("s2", "other").unwrap();
+        let (_, other_stop, other_ended) = engine.register_stream("s2", "other").unwrap();
         engine.close_window_streams("main");
         assert!(!engine.finish_stream("s1", second));
         assert!(!other_stop.load(Ordering::SeqCst));
         engine.close_stream("s2");
         assert!(other_stop.load(Ordering::SeqCst));
+        // A closing window or chat ends its stream silently.
+        assert!(second_ended.lock().unwrap().is_none());
+        assert!(other_ended.lock().unwrap().is_none());
+        // Turning the engine off tells each open stream's chat why.
+        let (_, stop, ended) = engine.register_stream("s3", "main").unwrap();
+        engine.stop(false);
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(*ended.lock().unwrap(), Some(TURNED_OFF));
+        let (_, _, ended) = engine.register_stream("s4", "main").unwrap();
+        engine.shutdown();
+        assert_eq!(*ended.lock().unwrap(), Some(QUITTING));
     }
 
     #[test]

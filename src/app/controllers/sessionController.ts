@@ -2036,6 +2036,33 @@ export function submitSessionTurn(
     let buildSucceeded = false;
     try {
       const prepared = await prepareAttachments(attachments);
+      // A Claude, Antigravity or Vibe chat runs in the desktop's local engine
+      // when it is on. Turns that need this window's app access, a provider
+      // rewind or orchestration stay with the in-window adapters.
+      const engineTurn =
+        routesToLocalEngine(current) &&
+        !editedResend &&
+        !irgat &&
+        !irgatRotation &&
+        !operatorAccess &&
+        !computerAccess &&
+        !orchestrator.forSession(sessionId) &&
+        orchestrator.run(sessionId)?.status !== "active";
+      // A chat this window last ran in the engine goes back to its adapter
+      // bound to the conversation the engine moved on, so no context is lost.
+      if (!engineTurn && localEngineTransport().handBack(sessionId)) {
+        const moved =
+          sessionsRef.current.find((session) => session.id === sessionId)
+            ?.providerSessionId ?? current.providerSessionId;
+        if (moved)
+          bindHarnessSession(
+            current.harness,
+            sessionId,
+            moved,
+            workCwd,
+            providerAccountId,
+          );
+      }
       const prompt =
         intent === "build" && approvedPlan
           ? buildPlanPrompt(approvedPlan.text)
@@ -2116,48 +2143,44 @@ export function submitSessionTurn(
           return;
         }
       }
-      // A Claude, Antigravity or Vibe chat runs in the desktop's local engine
-      // when it is on. Turns that need this window's app access, a provider
-      // rewind or orchestration stay with the in-window adapters.
-      const engineTurn =
-        routesToLocalEngine(current) &&
-        !editedResend &&
-        !irgat &&
-        !irgatRotation &&
-        !operatorAccess &&
-        !computerAccess &&
-        !orchestrator.forSession(sessionId) &&
-        orchestrator.run(sessionId)?.status !== "active";
       const sendTurn = (text: string, turnAttachments = prepared) =>
         engineTurn
-          ? localEngineTransport().runTurn({
-              sessionId,
-              projectCwd: current.cwd,
-              cwd: workCwd,
-              harness: current.harness as LocalEngineHarness,
-              model: current.model,
-              modelSettings: current.modelSettings,
-              runtimeMode: current.runtimeMode,
-              providerAccountId,
-              providerSessionId:
-                sessionsRef.current.find((session) => session.id === sessionId)
-                  ?.providerSessionId ?? current.providerSessionId,
-              text,
-              attachments: turnAttachments,
-              intent: intent === "orchestrate" ? "plan" : intent,
-              onEvent: routeTurnEvent,
-              onUpdate: (update) => {
-                if (turnGen.current.get(sessionId) !== gen) return;
-                flushHarnessEvents();
-                setSessions((prev) =>
-                  prev.map((session) =>
-                    session.id === sessionId
-                      ? mergeLocalEngineTurn(session, update)
-                      : session,
-                  ),
-                );
-              },
-            })
+          ? localEngineTransport()
+              .runTurn({
+                sessionId,
+                projectCwd: current.cwd,
+                cwd: workCwd,
+                harness: current.harness as LocalEngineHarness,
+                model: current.model,
+                modelSettings: current.modelSettings,
+                runtimeMode: current.runtimeMode,
+                providerAccountId,
+                providerSessionId:
+                  sessionsRef.current.find(
+                    (session) => session.id === sessionId,
+                  )?.providerSessionId ?? current.providerSessionId,
+                text,
+                attachments: turnAttachments,
+                intent: intent === "orchestrate" ? "plan" : intent,
+                onEvent: routeTurnEvent,
+                onUpdate: (update) => {
+                  if (turnGen.current.get(sessionId) !== gen) return;
+                  flushHarnessEvents();
+                  setSessions((prev) =>
+                    prev.map((session) =>
+                      session.id === sessionId
+                        ? mergeLocalEngineTurn(session, update)
+                        : session,
+                    ),
+                  );
+                },
+              })
+              .then(({ text: reply }) => {
+                // The reply arrives as blocks, not deltas: a delegating caller
+                // still gets its text.
+                if (options?.onSettled && reply)
+                  controlText = (controlText + reply + "\n").slice(-20_000);
+              })
           : sendHarnessTurn({
               harness: current.harness,
               sessionId,
@@ -4763,7 +4786,7 @@ export async function takeOverLocalEngineTurn(
   const workCwd = sessionWorkCwd(session);
   let attached = false;
   try {
-    return await localEngineTransport().resume(sessionId, {
+    return await localEngineTransport().resume(session, {
       onAttached: () => {
         attached = true;
         turnGen.current.set(sessionId, gen);

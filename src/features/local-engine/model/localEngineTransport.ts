@@ -9,6 +9,11 @@ import {
   type SessionSyncResponse,
 } from "../../connections/model/protocol";
 import { uploadHostAttachments } from "../../connections/model/remoteAttachments";
+import type { RemoteAttachment } from "../../connections/model/protocol";
+import {
+  attachmentPathText,
+  isAttachmentFolder,
+} from "../../sessions/model/attachments";
 import type {
   Attachment,
   Block,
@@ -119,6 +124,50 @@ const settingsKey = (settings: Record<string, string> = {}) =>
     Object.entries(settings).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
 
+/** Stream ends after which the engine will not come back by itself. */
+const PERMANENT = /local engine (was turned off|is off)|Irgatos is quitting/i;
+
+/** The host's own size cap for an uploaded attachment. */
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+/** The engine runs on this Mac, so what it cannot take as an upload (a
+ * folder, a file over the cap) is handed to the provider by path, as the
+ * in-window adapters do. */
+async function engineAttachments(
+  request: <T>(method: "attachments.upload", params: unknown) => Promise<T>,
+  text: string,
+  attachments: Attachment[] = [],
+): Promise<{ text: string; attachments: RemoteAttachment[] }> {
+  const byPath = attachments.filter(
+    (file) =>
+      isAttachmentFolder(file) || (file.size > MAX_UPLOAD_BYTES && !!file.path),
+  );
+  const uploads = attachments.filter((file) => !byPath.includes(file));
+  return {
+    text: byPath.length
+      ? [text, ...byPath.map(attachmentPathText)].filter(Boolean).join("\n\n")
+      : text,
+    attachments: uploads.length
+      ? await uploadHostAttachments(request, uploads)
+      : [],
+  };
+}
+
+/** The assistant's reply in a turn's blocks, for callers that need its text. */
+function replyText(blocks: Block[]): string {
+  return blocks
+    .filter((block) => block.role === "assistant" && block.text)
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
+const lastOf = <T>(items: readonly T[]): T | undefined =>
+  items[items.length - 1];
+
+const isInterruptNote = (block: Block | undefined) =>
+  block?.role === "system" && block.text === INTERRUPT_MESSAGE;
+
 const missing = (error: unknown) =>
   /session not found/i.test(
     error instanceof Error ? error.message : String(error),
@@ -130,6 +179,7 @@ const missing = (error: unknown) =>
 export class LocalEngineTransport {
   private projects = new Map<string, Promise<string>>();
   private live = new Map<string, Follow>();
+  private handedOut = new Set<string>();
 
   constructor(
     private client: LocalEngineClient,
@@ -401,16 +451,19 @@ export class LocalEngineTransport {
                 }
               }
             },
-            onEnd: () => {
+            onEnd: (error) => {
               stopStream = undefined;
-              reconnect();
+              if (error && PERMANENT.test(error)) state.abort(new Error(error));
+              else reconnect();
             },
           },
         );
         if (state.closed) close();
         else stopStream = close;
-      } catch {
-        reconnect();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (PERMANENT.test(message)) state.abort(new Error(message));
+        else reconnect();
       }
     };
     this.live.set(sessionId, state);
@@ -446,43 +499,52 @@ export class LocalEngineTransport {
     };
   }
 
-  /** Why an interrupted turn stopped, taken out of the mirrored blocks so the
-   * turn pipeline shows it once, as its error. */
-  private interruption(
+  /** How a turn ended. The engine settles a failed turn as idle with its
+   * error as the last block, and an interrupted one as `interrupted`; the
+   * error is taken out of the mirror so the turn pipeline shows it once. */
+  private outcome(
     known: HostSession,
+    before: ReadonlySet<string>,
     mirror: (known: HostSession, drop?: string) => void,
-  ): Error {
-    const notice = [...known.session.blocks]
-      .reverse()
-      .find((block) => block.role === "system" && block.notice === "error");
-    if (notice) mirror(known, notice.id);
-    return new Error(notice?.text || "The local engine interrupted this turn");
+  ): { text: string } {
+    const blocks = known.session.blocks.filter(
+      (block) => !before.has(block.id),
+    );
+    const last = lastOf(blocks);
+    const failed = last?.role === "system" && !isInterruptNote(last);
+    if (known.status !== "interrupted" && !failed)
+      return { text: replyText(blocks) };
+    if (failed) mirror(known, last.id);
+    throw new Error(
+      (failed && last.text) || "The local engine interrupted this turn",
+    );
   }
 
-  /** Runs one turn of a desktop chat in the engine; resolves when it ends. */
-  async runTurn(turn: LocalEngineTurn): Promise<void> {
+  /** Runs one turn of a desktop chat in the engine; resolves with the reply
+   * once it ends, and rejects when the turn failed or was interrupted. */
+  async runTurn(turn: LocalEngineTurn): Promise<{ text: string }> {
     if (this.live.has(turn.sessionId))
       throw new Error("A local engine turn is already running in this chat");
     const known = await this.hostSession(turn);
-    const attachments = turn.attachments?.length
-      ? await uploadHostAttachments(
-          (method, params) => this.request(method, params),
-          turn.attachments,
-        )
-      : [];
+    const input = await engineAttachments(
+      (method, params) => this.request(method, params),
+      turn.text,
+      turn.attachments,
+    );
     const before = new Set(known.session.blocks.map((block) => block.id));
     const mirror = this.mirror(turn, before, new Set(), turn.providerSessionId);
     // Listening before sending: nothing the turn writes can be missed.
     const { state, done } = this.follow(turn.sessionId, known, (next) =>
       mirror(next),
     );
+    this.handedOut.add(turn.sessionId);
     try {
       const receipt = await this.dispatch({
         type: "send",
         commandId: crypto.randomUUID(),
         sessionId: known.session.id,
-        text: turn.text,
-        ...(attachments.length ? { attachments } : {}),
+        text: input.text,
+        ...(input.attachments.length ? { attachments: input.attachments } : {}),
         ...(turn.intent && turn.intent !== "default"
           ? { intent: turn.intent }
           : {}),
@@ -492,21 +554,22 @@ export class LocalEngineTransport {
     } catch (error) {
       state.abort(error instanceof Error ? error : new Error(String(error)));
     }
-    const final = await done;
-    if (final.status === "interrupted") throw this.interruption(final, mirror);
+    return this.outcome(await done, before, mirror);
   }
 
   /**
-   * Follows a turn the engine is still running for this chat, as after its
-   * window closed and another opened. Resolves `false` at once when there is
-   * none; otherwise `true` once the turn ends.
+   * Picks up the chat's latest engine turn after its window closed and
+   * another opened: one still running is followed until it ends; one that
+   * ended meanwhile is shown in full when the chat stopped at its
+   * interruption note. Resolves `false` when there is nothing to pick up.
    */
   async resume(
-    sessionId: string,
+    local: Session,
     handlers: Pick<LocalEngineTurn, "onUpdate" | "onEvent"> & {
       onAttached?: () => void;
     },
   ): Promise<boolean> {
+    const sessionId = local.id;
     const saved = this.binding(sessionId);
     if (!saved || this.live.has(sessionId)) return false;
     let known: HostSession;
@@ -515,7 +578,6 @@ export class LocalEngineTransport {
     } catch {
       return false;
     }
-    if (known.status !== "running") return false;
     const blocks = known.session.blocks;
     let start = blocks.length - 1;
     while (
@@ -524,6 +586,27 @@ export class LocalEngineTransport {
     )
       start--;
     const before = new Set(blocks.slice(0, start + 1).map((block) => block.id));
+    if (known.status !== "running") {
+      if (!isInterruptNote(lastOf(local.blocks))) return false;
+      // Only the chat's own last turn: what follows its last message must be
+      // this engine turn's output, and none of it may sit earlier.
+      const turnIds = new Set(blocks.slice(start + 1).map((block) => block.id));
+      let userIndex = local.blocks.length - 1;
+      while (userIndex >= 0 && local.blocks[userIndex].role !== "user")
+        userIndex--;
+      const tail = local.blocks
+        .slice(userIndex + 1)
+        .filter((block) => !isInterruptNote(block));
+      const tailIds = new Set(tail.map((block) => block.id));
+      const earlier = new Set(
+        local.blocks.slice(0, userIndex + 1).map((block) => block.id),
+      );
+      if (
+        !tail.every((block) => turnIds.has(block.id)) ||
+        [...turnIds].some((id) => earlier.has(id) && !tailIds.has(id))
+      )
+        return false;
+    }
     const mirror = this.mirror(
       handlers,
       before,
@@ -533,13 +616,47 @@ export class LocalEngineTransport {
     const { state, done } = this.follow(sessionId, known, (next) =>
       mirror(next),
     );
+    this.handedOut.add(sessionId);
     state.until = known.revision;
     handlers.onAttached?.();
     mirror(known);
     state.check();
-    const final = await done;
-    if (final.status === "interrupted") throw this.interruption(final, mirror);
+    this.outcome(await done, before, mirror);
     return true;
+  }
+
+  /** True once after this window ran the chat's turns in the engine: the
+   * in-window adapter must then be bound to the conversation the engine
+   * moved on before it takes the chat back. */
+  handBack(sessionId: string): boolean {
+    return this.handedOut.delete(sessionId);
+  }
+
+  /** Stops the chat's engine turn, whichever window started it, and waits
+   * until the engine has stopped its provider; for a chat being deleted. */
+  async stopHosted(sessionId: string, timeoutMs = 10_000): Promise<void> {
+    const live = this.live.get(sessionId);
+    const hostSessionId =
+      live?.hostSessionId ?? this.binding(sessionId)?.hostSessionId;
+    if (!hostSessionId) return;
+    live?.abort(new Error("Stopped"));
+    try {
+      let known = await this.sync(hostSessionId);
+      if (known.status !== "running" || !known.runId) return;
+      await this.dispatch({
+        type: "cancel",
+        commandId: crypto.randomUUID(),
+        sessionId: hostSessionId,
+        runId: known.runId,
+      });
+      const deadline = Date.now() + timeoutMs;
+      while (known.status === "running" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        known = await this.sync(hostSessionId, known);
+      }
+    } catch (error) {
+      if (!missing(error)) console.error(error);
+    }
   }
 
   private target(sessionId: string) {
@@ -594,19 +711,18 @@ export class LocalEngineTransport {
   ): Promise<boolean> {
     const target = this.target(sessionId);
     if (!target) return false;
-    const uploaded = attachments.length
-      ? await uploadHostAttachments(
-          (method, params) => this.request(method, params),
-          attachments,
-        )
-      : [];
+    const input = await engineAttachments(
+      (method, params) => this.request(method, params),
+      text,
+      attachments,
+    );
     await this.dispatch({
       type: "steer",
       commandId: crypto.randomUUID(),
       sessionId: target.state.hostSessionId,
       runId: target.runId,
-      text,
-      ...(uploaded.length ? { attachments: uploaded } : {}),
+      text: input.text,
+      ...(input.attachments.length ? { attachments: input.attachments } : {}),
     });
     return true;
   }
@@ -631,13 +747,11 @@ export class LocalEngineTransport {
 /** Removes the note an interrupted window left on a turn the engine kept
  * running, and marks the chat busy again while it is followed. */
 export function prepareLocalEngineResume(session: Session): Session {
-  const last = session.blocks[session.blocks.length - 1];
   return {
     ...session,
-    blocks:
-      last?.role === "system" && last.text === INTERRUPT_MESSAGE
-        ? session.blocks.slice(0, -1)
-        : session.blocks,
+    blocks: isInterruptNote(lastOf(session.blocks))
+      ? session.blocks.slice(0, -1)
+      : session.blocks,
     busy: true,
   };
 }

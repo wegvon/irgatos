@@ -344,7 +344,7 @@ describe("LocalEngineTransport", () => {
     });
   });
 
-  it("reports an interrupted turn once, as the turn's error", async () => {
+  it("reports a failed turn once, as the turn's error, in the shape the host settles it", async () => {
     const engine = fakeEngine();
     const transport = new LocalEngineTransport(engine.client, memoryStorage(), {
       initialMs: 1,
@@ -355,25 +355,125 @@ describe("LocalEngineTransport", () => {
     await vi.waitFor(() =>
       expect(engine.sessions.get("host-1")?.status).toBe("running"),
     );
+    // HostEngine.settled: idle, with the error appended as a system block.
     engine.write("host-1", (value) => ({
       ...value,
-      status: "interrupted",
+      status: "idle",
       session: {
         ...value.session,
         blocks: [
           ...value.session.blocks,
           assistant("a1", "Partial"),
-          {
-            id: "n1",
-            role: "system",
-            text: "Claude exited",
-            notice: "error",
-          } as Block,
+          { id: "n1", role: "system", text: "Claude needs you to sign in" },
         ],
       },
     }));
-    await expect(running).rejects.toThrow("Claude exited");
+    await expect(running).rejects.toThrow("Claude needs you to sign in");
     expect(updates.at(-1)?.blocks.map((block) => block.id)).toEqual(["a1"]);
+
+    // A host stopping mid-turn settles it as interrupted.
+    const second = transport.runTurn(turn([]));
+    await vi.waitFor(() =>
+      expect(engine.sessions.get("host-1")?.status).toBe("running"),
+    );
+    engine.write("host-1", (value) => ({ ...value, status: "interrupted" }));
+    await expect(second).rejects.toThrow("interrupted");
+  });
+
+  it("returns the reply text and hands folders and large files over by path", async () => {
+    const engine = fakeEngine();
+    const transport = new LocalEngineTransport(engine.client, memoryStorage(), {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    const running = transport.runTurn(
+      turn([], {
+        attachments: [
+          {
+            id: "f1",
+            name: "src",
+            mimeType: "inode/directory",
+            kind: "file",
+            size: 0,
+            path: "/repo/src",
+          },
+          {
+            id: "f2",
+            name: "big.bin",
+            mimeType: "application/octet-stream",
+            kind: "file",
+            size: 50 * 1024 * 1024,
+            path: "/repo/big.bin",
+          },
+        ] as never,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(engine.sessions.get("host-1")?.status).toBe("running"),
+    );
+    const send = engine.commands.find((command) => command.type === "send") as {
+      text: string;
+      attachments?: unknown[];
+    };
+    expect(send.attachments).toBeUndefined();
+    expect(send.text).toContain("Fix the bug");
+    expect(send.text).toContain('"/repo/src"');
+    expect(send.text).toContain('"/repo/big.bin"');
+    engine.write("host-1", (value) => ({
+      ...value,
+      status: "idle",
+      session: {
+        ...value.session,
+        blocks: [...value.session.blocks, assistant("a1", "All fixed.")],
+      },
+    }));
+    await expect(running).resolves.toEqual({ text: "All fixed." });
+    // The window adapter takes the chat back bound to the moved conversation.
+    expect(transport.handBack("chat-1")).toBe(true);
+    expect(transport.handBack("chat-1")).toBe(false);
+  });
+
+  it("ends a turn at once when the engine is turned off", async () => {
+    const engine = fakeEngine();
+    const transport = new LocalEngineTransport(engine.client, memoryStorage(), {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    const running = transport.runTurn(turn([]));
+    await vi.waitFor(() =>
+      expect(engine.sessions.get("host-1")?.status).toBe("running"),
+    );
+    engine.streams[0].handlers.onEnd("The local engine was turned off");
+    await expect(running).rejects.toThrow("turned off");
+    expect(transport.owns("chat-1")).toBe(false);
+  });
+
+  it("stops a deleted chat's engine turn even when another window started it", async () => {
+    const engine = fakeEngine();
+    const storage = memoryStorage();
+    const first = new LocalEngineTransport(engine.client, storage, {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    first.runTurn(turn([])).catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(engine.sessions.get("host-1")?.status).toBe("running"),
+    );
+    const other = new LocalEngineTransport(engine.client, storage, {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    const stopping = other.stopHosted("chat-1");
+    await vi.waitFor(() =>
+      expect(engine.commands.at(-1)).toMatchObject({
+        type: "cancel",
+        sessionId: "host-1",
+        runId: "run-1",
+      }),
+    );
+    engine.write("host-1", (value) => ({ ...value, status: "idle" }));
+    await stopping;
+    await expect(other.stopHosted("never-ran")).resolves.toBeUndefined();
   });
 
   it("stops a turn even while the engine cannot be reached", async () => {
@@ -402,7 +502,7 @@ describe("LocalEngineTransport", () => {
       initialMs: 1,
       maxMs: 5,
     });
-    const running = first.runTurn(turn([]));
+    first.runTurn(turn([])).catch(() => undefined);
     await vi.waitFor(() =>
       expect(engine.sessions.get("host-1")?.status).toBe("running"),
     );
@@ -414,7 +514,6 @@ describe("LocalEngineTransport", () => {
       },
     }));
     // The window closes: its transport and streams go away, the turn does not.
-    running.catch(() => undefined);
     for (const stream of engine.streams) stream.closed = true;
 
     const reopened = new LocalEngineTransport(engine.client, storage, {
@@ -423,7 +522,8 @@ describe("LocalEngineTransport", () => {
     });
     const updates: LocalEngineUpdate[] = [];
     let attached = false;
-    const following = reopened.resume("chat-1", {
+    const chat = local([{ id: "u1", role: "user", text: "Fix the bug" }]);
+    const following = reopened.resume(chat, {
       onAttached: () => (attached = true),
       onUpdate: (update) => updates.push(update),
     });
@@ -442,12 +542,73 @@ describe("LocalEngineTransport", () => {
       "a1",
       "a2",
     ]);
-    // Nothing to follow once it finished, or for a chat it never ran.
+    // A chat it never ran has nothing to pick up.
     await expect(
-      reopened.resume("chat-1", { onUpdate: () => {} }),
+      reopened.resume({ ...chat, id: "chat-2" }, { onUpdate: () => {} }),
+    ).resolves.toBe(false);
+  });
+
+  it("shows the rest of a reply the engine finished while the window was closed", async () => {
+    const engine = fakeEngine();
+    const storage = memoryStorage();
+    const first = new LocalEngineTransport(engine.client, storage, {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    const running = first.runTurn(turn([]));
+    running.catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(engine.sessions.get("host-1")?.status).toBe("running"),
+    );
+    engine.write("host-1", (value) => ({
+      ...value,
+      session: {
+        ...value.session,
+        blocks: [...value.session.blocks, assistant("a1", "Working")],
+      },
+    }));
+    for (const stream of engine.streams) stream.closed = true;
+    engine.write("host-1", (value) => ({
+      ...value,
+      status: "idle",
+      session: {
+        ...value.session,
+        blocks: [...value.session.blocks, assistant("a2", "Fixed and tested")],
+      },
+    }));
+    const interrupted = local([
+      { id: "u1", role: "user", text: "Fix the bug" },
+      assistant("a1", "Working"),
+      { id: "note", role: "system", text: INTERRUPT_MESSAGE },
+    ]);
+    const reopened = new LocalEngineTransport(engine.client, storage, {
+      initialMs: 1,
+      maxMs: 5,
+    });
+    const updates: LocalEngineUpdate[] = [];
+    await expect(
+      reopened.resume(interrupted, { onUpdate: (u) => updates.push(u) }),
+    ).resolves.toBe(true);
+    const merged = mergeLocalEngineTurn(
+      prepareLocalEngineResume(interrupted),
+      updates.at(-1)!,
+    );
+    expect(merged.blocks.map((block) => block.id)).toEqual(["u1", "a1", "a2"]);
+    // Not when the chat moved on in the window, nor without the note.
+    const movedOn = local([
+      { id: "u1", role: "user", text: "Fix the bug" },
+      assistant("a1", "Working"),
+      { id: "u2", role: "user", text: "Something else" },
+      assistant("w1", "Window reply"),
+      { id: "note", role: "system", text: INTERRUPT_MESSAGE },
+    ]);
+    await expect(
+      reopened.resume(movedOn, { onUpdate: () => {} }),
     ).resolves.toBe(false);
     await expect(
-      reopened.resume("chat-2", { onUpdate: () => {} }),
+      reopened.resume(local(interrupted.blocks.slice(0, 2)), {
+        onUpdate: () => {},
+      }),
     ).resolves.toBe(false);
   });
 });
