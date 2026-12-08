@@ -750,8 +750,24 @@ fn serve_asset(request: tiny_http::Request, app: &AppHandle, path: &str) {
 /// its subscription is closed. The body is chunked so its end is a last
 /// empty chunk the client sees at once: tiny_http keeps the socket itself,
 /// so dropping the writer alone would leave the page waiting.
-fn stream_events(request: tiny_http::Request, events: &Events, stop: &AtomicBool) {
+///
+/// `signed_in` is checked again once subscribed: a token rotation clears
+/// the subscriptions, so a stream that subscribes after that clear must
+/// see the new token or go.
+fn stream_events(
+    request: tiny_http::Request,
+    events: &Events,
+    stop: &AtomicBool,
+    signed_in: impl FnOnce() -> bool,
+) {
     let subscription = events.subscribe();
+    if !signed_in() {
+        return respond_json(
+            request,
+            401,
+            json!({"ok": false, "error": "Sign in with the access token from Irgatos Settings."}),
+        );
+    }
     let mut writer = request.into_writer();
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
         Transfer-Encoding: chunked\r\nCache-Control: no-store\r\nConnection: close\r\n\
@@ -825,7 +841,14 @@ fn serve(
         Route::Page => serve_asset(request, app, &format!("/{PAGE}")),
         Route::Static(path) => serve_asset(request, app, &path),
         Route::Login => login(request, &token),
-        Route::Events => stream_events(request, events, stop),
+        Route::Events => stream_events(request, events, stop, || {
+            let current = inner.lock().map(|state| state.token.clone());
+            current.is_ok_and(|token| {
+                presented
+                    .as_deref()
+                    .is_some_and(|given| same_token(given, &token))
+            })
+        }),
         Route::Reject(status, error) => {
             respond_json(request, status, json!({"ok": false, "error": error}))
         }
@@ -1286,6 +1309,10 @@ mod tests {
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
     }
 
+    /// Held by tests that listen: one test's client sockets take ephemeral
+    /// ports, which could land on the port another test is re-binding.
+    static LISTENING: Mutex<()> = Mutex::new(());
+
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
@@ -1300,6 +1327,7 @@ mod tests {
 
     #[test]
     fn turning_access_off_and_on_quickly_reuses_the_port() {
+        let _listening = LISTENING.lock().unwrap_or_else(|e| e.into_inner());
         let host = WebAccess::default();
         let port = free_port();
         let start = || {
@@ -1738,17 +1766,26 @@ mod tests {
 
     #[test]
     fn streams_have_their_own_slots_get_notes_and_close_on_stop() {
+        let _listening = LISTENING.lock().unwrap_or_else(|e| e.into_inner());
         let port = free_port();
         let hub = Arc::new(Events::default());
         let events = hub.clone();
         let running = listen(port, move |request, stop| {
             if request.url() == "/api/events" {
-                stream_events(request, &events, stop)
+                stream_events(request, &events, stop, || true)
+            } else if request.url() == "/api/events?revoked" {
+                stream_events(request, &events, stop, || false)
             } else {
                 respond(request, 204, "text/plain", String::new())
             }
         })
         .unwrap();
+        // A stream that subscribes just after a token rotation is turned away.
+        let revoked = ureq::get(&format!("http://127.0.0.1:{port}/api/events?revoked"))
+            .timeout(Duration::from_secs(2))
+            .call();
+        assert!(matches!(revoked, Err(ureq::Error::Status(401, _))));
+        assert!(!hub.listening());
         let mut streams: Vec<_> = (0..MAX_STREAMS).map(|_| open_stream(port)).collect();
         let deadline = Instant::now() + Duration::from_secs(5);
         while hub.lock().len() < MAX_STREAMS && Instant::now() < deadline {

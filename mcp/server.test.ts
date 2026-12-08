@@ -23,7 +23,7 @@ function fakeApp(answers: Record<string, unknown | ((body: unknown) => unknown)>
     const answer = answers[action];
     if (answer === undefined)
       return new Response(JSON.stringify({ ok: false, error: 'nope' }), { status: 422 });
-    const result = typeof answer === 'function' ? answer(body) : answer;
+    const result = await (typeof answer === 'function' ? answer(body) : answer);
     if (result instanceof Response) return result;
     return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
   }) as unknown as Fetch;
@@ -194,6 +194,20 @@ describe('tools', () => {
     expect(reads).toBe(2);
     expect(seen[0].url).toBe('http://127.0.0.1:47620/api/events');
     expect(seen[0].headers.Authorization).toBe('Bearer t0k');
+  });
+
+  it('does not wait for a change stream that never answers', async () => {
+    const approval = { kind: 'approval', requestId: 7, label: 'Run rm' };
+    const { ctx } = fakeApp({
+      events: () => new Promise(() => {}),
+      session: session({ busy: true, requests: [approval] }),
+    });
+    const waiting = await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
+    expect(waiting.data).toMatchObject({ state: 'needsInput', timedOut: false });
+
+    const busy = fakeApp({ events: () => new Promise(() => {}), session: session({ busy: true }) });
+    const timedOut = await callTool(busy.ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
+    expect(timedOut.data).toMatchObject({ state: 'running', timedOut: true });
   });
 
   it('polls when the app has no change stream', async () => {

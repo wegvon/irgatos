@@ -567,6 +567,26 @@ describe("event-driven snapshots", () => {
     }
   });
 
+  it("reads other machines only while a phone listens, and says when their chats changed", async () => {
+    let listening = false;
+    const chats = vi.fn(async () => [] as never[]);
+    const server = new PhoneLinkServer({
+      run: async () => ({}),
+      emit: async () => {},
+      listening: async () => listening,
+      helloFields: async () => ({}),
+      askPairing: async () => false,
+      remote: { chats } as unknown as RemoteHost,
+    });
+    await expect(server.pollRemote()).resolves.toBe(false);
+    expect(chats).not.toHaveBeenCalled();
+    listening = true;
+    await expect(server.pollRemote()).resolves.toBe(false);
+    chats.mockResolvedValueOnce([{ sessionId: "x" }] as never[]);
+    await expect(server.pollRemote()).resolves.toBe(true);
+    expect(chats).toHaveBeenCalledTimes(2);
+  });
+
   it("runs one tick at a time and once more for changes during it", async () => {
     vi.useFakeTimers();
     try {

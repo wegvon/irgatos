@@ -311,6 +311,17 @@ export class PhoneLinkServer {
     return this.remoteLoading;
   }
 
+  /**
+   * Reads other machines while a phone listens; true when their chats changed. Their
+   * chats bring no change notes from this Mac, so the link asks every `REMOTE_EVERY_MS`.
+   */
+  async pollRemote(): Promise<boolean> {
+    if (!this.deps.remote || !(await this.deps.listening())) return false;
+    const before = JSON.stringify(this.remoteChats);
+    await this.readRemote(true);
+    return JSON.stringify(this.remoteChats) !== before;
+  }
+
   /** Waits for a fresh read of other machines, up to a few seconds. */
   private async remoteNow(): Promise<void> {
     await Promise.race([this.readRemote(true), new Promise((r) => setTimeout(r, 3000))]);
@@ -904,7 +915,19 @@ export function connectPhoneLink(
     });
     const stopTicks = driveTicks(
       () => server.tick(),
-      (listener) => webChanges.subscribe(listener),
+      (listener) => {
+        const unsubscribe = webChanges.subscribe(listener);
+        const remoteTimer = setInterval(() => {
+          void server
+            .pollRemote()
+            .then((changed) => changed && listener())
+            .catch(() => {});
+        }, REMOTE_EVERY_MS);
+        return () => {
+          unsubscribe();
+          clearInterval(remoteTimer);
+        };
+      },
     );
     stop = () => {
       stopTicks();

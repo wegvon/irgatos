@@ -56,6 +56,8 @@ const STREAM_RECHECK_MS = 5_000;
 const STREAM_READ_GAP_MS = 250;
 /** A chat just delegated may not be busy yet; it counts as settled once idle this long. */
 const START_GRACE_MS = 6_000;
+/** How long the change stream may take to answer before the wait polls without it. */
+const STREAM_OPEN_MS = 3_000;
 const TEXT_LIMIT = 4_000;
 const TOOL_OUTPUT_LIMIT = 600;
 
@@ -149,24 +151,32 @@ export class IrgatosClient {
 
   /**
    * Opens the app's change stream (`GET /api/events`); null when the app has
-   * none (an older build answers 404) or it cannot be opened, so the caller
-   * polls instead. `signal` closes it.
+   * none (an older build answers 404) or it does not answer within
+   * `openMs`, so the caller polls instead. `signal` closes it.
    */
-  async events(signal: AbortSignal): Promise<ChangeStream | null> {
+  async events(signal: AbortSignal, openMs = STREAM_OPEN_MS): Promise<ChangeStream | null> {
+    const opening = new AbortController();
+    const cancel = () => opening.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, openMs);
     try {
+      if (signal.aborted) return null;
       const response = await this.fetchImpl(`${this.instance.url}/api/events`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${this.token()}`, Accept: 'text/event-stream' },
-        signal,
+        signal: opening.signal,
       });
+      clearTimeout(timer);
       const type = response.headers.get('content-type') ?? '';
       if (!response.ok || !type.startsWith('text/event-stream') || !response.body) {
         await response.body?.cancel().catch(() => {});
         return null;
       }
-      return new ChangeStream(response.body, signal);
+      return new ChangeStream(response.body, opening.signal);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -942,15 +952,21 @@ export const TOOLS: Tool[] = [
       const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
       const deadline = ctx.now() + seconds * 1000;
       const sessionId = str(args, 'sessionId');
-      // Woken by the app's change stream when it has one, else polled.
+      // Woken by the app's change stream once it is open, polled until then
+      // and without it. The first read never waits for the stream.
       const abort = new AbortController();
-      const stream = seconds > 0 ? await ctx.client(instanceArg(args)).events(abort.signal) : null;
+      const live: { stream: ChangeStream | null } = { stream: null };
+      if (seconds > 0)
+        void ctx
+          .client(instanceArg(args))
+          .events(abort.signal)
+          .then((opened) => void (live.stream = opened));
       // A chat just delegated may not be busy yet; give it a moment to start.
       let seenRunning = false;
       const startedAt = ctx.now();
       try {
         for (;;) {
-          stream?.clear(sessionId);
+          live.stream?.clear(sessionId);
           const readAt = ctx.now();
           const status = await readSession(ctx, args, 8);
           if (status.state === 'running') seenRunning = true;
@@ -959,6 +975,8 @@ export const TOOLS: Tool[] = [
             (status.state === 'idle' && (seenRunning || ctx.now() - startedAt > START_GRACE_MS));
           if (settled || ctx.now() >= deadline) return { ...status, timedOut: !settled };
           const left = Math.max(0, deadline - ctx.now());
+          // A stream that opened during the read kept every note since.
+          const stream = live.stream;
           if (!stream || stream.closed) {
             await ctx.sleep(Math.min(POLL_MS, left));
             continue;
