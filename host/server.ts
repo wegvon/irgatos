@@ -212,7 +212,7 @@ export function createHostServer(
   const transfers = new SyncTransfers();
   const workspace = new WorkspaceCommands(
     engine.store,
-    (projectId, action) => engine.withIdleProject(projectId, action),
+    (projectIds, action) => engine.withIdleProject(projectIds, action),
   );
   const models = async (projectId?: unknown) => {
     const cwd =
@@ -532,8 +532,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              switchHostBranch(cwd, params.branch, params.remote),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => switchHostBranch(cwd, params.branch, params.remote),
+              project.id,
             );
             break;
           }
@@ -542,8 +544,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostBranch(cwd, params.branch),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => createHostBranch(cwd, params.branch),
+              project.id,
             );
             break;
           }
@@ -692,14 +696,17 @@ export function createHostServer(
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
             result =
-              (await engine.withIdleProject(project.id, () =>
-                hostGitAction(
-                  cwd,
-                  params.action,
-                  params.path,
-                  params.message,
-                  params.content,
-                ),
+              (await workspace.withIdleCheckout(
+                cwd,
+                () =>
+                  hostGitAction(
+                    cwd,
+                    params.action,
+                    params.path,
+                    params.message,
+                    params.content,
+                  ),
+                project.id,
               )) ?? null;
             break;
           }

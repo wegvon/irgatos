@@ -109,7 +109,7 @@ export class WorkspaceCommands {
 
   constructor(
     private readonly store: HostStore,
-    private readonly withIdleProject: <T>(projectId: string, action: () => Promise<T>) => Promise<T>,
+    private readonly withIdleProject: <T>(projectIds: string[], action: () => Promise<T>) => Promise<T>,
   ) {}
 
   run(command: unknown, args: unknown): Promise<unknown> {
@@ -779,33 +779,34 @@ export class WorkspaceCommands {
 
   private async gitCheckout(cwd: unknown, name: unknown, remote: unknown) {
     const root = await this.gitRoot(cwd);
-    const state = await this.withIdleGitProject(root, () => switchHostBranch(root, name, remote));
+    const state = await this.withIdleCheckout(root, () => switchHostBranch(root, name, remote));
     return state.current ?? "HEAD";
   }
 
   private async gitCreateBranch(cwd: unknown, name: unknown) {
     const root = await this.gitRoot(cwd);
-    const state = await this.withIdleGitProject(root, () => createHostBranch(root, name));
+    const state = await this.withIdleCheckout(root, () => createHostBranch(root, name));
     return state.current ?? "HEAD";
   }
 
   /** Writing Git commands wait for no agent turn to be using the project. */
   private async gitWrite<T>(cwd: unknown, action: () => Promise<T>): Promise<T> {
-    return this.withIdleGitProject(await this.gitRoot(cwd), action);
+    return this.withIdleCheckout(await this.gitRoot(cwd), action);
   }
 
-  private async withIdleGitProject<T>(cwd: string, action: () => Promise<T>): Promise<T> {
+  /** Locks every project that exposes this checkout or shares its
+   * repository, so a turn in any of them keeps it from being rewritten. */
+  async withIdleCheckout<T>(cwd: string, action: () => Promise<T>, projectId?: string): Promise<T> {
     const { root } = await this.locate(cwd);
-    let project;
-    // A concurrent invalidateRoots() may clear the cache locate() just filled.
-    for (const candidate of this.store.projects()) {
-      if (candidate.cwd === root || (await this.projectRoots(candidate)).includes(root)) {
-        project = candidate;
-        break;
-      }
-    }
-    if (!project) throw new Error("Project is unavailable");
-    return this.withIdleProject(project.id, action);
+    const overlaps = (a: string, b: string) =>
+      [relative(a, b), relative(b, a)].some((rel) => rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)));
+    const ids = projectId ? [projectId] : [];
+    // Resolve roots afresh: a concurrent invalidateRoots() may clear the cache locate() just filled.
+    for (const project of this.store.projects())
+      if ((await this.projectRoots(project)).some((candidate) => overlaps(candidate, root)))
+        ids.push(project.id);
+    if (!ids.length) throw new Error("Project is unavailable");
+    return this.withIdleProject(ids, action);
   }
 
   private async gitStash(cwd: unknown, message: unknown) {

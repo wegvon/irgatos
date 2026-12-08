@@ -525,6 +525,41 @@ describe("headless session ownership", () => {
     expect(order).toEqual(["first:start", "first:end", "second", "third"]);
   });
 
+  it("fails a queued Git write that waits past its deadline, keeping later ones ordered", async () => {
+    const { engine, project } = setup();
+    let finishFirst = () => {};
+    const first = engine.withIdleProject(
+      project.id,
+      () => new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      }),
+    );
+    const late = vi.fn(async () => {});
+    await expect(engine.withIdleProject(project.id, late, 20)).rejects.toThrow(
+      "Another Git operation",
+    );
+    expect(late).not.toHaveBeenCalled();
+    const after = vi.fn(async () => {});
+    const queued = engine.withIdleProject(project.id, after);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(after).not.toHaveBeenCalled();
+    finishFirst();
+    await first;
+    await queued;
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks every project that shares a checkout", async () => {
+    const { engine, store, project, id, turns } = setup();
+    const other = store.addProject(join(project.cwd, "nested"), "Nested");
+    engine.command({ type: "send", commandId: "shared-turn", sessionId: id, text: "Work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    await expect(
+      engine.withIdleProject([other.id, project.id], async () => {}),
+    ).rejects.toThrow("Wait for running host sessions");
+    turns[0].finish();
+  });
+
   it("runs provider context compaction once and persists its transcript marker", async () => {
     const { engine, store, provider, id } = setup();
     let finishCompact = () => {};

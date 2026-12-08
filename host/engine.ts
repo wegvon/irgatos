@@ -254,6 +254,10 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+/** Below the desktop's 30-second RPC timeout, so a queued write never starts
+ * after its caller has given up on it. */
+const GIT_QUEUE_WAIT_MS = 10_000;
+
 export class HostEngine {
   private switchingProjects = new Map<string, Promise<void>>();
   private running = new Map<
@@ -308,42 +312,63 @@ export class HostEngine {
     return this.store.addProject(cwd, basename(cwd));
   }
 
-  /** Runs `action` while no turn uses the project. Concurrent Git writes on
-   * one project queue behind each other instead of failing, and new turns are
-   * refused until the queue drains. */
+  /** Runs `action` while no turn uses any of the projects, which together
+   * expose one checkout. Concurrent Git writes queue behind each other instead
+   * of failing, and new turns are refused until the queue drains. A write that
+   * waits longer than `waitMs` fails rather than starting after the desktop
+   * has stopped waiting for it. */
   async withIdleProject<T>(
-    projectId: string,
+    projectIds: string | readonly string[],
     action: () => Promise<T>,
+    waitMs = GIT_QUEUE_WAIT_MS,
   ): Promise<T> {
+    const ids = [...new Set(typeof projectIds === "string" ? [projectIds] : projectIds)];
     const idle = () => {
       if (
-        this.store
-          .summaries(projectId)
-          .some((session) => session.status === "running")
+        ids.some((id) =>
+          this.store.summaries(id).some((session) => session.status === "running"),
+        )
       )
         throw new Error(
           "Wait for running host sessions before changing this working copy",
         );
     };
     idle();
-    const previous = this.switchingProjects.get(projectId);
+    const previous = ids.flatMap((id) => this.switchingProjects.get(id) ?? []);
+    let timedOut = false;
     const run = (async () => {
-      if (previous) {
-        await previous;
+      if (previous.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          Promise.all(previous).then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), waitMs);
+          }),
+        ]);
+        clearTimeout(timer);
+        timedOut = !finished;
+        if (timedOut)
+          throw new Error(
+            "Another Git operation is still running on the host. Try again shortly.",
+          );
         idle();
       }
       return action();
     })();
-    const tail = run.then(
-      () => {},
-      () => {},
-    );
-    this.switchingProjects.set(projectId, tail);
+    // Later writes wait for earlier ones even when this one gave up early.
+    const tail = Promise.all([...previous, run.catch(() => {})]).then(() => {});
+    for (const id of ids) this.switchingProjects.set(id, tail);
+    const release = () => {
+      for (const id of ids)
+        if (this.switchingProjects.get(id) === tail)
+          this.switchingProjects.delete(id);
+    };
     try {
       return await run;
     } finally {
-      if (this.switchingProjects.get(projectId) === tail)
-        this.switchingProjects.delete(projectId);
+      // A write that gave up early holds its place until those before it end.
+      if (timedOut) void tail.then(release);
+      else release();
     }
   }
 

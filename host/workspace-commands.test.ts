@@ -326,8 +326,8 @@ it("locks a worktree's project even when the root cache is invalidated mid-comma
   cleanups.push(() => store.close());
   const project = store.addProject(a.cwd, "a");
   const locked: string[] = [];
-  const commands = new WorkspaceCommands(store, async (id, action) => {
-    locked.push(id);
+  const commands = new WorkspaceCommands(store, async (ids, action) => {
+    locked.push(...ids);
     return action();
   });
   const internals = commands as unknown as { locate: (input: unknown) => Promise<unknown> };
@@ -342,4 +342,28 @@ it("locks a worktree's project even when the root cache is invalidated mid-comma
   expect(locked).toEqual([project.id]);
   expect(execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: tree, encoding: "utf8" }))
     .toBe("chosen.txt\n");
+});
+
+it("locks both projects when a linked worktree is also opened as its own project", async () => {
+  const { home, repo } = fixture();
+  const a = repo("a");
+  const tree = join(home, "a-tree");
+  a.git("worktree", "add", "-q", "-b", "tree", tree);
+  const store = new HostStore(join(home, "shared.db"));
+  cleanups.push(() => store.close());
+  const main = store.addProject(a.cwd, "a");
+  const linked = store.addProject(tree, "a-tree");
+  const unrelated = store.addProject(repo("b").cwd, "b");
+  const locked: string[][] = [];
+  const commands = new WorkspaceCommands(store, async (ids, action) => {
+    locked.push([...ids].sort());
+    return action();
+  });
+  writeFileSync(join(tree, "chosen.txt"), "tree work\n");
+  writeFileSync(join(a.cwd, "chosen.txt"), "main work\n");
+  await commands.run("git_stage_file", { cwd: tree, relative: "chosen.txt" });
+  await commands.run("git_stage_file", { cwd: a.cwd, relative: "chosen.txt" });
+  const both = [main.id, linked.id].sort();
+  expect(locked).toEqual([both, both]);
+  expect(locked.flat()).not.toContain(unrelated.id);
 });
