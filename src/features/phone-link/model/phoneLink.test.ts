@@ -1,4 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
+
+const linkWindow = vi.hoisted(() => ({
+  handler: undefined as undefined | ((event: { payload: unknown }) => Promise<void>),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    label: "main",
+    listen: async (_event: string, handler: (event: { payload: unknown }) => Promise<void>) => {
+      linkWindow.handler = handler;
+      return () => {};
+    },
+  }),
+}));
 import type { FleetEntry } from "../../fleet/model/fleet";
 import type {
   WebBlock,
@@ -8,7 +22,8 @@ import type {
 } from "../../web-access/model/protocol";
 import type { IrgatGroupMessage } from "../../irgats/model/irgatGroups";
 import { blockTimes, sessionBot, sessionEntries, splitEntryId, swatch } from "./codync";
-import { answer, PhoneLinkServer, type RunAction } from "./phoneLink";
+import { answer, connectPhoneLink, PhoneLinkServer, type RunAction } from "./phoneLink";
+import type { RemoteHost } from "./remote";
 import { Projection } from "./projection";
 
 function block(id: string, role: WebBlock["role"], text: string, extra: Partial<WebBlock> = {}): WebBlock {
@@ -143,7 +158,7 @@ function fakeMac() {
     irgatSession: (id) => (id === "ada" ? "main" : undefined),
     rooms,
   });
-  return { server, chats, calls, emitted, rooms, uploadCalls };
+  return { server, run, chats, calls, emitted, rooms, uploadCalls };
 }
 
 describe("codync model", () => {
@@ -442,6 +457,32 @@ describe("phone link server", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("keeps one remote host for the whole connection", async () => {
+    const { run } = fakeMac();
+    const hosts: RemoteHost[] = [];
+    const makeHost = () => {
+      const host = { chats: vi.fn(async () => []) } as unknown as RemoteHost;
+      hosts.push(host);
+      return host;
+    };
+    // The app builds its deps afresh on every read.
+    const stop = connectPhoneLink(() => ({ run, remote: makeHost() }), async () => false);
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await vi.waitFor(() => expect(linkWindow.handler).toBeDefined());
+      await linkWindow.handler!({ payload: { id: "1", kind: "catchUp", body: { since: 0 } } });
+      now += 10_000;
+      await linkWindow.handler!({ payload: { id: "2", kind: "catchUp", body: { since: 0 } } });
+    } finally {
+      clock.mockRestore();
+      stop();
+    }
+    const read = hosts.filter((host) => vi.mocked(host.chats).mock.calls.length);
+    expect(read).toEqual([hosts[0]]);
+    expect(hosts[0].chats).toHaveBeenCalledTimes(2);
   });
 
   it("carries plan limits in the stream's hello and the usage call", async () => {
