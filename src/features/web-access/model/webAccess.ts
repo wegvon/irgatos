@@ -4,6 +4,11 @@ import type { ApprovalDecision } from "../../../integrations/harness";
 import { homeDir } from "../../../platform/tauri/fs";
 import { projectName } from "../../../shared/lib/paths";
 import {
+  webApiError,
+  webApiOk,
+  type WebApiEnvelope,
+} from "../../../contracts/webAccess";
+import {
   buildFleet,
   fleetActivity,
   fleetRequests,
@@ -1702,21 +1707,13 @@ export function connectWebAccess(deps: () => WebAccessDeps): () => void {
     action: string;
     input: Input;
   }>("web-access-request", async ({ payload }) => {
-    let response: unknown;
+    let response: WebApiEnvelope;
     try {
-      response = {
-        ok: true,
-        result: await handleWebAccess(
-          deps(),
-          payload.action,
-          payload.input ?? {},
-        ),
-      };
+      response = webApiOk(
+        await handleWebAccess(deps(), payload.action, payload.input ?? {}),
+      );
     } catch (error) {
-      response = {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      response = webApiError(error);
     }
     void invoke("web_access_reply", { id: payload.id, response }).catch(
       console.error,

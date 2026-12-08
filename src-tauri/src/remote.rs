@@ -469,6 +469,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "projects.browse"
             | "projects.open"
             | "models.list"
+            | "providers.refresh"
             | "sessions.list"
             | "sessions.update"
             | "sessions.delete"
@@ -805,6 +806,7 @@ mod tests {
             "git.worktreeRemove",
             "attachments.upload",
             "attachments.read",
+            "providers.refresh",
         ] {
             assert!(supported_remote_method(method), "{method}");
         }
