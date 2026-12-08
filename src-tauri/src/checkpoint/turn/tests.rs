@@ -372,7 +372,7 @@ fn undo_restores_only_recorded_files_and_keep_retains_history() {
     f.store.forget("session").unwrap();
     assert!(run_git(
         &f.repo,
-        &["for-each-ref", "refs/irgat/checkpoints/session/"]
+        &["for-each-ref", "refs/irgatos/checkpoints/session/"]
     )
     .unwrap()
     .is_empty());
@@ -693,4 +693,237 @@ fn checkpoints_scope_nested_workspaces_and_repositories_without_head() {
     assert_eq!(f.store.status("unborn", cwd).unwrap().files[0].additions, 1);
     f.store.undo("unborn", cwd, None).unwrap();
     assert!(!unborn.join("new.txt").exists());
+}
+
+fn refs(repo: &Path, prefix: &str) -> Vec<String> {
+    String::from_utf8(run_git(repo, &["for-each-ref", "--format=%(refname)", prefix]).unwrap())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn large_git_workspaces_checkpoint_diff_and_restore_without_a_file_limit() {
+    let f = Fixture::new();
+    for index in 0..650 {
+        f.write(&format!("src/{index}.txt"), &format!("original {index}\n"));
+    }
+    run_git(&f.repo, &["add", "."]).unwrap();
+    run_git(&f.repo, &["commit", "-m", "many files"]).unwrap();
+    f.store.ensure("session", f.cwd()).unwrap();
+    f.store.begin_turn("session", f.cwd(), "first").unwrap();
+    let paths: Vec<String> = (0..650).map(|index| format!("src/{index}.txt")).collect();
+    for path in &paths {
+        f.write(path, "agent rewrite\n");
+    }
+    f.write("src/added.txt", "added\n");
+    f.store.capture("session", f.cwd(), &paths).unwrap();
+    f.store.finish_turn("session", f.cwd(), "first").unwrap();
+    // Nothing was copied into app data: the snapshot lives in Git objects.
+    assert!(!f.dir.join("checkpoints/session/files").exists());
+    assert!(!f.dir.join("checkpoints/session/manifest.json").exists());
+
+    let status = f.store.status("session", f.cwd()).unwrap();
+    assert_eq!(status.files.len(), 651);
+    assert!(status.files.iter().all(|file| file.exact && file.undoable));
+    let diff = f
+        .store
+        .file_diff("session", f.cwd(), "src/599.txt")
+        .unwrap();
+    assert_eq!(diff.original, "original 599\n");
+    assert_eq!(diff.current, "agent rewrite\n");
+
+    f.store.undo("session", f.cwd(), None).unwrap();
+    for index in 0..650 {
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join(format!("src/{index}.txt"))).unwrap(),
+            format!("original {index}\n")
+        );
+    }
+    assert!(!f.repo.join("src/added.txt").exists());
+    assert!(run_git(&f.repo, &["status", "--porcelain"])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn checkpoints_and_restores_never_touch_the_users_index_or_branch() {
+    let f = Fixture::new();
+    f.write("a.txt", "staged edit\n");
+    f.write("staged-new.txt", "staged new file\n");
+    run_git(&f.repo, &["add", "a.txt", "staged-new.txt"]).unwrap();
+    f.write("a.txt", "staged edit\nunstaged edit\n");
+    let index = std::fs::read(f.repo.join(".git/index")).unwrap();
+    let cached = run_git(&f.repo, &["diff", "--cached", "--no-ext-diff"]).unwrap();
+    let head = run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap();
+    let branches = refs(&f.repo, "refs/heads/");
+
+    f.store.begin_turn("session", f.cwd(), "first").unwrap();
+    f.write("a.txt", "agent\n");
+    f.write("staged-new.txt", "agent rewrite\n");
+    f.write("agent.txt", "agent file\n");
+    f.store.finish_turn("session", f.cwd(), "first").unwrap();
+    assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), index);
+    for side in ["before", "after"] {
+        let reference = format!("refs/irgatos/checkpoints/session/first/{side}");
+        assert_eq!(
+            run_git(&f.repo, &["cat-file", "-t", &reference]).unwrap(),
+            b"commit\n"
+        );
+    }
+
+    f.store.undo("session", f.cwd(), None).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "staged edit\nunstaged edit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("staged-new.txt")).unwrap(),
+        "staged new file\n"
+    );
+    assert!(!f.repo.join("agent.txt").exists());
+    assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        run_git(&f.repo, &["diff", "--cached", "--no-ext-diff"]).unwrap(),
+        cached
+    );
+    assert_eq!(run_git(&f.repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(refs(&f.repo, "refs/heads/"), branches);
+}
+
+#[test]
+fn undo_deletes_created_untracked_files_and_their_new_directories_only() {
+    let f = Fixture::new();
+    f.write(".gitignore", "*.log\n");
+    f.write("existing/user.txt", "user untracked\n");
+    f.store.begin_turn("session", f.cwd(), "first").unwrap();
+    f.write("fresh/deep/new.txt", "created\n");
+    f.write("existing/agent.txt", "created beside user work\n");
+    f.write("top.txt", "created\n");
+    f.write("build.log", "ignored output\n");
+    f.store.finish_turn("session", f.cwd(), "first").unwrap();
+    let status = f.store.status("session", f.cwd()).unwrap();
+    assert_eq!(
+        status
+            .files
+            .iter()
+            .map(|file| (file.relative.as_str(), file.status.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("existing/agent.txt", "added"),
+            ("fresh/deep/new.txt", "added"),
+            ("top.txt", "added")
+        ]
+    );
+
+    f.store.undo("session", f.cwd(), None).unwrap();
+    assert!(!f.repo.join("top.txt").exists());
+    assert!(!f.repo.join("existing/agent.txt").exists());
+    assert!(!f.repo.join("fresh").exists());
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("existing/user.txt")).unwrap(),
+        "user untracked\n"
+    );
+    assert!(f.repo.join("build.log").exists());
+    assert!(f.store.status("session", f.cwd()).unwrap().files.is_empty());
+}
+
+fn dated_ref(repo: &Path, reference: &str, unix: u64) {
+    let tree = run_git(repo, &["rev-parse", "HEAD^{tree}"]).unwrap();
+    let tree = String::from_utf8(tree).unwrap();
+    let output = git_command(repo, &["commit-tree", tree.trim(), "-m", "checkpoint"])
+        .env("GIT_COMMITTER_DATE", format!("@{unix} +0000"))
+        .env("GIT_AUTHOR_DATE", format!("@{unix} +0000"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let commit = String::from_utf8(output.stdout).unwrap();
+    run_git(repo, &["update-ref", reference, commit.trim()]).unwrap();
+}
+
+#[test]
+fn prune_session_checkpoints_collects_old_and_excess_turn_refs() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "latest").unwrap();
+    f.write("a.txt", "latest\n");
+    f.store.finish_turn("session", f.cwd(), "latest").unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let day = 24 * 60 * 60;
+    for (turn, age) in [("recent-a", 60), ("recent-b", 120), ("old", 40 * day)] {
+        for side in ["before", "after"] {
+            dated_ref(&f.repo, &turn_ref("session", turn, side), now - age);
+        }
+    }
+    dated_ref(
+        &f.repo,
+        "refs/irgat/checkpoints/session/legacy-old/before",
+        now - 40 * day,
+    );
+    dated_ref(
+        &f.repo,
+        &turn_ref("other", "kept", "before"),
+        now - 40 * day,
+    );
+    let saved = f.dir.join("checkpoints/session/turns/old.json");
+    std::fs::write(&saved, "{}").unwrap();
+
+    let pruned = f
+        .store
+        .prune_session_checkpoints("session", 3, MAX_CHECKPOINT_AGE)
+        .unwrap();
+    assert_eq!(pruned, ["legacy-old", "old"]);
+    assert!(!saved.exists());
+    assert!(refs(&f.repo, "refs/irgat/checkpoints/").is_empty());
+    assert_eq!(refs(&f.repo, "refs/irgatos/checkpoints/session/").len(), 6);
+
+    // The newest turns survive a count limit, and the latest one always does.
+    let pruned = f
+        .store
+        .prune_session_checkpoints("session", 2, MAX_CHECKPOINT_AGE)
+        .unwrap();
+    assert_eq!(pruned, ["recent-b"]);
+    let pruned = f
+        .store
+        .prune_session_checkpoints("session", 0, Duration::ZERO)
+        .unwrap();
+    assert_eq!(pruned, ["recent-a"]);
+    assert_eq!(
+        refs(&f.repo, "refs/irgatos/checkpoints/session/"),
+        [
+            turn_ref("session", "latest", "after"),
+            turn_ref("session", "latest", "before")
+        ]
+    );
+    assert!(f.store.status("session", f.cwd()).unwrap().files.len() == 1);
+
+    // Forgetting a deleted session removes the rest, but never other sessions.
+    f.store.forget("session").unwrap();
+    assert!(refs(&f.repo, "refs/irgatos/checkpoints/session/").is_empty());
+    assert_eq!(refs(&f.repo, "refs/irgatos/checkpoints/other/").len(), 1);
+    assert!(!f.dir.join("checkpoints/session").exists());
+}
+
+#[test]
+fn finishing_a_turn_keeps_only_the_retained_number_of_turns() {
+    let f = Fixture::new();
+    for index in 0..MAX_TURN_CHECKPOINTS + 3 {
+        let id = format!("turn-{index:03}");
+        f.store.begin_turn("session", f.cwd(), &id).unwrap();
+        f.write("a.txt", &format!("{index}\n"));
+        f.store.finish_turn("session", f.cwd(), &id).unwrap();
+    }
+    let turns: BTreeSet<String> = refs(&f.repo, "refs/irgatos/checkpoints/session/")
+        .into_iter()
+        .map(|name| name.split('/').nth(4).unwrap().to_string())
+        .collect();
+    assert_eq!(turns.len(), MAX_TURN_CHECKPOINTS);
+    assert!(turns.contains(&format!("turn-{:03}", MAX_TURN_CHECKPOINTS + 2)));
+    let saved = std::fs::read_dir(f.dir.join("checkpoints/session/turns"))
+        .unwrap()
+        .count();
+    assert_eq!(saved, MAX_TURN_CHECKPOINTS);
 }
