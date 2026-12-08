@@ -899,7 +899,13 @@ export const TOOLS: Tool[] = [
       const effort = str(args, 'effort', false);
       if (!asked && !effort) throw new Error('Give a model, an effort, or both.');
       if (!asked) return client.write('setEffort', { id, value: effort });
-      const picked = pickModel(await client.read<Json>('models'), asked, str(args, 'harness', false) || undefined);
+      // A chat on another machine picks from that machine's catalog, within its provider.
+      const session = await client.read<Json>('session', { id, limit: '1' });
+      const cwd = typeof session.cwd === 'string' ? session.cwd : '';
+      const remote = cwd.startsWith(REMOTE_PREFIX);
+      const harness =
+        str(args, 'harness', false) || (remote && typeof session.harness === 'string' ? session.harness : undefined);
+      const picked = pickModel(await client.read<Json>('models', remote ? { cwd } : {}), asked, harness);
       return client.write('setModel', { id, ...picked, ...(effort ? { effort } : {}) });
     },
   },
