@@ -2,9 +2,23 @@
 //! record what changed. Shared reviews require successful edit evidence for
 //! each displayed file, without inferring which process owns individual lines.
 use super::*;
+use std::collections::HashMap;
+use std::io::Write;
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 mod tests;
+
+/// Refs that keep each turn's snapshot commits reachable. They live outside
+/// `refs/heads` and `refs/tags`, so branches, the index and pushes never see them.
+pub(super) const CHECKPOINT_REFS: &str = "refs/irgatos/checkpoints";
+/// The namespace written by earlier releases. It is still read and collected.
+const LEGACY_CHECKPOINT_REFS: &str = "refs/irgat/checkpoints";
+/// Completed turns kept per session. Older turns lose their refs, so Git's
+/// own garbage collection can drop their snapshot objects.
+pub(super) const MAX_TURN_CHECKPOINTS: usize = 50;
+pub(super) const MAX_CHECKPOINT_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +41,9 @@ struct RecordedTurn {
 struct TurnReview {
     cwd: String,
     repo: String,
+    /// Shared Git directory, so refs can be removed after a linked worktree is.
+    #[serde(default)]
+    common: Option<String>,
     active: Option<RecordedTurn>,
     latest: Option<RecordedTurn>,
 }
@@ -35,6 +52,8 @@ struct TurnReview {
 struct SavedTurn {
     cwd: String,
     repo: String,
+    #[serde(default)]
+    common: Option<String>,
     turn: RecordedTurn,
 }
 
@@ -62,7 +81,7 @@ impl CheckpointStore {
                 && read_review(&self.session_dir(session_id))?.is_none()
             {
                 // Preserve structured-edit review for folders without Git.
-                return self.ensure(session_id, cwd);
+                return self.ensure_manifest(session_id, cwd);
             }
         }
         let dir = self.session_dir(session_id);
@@ -71,6 +90,7 @@ impl CheckpointStore {
             .unwrap_or(TurnReview {
                 cwd: path_to_js(&root),
                 repo: String::new(),
+                common: None,
                 active: None,
                 latest: None,
             });
@@ -112,6 +132,13 @@ impl CheckpointStore {
                 .map_err(|e| e.to_string())?
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
+            review.common = run_git(
+                &root,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|common| common.trim_end_matches(['\r', '\n']).to_string());
             // Shared checkouts can include another session's writes. Keep the
             // recorded diff exact, but never offer to restore those turns.
             for (other_dir, mut other) in self.active_turns(&root, session_id)? {
@@ -161,11 +188,17 @@ impl CheckpointStore {
             &SavedTurn {
                 cwd: review.cwd.clone(),
                 repo: review.repo.clone(),
+                common: review.common.clone(),
                 turn: turn.clone(),
             },
         )?;
         review.latest = Some(turn);
         write_review(&dir, &review)?;
+        if let Err(prune) =
+            self.prune_session_checkpoints(session_id, MAX_TURN_CHECKPOINTS, MAX_CHECKPOINT_AGE)
+        {
+            eprintln!("Checkpoint cleanup will need a retry: {prune}");
+        }
         match error {
             Some(error) => Err(error),
             None => Ok(()),
@@ -232,14 +265,15 @@ impl CheckpointStore {
         if edited.is_empty() {
             return Ok(());
         }
-        let prefix = format!("refs/irgat/checkpoints/{session_id}/");
+        let prefixes = session_ref_prefixes(session_id);
         let refs = run_git(
             root,
             &[
                 "for-each-ref",
                 "--sort=-committerdate",
                 "--format=%(refname) %(objectname)",
-                &prefix,
+                &prefixes[0],
+                &prefixes[1],
             ],
         )?;
         let refs: Vec<_> = String::from_utf8_lossy(&refs)
@@ -252,14 +286,17 @@ impl CheckpointStore {
         let names: HashSet<_> = refs.iter().map(|(name, _)| name.as_str()).collect();
         let dir = self.session_dir(session_id);
         for (reference, before) in &refs {
-            let Some(id) = reference
-                .strip_prefix(&prefix)
-                .and_then(|name| name.strip_suffix("/before"))
-            else {
+            let Some(id) = prefixes.iter().find_map(|prefix| {
+                reference
+                    .strip_prefix(prefix.as_str())
+                    .and_then(|name| name.strip_suffix("/before"))
+            }) else {
                 continue;
             };
             if id == turn.id
-                || names.contains(turn_ref(session_id, id, "after").as_str())
+                || prefixes
+                    .iter()
+                    .any(|prefix| names.contains(format!("{prefix}{id}/after").as_str()))
                 || dir.join("turns").join(format!("{id}.json")).exists()
             {
                 continue;
@@ -286,6 +323,7 @@ impl CheckpointStore {
                     &SavedTurn {
                         cwd: review.cwd.clone(),
                         repo: review.repo.clone(),
+                        common: review.common.clone(),
                         turn: saved,
                     },
                 )?;
@@ -358,12 +396,20 @@ impl CheckpointStore {
         let turn = completed_turn(&review)?;
         let can_restore =
             !turn.shared && head == turn.head && self.active_turns(&root, session_id)?.is_empty();
-        let files = recorded
+        let shown: Vec<_> = recorded
             .into_iter()
             .filter(|change| !turn.dismissed.contains(&change.relative))
             .filter(|change| !turn.shared || turn.edited.contains(&change.relative))
+            .collect();
+        let restorable = if can_restore {
+            restorable_paths(&root, &shown)?
+        } else {
+            HashSet::new()
+        };
+        let files = shown
+            .into_iter()
             .map(|change| {
-                let undoable = can_restore && restorable(&root, &change);
+                let undoable = restorable.contains(&change.relative);
                 CheckpointFile {
                     path: path_to_js(&root.join(&change.relative)),
                     relative: change.relative,
@@ -470,25 +516,37 @@ impl CheckpointStore {
             .collect();
         // Validate all paths again before restoring any, preserving later edits
         // and refusing symlink traversal. The user's Git index is never reset.
-        if changes.iter().any(|change| !restorable(root, change)) {
+        if restorable_paths(root, &changes)?.len() != changes.len() {
             return Err("Cannot safely undo: a recorded file changed after the checkpoint".into());
         }
-        for change in changes {
-            if change.before.is_some() {
-                run_git(
-                    root,
-                    &[
-                        "restore",
-                        "--source",
-                        turn.before.as_deref().unwrap(),
-                        "--worktree",
-                        "--",
-                        &change.relative,
-                    ],
-                )?;
-            } else {
-                std::fs::remove_file(root.join(&change.relative)).map_err(|e| e.to_string())?;
-            }
+        let before = turn.before.as_deref().ok_or("Missing turn baseline")?;
+        // One worktree-only restore for every recorded path. Unlike
+        // `git checkout <tree> -- <paths>`, it never writes `.git/index`.
+        let mut pathspecs = Vec::new();
+        for change in changes.iter().filter(|change| change.before.is_some()) {
+            pathspecs.extend_from_slice(change.relative.as_bytes());
+            pathspecs.push(0);
+        }
+        if !pathspecs.is_empty() {
+            run_git_with_input(
+                root,
+                &[
+                    "restore",
+                    "--source",
+                    before,
+                    "--worktree",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                &pathspecs,
+            )?;
+        }
+        let baseline = run_git(root, &["show", "-s", "--format=%ct", before])
+            .ok()
+            .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse().ok());
+        for change in changes.iter().filter(|change| change.before.is_none()) {
+            std::fs::remove_file(root.join(&change.relative)).map_err(|e| e.to_string())?;
+            remove_created_dirs(root, &change.relative, before, baseline);
         }
         self.keep_turn(session_id, cwd, relative.as_deref())
     }
@@ -497,7 +555,11 @@ impl CheckpointStore {
         let dir = self.session_dir(session_id);
         let mut repos = BTreeSet::new();
         if let Some(review) = read_review(&dir)? {
-            repos.insert(review.repo);
+            repos.extend(ref_root(
+                &review.cwd,
+                &review.repo,
+                review.common.as_deref(),
+            ));
         }
         let history = dir.join("turns");
         if history.exists() {
@@ -507,26 +569,91 @@ impl CheckpointStore {
                         .map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-                repos.insert(saved.repo);
+                repos.extend(ref_root(&saved.cwd, &saved.repo, saved.common.as_deref()));
             }
         }
-        let prefix = format!("refs/irgat/checkpoints/{session_id}/");
         for repo in repos {
-            if !Path::new(&repo).is_dir() {
-                continue;
-            }
-            let refs = run_git(
-                Path::new(&repo),
-                &["for-each-ref", "--format=%(refname)", &prefix],
-            )?;
-            for reference in String::from_utf8_lossy(&refs)
-                .lines()
-                .filter(|reference| reference.starts_with(&prefix))
-            {
-                run_git(Path::new(&repo), &["update-ref", "-d", reference])?;
-            }
+            let repo = repo.as_path();
+            let refs = session_refs(repo, session_id)?;
+            delete_refs(repo, refs.iter().map(|entry| entry.name.as_str()))?;
         }
         Ok(())
+    }
+
+    /// Drop the refs and saved records of turns beyond `max_turns` or older
+    /// than `max_age`. The active and latest turns always stay reviewable.
+    /// Returns the pruned turn ids.
+    pub(super) fn prune_session_checkpoints(
+        &self,
+        session_id: &str,
+        max_turns: usize,
+        max_age: Duration,
+    ) -> Result<Vec<String>, String> {
+        let dir = self.session_dir(session_id);
+        let Some(review) = read_review(&dir)? else {
+            return Ok(Vec::new());
+        };
+        let Some(root) = ref_root(&review.cwd, &review.repo, review.common.as_deref()) else {
+            return Ok(Vec::new());
+        };
+        let root = root.as_path();
+        let retained: Vec<&RecordedTurn> = [review.active.as_ref(), review.latest.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        // A recovered review can reuse another turn's baseline, so retained
+        // snapshots are protected by commit as well as by turn id.
+        let protected: HashSet<&str> = retained
+            .iter()
+            .flat_map(|turn| [turn.before.as_deref(), turn.after.as_deref()])
+            .flatten()
+            .collect();
+        let refs = session_refs(root, session_id)?;
+        let mut keep: HashSet<&str> = retained.iter().map(|turn| turn.id.as_str()).collect();
+        keep.extend(
+            refs.iter()
+                .filter(|entry| protected.contains(entry.oid.as_str()))
+                .map(|entry| entry.turn.as_str()),
+        );
+        let mut newest: HashMap<&str, u64> = HashMap::new();
+        for entry in &refs {
+            let time = newest.entry(entry.turn.as_str()).or_default();
+            *time = (*time).max(entry.time);
+        }
+        let mut turns: Vec<_> = newest.into_iter().collect();
+        // Retained turns count toward the limit first, then the newest.
+        turns.sort_by(|a, b| {
+            keep.contains(b.0)
+                .cmp(&keep.contains(a.0))
+                .then(b.1.cmp(&a.1))
+                .then(a.0.cmp(b.0))
+        });
+        let cutoff = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(max_age)
+            .as_secs();
+        let pruned: BTreeSet<String> = turns
+            .iter()
+            .enumerate()
+            .filter(|(rank, (id, time))| {
+                !keep.contains(id) && (*rank >= max_turns || *time < cutoff)
+            })
+            .map(|(_, (id, _))| id.to_string())
+            .collect();
+        delete_refs(
+            root,
+            refs.iter()
+                .filter(|entry| pruned.contains(&entry.turn))
+                .map(|entry| entry.name.as_str()),
+        )?;
+        for id in &pruned {
+            let saved = dir.join("turns").join(format!("{id}.json"));
+            if saved.exists() {
+                std::fs::remove_file(saved).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(pruned.into_iter().collect())
     }
 }
 
@@ -559,7 +686,100 @@ fn completed_turn(review: &TurnReview) -> Result<&RecordedTurn, String> {
 }
 
 fn turn_ref(session: &str, turn: &str, side: &str) -> String {
-    format!("refs/irgat/checkpoints/{session}/{turn}/{side}")
+    format!("{CHECKPOINT_REFS}/{session}/{turn}/{side}")
+}
+
+fn session_ref_prefixes(session: &str) -> [String; 2] {
+    [
+        format!("{CHECKPOINT_REFS}/{session}/"),
+        format!("{LEGACY_CHECKPOINT_REFS}/{session}/"),
+    ]
+}
+
+struct SessionRef {
+    turn: String,
+    name: String,
+    oid: String,
+    time: u64,
+}
+
+/// Where a session's refs can be edited: its checkout, or the shared Git
+/// directory after a linked worktree was removed.
+fn ref_root(cwd: &str, repo: &str, common: Option<&str>) -> Option<PathBuf> {
+    [Some(cwd), Some(repo), common]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .find(|path| !path.as_os_str().is_empty() && path.is_dir())
+}
+
+/// Every checkpoint ref a session owns in this repository, in both namespaces.
+fn session_refs(root: &Path, session: &str) -> Result<Vec<SessionRef>, String> {
+    let prefixes = session_ref_prefixes(session);
+    let out = run_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(committerdate:unix)",
+            &prefixes[0],
+            &prefixes[1],
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (name, oid, time) = (fields.next()?, fields.next()?, fields.next()?);
+            let turn = prefixes
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix.as_str()))?
+                .split('/')
+                .next()?;
+            Some(SessionRef {
+                turn: turn.to_string(),
+                name: name.to_string(),
+                oid: oid.to_string(),
+                time: time.parse().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+/// Delete refs in one transaction. Ref names cannot contain whitespace.
+fn delete_refs<'a>(root: &Path, refs: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let input: String = refs
+        .into_iter()
+        .map(|reference| format!("delete {reference}\n"))
+        .collect();
+    if input.is_empty() {
+        return Ok(());
+    }
+    run_git_with_input(root, &["update-ref", "--stdin"], input.as_bytes()).map(|_| ())
+}
+
+/// Remove directories the turn created for files it created. Git trees do
+/// not record empty folders, so a folder must also have been born after the
+/// baseline's (whole-second) timestamp. Without birth times nothing is removed.
+fn remove_created_dirs(root: &Path, relative: &str, before: &str, baseline: Option<u64>) {
+    let Some(baseline) = baseline else {
+        return;
+    };
+    let mut parent = Path::new(relative).parent();
+    while let Some(dir) = parent.filter(|dir| !dir.as_os_str().is_empty()) {
+        let born = std::fs::metadata(root.join(dir))
+            .and_then(|meta| meta.created())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|time| time.as_secs());
+        let recorded = format!("{before}:./{}", path_to_js(dir));
+        if born.is_none_or(|born| born <= baseline)
+            || run_git(root, &["cat-file", "-e", &recorded]).is_ok()
+            || std::fs::remove_dir(root.join(dir)).is_err()
+        {
+            break;
+        }
+        parent = dir.parent();
+    }
 }
 
 // Git's NUL-delimited output already contains literal paths. Never trim them
@@ -627,6 +847,32 @@ fn checked_output(command: &mut Command) -> Result<Vec<u8>, String> {
 
 pub(super) fn run_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     checked_output(&mut git_command(root, args))
+}
+
+fn run_git_with_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut child = git_command(root, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("Git input is unavailable")?;
+    let input = input.to_vec();
+    // Write from another thread so a large reply cannot block a large request.
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let written = writer.join().map_err(|_| "Git input writer panicked")?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    written.map_err(|e| e.to_string())?;
+    Ok(output.stdout)
+}
+
+/// Whether `root` is inside a Git working tree that turn checkpoints can record.
+pub(super) fn is_git_workspace(root: &Path) -> bool {
+    run_git(root, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|bytes| bytes.starts_with(b"true"))
 }
 
 struct PrivateIndex(PathBuf);
@@ -825,38 +1071,89 @@ fn git_paths(root: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
         .collect()
 }
 
-fn restorable(root: &Path, change: &Change) -> bool {
-    if path_contains_symlink(root, &change.relative)
-        || [change.before.as_ref(), change.after.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|blob| !matches!(blob.mode.as_str(), "100644" | "100755"))
-    {
-        return false;
-    }
-    let path = root.join(&change.relative);
-    match (&change.after, std::fs::symlink_metadata(&path)) {
-        (None, Err(error)) => error.kind() == std::io::ErrorKind::NotFound,
-        (Some(after), Ok(meta)) if meta.is_file() => {
-            let mode = if file_mode(&path).is_some_and(|mode| mode & 0o111 != 0) {
-                "100755"
-            } else {
-                "100644"
-            };
-            mode == after.mode
-                && run_git(
-                    root,
-                    &[
-                        "hash-object",
-                        &format!("--path={}", change.relative),
-                        "--",
-                        &change.relative,
-                    ],
-                )
-                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).trim() == after.oid)
+/// Recorded changes whose worktree file still holds the turn's result, so a
+/// restore cannot overwrite later edits. Files are hashed in one Git process.
+fn restorable_paths<'a>(
+    root: &Path,
+    changes: impl IntoIterator<Item = &'a Change>,
+) -> Result<HashSet<String>, String> {
+    let mut out = HashSet::new();
+    let mut expected = Vec::new();
+    for change in changes {
+        if path_contains_symlink(root, &change.relative)
+            || [change.before.as_ref(), change.after.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|blob| !matches!(blob.mode.as_str(), "100644" | "100755"))
+        {
+            continue;
         }
-        _ => false,
+        let path = root.join(&change.relative);
+        match (&change.after, std::fs::symlink_metadata(&path)) {
+            (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                out.insert(change.relative.clone());
+            }
+            (Some(after), Ok(meta)) if meta.is_file() => {
+                let mode = if file_mode(&path).is_some_and(|mode| mode & 0o111 != 0) {
+                    "100755"
+                } else {
+                    "100644"
+                };
+                if mode == after.mode {
+                    expected.push((change.relative.as_str(), after.oid.as_str()));
+                }
+            }
+            _ => {}
+        }
     }
+    if expected.is_empty() {
+        return Ok(out);
+    }
+    // `--stdin-paths` reads repository-relative lines. Paths it cannot carry
+    // are hashed alone.
+    let prefix = String::from_utf8(run_git(root, &["rev-parse", "--show-prefix"])?)
+        .map_err(|e| e.to_string())?;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    let (batched, mut single): (Vec<_>, Vec<_>) =
+        expected.into_iter().partition(|(relative, _)| {
+            let line = format!("{prefix}{relative}");
+            !line.contains(['\n', '\r']) && !line.starts_with('"')
+        });
+    if !batched.is_empty() {
+        let input: String = batched
+            .iter()
+            .map(|(relative, _)| format!("{prefix}{relative}\n"))
+            .collect();
+        let oids = run_git_with_input(root, &["hash-object", "--stdin-paths"], input.as_bytes())
+            .map(|oids| {
+                String::from_utf8_lossy(&oids)
+                    .lines()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+        match oids {
+            Ok(oids) if oids.len() == batched.len() => {
+                for ((relative, oid), current) in batched.into_iter().zip(oids) {
+                    if current == oid {
+                        out.insert(relative.to_string());
+                    }
+                }
+            }
+            // One unreadable file must only make that file non-restorable.
+            _ => single.extend(batched),
+        }
+    }
+    for (relative, oid) in single {
+        if run_git(
+            root,
+            &["hash-object", &format!("--path={relative}"), "--", relative],
+        )
+        .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).trim() == oid)
+        {
+            out.insert(relative.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn read_blob(root: &Path, blob: Option<&Blob>) -> Result<FileState, String> {
