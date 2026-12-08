@@ -482,14 +482,17 @@ pub async fn phone_link_set_enabled(
 }
 
 /// A relay address as saved: HTTPS, or HTTP on this machine for a local
-/// relay, never with user info. Empty clears it.
+/// relay, never with user info. Empty clears it. Saved as the URL parser
+/// writes it, so the host the client signs is the one the relay checks.
 fn relay_address(url: &str) -> Result<String, String> {
-    let url = url.trim().trim_end_matches('/').to_owned();
-    if !url.is_empty() {
-        irgatos_phone_link::relay::authority(&url).map_err(|e| format!("{e:#}"))?;
-        crate::net_guard::validate_https_or_loopback(&url)
-            .map_err(|e| format!("Relay address refused: {e}"))?;
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(String::new());
     }
+    let parsed = crate::net_guard::validate_https_or_loopback(url)
+        .map_err(|e| format!("Relay address refused: {e}"))?;
+    let url = parsed.as_str().trim_end_matches('/').to_owned();
+    irgatos_phone_link::relay::authority(&url).map_err(|e| format!("{e:#}"))?;
     Ok(url)
 }
 
@@ -617,6 +620,13 @@ mod tests {
         assert_eq!(relay_address(" https://relay.example.com/ ").unwrap(), "https://relay.example.com");
         assert_eq!(relay_address("").unwrap(), "");
         assert!(relay_address("http://127.0.0.1:8787").is_ok());
+        for same in ["http://[0:0:0:0:0:0:0:1]:8787/", "http://[::1]:8787"] {
+            assert_eq!(relay_address(same).unwrap(), "http://[::1]:8787", "{same}");
+        }
+        for same in ["http://127.1:8787", "http://127.0.0.1:8787/", "HTTP://127.0.0.1:8787"] {
+            assert_eq!(relay_address(same).unwrap(), "http://127.0.0.1:8787", "{same}");
+        }
+        assert_eq!(relay_address("https://Relay.Example.com:443/").unwrap(), "https://relay.example.com");
         for bad in [
             "http://127.0.0.1:x@169.254.169.254",
             "http://localhost:x@evil.example",
