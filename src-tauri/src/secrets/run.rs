@@ -302,6 +302,8 @@ pub fn run(
     for (var, value) in env {
         command.env(var, value.as_str());
     }
+    // Set last, so no variable the agent names can turn the guard off.
+    crate::send_guard::configure_child(&mut command);
     // Its own process group, so a deadline stops what it started too.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -452,5 +454,17 @@ mod tests {
         let value = Zeroizing::new("FAKE-12345".to_string());
         let done = run(Path::new("/bin/sh"), &piped, &[], Some(&value), dir.path()).unwrap();
         assert_eq!(done.stdout.split_whitespace().collect::<Vec<_>>(), vec!["10", "none"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_cannot_send_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = input(json!({"command": ["sh", "-c", "printenv GOG_GMAIL_NO_SEND"],
+            "env": {"TOKEN": "{{secret:A}}"}}))
+        .unwrap();
+        let env = vec![("TOKEN".to_string(), Zeroizing::new("FAKE-12345".to_string()))];
+        let done = run(Path::new("/bin/sh"), &t, &env, None, dir.path()).unwrap();
+        assert_eq!(done.stdout.trim(), "1");
     }
 }

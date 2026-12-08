@@ -181,7 +181,7 @@ export function isProgramApproval(approval: Pick<SecretApproval, "program">) {
 }
 
 export function answerSecretApproval(
-  approval: Pick<SecretApproval, "secretId" | "sessionId" | "action" | "program">,
+  approval: Pick<SecretApproval, "requestId" | "secretId" | "sessionId" | "action" | "program">,
   answer: SecretApprovalAnswerState,
 ) {
   if (isCommandApproval(approval))
@@ -192,6 +192,7 @@ export function answerSecretApproval(
     input: {
       secretId: approval.secretId,
       sessionId: approval.sessionId,
+      requestId: approval.requestId,
       answer,
       ...(approval.program ? { program: approval.program } : {}),
     },

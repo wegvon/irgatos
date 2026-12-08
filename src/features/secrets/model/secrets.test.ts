@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { describe, expect, it, vi } from "vitest";
 import type { Block } from "../../sessions/model/session";
 import {
+  answerSecretApproval,
   matchesSecret,
   pendingSecretApproval,
   sanitizeSecretApproval,
@@ -16,6 +18,8 @@ import {
   secretScopeLabel,
   secretsContext,
 } from "./secrets";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
 const event = {
   sessionId: "chat-1",
@@ -200,6 +204,22 @@ describe("vault approvals and search", () => {
     expect(matchesSecret(meta, "github wegvon")).toBe(true);
     expect(matchesSecret(meta, "stripe")).toBe(false);
     expect(matchesSecret(meta, "gh")).toBe(true);
+  });
+});
+
+describe("answerSecretApproval", () => {
+  it("hands back the card's request id, which names the action it allowed", async () => {
+    const card = {
+      requestId: "0a1b2c3d" + "e".repeat(48),
+      secretId: "s1",
+      sessionId: "chat-1",
+      action: "secrets.run",
+      program: "ssh",
+    };
+    await answerSecretApproval(card, "once");
+    expect(invoke).toHaveBeenCalledWith("secrets_approve", {
+      input: { secretId: "s1", sessionId: "chat-1", requestId: card.requestId, answer: "once", program: "ssh" },
+    });
   });
 });
 
