@@ -349,6 +349,8 @@ pub fn run() {
             remote::remote_disconnect,
             remote::remote_rename,
             remote::remote_request,
+            remote::remote_events_open,
+            remote::remote_events_close,
             remote::remote_ssh_begin,
             remote::remote_ssh_reconnect,
             remote::remote_ssh_poll,
@@ -915,6 +917,7 @@ pub fn run() {
                 .iter()
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
+            remote::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             irgat_chat::window_closed(handle, &label);
             #[cfg(target_os = "macos")]

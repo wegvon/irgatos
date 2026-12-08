@@ -5,17 +5,30 @@ use crate::state_file;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State};
+
+/// A live `GET /events` reader. A newer stream under the same ID replaces it;
+/// the generation keeps the old reader from ending or removing the new one.
+struct EventStream {
+    generation: u64,
+    stop: Arc<AtomicBool>,
+    /// The window that opened it; closing the window stops the stream.
+    owner: String,
+}
 
 #[derive(Default)]
 pub struct RemoteConnections {
     store: Mutex<()>,
     tunnels: Tunnels,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
+    streams: Mutex<HashMap<String, EventStream>>,
+    stream_generation: AtomicU64,
 }
 
 impl RemoteConnections {
@@ -23,6 +36,11 @@ impl RemoteConnections {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
                 job.cancel();
+            }
+        }
+        if let Ok(mut streams) = self.streams.lock() {
+            for (_, stream) in streams.drain() {
+                stream.stop.store(true, Ordering::SeqCst);
             }
         }
         self.tunnels.clear();
@@ -323,16 +341,7 @@ fn request(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let machine = {
-        let _guard = state
-            .store
-            .lock()
-            .map_err(|_| "Connection store is locked")?;
-        read(&store_path(app)?)?
-            .into_iter()
-            .find(|m| m.id == machine_id)
-            .ok_or("Machine is no longer connected")?
-    };
+    let machine = stored_machine(app, state, machine_id)?;
     let tunnel_lease = if let Some(target) = &machine.ssh {
         Some(state.tunnels.endpoint(&machine.id, target)?)
     } else {
@@ -366,6 +375,340 @@ fn request(
         return Err("Host identity changed. Add this machine again before continuing.".into());
     }
     Ok(result)
+}
+
+fn stored_machine(
+    app: &AppHandle,
+    state: &RemoteConnections,
+    machine_id: &str,
+) -> Result<StoredMachine, String> {
+    let _guard = state
+        .store
+        .lock()
+        .map_err(|_| "Connection store is locked")?;
+    read(&store_path(app)?)?
+        .into_iter()
+        .find(|m| m.id == machine_id)
+        .ok_or_else(|| "Machine is no longer connected".into())
+}
+
+/// Tauri event carrying every remote live-event stream's frames.
+const EVENTS: &str = "irgat:remote-events";
+/// How long a stopped reader may wait in one read before it notices.
+const EVENTS_READ_TIMEOUT: Duration = Duration::from_millis(500);
+/// For links too slow to answer a connection within the short timeout.
+const EVENTS_SLOW_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The host sends a keepalive every 15 seconds. A socket silent for three of
+/// them is treated as dead, as after a network change that sent no reset.
+const EVENTS_IDLE_LIMIT: Duration = Duration::from_secs(45);
+/// One event's frame; larger session changes come through `sessions.sync`.
+const MAX_EVENT_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamMessage<'a> {
+    stream_id: &'a str,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+/// Splits server-sent events into `(event, data)` frames. Comments, such as
+/// the host's keepalives, are dropped.
+#[derive(Default)]
+struct SseParser {
+    pending: Vec<u8>,
+}
+
+impl SseParser {
+    fn push(&mut self, bytes: &[u8], out: &mut Vec<(String, String)>) -> Result<(), String> {
+        // JSON escapes carriage returns, so any here end a line.
+        self.pending
+            .extend(bytes.iter().copied().filter(|&byte| byte != b'\r'));
+        let mut start = 0;
+        while let Some(end) = self.pending[start..]
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+        {
+            let block = String::from_utf8_lossy(&self.pending[start..start + end]);
+            start += end + 2;
+            let mut event = "message".to_string();
+            let mut data: Vec<&str> = Vec::new();
+            for line in block.lines() {
+                if let Some(value) = line.strip_prefix("event:") {
+                    event = value.trim_start().to_string();
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    data.push(value.strip_prefix(' ').unwrap_or(value));
+                }
+            }
+            if !data.is_empty() {
+                out.push((event, data.join("\n")));
+            }
+        }
+        self.pending.drain(..start);
+        if self.pending.len() > MAX_EVENT_FRAME_BYTES {
+            return Err("Host sent an event that is too large".into());
+        }
+        Ok(())
+    }
+}
+
+/// Reads frames until the host closes the stream, a read fails, nothing
+/// (not even a keepalive) arrives for `idle`, or `stop` is set. Read timeouts
+/// only give the loop a chance to notice `stop`.
+fn pump_events(
+    mut reader: impl Read,
+    stop: &AtomicBool,
+    idle: Duration,
+    mut emit: impl FnMut(&str, &str),
+) -> Result<(), String> {
+    let mut parser = SseParser::default();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut frames = Vec::new();
+    let mut heard = std::time::Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Err("The host closed the event stream".into()),
+            Ok(read) => {
+                heard = std::time::Instant::now();
+                parser.push(&buffer[..read], &mut frames)?;
+                for (event, data) in frames.drain(..) {
+                    if stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    emit(&event, &data);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if heard.elapsed() >= idle {
+                    return Err("The host stopped responding".into());
+                }
+            }
+            Err(_) => return Err("The event stream was interrupted".into()),
+        }
+    }
+    Ok(())
+}
+
+fn events_url(
+    endpoint: &str,
+    environment_id: &str,
+    session_id: Option<&str>,
+    after_rev: Option<u64>,
+) -> Result<String, String> {
+    let mut url =
+        url::Url::parse(&format!("{endpoint}/events")).map_err(|_| "Invalid host endpoint")?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("environmentId", environment_id);
+        if let Some(session_id) = session_id {
+            query.append_pair("sessionId", session_id);
+        }
+        if let Some(after_rev) = after_rev {
+            query.append_pair("afterRev", &after_rev.to_string());
+        }
+    }
+    Ok(url.into())
+}
+
+fn open_events(url: &str, token: &str) -> Result<ureq::Response, String> {
+    let mut slow = false;
+    loop {
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(if slow {
+                EVENTS_SLOW_READ_TIMEOUT
+            } else {
+                EVENTS_READ_TIMEOUT
+            })
+            .build();
+        let response = agent
+            .get(url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Accept", "text/event-stream")
+            .call();
+        return match response {
+            Ok(response) if response.status() == 200 => Ok(response),
+            Ok(response) | Err(ureq::Error::Status(_, response)) => {
+                let status = response.status();
+                let mut bytes = Vec::new();
+                let _ = response
+                    .into_reader()
+                    .take(64 * 1024)
+                    .read_to_end(&mut bytes);
+                let error = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    });
+                Err(match error {
+                    Some(error) => format!("Host rejected request: {error}"),
+                    None => format!("Host returned HTTP {status}"),
+                })
+            }
+            Err(ureq::Error::Transport(error)) if connection_refused(&error) => {
+                Err("Machine is unreachable. Check the host and SSH tunnel, then reconnect.".into())
+            }
+            Err(ureq::Error::Transport(error)) if !slow && error.kind() == ureq::ErrorKind::Io => {
+                slow = true;
+                continue;
+            }
+            Err(_) => Err("The host event stream did not open".into()),
+        };
+    }
+}
+
+/// Opens the host's live session events for `streamId`. Frames arrive as
+/// `irgat:remote-events` with that ID; the credential stays in this process.
+/// An `end` frame follows only a stream that stopped on its own.
+#[tauri::command(async)]
+pub fn remote_events_open(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, RemoteConnections>,
+    machine_id: String,
+    stream_id: String,
+    session_id: Option<String>,
+    after_rev: Option<u64>,
+) -> Result<(), String> {
+    if stream_id.is_empty()
+        || stream_id.len() > 64
+        || !stream_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid event stream ID".into());
+    }
+    let machine = stored_machine(&app, &state, &machine_id)?;
+    let lease = match &machine.ssh {
+        Some(target) => Some(state.tunnels.endpoint(&machine.id, target)?),
+        None => None,
+    };
+    let endpoint = lease
+        .as_ref()
+        .map(|lease| lease.endpoint.as_str())
+        .unwrap_or(&machine.endpoint);
+    let url = events_url(
+        endpoint,
+        &machine.environment_id,
+        session_id.as_deref(),
+        after_rev,
+    )?;
+    let response = open_events(&url, &machine.token);
+    if let (Err(error), Some(lease)) = (&response, &lease) {
+        if error.starts_with("Machine is unreachable") {
+            state.tunnels.invalidate(&machine.id, lease);
+        }
+    }
+    let reader = response?.into_reader();
+    let owner = window.label().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    let generation = state.stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut streams = state
+            .streams
+            .lock()
+            .map_err(|_| "Event streams are unavailable")?;
+        // `window_closed` holds this lock too: a window that closed while the
+        // stream was connecting gets no reader.
+        if !app.webview_windows().contains_key(&owner) {
+            return Err("The window that opened this stream has closed".into());
+        }
+        if let Some(old) = streams.insert(
+            stream_id.clone(),
+            EventStream {
+                generation,
+                stop: stop.clone(),
+                owner: owner.clone(),
+            },
+        ) {
+            old.stop.store(true, Ordering::SeqCst);
+        }
+    }
+    std::thread::spawn(move || {
+        let target = EventTarget::webview_window(owner);
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, data| {
+            let _ = app.emit_to(
+                target.clone(),
+                EVENTS,
+                StreamMessage {
+                    stream_id: &stream_id,
+                    event,
+                    data: Some(data),
+                    error: None,
+                },
+            );
+        });
+        let state = app.state::<RemoteConnections>();
+        let Ok(mut streams) = state.streams.lock() else {
+            return;
+        };
+        if streams.get(&stream_id).map(|s| s.generation) != Some(generation) {
+            return;
+        }
+        streams.remove(&stream_id);
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = app.emit_to(
+            target,
+            EVENTS,
+            StreamMessage {
+                stream_id: &stream_id,
+                event: "end",
+                data: None,
+                error: result.err().as_deref(),
+            },
+        );
+    });
+    Ok(())
+}
+
+/// Stops the streams a closed window opened. A destroyed webview never runs
+/// its React cleanup, which would otherwise close them.
+pub fn window_closed(app: &AppHandle, label: &str) {
+    let state = app.state::<RemoteConnections>();
+    let Ok(mut streams) = state.streams.lock() else {
+        return;
+    };
+    streams.retain(|_, stream| {
+        let owned = stream.owner == label;
+        if owned {
+            stream.stop.store(true, Ordering::SeqCst);
+        }
+        !owned
+    });
+}
+
+/// Stops a stream; its reader exits within one short read timeout and sends
+/// no `end` frame.
+#[tauri::command]
+pub fn remote_events_close(
+    state: State<'_, RemoteConnections>,
+    stream_id: String,
+) -> Result<(), String> {
+    if let Some(stream) = state
+        .streams
+        .lock()
+        .map_err(|_| "Event streams are unavailable")?
+        .remove(&stream_id)
+    {
+        stream.stop.store(true, Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 /// Paths on a connected machine, as the desktop addresses them.
@@ -856,6 +1199,154 @@ mod tests {
         std::fs::remove_file(state_file::backup_path(&path)).unwrap();
         assert!(read(&path).unwrap().is_empty());
         assert_eq!(state_file::corrupt_copies(&path).len(), 2);
+    }
+
+    #[test]
+    fn sse_frames_split_across_reads_and_skip_keepalives() {
+        let mut parser = SseParser::default();
+        let mut out = Vec::new();
+        parser
+            .push(
+                b": keepalive\n\nid: 3\nevent: session\ndata: {\"rev\"",
+                &mut out,
+            )
+            .unwrap();
+        assert!(out.is_empty());
+        parser
+            .push(b":3}\n\nevent: resync\r\ndata: {}\r\n\r\n", &mut out)
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                ("session".to_string(), "{\"rev\":3}".to_string()),
+                ("resync".to_string(), "{}".to_string()),
+            ]
+        );
+        let mut huge = SseParser::default();
+        assert!(huge
+            .push(&vec![b'x'; MAX_EVENT_FRAME_BYTES + 1], &mut out)
+            .is_err());
+    }
+
+    /// Yields its chunks, then read timeouts until `stop` is set.
+    struct Scripted<'a> {
+        chunks: std::collections::VecDeque<&'static [u8]>,
+        stop_after: Option<&'a AtomicBool>,
+        timeouts: usize,
+    }
+    impl Read for Scripted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(chunk) = self.chunks.pop_front() {
+                buf[..chunk.len()].copy_from_slice(chunk);
+                return Ok(chunk.len());
+            }
+            self.timeouts += 1;
+            if self.timeouts == 3 {
+                if let Some(stop) = self.stop_after {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+            if self.timeouts > 10 {
+                return Ok(0);
+            }
+            Err(std::io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    #[test]
+    fn a_stopped_reader_exits_after_a_read_timeout_without_ending_in_error() {
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let reader = Scripted {
+            chunks: [&b"event: session\ndata: 1\n\n"[..]].into(),
+            stop_after: Some(&stop),
+            timeouts: 0,
+        };
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, data| {
+            seen.push(format!("{event}:{data}"))
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(seen, ["session:1"]);
+
+        // Without a stop, timeouts are waited through and a close is an error.
+        let idle = AtomicBool::new(false);
+        let reader = Scripted {
+            chunks: Default::default(),
+            stop_after: None,
+            timeouts: 0,
+        };
+        assert_eq!(
+            pump_events(reader, &idle, EVENTS_IDLE_LIMIT, |_, _| {}),
+            Err("The host closed the event stream".into())
+        );
+
+        // A socket that goes silent past the idle limit is given up on.
+        let reader = Scripted {
+            chunks: [&b": keepalive\n\n"[..]].into(),
+            stop_after: None,
+            timeouts: 0,
+        };
+        assert_eq!(
+            pump_events(reader, &idle, Duration::ZERO, |_, _| {}),
+            Err("The host stopped responding".into())
+        );
+    }
+
+    #[test]
+    fn event_urls_carry_the_cursor_but_never_the_credential() {
+        assert_eq!(
+            events_url("http://127.0.0.1:4000", "env", Some("a b"), Some(7)).unwrap(),
+            "http://127.0.0.1:4000/events?environmentId=env&sessionId=a+b&afterRev=7"
+        );
+        assert_eq!(
+            events_url("https://host.example", "env", None, None).unwrap(),
+            "https://host.example/events?environmentId=env"
+        );
+    }
+
+    #[test]
+    fn event_streams_follow_no_redirects_and_report_host_errors() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for response in [
+                "HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\nContent-Length: 0\r\n\r\n",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"error\":\"nope\"}\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: ready\ndata: {}\n\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]).to_string();
+                assert!(request.starts_with("GET /events "));
+                assert!(request.contains("Authorization: Bearer token"));
+                stream.write_all(response.as_bytes()).unwrap();
+                if response.contains("event: ready") {
+                    // Idle past several read timeouts, as between keepalives.
+                    std::thread::sleep(Duration::from_millis(1_600));
+                    stream.write_all(b"event: session\ndata: {}\n\n").unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            open_events(&url, "token").unwrap_err(),
+            "Host returned HTTP 302"
+        );
+        assert_eq!(
+            open_events(&url, "token").unwrap_err(),
+            "Host rejected request: nope"
+        );
+        let reader = open_events(&url, "token").unwrap().into_reader();
+        let mut seen = Vec::new();
+        let stop = AtomicBool::new(false);
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, _| {
+            seen.push(event.to_string())
+        });
+        assert!(result.is_err());
+        assert_eq!(seen, ["ready", "session"]);
+        server.join().unwrap();
     }
 
     #[test]

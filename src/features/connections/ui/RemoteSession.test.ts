@@ -22,6 +22,15 @@ import type {
 } from "../model/protocol";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const eventListeners = vi.hoisted(
+  () => new Set<(event: { payload: unknown }) => void>(),
+);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (_name: string, handler: (event: { payload: unknown }) => void) => {
+    eventListeners.add(handler);
+    return () => eventListeners.delete(handler);
+  }),
+}));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
@@ -122,6 +131,9 @@ let currentBranch: string;
 let createdBranch: string | undefined;
 let createdWorktree: string | undefined;
 let deletedSessions: string[];
+let capabilities: string[];
+let syncs: number;
+let streams: { streamId: string; sessionId: string; afterRev?: number; closed: boolean }[];
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -137,6 +149,10 @@ beforeEach(() => {
   createdBranch = undefined;
   createdWorktree = undefined;
   deletedSessions = [];
+  capabilities = ["attachments.upload", "sessions.plan", "sessions.draft"];
+  syncs = 0;
+  streams = [];
+  eventListeners.clear();
   catalog = { models: { codex: [gpt] }, errors: {} };
   providers = ["codex"];
   projectKey = rememberRemoteProject("env", {
@@ -147,6 +163,15 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (command, input) => {
     if (command === "remote_machines") return [machine];
+    if (command === "remote_events_open") {
+      streams.push({ ...(input as (typeof streams)[number]), closed: false });
+      return undefined;
+    }
+    if (command === "remote_events_close") {
+      const { streamId } = input as { streamId: string };
+      streams.find((stream) => stream.streamId === streamId)!.closed = true;
+      return undefined;
+    }
     if (command !== "remote_request") return undefined;
     const { method, params } = input as {
       method: string;
@@ -163,7 +188,7 @@ beforeEach(() => {
         environmentId: "env",
         name: "home",
         providers,
-        capabilities: ["attachments.upload", "sessions.plan", "sessions.draft"],
+        capabilities,
       };
     if (method === "models.list") {
       if (catalog instanceof Error) throw catalog.message;
@@ -236,6 +261,7 @@ beforeEach(() => {
       };
     }
     if (method === "sessions.sync") {
+      syncs++;
       if (syncDelay) await syncDelay;
       return { kind: "snapshot", value: host };
     }
@@ -1106,4 +1132,180 @@ it("ignores a late create response after its tab has switched conversations", as
   expect(remoteSessionFor("shell")).toBe("different-session");
   expect(commands.map((command) => command.type)).toEqual(["create"]);
   expect(container.textContent).not.toContain("Pending first message");
+});
+
+/** A host conversation that is mid-turn, which a polling tab re-reads every 750ms. */
+function runningHost(id: string) {
+  dispatch({
+    type: "create",
+    commandId: `create-${id}`,
+    projectId: "project",
+    harness: "codex",
+    model: gpt.id,
+    runtimeMode: "supervised",
+  });
+  host = {
+    ...host!,
+    revision: 4,
+    status: "running",
+    session: {
+      ...host!.session,
+      id,
+      busy: true,
+      blocks: [{ id: "question", role: "user", text: "Earlier message" }],
+    },
+  };
+  rememberRemoteSession("shell", id);
+}
+/** Sends a frame from the native reader of the latest stream. */
+async function push(event: string, data?: unknown, streamId = streams.at(-1)!.streamId) {
+  await act(async () => {
+    for (const listener of eventListeners)
+      listener({
+        payload: {
+          streamId,
+          event,
+          ...(data === undefined ? {} : { data: JSON.stringify(data) }),
+        },
+      });
+  });
+  await settle();
+}
+/** The host's change since `base`, as `GET /events` sends it. */
+function delta(base: number, next: HostSession) {
+  const { session: { blocks, ...session }, ...rest } = next;
+  return {
+    sessionId: next.session.id,
+    rev: next.revision,
+    sync: {
+      kind: "delta",
+      base,
+      value: { ...rest, session },
+      blockIds: blocks.map((block) => block.id),
+      blocks: blocks.slice(-1),
+    },
+  };
+}
+const wait = (ms: number) =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+
+it("applies a host's pushed changes at once instead of polling", async () => {
+  capabilities = [...capabilities, "events.sse"];
+  runningHost("pushed-session");
+  await render();
+  expect(container.textContent).toContain("Earlier message");
+  expect(syncs).toBe(1);
+  expect(streams).toMatchObject([{ sessionId: "pushed-session", afterRev: 4, closed: false }]);
+
+  const before = host!;
+  host = {
+    ...before,
+    revision: 5,
+    session: {
+      ...before.session,
+      blocks: [
+        ...before.session.blocks,
+        { id: "reply", role: "assistant", text: "Pushed reply" },
+      ],
+    },
+  };
+  await push("ready", { sessionId: "pushed-session", rev: 4 });
+  await push("session", delta(4, host));
+  expect(container.textContent).toContain("Pushed reply");
+  // Frames for another stream are not this tab's.
+  await push("session", delta(5, { ...host, revision: 6 }), "other-stream");
+  // A running turn no longer re-reads the session every 750ms.
+  await wait(1_000);
+  expect(syncs).toBe(1);
+
+  act(() => root.unmount());
+  expect(streams[0].closed).toBe(true);
+  root = createRoot(container);
+});
+
+it("catches up through sessions.sync when a push does not apply or the host asks", async () => {
+  capabilities = [...capabilities, "events.sse"];
+  runningHost("resync-session");
+  await render();
+  expect(syncs).toBe(1);
+  host = {
+    ...host!,
+    revision: 9,
+    session: {
+      ...host!.session,
+      blocks: [
+        ...host!.session.blocks,
+        { id: "missed", role: "assistant", text: "Missed while away" },
+      ],
+    },
+  };
+  // A delta on a revision this tab never saw is read again in full.
+  await push("session", delta(8, host));
+  expect(syncs).toBe(2);
+  expect(container.textContent).toContain("Missed while away");
+  await push("resync", { sessionId: "resync-session", reason: "window" });
+  expect(syncs).toBe(3);
+  expect(streams).toHaveLength(1);
+});
+
+it("falls back to polling when the stream ends and reopens it after catching up", async () => {
+  capabilities = [...capabilities, "events.sse"];
+  runningHost("ended-session");
+  await render();
+  expect(streams).toHaveLength(1);
+  await push("end");
+  await wait(400);
+  // The dropped stream's gap is caught up at once, then polled until it reopens.
+  expect(syncs).toBe(2);
+  await wait(800);
+  expect(syncs).toBe(3);
+  await wait(2_000);
+  expect(streams.length).toBeGreaterThanOrEqual(2);
+  expect(streams.at(-1)).toMatchObject({ sessionId: "ended-session", closed: false });
+});
+
+it("keeps polling a host without live events", async () => {
+  runningHost("polled-session");
+  await render();
+  expect(syncs).toBe(1);
+  await wait(1_000);
+  expect(syncs).toBeGreaterThanOrEqual(2);
+  expect(streams).toEqual([]);
+});
+
+it("keeps a worktree conversation's folder when its draft is pushed before the receipt", async () => {
+  capabilities = [...capabilities, "events.sse"];
+  runningHost("worktree-draft-session");
+  host = {
+    ...host!,
+    status: "idle",
+    session: { ...host!.session, busy: false, cwd: "/home/me/repo-worktrees/dev" },
+  };
+  const onOpenFile = vi.fn();
+  await render(shell(), { onOpenFile });
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  let release = () => {};
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const { method, params } = (input ?? {}) as { method?: string; params?: HostCommand };
+    if (method !== "commands.dispatch" || params?.type !== "draft")
+      return base(command, input);
+    const receipt = dispatch(params);
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return receipt;
+  });
+  const before = host!.revision;
+  await saveDraft("Review this later");
+  await push("session", delta(before, host!));
+  await act(async () => release());
+  await settle();
+  expect(byLabel("Send remote draft")).not.toBeNull();
+  await act(async () => byLabel("Open transcript file")!.click());
+  expect(onOpenFile).toHaveBeenCalledWith(
+    "remote://env/home/me/repo-worktrees/dev/src/app.ts",
+  );
+  expect(syncs).toBe(1);
 });

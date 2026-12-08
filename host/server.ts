@@ -17,7 +17,7 @@ import {
   type HostModelCatalog,
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
-import { HostEngine } from "./engine";
+import { HostEngine, type HostLiveEvent } from "./engine";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
@@ -155,6 +155,161 @@ async function body(
   return value as Record<string, unknown>;
 }
 
+const EVENT_KEEPALIVE_MS = 15_000;
+/** Larger changes are read through `sessions.sync`, which chunks them. */
+const MAX_EVENT_BYTES = 1024 * 1024;
+/** A client this far behind reading is told to resync instead of buffering. */
+const MAX_PENDING_EVENT_BYTES = 4 * 1024 * 1024;
+
+const bearer = (request: IncomingMessage) =>
+  request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+
+/**
+ * `GET /events?afterRev=<n>&sessionId=<id>`: committed session changes as
+ * server-sent events, for desktops that would otherwise poll `sessions.sync`.
+ *
+ * Every `session` event carries the session's revision as `rev` (and SSE
+ * `id`) and a `sync` that applies on top of revision `rev - 1`. With a
+ * `sessionId` and `afterRev`, the stream first catches the client up from the
+ * event journal; a client outside that window, or one the host cannot keep up
+ * with, receives `resync` and reads `sessions.sync` again. Without a
+ * `sessionId`, every session's changes are sent live and an `afterRev` only
+ * yields `resync`, because revisions are per session.
+ */
+function serveEvents(
+  engine: HostEngine,
+  request: IncomingMessage,
+  response: ServerResponse,
+  serialized: WeakMap<HostLiveEvent, string>,
+  keepaliveMs: number,
+): void {
+  const deny = (status: number, error: string) =>
+    response
+      .writeHead(status, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      })
+      .end(JSON.stringify({ error } satisfies HostRpcResponse));
+  // As with `/rpc`: desktop native HTTP only, never a browser origin.
+  if (request.headers.origin || request.method !== "GET")
+    return void deny(403, "Unsupported request origin or route");
+  const token = bearer(request);
+  if (!token || !engine.store.authenticated(token))
+    return void deny(401, "Device credential is invalid or revoked");
+  const query = new URL(request.url ?? "", "http://host").searchParams;
+  const environmentId = query.get("environmentId");
+  if (environmentId !== null && environmentId !== engine.store.environmentId)
+    return void deny(409, "Host identity changed; reconnect this machine explicitly");
+  const cursor = query.get("afterRev");
+  if (cursor !== null && !/^\d{1,15}$/.test(cursor))
+    return void deny(400, "Invalid event cursor");
+  const afterRev = cursor === null ? undefined : Number(cursor);
+  const sessionId = query.get("sessionId") ?? undefined;
+  if (
+    sessionId !== undefined &&
+    (!sessionId || sessionId.length > 128 || sessionId.includes("\0"))
+  )
+    return void deny(400, "Invalid session ID");
+  let current: number | undefined;
+  if (sessionId) {
+    try {
+      current = engine.store.session(sessionId).revision;
+    } catch {
+      return void deny(404, "Session not found on this machine");
+    }
+  }
+
+  // Close-delimited rather than chunked: the desktop reads it with short read
+  // timeouts, and a timeout between chunk headers could desynchronize it.
+  response.removeHeader("Transfer-Encoding");
+  response.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Accel-Buffering": "no",
+    Connection: "close",
+  });
+  request.socket.setNoDelay(true);
+  response.flushHeaders();
+
+  /** The last revision this client holds, per session. */
+  const known = new Map<string, number>();
+  let behind = false;
+  const write = (frame: string) => {
+    if (!response.write(frame) && response.writableLength > MAX_PENDING_EVENT_BYTES)
+      behind = true;
+  };
+  const resync = (reason: string, id = sessionId) => {
+    if (id) known.delete(id);
+    else known.clear();
+    write(`event: resync\ndata: ${JSON.stringify({ sessionId: id, reason })}\n\n`);
+  };
+  const frame = (event: HostLiveEvent) => {
+    let data = serialized.get(event);
+    if (data === undefined) {
+      data = JSON.stringify(event);
+      serialized.set(event, data);
+    }
+    return data;
+  };
+  const deliver = (event: HostLiveEvent) => {
+    if ((sessionId && event.sessionId !== sessionId) || behind) return;
+    // A revoked device gets nothing more, not even until the next keepalive.
+    if (!engine.store.authenticated(token)) return void response.end();
+    if (event.type === "deleted") {
+      known.delete(event.sessionId);
+      write(`event: deleted\ndata: ${frame(event)}\n\n`);
+      return;
+    }
+    const last = known.get(event.sessionId);
+    if (last !== undefined && event.rev <= last) return;
+    // A missed revision cannot be applied as a delta on what the client has.
+    if (last !== undefined && event.sync.kind === "delta" && event.sync.base !== last)
+      return resync("gap", event.sessionId);
+    const data = frame(event);
+    if (data.length > MAX_EVENT_BYTES) return resync("large", event.sessionId);
+    known.set(event.sessionId, event.rev);
+    write(`id: ${event.rev}\nevent: session\ndata: ${data}\n\n`);
+  };
+  // Subscribing and reading the catch-up happen in one turn of the event
+  // loop, so no commit can fall between them.
+  const unsubscribe = engine.subscribe(deliver);
+  const onDrain = () => {
+    if (!behind) return;
+    behind = false;
+    resync("overflow");
+  };
+  response.on("drain", onDrain);
+  const keepalive = setInterval(() => {
+    // A device revoked while streaming loses the stream with its credential.
+    if (!engine.store.authenticated(token)) return void response.end();
+    response.write(": keepalive\n\n");
+  }, keepaliveMs);
+  keepalive.unref?.();
+  response.once("close", () => {
+    clearInterval(keepalive);
+    unsubscribe();
+    response.off("drain", onDrain);
+  });
+
+  if (afterRev !== undefined) {
+    if (!sessionId) resync("cursor");
+    else if (!engine.store.journalCovers(sessionId, afterRev)) resync("window");
+    else if (afterRev < current!) {
+      const value = engine.store.session(sessionId);
+      deliver({
+        type: "session",
+        sessionId,
+        projectId: value.projectId,
+        rev: current!,
+        sync: engine.store.sync(sessionId, afterRev),
+      });
+    } else known.set(sessionId, afterRev);
+  }
+  write(`event: ready\ndata: ${JSON.stringify({ sessionId, rev: current })}\n\n`);
+}
+
 /** Identifies each installed provider CLI. An update changes its real path or
  * modification time, which invalidates the catalog the old version reported. */
 async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
@@ -192,6 +347,7 @@ export function createHostServer(
   initialProviders: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
   detectProviders: () => Promise<RemoteProvider[]> = detectHostProviders,
+  options: { keepaliveMs?: number } = {},
 ) {
   let providers = initialProviders;
   let refreshing: Promise<RemoteProvider[]> | undefined;
@@ -214,6 +370,7 @@ export function createHostServer(
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
   >();
   const transfers = new SyncTransfers();
+  const serialized = new WeakMap<HostLiveEvent, string>();
   const workspace = new WorkspaceCommands(
     engine.store,
     (projectIds, action) => engine.withIdleProject(projectIds, action),
@@ -271,6 +428,16 @@ export function createHostServer(
         lifecycle(request, response);
         return;
       }
+      if (request.url?.split("?")[0] === "/events") {
+        serveEvents(
+          engine,
+          request,
+          response,
+          serialized,
+          options.keepaliveMs ?? EVENT_KEEPALIVE_MS,
+        );
+        return;
+      }
       response.setHeader("Content-Type", "application/json");
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("X-Content-Type-Options", "nosniff");
@@ -289,9 +456,7 @@ export function createHostServer(
             );
           return;
         }
-        const token = request.headers.authorization?.match(
-          /^Bearer ([A-Za-z0-9_-]{43})$/,
-        )?.[1];
+        const token = bearer(request);
         if (!token || !engine.store.authenticated(token)) {
           response.writeHead(401).end(
             JSON.stringify({
@@ -361,6 +526,8 @@ export function createHostServer(
                 "usage.claude",
                 // Usage on a setup-token or ended login, read through Claude Code.
                 "usage.claudeCode",
+                // `GET /events`: live session changes as server-sent events.
+                "events.sse",
               ],
             };
             break;
@@ -439,7 +606,7 @@ export function createHostServer(
             const current = engine.store.session(sessionId);
             if (current.projectId !== params.projectId)
               throw new Error("Session does not belong to this project");
-            engine.store.deleteSession(sessionId);
+            engine.deleteSession(sessionId);
             result = { deleted: true };
             break;
           }

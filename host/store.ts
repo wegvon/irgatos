@@ -303,6 +303,19 @@ export class HostStore {
     };
   }
 
+  /** Whether the event journal still holds every revision after `after`, so
+   * a client at that revision can catch up without a full resync. */
+  journalCovers(id: string, after: number): boolean {
+    const { revision } = this.session(id);
+    if (after > revision) return false;
+    return (
+      after === revision ||
+      !!this.db
+        .prepare("SELECT 1 FROM events WHERE session_id=? AND revision=?")
+        .get(id, after + 1)
+    );
+  }
+
   issueDevice(name: string): { id: string; token: string } {
     const id = randomUUID();
     const token = randomBytes(32).toString("base64url");
