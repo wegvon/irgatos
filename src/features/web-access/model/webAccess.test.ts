@@ -20,11 +20,14 @@ import type {
 } from "./protocol";
 import {
   WEB_TRANSCRIPT_LIMIT,
+  WEB_TRANSCRIPT_MAX,
   handleWebAccess,
   ownerName,
   resetWebAccessCacheForTest,
+  transcriptLimit,
   webBlock,
   type WebAccessDeps,
+  type WebRemoteCatalog,
 } from "./webAccess";
 
 function chat(id: string, patch: Partial<Session> = {}): Session {
@@ -1277,5 +1280,235 @@ describe("ownerName", () => {
     expect(ownerName("/Users/turel/")).toBe("Turel");
     expect(ownerName("C:\\Users\\ada")).toBe("Ada");
     expect(ownerName("")).toBe("");
+  });
+});
+
+describe("transcriptLimit", () => {
+  it("keeps a small page small and caps a large one", () => {
+    expect(transcriptLimit(1)).toBe(1);
+    expect(transcriptLimit("8")).toBe(8);
+    expect(transcriptLimit(5.9)).toBe(5);
+    expect(transcriptLimit(undefined)).toBe(WEB_TRANSCRIPT_LIMIT);
+    expect(transcriptLimit(0)).toBe(WEB_TRANSCRIPT_LIMIT);
+    expect(transcriptLimit(-3)).toBe(WEB_TRANSCRIPT_LIMIT);
+    expect(transcriptLimit(999)).toBe(999);
+    expect(transcriptLimit(999_999)).toBe(WEB_TRANSCRIPT_MAX);
+  });
+
+  it("sends only the blocks a short read asks for", async () => {
+    const blocks: Block[] = Array.from({ length: 100 }, (_, index) => ({
+      id: `m${index}`,
+      role: "assistant",
+      text: `reply ${index}`,
+    }));
+    const view = (await handleWebAccess(deps([chat("a", { blocks })]), "session", {
+      id: "a",
+      limit: "5",
+    })) as WebSession;
+    expect(view.blocks.map((block) => block.id)).toEqual([
+      "m95",
+      "m96",
+      "m97",
+      "m98",
+      "m99",
+    ]);
+    expect(view.omitted).toBe(95);
+  });
+});
+
+describe("chats and projects on another machine", () => {
+  const remoteCwd = "remote://env-1/home/me/app";
+  const effort = {
+    id: "effort",
+    label: "Effort",
+    kind: "select" as const,
+    value: "medium",
+    options: [
+      { value: "medium", label: "Medium" },
+      { value: "high", label: "High" },
+    ],
+  };
+  const catalog: WebRemoteCatalog = {
+    harnesses: ["vibe", "antigravity"],
+    models: {
+      vibe: [
+        { id: "devstral", harness: "vibe", name: "Devstral" },
+        { id: "mistral-large", harness: "vibe", name: "Large", settings: [effort] },
+      ],
+      antigravity: [{ id: "gemini-pro", harness: "antigravity", name: "Gemini Pro" }],
+    },
+  };
+
+  function remoteSetup(patch: Partial<Session> = {}) {
+    const session = chat("r", {
+      cwd: remoteCwd,
+      harness: "vibe",
+      model: "devstral",
+      runtimeMode: "supervised",
+      modelSettings: {},
+      ...patch,
+    });
+    const d = deps([session]);
+    const remote = {
+      catalog: vi.fn(async () => catalog),
+      configure: vi.fn(async () => {}),
+      rename: vi.fn(async () => {}),
+    };
+    d.remote = remote;
+    d.projects = () => ["/Users/me/code/shop", remoteCwd];
+    return { d, remote, session };
+  }
+
+  it("applies model, effort and access on the host instead of the Mac", async () => {
+    const { d, remote } = remoteSetup();
+    expect(
+      await handleWebAccess(d, "setModel", {
+        sessionId: "r",
+        harness: "vibe",
+        model: "mistral-large",
+        effort: "high",
+      }),
+    ).toEqual({ model: "mistral-large", effort: "high" });
+    expect(remote.configure).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "r" }),
+      {
+        model: "mistral-large",
+        modelSettings: { effort: "high" },
+        runtimeMode: "supervised",
+      },
+    );
+    await handleWebAccess(d, "setMode", { sessionId: "r", mode: "auto" });
+    expect(remote.configure).toHaveBeenLastCalledWith(expect.anything(), {
+      model: "devstral",
+      modelSettings: {},
+      runtimeMode: "auto",
+    });
+    expect(remote.catalog).toHaveBeenCalledWith(remoteCwd);
+    expect(d.setModel).not.toHaveBeenCalled();
+    expect(d.setModelSettings).not.toHaveBeenCalled();
+    expect(d.setRuntimeMode).not.toHaveBeenCalled();
+  });
+
+  it("checks effort against the host's catalog", async () => {
+    const { d, remote } = remoteSetup({ model: "mistral-large" });
+    await handleWebAccess(d, "setEffort", { sessionId: "r", value: "high" });
+    expect(remote.configure).toHaveBeenLastCalledWith(expect.anything(), {
+      model: "mistral-large",
+      modelSettings: { effort: "high" },
+      runtimeMode: "supervised",
+    });
+    await expect(
+      handleWebAccess(d, "setEffort", { sessionId: "r", value: "max" }),
+    ).rejects.toThrow("no such effort");
+    expect(d.setModelSettings).not.toHaveBeenCalled();
+  });
+
+  it("refuses models and providers the host does not offer", async () => {
+    const { d, remote } = remoteSetup();
+    // The Mac has opus; the host does not.
+    await expect(
+      handleWebAccess(d, "setModel", { sessionId: "r", harness: "vibe", model: "opus" }),
+    ).rejects.toThrow("not available on this chat's machine");
+    await expect(
+      handleWebAccess(d, "setModel", { sessionId: "r", harness: "claude", model: "opus" }),
+    ).rejects.toThrow("keeps its provider");
+    expect(remote.configure).not.toHaveBeenCalled();
+  });
+
+  it("passes the host's errors on instead of a quiet success", async () => {
+    const { d, remote } = remoteSetup();
+    remote.configure.mockRejectedValue(
+      new Error("Wait for the current turn before changing settings"),
+    );
+    await expect(
+      handleWebAccess(d, "setMode", { sessionId: "r", mode: "auto" }),
+    ).rejects.toThrow("Wait for the current turn");
+    await expect(
+      handleWebAccess(d, "setModel", { sessionId: "r", harness: "vibe", model: "devstral" }),
+    ).rejects.toThrow("Wait for the current turn");
+    remote.rename.mockRejectedValue(new Error("Session does not belong to this project"));
+    await expect(
+      handleWebAccess(d, "renameChat", { id: "r", title: "New name" }),
+    ).rejects.toThrow("does not belong");
+    expect(d.rename).not.toHaveBeenCalled();
+  });
+
+  it("renames on the host", async () => {
+    const { d, remote } = remoteSetup();
+    await handleWebAccess(d, "renameChat", { id: "r", title: "  Ship it " });
+    expect(remote.rename).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "r" }),
+      "Ship it",
+    );
+    expect(d.rename).not.toHaveBeenCalled();
+  });
+
+  it("fails loudly where no host route is wired", async () => {
+    const { d } = remoteSetup();
+    delete d.remote;
+    await expect(
+      handleWebAccess(d, "setMode", { sessionId: "r", mode: "auto" }),
+    ).rejects.toThrow("another machine");
+    await expect(
+      handleWebAccess(d, "renameChat", { id: "r", title: "x" }),
+    ).rejects.toThrow("another machine");
+    expect(d.setRuntimeMode).not.toHaveBeenCalled();
+    expect(d.rename).not.toHaveBeenCalled();
+  });
+
+  it("refuses allow-all on a running remote chat rather than faking it", async () => {
+    const { d, remote } = remoteSetup({ blocks: [sent, approval], busy: true });
+    await expect(
+      handleWebAccess(d, "approval", { sessionId: "r", requestId: 7, decision: "allowAll" }),
+    ).rejects.toThrow("cannot switch to full access");
+    expect(d.approve).not.toHaveBeenCalled();
+    expect(d.setRuntimeMode).not.toHaveBeenCalled();
+    expect(remote.configure).not.toHaveBeenCalled();
+    await handleWebAccess(d, "approval", { sessionId: "r", requestId: 7, decision: "allow" });
+    expect(d.approve).toHaveBeenCalledWith("r", 7, "allow");
+  });
+
+  it("starts a remote chat on what that machine offers", async () => {
+    const { d, remote } = remoteSetup();
+    await handleWebAccess(d, "newChat", {
+      cwd: remoteCwd,
+      text: "a",
+      harness: "vibe",
+      model: "mistral-large",
+      effort: "high",
+    });
+    expect(d.launch.mock.calls.at(-1)?.[0]).toMatchObject({
+      cwd: remoteCwd,
+      harness: "vibe",
+      model: "mistral-large",
+      modelSettings: { effort: "high" },
+    });
+    expect(remote.catalog).toHaveBeenCalledWith(remoteCwd);
+    // The Mac has codex and opus; this machine does not.
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "b", harness: "codex" }),
+    ).rejects.toThrow(`No provider "codex" on this project's machine. Use one of: vibe, antigravity.`);
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "c", harness: "vibe", model: "opus" }),
+    ).rejects.toThrow(`No model "opus" for vibe on this project's machine`);
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "d", harness: "vibe", model: "devstral", effort: "high" }),
+    ).rejects.toThrow("no effort levels");
+    // The Mac's default provider for the project (claude) is not on the host.
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "e" }),
+    ).rejects.toThrow("This project's machine has no claude");
+    expect(d.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists a remote project's catalog when the models read names it", async () => {
+    const { d } = remoteSetup();
+    const result = (await handleWebAccess(d, "models", { cwd: remoteCwd })) as WebModels;
+    expect(result.harnesses.map(({ harness, models }) => ({ harness, ids: models.map((m) => m.id) }))).toEqual([
+      { harness: "vibe", ids: ["devstral", "mistral-large"] },
+      { harness: "antigravity", ids: ["gemini-pro"] },
+    ]);
+    const local = (await handleWebAccess(d, "models", {})) as WebModels;
+    expect(local.harnesses.map((entry) => entry.harness)).toEqual(["claude", "codex"]);
   });
 });

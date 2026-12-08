@@ -626,12 +626,17 @@ export const TOOLS: Tool[] = [
       for (const key of ['harness', 'mode', 'worktree', 'effort'] as const)
         if (str(args, key, false)) body[key] = args[key];
       const asked = str(args, 'model', false);
+      const project = str(args, 'project', false);
+      // A remote project runs what its own machine offers, not the local catalog.
       if (asked)
         Object.assign(
           body,
-          pickModel(await client.read<Json>('models'), asked, str(args, 'harness', false) || undefined),
+          pickModel(
+            await client.read<Json>('models', project.startsWith(REMOTE_PREFIX) ? { cwd: project } : {}),
+            asked,
+            str(args, 'harness', false) || undefined,
+          ),
         );
-      const project = str(args, 'project', false);
       if (project) {
         body.cwd = project;
         body.worktree ??= 'auto';

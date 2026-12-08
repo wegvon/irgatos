@@ -188,6 +188,28 @@ describe('tools', () => {
     ]);
   });
 
+  it('picks a remote project\'s model from that machine\'s catalog', async () => {
+    const project = 'remote://box/home/me/app';
+    const hostModels = {
+      harnesses: [{ harness: 'vibe', title: 'Mistral Vibe', models: [{ id: 'vibe:devstral', name: 'Devstral' }] }],
+    };
+    const { ctx, calls } = fakeApp({ models: hostModels, newChat: { sessionId: 's9' } });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project, model: 'devstral' });
+    expect(calls[0]).toMatchObject({ method: 'GET' });
+    expect(new URL(calls[0].url).searchParams.get('cwd')).toBe(project);
+    expect(calls[1].body).toMatchObject({ cwd: project, harness: 'vibe', model: 'vibe:devstral' });
+
+    // A model only the local Mac has is refused before anything starts.
+    const missing = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project, model: 'opus' });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain('No model "opus". Use one of: vibe:devstral (Devstral).');
+    expect(calls.filter((call) => call.url.includes('/api/newChat'))).toHaveLength(1);
+
+    // A local project keeps reading the local catalog.
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', model: 'devstral' });
+    expect(calls.at(-2)!.url).not.toContain('cwd=');
+  });
+
   it('lists and deletes worktrees on a host', async () => {
     const project = 'remote://box/home/me/app';
     const { ctx, calls } = fakeApp({
