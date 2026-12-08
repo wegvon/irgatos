@@ -16,6 +16,7 @@
 //!   pid       the shell's pid (the agent's process group)
 //!   token     the app-access credential the agent was started with
 //!   access    present while the current turn may use app actions
+//!   meta      the folder and provider account the agent was started with
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -26,7 +27,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 /// The shell that owns the agent. It opens the FIFO read-write, so the agent
@@ -63,6 +64,12 @@ pub(crate) fn dir(app: &AppHandle, session_id: &str) -> Option<PathBuf> {
         .flatten()
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Meta {
+    pub cwd: PathBuf,
+    pub account: Option<crate::harness::HarnessAccount>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Files {
     pub dir: PathBuf,
@@ -95,6 +102,19 @@ impl Files {
     }
     fn access(&self) -> PathBuf {
         self.dir.join("access")
+    }
+    fn meta(&self) -> PathBuf {
+        self.dir.join("meta")
+    }
+
+    /// Records where the agent runs and which account it uses, so a later app
+    /// still guards its worktree and ends it with its account.
+    pub fn save_meta(&self, meta: &Meta) -> io::Result<()> {
+        write_private(&self.meta(), &serde_json::to_vec(meta)?)
+    }
+
+    pub fn saved_meta(&self) -> Option<Meta> {
+        serde_json::from_slice(&fs::read(self.meta()).ok()?).ok()
     }
 
     pub fn exit_code(&self) -> Option<Option<i32>> {
@@ -383,11 +403,16 @@ pub(crate) struct Resume {
     pub out_from: u64,
     /// Lines the previous app wrote during this turn.
     pub inputs: Vec<String>,
+    /// Absent for an agent started by an app that did not record it.
+    pub meta: Option<Meta>,
 }
 
 pub(crate) fn resume(app: &AppHandle, session_id: &str) -> Result<Resume, String> {
     let dir = dir(app, session_id).ok_or("This chat was not kept running")?;
-    let files = Files { dir };
+    resume_files(Files { dir })
+}
+
+pub(crate) fn resume_files(files: Files) -> Result<Resume, String> {
     let pid = files
         .saved_pid()
         .ok_or("This chat was not kept running")?;
@@ -400,11 +425,13 @@ pub(crate) fn resume(app: &AppHandle, session_id: &str) -> Result<Resume, String
             inputs = text.lines().map(str::to_string).collect();
         }
     }
+    let meta = files.saved_meta();
     Ok(Resume {
         files,
         pid,
         out_from,
         inputs,
+        meta,
     })
 }
 

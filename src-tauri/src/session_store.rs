@@ -287,8 +287,10 @@ pub fn session_upsert(
     }
     crate::secrets::scrub_saved(&app, &mut session.blocks);
 
+    // Git runs before the lock so a slow repository does not hold every save.
+    let git = crate::fs::git_info_for(&git_root(&session));
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
-    let summary = upsert_session(&conn, &session).map_err(|e| e.to_string())?;
+    let summary = upsert_session_with_git(&conn, &session, git).map_err(|e| e.to_string())?;
     drop(conn);
     if let Some(snapshots) = &store.snapshots {
         snapshots.after_save();
@@ -310,6 +312,20 @@ pub(crate) fn announce_saved(app: &AppHandle, window: &tauri::Window, summary: &
             "origin": window.label(),
         }),
     );
+}
+
+/// Origin of a change no window made, so every window refreshes.
+const STORE_ORIGIN: &str = "session-store";
+
+/// Announces revisions the store changed on its own, such as detaching
+/// sessions from a removed worktree.
+pub(crate) fn announce_revisions(app: &AppHandle, revisions: &[(String, i64)]) {
+    for (id, revision) in revisions {
+        let _ = app.emit(
+            SESSION_SAVED,
+            json!({ "sessionId": id, "revision": revision, "origin": STORE_ORIGIN }),
+        );
+    }
 }
 
 fn generated_image_paths(blocks: &Value) -> Vec<String> {
@@ -336,8 +352,9 @@ pub fn session_list_by_project(
     if cwd.trim().is_empty() {
         return Err("cwd is required".into());
     }
+    let git = crate::fs::git_info_for(&crate::fs::expand_home(&cwd));
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
-    list_by_project(&conn, &cwd).map_err(|e| e.to_string())
+    list_by_project_with_git(&conn, &cwd, &git).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -605,8 +622,9 @@ pub fn session_delete(
         crate::irgat_transcript::generated_image_paths(&conn, &session_id)
             .map_err(|e| e.to_string())?,
     );
-    delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
+    let released = delete_session(&conn, &session_id).map_err(|e| e.to_string())?;
     drop(conn);
+    announce_revisions(&app, &released);
     crate::secrets::end_session(&app, &session_id);
     if !image_paths.is_empty() {
         if let Err(error) = crate::fs::delete_generated_images_sync(&app, &image_paths) {
@@ -1215,9 +1233,45 @@ fn orchestration_summary(conn: &Connection, id: &str) -> rusqlite::Result<Option
     ))
 }
 
+/// The folder whose branch and repository label the session.
+fn git_root(session: &SessionUpsert) -> PathBuf {
+    crate::fs::expand_home(
+        session
+            .worktree_cwd
+            .as_deref()
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or(&session.cwd),
+    )
+}
+
 pub(crate) fn upsert_session(
     conn: &Connection,
     session: &SessionUpsert,
+) -> rusqlite::Result<SessionSummary> {
+    upsert_session_with_git(conn, session, crate::fs::git_info_for(&git_root(session)))
+}
+
+/// Saves in one write transaction, so another writer of the database (a
+/// second app) cannot change the row between the revision check and the
+/// write. A caller that already holds a transaction keeps it.
+fn upsert_session_with_git(
+    conn: &Connection,
+    session: &SessionUpsert,
+    git: crate::fs::GitInfo,
+) -> rusqlite::Result<SessionSummary> {
+    if !conn.is_autocommit() {
+        return write_session(conn, session, git);
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let summary = write_session(&tx, session, git)?;
+    tx.commit()?;
+    Ok(summary)
+}
+
+fn write_session(
+    conn: &Connection,
+    session: &SessionUpsert,
+    git: crate::fs::GitInfo,
 ) -> rusqlite::Result<SessionSummary> {
     let now = now_millis();
     let model_settings = serde_json::to_string(&session.model_settings)
@@ -1255,13 +1309,6 @@ pub(crate) fn upsert_session(
         .as_ref()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
-    let git = crate::fs::git_info_for(&crate::fs::expand_home(
-        session
-            .worktree_cwd
-            .as_deref()
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or(&session.cwd),
-    ));
     let branch = if session.worktree_removed {
         None
     } else {
@@ -1336,7 +1383,7 @@ pub(crate) fn upsert_session(
         .map(|(_, _, _, _, value, _)| *value != 0)
         .unwrap_or(false);
 
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO sessions (
            id, cwd, harness, model, model_settings, runtime_mode, title,
            provider_session_id, blocks_json, created_at, updated_at, branch,
@@ -1370,7 +1417,8 @@ pub(crate) fn upsert_session(
            sidebar_hidden = excluded.sidebar_hidden,
            pending_switch_json = excluded.pending_switch_json,
            revision = excluded.revision,
-           write_fingerprint = excluded.write_fingerprint",
+           write_fingerprint = excluded.write_fingerprint
+         WHERE sessions.revision = ?28",
         params![
             session.id,
             session.cwd,
@@ -1399,8 +1447,17 @@ pub(crate) fn upsert_session(
             pending_switch_json,
             revision,
             fingerprint,
+            session.base_revision.unwrap_or(stored_revision),
         ],
     )?;
+    if written == 0 {
+        let current = conn.query_row(
+            "SELECT revision FROM sessions WHERE id = ?1",
+            params![session.id],
+            |row| row.get(0),
+        )?;
+        return Err(stale_write(current));
+    }
 
     remember_worker_from_blocks(conn, &session.id, &session.blocks)?;
     Ok(SessionSummary {
@@ -1820,8 +1877,20 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
+#[cfg(test)]
 fn list_by_project(conn: &Connection, cwd: &str) -> rusqlite::Result<Vec<SessionSummary>> {
-    let git = crate::fs::git_info_for(&crate::fs::expand_home(cwd));
+    list_by_project_with_git(
+        conn,
+        cwd,
+        &crate::fs::git_info_for(&crate::fs::expand_home(cwd)),
+    )
+}
+
+fn list_by_project_with_git(
+    conn: &Connection,
+    cwd: &str,
+    git: &crate::fs::GitInfo,
+) -> rusqlite::Result<Vec<SessionSummary>> {
     let mut statement = conn.prepare(
         "SELECT id, cwd, harness, model, runtime_mode, title, provider_session_id,
                 created_at, updated_at, branch, archived, pinned,
@@ -2005,7 +2074,9 @@ fn optional_json(raw: Option<String>) -> Option<Value> {
     raw.and_then(|value| serde_json::from_str(&value).ok())
 }
 
-fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+/// Deletes the session and returns the workers it released with their new
+/// revisions.
+fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec<(String, i64)>> {
     let tx = conn.unchecked_transaction()?;
     let parent = worker_parent(&tx, session_id)?;
     // Ownership is also carried in transcripts for older clients. Release
@@ -2013,6 +2084,7 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
     let workers = tx.prepare("SELECT id, blocks_json FROM sessions WHERE id IN (SELECT session_id FROM orchestration_workers WHERE lead_id = ?1)")?
         .query_map([session_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut released = Vec::new();
     for (id, raw) in workers {
         let mut blocks: Value = serde_json::from_str(&raw).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -2026,10 +2098,14 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
                 }
             }
         }
-        tx.execute(
-            "UPDATE sessions SET blocks_json = ?1 WHERE id = ?2",
+        // A new revision refuses an older snapshot that still names the lead.
+        let revision = tx.query_row(
+            "UPDATE sessions SET blocks_json = ?1, revision = revision + 1,
+               write_fingerprint = NULL WHERE id = ?2 RETURNING revision",
             params![blocks.to_string(), id],
+            |row| row.get(0),
         )?;
+        released.push((id, revision));
     }
     tx.execute(
         "DELETE FROM orchestration_runs WHERE lead_id = ?1",
@@ -2113,7 +2189,8 @@ fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
         [session_id],
     )?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
-    tx.commit()
+    tx.commit()?;
+    Ok(released)
 }
 
 fn set_archived(conn: &Connection, session_id: &str, archived: bool) -> rusqlite::Result<()> {
@@ -2323,7 +2400,7 @@ pub(crate) fn now_millis() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, Authorization};
     use serde_json::json;
@@ -2473,6 +2550,86 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_writers_with_the_same_base_revision_save_once() {
+        let dir = std::env::temp_dir().join(format!("irgat-upsert-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.db");
+        let first = SessionStore::open(path.clone()).unwrap();
+        upsert_session(
+            &first.lock_conn().unwrap(),
+            &sample("chat", "/tmp/a", "Chat"),
+        )
+        .unwrap();
+        // Two apps on one database, each with windows that opened revision 1.
+        let second = SessionStore::open(path).unwrap();
+        let stores = [Arc::new(first), Arc::new(second)];
+        let writers = 8;
+        let barrier = Arc::new(std::sync::Barrier::new(writers));
+        let results: Vec<Result<SessionSummary, String>> = (0..writers)
+            .map(|index| {
+                let store = stores[index % 2].clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut session = sample("chat", "/tmp/a", &format!("Window {index}"));
+                    session.base_revision = Some(1);
+                    barrier.wait();
+                    upsert_session(&store.lock_conn().unwrap(), &session)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let saved: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(saved.len(), 1, "{results:?}");
+        assert_eq!(saved[0].revision, 2);
+        for refused in results.iter().filter_map(|r| r.as_ref().err()) {
+            assert_eq!(refused, &format!("{STALE_SESSION_WRITE}:2"));
+        }
+        let stored = get_session(&stores[1].lock_conn().unwrap(), "chat")
+            .unwrap()
+            .unwrap();
+        assert_eq!((stored.revision, &stored.title), (2, &saved[0].title));
+        drop(stores);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_inside_a_caller_transaction_still_checks_the_revision() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        upsert_session(&conn, &sample("chat", "/tmp/a", "Chat")).unwrap();
+        upsert_session(&conn, &sample("chat", "/tmp/a", "Newer")).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        let mut stale = sample("chat", "/tmp/a", "Stale");
+        stale.base_revision = Some(1);
+        let refused = upsert_session(&tx, &stale).unwrap_err().to_string();
+        assert_eq!(refused, format!("{STALE_SESSION_WRITE}:2"));
+        tx.commit().unwrap();
+        assert_eq!(get_session(&conn, "chat").unwrap().unwrap().title, "Newer");
+    }
+
+    #[test]
+    fn deleting_a_lead_refuses_stale_saves_of_its_released_workers() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        upsert_session(&conn, &sample("lead", "/tmp/a", "Lead")).unwrap();
+        let mut worker = sample("worker", "/tmp/a", "Worker");
+        worker.blocks =
+            json!([{ "id": "b1", "role": "user", "text": "task", "orchestrationLeadId": "lead" }]);
+        let opened = upsert_session(&conn, &worker).unwrap().revision;
+        let released = delete_session(&conn, "lead").unwrap();
+        assert_eq!(released, vec![("worker".to_string(), opened + 1)]);
+        // The worker's window still holds the snapshot naming the lead.
+        worker.base_revision = Some(opened);
+        let refused = upsert_session(&conn, &worker).unwrap_err().to_string();
+        assert_eq!(refused, format!("{STALE_SESSION_WRITE}:{}", opened + 1));
+        let stored = get_session(&conn, "worker").unwrap().unwrap();
+        assert!(stored.blocks[0].get("orchestrationLeadId").is_none());
+    }
+
+    #[test]
     fn closing_a_stale_window_cannot_revert_a_newer_transcript() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
@@ -2532,7 +2689,7 @@ mod tests {
         assert_eq!(upsert_session(&conn, &gone).unwrap().revision, 1);
     }
 
-    fn sample(id: &str, cwd: &str, title: &str) -> SessionUpsert {
+    pub(crate) fn sample(id: &str, cwd: &str, title: &str) -> SessionUpsert {
         SessionUpsert {
             sidebar_hidden: false,
             id: id.into(),
