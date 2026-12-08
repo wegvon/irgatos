@@ -238,24 +238,55 @@ export async function stopRemoteAgentSession(sessionId: string): Promise<void> {
   });
 }
 
+const STOP_POLL_MS = 250;
+
+/**
+ * Waits until a session on another machine is no longer running, or is
+ * gone. The machine acknowledges a cancel before its provider has stopped,
+ * and refuses to delete a session that is still running.
+ */
+export async function waitForRemoteSessionStopped(
+  machineId: string,
+  sessionId: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let known: HostSession | undefined;
+  for (;;) {
+    try {
+      known = await loadRemoteSession(machineId, sessionId, known);
+    } catch (error) {
+      if (/not found/i.test(error instanceof Error ? error.message : String(error))) return;
+      throw error;
+    }
+    if (known.status !== "running") return;
+    if (Date.now() >= deadline)
+      throw new Error("Session is still stopping; try again in a moment");
+    await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+  }
+}
+
 /** Archives or deletes a session on another machine, stopping it first. */
 export async function removeRemoteAgentSession(
   sessionId: string,
   mode: "archive" | "delete",
 ): Promise<void> {
   await stopRemoteAgentSession(sessionId);
-  const { remote, machine } = await snapshotOf(sessionId);
+  const { remote, machine, snapshot } = await snapshotOf(sessionId);
   if (mode === "archive")
     await remoteRequest(machine.id, "sessions.update", {
       projectId: remote.projectId,
       sessionId,
       archived: true,
     });
-  else
+  else {
+    if (snapshot.status === "running")
+      await waitForRemoteSessionStopped(machine.id, sessionId);
     await remoteRequest(machine.id, "sessions.delete", {
       projectId: remote.projectId,
       sessionId,
     });
+  }
 }
 
 function remoteWorktree(cwd: string, tree: HostWorktree): Worktree {

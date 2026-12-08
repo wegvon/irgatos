@@ -30,6 +30,7 @@ const {
   resetRemoteAgentSessions,
   sendRemoteAgentSession,
   stopRemoteAgentSession,
+  waitForRemoteSessionStopped,
 } = await import("./remoteAgentSessions");
 
 function snapshot(
@@ -134,6 +135,40 @@ describe("sessions on another machine", () => {
     expect(remoteRequest).toHaveBeenLastCalledWith("machine-1", "sessions.delete", {
       projectId: "proj", sessionId: "s1",
     });
+  });
+
+  it("deletes a running session only once the machine says it stopped", async () => {
+    await listed();
+    const order: string[] = [];
+    const states: HostSession["status"][] = ["running", "running", "running", "running", "interrupted"];
+    loadRemoteSession.mockImplementation(async () => {
+      const status = states.shift() ?? "interrupted";
+      order.push(`load:${status}`);
+      return snapshot(status, [], status === "running" ? { runId: "run-9" } : {});
+    });
+    remoteRequest.mockImplementation(async (_machine: string, method: string, params: { type?: string }) => {
+      order.push(method === "commands.dispatch" ? `dispatch:${params.type}` : method);
+      return {};
+    });
+    await removeRemoteAgentSession("s1", "delete");
+    expect(order).toEqual([
+      "load:running",
+      "dispatch:cancel",
+      "load:running",
+      "load:running",
+      "load:running",
+      "load:interrupted",
+      "sessions.delete",
+    ]);
+  });
+
+  it("waits for a stop until the session is gone or the time is up", async () => {
+    loadRemoteSession.mockRejectedValueOnce(new Error("Host rejected request: Session not found"));
+    await expect(waitForRemoteSessionStopped("machine-1", "s1")).resolves.toBeUndefined();
+    loadRemoteSession.mockResolvedValue(snapshot("running", [], { runId: "run-9" }));
+    await expect(waitForRemoteSessionStopped("machine-1", "s1", 300)).rejects.toThrow("still stopping");
+    loadRemoteSession.mockRejectedValueOnce(new Error("Machine is offline"));
+    await expect(waitForRemoteSessionStopped("machine-1", "s1")).rejects.toThrow("offline");
   });
 
   it("lists and makes working copies with paths addressed from here", async () => {
