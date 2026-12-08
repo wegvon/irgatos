@@ -56,11 +56,13 @@ it("passes control grants and commit_guard hooks only when configured", () => {
   const inherited = {
     IRGAT_CONTROL_TOKEN: "leaked",
     IRGAT_HOST_CONTROL_TOKEN: "host-only",
+    IRGAT_SESSION_ID: "inherited",
     GIT_CONFIG_COUNT: "2",
   };
   const bare = providerChildEnv(inherited, undefined);
   expect(bare).not.toHaveProperty("IRGAT_CONTROL_TOKEN");
   expect(bare).not.toHaveProperty("IRGAT_HOST_CONTROL_TOKEN");
+  expect(bare).not.toHaveProperty("IRGAT_SESSION_ID");
   expect(bare.GIT_CONFIG_COUNT).toBe("2");
   const options = hostChildOptionsFromEnv({
     IRGAT_HOST_CONTROL_ENDPOINT: "http://127.0.0.1:4000",
@@ -90,7 +92,7 @@ it("spawns providers with the guarded, account-scoped environment", async () => 
   const file = join(directory, "provider.cjs");
   writeFileSync(
     file,
-    "console.log(JSON.stringify({ gog: process.env.GOG_GMAIL_NO_SEND, claude: process.env.CLAUDE_CONFIG_DIR, control: process.env.IRGAT_CONTROL_TOKEN }))",
+    "console.log(JSON.stringify({ gog: process.env.GOG_GMAIL_NO_SEND, claude: process.env.CLAUDE_CONFIG_DIR, control: process.env.IRGAT_CONTROL_TOKEN, session: process.env.IRGAT_SESSION_ID }))",
   );
   const backend = new HostChildBackend({}, { control: { endpoint: "http://127.0.0.1:1", token: "grant" } });
   let output: Record<string, string> | undefined;
@@ -110,6 +112,7 @@ it("spawns providers with the guarded, account-scoped environment", async () => 
       gog: "1",
       claude: join(directory, "accounts", "claude", "work"),
       control: "grant",
+      session: "env",
     });
   } finally {
     stop();

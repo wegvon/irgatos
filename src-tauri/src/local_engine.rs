@@ -97,12 +97,19 @@ struct EventStream {
     owner: String,
 }
 
+struct SurfaceStream {
+    generation: u64,
+    stop: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub struct LocalEngine {
     inner: Mutex<Inner>,
     /// Serializes starts, so concurrent first requests share one host.
     start: Mutex<()>,
     streams: Mutex<HashMap<String, EventStream>>,
+    /// The window-independent host stream behind browser and phone push.
+    surface_stream: Mutex<Option<SurfaceStream>>,
     stream_generation: AtomicU64,
 }
 
@@ -399,6 +406,14 @@ impl LocalEngine {
                 stream.stop.store(true, Ordering::SeqCst);
             }
         }
+        if let Some(stream) = self
+            .surface_stream
+            .lock()
+            .ok()
+            .and_then(|mut stream| stream.take())
+        {
+            stream.stop.store(true, Ordering::SeqCst);
+        }
         let running = self.inner.lock().ok().and_then(|mut inner| {
             inner.epoch += 1;
             inner.closed |= close;
@@ -516,6 +531,101 @@ impl LocalEngine {
             });
         }
     }
+
+    /// One host event reader for every surface, owned by no webview. A short
+    /// interruption reconnects while this is still the same host process.
+    fn ensure_surface_stream(&self, app: &AppHandle) {
+        let Ok(Some(connection)) = self.current() else {
+            return;
+        };
+        let generation = self.stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let Ok(mut current) = self.surface_stream.lock() else {
+                return;
+            };
+            if current.is_some() {
+                return;
+            }
+            *current = Some(SurfaceStream {
+                generation,
+                stop: stop.clone(),
+            });
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let Ok(url) = remote::events_url(
+                    &connection.endpoint,
+                    &connection.environment_id,
+                    None,
+                    None,
+                ) else {
+                    break;
+                };
+                match remote::open_events(&url, &connection.token) {
+                    Ok(response) => {
+                        let _ = remote::pump_events(
+                            response.into_reader(),
+                            &stop,
+                            remote::EVENTS_IDLE_LIMIT,
+                            |event, data| surface_event(&app, event, data),
+                        );
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let same_host = app
+                    .try_state::<LocalEngine>()
+                    .and_then(|state| state.current().ok().flatten())
+                    .is_some_and(|current| current.token == connection.token);
+                if !same_host {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let superseded = app
+                .try_state::<LocalEngine>()
+                .and_then(|state| {
+                    state.surface_stream.lock().ok().map(|mut current| {
+                        let generation_now = current.as_ref().map(|stream| stream.generation);
+                        if generation_now == Some(generation) {
+                            *current = None;
+                        }
+                        generation_now.is_some_and(|current| current != generation)
+                    })
+                })
+                .unwrap_or(false);
+            if !superseded {
+                crate::control::local_engine_stopped(&app);
+            }
+        });
+    }
+}
+
+fn surface_event(app: &AppHandle, event: &str, data: &str) {
+    let value = serde_json::from_str::<Value>(data).unwrap_or(Value::Null);
+    let session_id = value
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if matches!(event, "session" | "deleted" | "ready" | "resync") {
+        if let Some(session_id) = session_id.as_deref() {
+            let running = if event == "deleted" {
+                Some(false)
+            } else {
+                value
+                    .pointer("/sync/value/status")
+                    .and_then(Value::as_str)
+                    .map(|status| status == "running")
+            };
+            crate::control::local_engine_event(app, session_id, running);
+        }
+        crate::web_access::local_engine_event(app, session_id.as_deref());
+        crate::phone_link::local_engine_event(app);
+    }
 }
 
 fn base_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -533,6 +643,83 @@ fn enabled(app: &AppHandle) -> bool {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|value| value.get("enabled").and_then(Value::as_bool))
         .unwrap_or(false)
+}
+
+/// Whether native surfaces can answer without creating a webview or a host.
+pub(crate) fn running(app: &AppHandle) -> bool {
+    enabled(app)
+        && app
+            .try_state::<LocalEngine>()
+            .is_some_and(|state| state.current().ok().flatten().is_some())
+}
+
+/// An internal call from a native surface. Unlike the renderer command this
+/// never starts a stopped host just because a browser or phone polled it.
+pub(crate) fn surface_request(
+    app: &AppHandle,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    if !running(app) {
+        return Err("The local engine is not running.".into());
+    }
+    let state = app.state::<LocalEngine>();
+    let turn = if method == "commands.dispatch"
+        && matches!(
+            params.get("type").and_then(Value::as_str),
+            Some("send" | "compact" | "editLastUserMessage")
+        ) {
+        params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .and_then(|session_id| {
+                let cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        state
+                            .request(
+                                &|| launch(app),
+                                "sessions.sync",
+                                json!({"sessionId":session_id}),
+                            )
+                            .ok()
+                            .and_then(|sync| sync.get("value").cloned())
+                            .and_then(|snapshot| {
+                                snapshot
+                                    .pointer("/session/cwd")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                    })?;
+                crate::control::local_engine_turn_started(
+                    app,
+                    session_id,
+                    &cwd,
+                    params.get("appAccess").and_then(Value::as_bool) == Some(true),
+                );
+                Some(session_id.to_string())
+            })
+    } else {
+        None
+    };
+    if method == "commands.dispatch" {
+        let _ = write_shared_mcp(app);
+    }
+    let result = state.request(&|| launch(app), method, params);
+    if result.is_ok() {
+        state.ensure_surface_stream(app);
+    } else if let Some(session_id) = turn {
+        crate::control::local_engine_turn_finished(app, &session_id);
+    }
+    result
+}
+
+pub(crate) fn free_chat_dir(app: &AppHandle) -> Result<String, String> {
+    let dir = base_dir(app)?.join("free-chat");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
 }
 
 fn parse_node_major(version: &str) -> Option<u32> {
@@ -665,8 +852,9 @@ pub fn init(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let state = app.state::<LocalEngine>();
-        if let Err(error) = state.connection(&|| launch(&app)) {
-            eprintln!("local engine: {error}");
+        match state.connection(&|| launch(&app)) {
+            Ok(_) => state.ensure_surface_stream(&app),
+            Err(error) => eprintln!("local engine: {error}"),
         }
     });
 }
@@ -705,6 +893,7 @@ pub fn local_engine_set_enabled(
         let _ = state.connection(&|| launch(&app));
     } else {
         state.stop(false);
+        crate::control::local_engine_stopped(&app);
     }
     Ok(state.status(enabled))
 }
@@ -733,10 +922,10 @@ pub fn local_engine_request(
     if !local_method(&method) {
         return Err("Unsupported local engine request".into());
     }
-    if method == "commands.dispatch" {
-        let _ = write_shared_mcp(&app);
-    }
-    state.request(&|| launch(&app), &method, params)
+    // Renderer requests still start an enabled host on demand; native surface
+    // requests deliberately do not. Both share turn authorization and SSE.
+    state.connection(&|| launch(&app))?;
+    surface_request(&app, &method, params)
 }
 
 fn valid_stream_id(stream_id: &str) -> bool {
@@ -825,6 +1014,280 @@ pub fn local_engine_events_open(
 #[tauri::command]
 pub fn local_engine_events_close(state: State<'_, LocalEngine>, stream_id: String) {
     state.close_stream(&stream_id);
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod surface_test_support {
+    use super::*;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    pub(crate) static LISTENING: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct FakeSurfaceHost {
+        pub(crate) port: u16,
+        state: Arc<Mutex<FakeState>>,
+        stop: Arc<AtomicBool>,
+        listener: Option<std::thread::JoinHandle<()>>,
+    }
+
+    struct FakeState {
+        sessions: HashMap<String, Value>,
+        revision: u64,
+        last_session: String,
+    }
+
+    fn snapshot() -> Value {
+        json!({
+            "projectId":"p1","revision":4,"runId":"run-1","status":"running","updatedAt":50,
+            "session":{
+                "id":"s1","cwd":"/repo","harness":"claude","model":"claude:test","modelSettings":{"effort":"low"},
+                "runtimeMode":"supervised","title":"Fix the bug","busy":true,
+                "blocks":[
+                    {"id":"u1","role":"user","text":"Fix it","startedAt":10},
+                    {"id":"a1","role":"tool","text":"Run tests","startedAt":11,"tool":{"title":"Run tests","kind":"shell","status":"pending","detail":"npm test"},"approval":{"requestId":7,"askedAt":12}},
+                ],
+                "pendingQuestion":{"requestId":8,"questions":[{"id":"q","prompt":"Continue?","multiSelect":false,"options":[{"id":"yes","label":"Yes"}]}]},
+            },
+        })
+    }
+
+    impl FakeSurfaceHost {
+        pub(crate) fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let state = Arc::new(Mutex::new(FakeState {
+                sessions: HashMap::from([("s1".to_string(), snapshot())]),
+                revision: 0,
+                last_session: "s1".into(),
+            }));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_state = state.clone();
+            let thread_stop = stop.clone();
+            let handle = std::thread::spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let state = thread_state.clone();
+                            let stop = thread_stop.clone();
+                            std::thread::spawn(move || serve(stream, state, stop));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                port,
+                state,
+                stop,
+                listener: Some(handle),
+            }
+        }
+
+        pub(crate) fn session(&self, id: &str) -> Value {
+            self.state.lock().unwrap().sessions[id].clone()
+        }
+
+        pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            remote::rpc(
+                &format!("http://127.0.0.1:{}", self.port),
+                "test-token",
+                Some("env-test"),
+                method,
+                params,
+            )
+        }
+    }
+
+    impl Drop for FakeSurfaceHost {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
+        }
+    }
+
+    fn response(mut stream: TcpStream, status: u16, value: Value) {
+        let body = value.to_string();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, stop: Arc<AtomicBool>) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first = String::new();
+        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        if first.starts_with("GET /events") {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: connected\n\n"
+            );
+            let mut sent = u64::MAX;
+            while !stop.load(Ordering::SeqCst) {
+                let (revision, session) = {
+                    let state = state.lock().unwrap();
+                    (state.revision, state.last_session.clone())
+                };
+                let frame = if sent != revision {
+                    sent = revision;
+                    format!("event: session\ndata: {{\"sessionId\":\"{session}\"}}\n\n")
+                } else {
+                    ": keepalive\n\n".into()
+                };
+                if stream
+                    .write_all(frame.as_bytes())
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            return;
+        }
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let method = request["method"].as_str().unwrap();
+        let params = request["params"].clone();
+        let result = rpc(&state, method, params);
+        match result {
+            Ok(result) => response(stream, 200, json!({"result":result})),
+            Err(error) => response(stream, 400, json!({"error":error})),
+        }
+    }
+
+    fn rpc(state: &Arc<Mutex<FakeState>>, method: &str, params: Value) -> Result<Value, String> {
+        if method == "projects.list" {
+            return Ok(json!([{"id":"p1","cwd":"/repo","name":"Repo"}]));
+        }
+        if method == "models.list" {
+            return Ok(json!({"models":{
+                "claude":[{"id":"claude:test","name":"Test Claude","settings":[{"id":"effort","kind":"select","value":"low","options":[{"value":"low"},{"value":"high"}]}]}],
+                "antigravity":[{"id":"antigravity:test","name":"Test Antigravity"}],
+                "vibe":[{"id":"vibe:test","name":"Test Vibe"}],
+            },"errors":{}}));
+        }
+        if method == "git.worktrees" {
+            return Ok(json!([{"path":"/repo-copy","branch":"feature","isMain":false}]));
+        }
+        if method == "git.worktreeRemove" {
+            return Ok(json!({"removed":true}));
+        }
+        let mut state = state.lock().unwrap();
+        match method {
+            "sessions.list" => {
+                let project = params["projectId"].as_str().unwrap_or_default();
+                Ok(json!(state
+                    .sessions
+                    .values()
+                    .filter(|session| session["projectId"] == project)
+                    .map(|session| json!({"id":session["session"]["id"]}))
+                    .collect::<Vec<_>>()))
+            }
+            "sessions.sync" => state
+                .sessions
+                .get(params["sessionId"].as_str().unwrap_or_default())
+                .cloned()
+                .map(|value| json!({"kind":"snapshot","value":value}))
+                .ok_or_else(|| "Unknown session".into()),
+            "sessions.update" => {
+                let session = state
+                    .sessions
+                    .get_mut(params["sessionId"].as_str().unwrap_or_default())
+                    .ok_or("Unknown session")?;
+                if let Some(title) = params.get("title") {
+                    session["session"]["title"] = title.clone();
+                }
+                let updated = session.clone();
+                state.revision += 1;
+                Ok(updated)
+            }
+            "sessions.delete" => {
+                let id = params["sessionId"].as_str().unwrap_or_default();
+                state.sessions.remove(id).ok_or("Unknown session")?;
+                state.revision += 1;
+                state.last_session = id.into();
+                Ok(json!({"deleted":true}))
+            }
+            "commands.dispatch" => {
+                let kind = params["type"].as_str().unwrap_or_default();
+                let id = if kind == "create" {
+                    "created-1".to_string()
+                } else {
+                    params["sessionId"].as_str().unwrap_or_default().to_string()
+                };
+                if kind == "create" {
+                    let mut created = snapshot();
+                    created["session"] = json!({
+                        "id":id,"cwd":"/repo","harness":params["harness"],"model":params["model"],
+                        "modelSettings":{},"runtimeMode":params["runtimeMode"],"title":"New remote session","blocks":[],
+                    });
+                    created["status"] = json!("idle");
+                    created["runId"] = Value::Null;
+                    state.sessions.insert(id.clone(), created);
+                }
+                let session = state.sessions.get_mut(&id).ok_or("Unknown session")?;
+                match kind {
+                    "send" | "steer" => {
+                        let command_id = params["commandId"].clone();
+                        session["session"]["blocks"].as_array_mut().unwrap().push(json!({"id":command_id,"role":"user","text":params["text"],"startedAt":60}));
+                        session["status"] = json!("running");
+                        session["runId"] = json!("run-1");
+                        session["session"]["busy"] = json!(true);
+                    }
+                    "approve" => {
+                        for block in session["session"]["blocks"].as_array_mut().unwrap() {
+                            if block.pointer("/approval/requestId") == params.get("requestId") {
+                                block["approval"]["decided"] = params["decision"].clone();
+                            }
+                        }
+                    }
+                    "answer" => session["session"]["pendingQuestion"] = Value::Null,
+                    "cancel" => {
+                        session["status"] = json!("idle");
+                        session["runId"] = Value::Null;
+                        session["session"]["busy"] = json!(false);
+                    }
+                    "configure" => {
+                        session["session"]["model"] = params["model"].clone();
+                        session["session"]["modelSettings"] = params["modelSettings"].clone();
+                        session["session"]["runtimeMode"] = params["runtimeMode"].clone();
+                    }
+                    _ => {}
+                }
+                session["revision"] = json!(session["revision"].as_u64().unwrap_or_default() + 1);
+                let revision = session["revision"].clone();
+                state.revision += 1;
+                state.last_session = id.clone();
+                Ok(json!({"commandId":params["commandId"],"sessionId":id,"revision":revision}))
+            }
+            _ => Err(format!("unexpected {method}")),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

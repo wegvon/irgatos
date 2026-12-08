@@ -78,6 +78,7 @@ export function providerChildEnv(
     "IRGAT_CONTROL_TOKEN",
     "IRGAT_APP_ENDPOINT",
     "IRGAT_APP_TOKEN",
+    "IRGAT_SESSION_ID",
   ])
     delete env[key];
   if (account?.id && account.id !== "default") {
@@ -437,6 +438,8 @@ export class HostChildBackend implements ChildBackend {
       args.account as { provider?: string; id?: string } | undefined,
       this.options,
     );
+    // The desktop binds the host-wide credential to this turn's session only.
+    env.IRGAT_SESSION_ID = id;
     let commandArgs = args.args as string[];
     if (args.devinAskEdits) {
       if (

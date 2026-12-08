@@ -25,6 +25,7 @@ struct Pending {
     window: String,
     reply: mpsc::Sender<Value>,
 }
+#[derive(Clone)]
 struct ActiveTurn {
     window: String,
     cwd: String,
@@ -156,6 +157,7 @@ struct Request {
     action: String,
     input: Value,
     request_id: String,
+    session_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -169,11 +171,50 @@ struct Event {
     input: Value,
 }
 
-fn request_grant(host: &Inner, namespace: &str, token: &str) -> Result<Grant, String> {
+fn local_engine_grant_scope(
+    host: &Inner,
+    token: &str,
+    session_id: Option<&str>,
+) -> Option<(Grant, bool)> {
+    let synthetic = host.app_grants.get(LOCAL_ENGINE_SESSION)?;
+    if synthetic.token != token {
+        return None;
+    }
+    let session_id = session_id?;
+    let turn = host.active.get(session_id)?;
+    if !turn.window.is_empty() {
+        return None;
+    }
+    Some((
+        Grant {
+            window: String::new(),
+            session: session_id.to_string(),
+            cwd: turn.cwd.clone(),
+            token: token.to_string(),
+        },
+        turn.app_allowed,
+    ))
+}
+
+fn request_grant(
+    host: &Inner,
+    namespace: &str,
+    token: &str,
+    session_id: Option<&str>,
+) -> Result<Grant, String> {
+    if !matches!(namespace, "control" | "app") {
+        return Err("Unknown control namespace".into());
+    }
+    if let Some((grant, app_allowed)) = local_engine_grant_scope(host, token, session_id) {
+        if !app_allowed {
+            return Err(APP_TURN_INACTIVE.into());
+        }
+        return Ok(grant);
+    }
     let grant = match namespace {
         "control" => host.grants.values().find(|grant| grant.token == token),
         "app" => host.app_grants.values().find(|grant| grant.token == token),
-        _ => return Err("Unknown control namespace".into()),
+        _ => unreachable!(),
     }
     .cloned()
     .ok_or("Connection revoked or unauthorized")?;
@@ -202,7 +243,15 @@ const READ_ONLY_APP_ACTIONS: [&str; 1] = ["code.search"];
 
 /// The session and folder an app action answered by the app itself is scoped
 /// to: the caller's active turn.
-fn turn_scope(host: &Inner, token: &str, action: &str) -> Result<(String, String, String), String> {
+fn turn_scope(
+    host: &Inner,
+    token: &str,
+    session_id: Option<&str>,
+    action: &str,
+) -> Result<(String, String, String), String> {
+    if let Some((grant, _)) = local_engine_grant_scope(host, token, session_id) {
+        return Ok((grant.session, grant.cwd, grant.window));
+    }
     let grant = host
         .app_grants
         .values()
@@ -280,6 +329,80 @@ pub fn local_engine_grant(app: &AppHandle) -> Option<(String, String)> {
         .token
         .clone();
     Some((host.endpoint.clone(), token))
+}
+
+/// Authorizes one engine session, never the host as a whole. The provider
+/// child proves which session it belongs to with `IRGAT_SESSION_ID`.
+pub(crate) fn local_engine_turn_started(
+    app: &AppHandle,
+    session_id: &str,
+    cwd: &str,
+    app_allowed: bool,
+) {
+    let Some(host) = app.try_state::<ControlHost>() else {
+        return;
+    };
+    if let Ok(mut inner) = host.inner.lock() {
+        inner.active.insert(
+            session_id.to_string(),
+            ActiveTurn {
+                window: String::new(),
+                cwd: cwd.to_string(),
+                app_allowed,
+            },
+        );
+    };
+}
+
+pub(crate) fn local_engine_turn_finished(app: &AppHandle, session_id: &str) {
+    let Some(host) = app.try_state::<ControlHost>() else {
+        return;
+    };
+    if let Ok(mut inner) = host.inner.lock() {
+        if inner
+            .active
+            .get(session_id)
+            .is_some_and(|turn| turn.window.is_empty())
+        {
+            inner.active.remove(session_id);
+        }
+    };
+}
+
+pub(crate) fn local_engine_stopped(app: &AppHandle) {
+    let Some(host) = app.try_state::<ControlHost>() else {
+        return;
+    };
+    if let Ok(mut inner) = host.inner.lock() {
+        inner.active.retain(|_, turn| !turn.window.is_empty());
+    };
+}
+
+/// Reconciles a turn after its host event. Uncertain state fails closed.
+pub(crate) fn local_engine_event(app: &AppHandle, session_id: &str, running: Option<bool>) {
+    let active = app
+        .try_state::<ControlHost>()
+        .and_then(|host| {
+            host.inner
+                .lock()
+                .ok()
+                .and_then(|inner| inner.active.get(session_id).cloned())
+        })
+        .map(|turn| (turn.cwd, turn.app_allowed));
+    let Some((cwd, app_allowed)) = active else {
+        return;
+    };
+    let running = running.unwrap_or_else(|| {
+        crate::local_engine::surface_request(app, "sessions.sync", json!({"sessionId":session_id}))
+            .ok()
+            .and_then(|sync| sync.get("value").cloned())
+            .is_some_and(|snapshot| snapshot.get("status").and_then(Value::as_str) == Some("running"))
+    });
+    if running {
+        local_engine_turn_started(app, session_id, &cwd, app_allowed);
+    } else {
+        local_engine_turn_finished(app, session_id);
+    }
 }
 
 /// Chats with a turn running right now.
@@ -365,6 +488,33 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
             return Err("Invalid input or request ID".into());
         }
         let action = request.action.as_str();
+        let engine_session = inner
+            .lock()
+            .ok()
+            .and_then(|host| {
+                local_engine_grant_scope(
+                    &host,
+                    &request.token,
+                    request.session_id.as_deref(),
+                )
+                .map(|(grant, _)| grant.session)
+            });
+        if let Some(session_id) = engine_session {
+            let running = crate::local_engine::surface_request(
+                app,
+                "sessions.sync",
+                json!({"sessionId":session_id}),
+            )
+            .ok()
+            .and_then(|sync| sync.get("value").cloned())
+            .is_some_and(|snapshot| {
+                snapshot.get("status").and_then(Value::as_str) == Some("running")
+            });
+            if !running {
+                local_engine_turn_finished(app, &session_id);
+                return Err(APP_TURN_INACTIVE.into());
+            }
+        }
         if request.namespace == "app"
             && (READ_ONLY_APP_ACTIONS.contains(&action)
                 || crate::mail::AGENT_ACTIONS.contains(&action)
@@ -375,7 +525,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
         {
             let (session, cwd, window) = {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
-                turn_scope(&host, &request.token, action)?
+                turn_scope(&host, &request.token, request.session_id.as_deref(), action)?
             };
             let result = if action == "code.search" {
                 crate::semantic_index::agent_search(app, Path::new(&cwd), &request.input)?
@@ -396,7 +546,12 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
         let (tx, rx) = mpsc::channel();
         let grant = {
             let mut host = inner.lock().map_err(|_| "Control service unavailable")?;
-            let grant = request_grant(&host, &request.namespace, &request.token)?;
+            let grant = request_grant(
+                &host,
+                &request.namespace,
+                &request.token,
+                request.session_id.as_deref(),
+            )?;
             if host.pending.len() >= 24 {
                 return Err("Too many pending control requests".into());
             }
@@ -860,7 +1015,7 @@ mod tests {
             },
         );
         assert!(matches!(
-            request_grant(&inner, "app", "app-token"),
+            request_grant(&inner, "app", "app-token", None),
             Err(error) if error == APP_TURN_INACTIVE
         ));
         inner.active.insert(
@@ -871,19 +1026,57 @@ mod tests {
                 app_allowed: true,
             },
         );
-        assert!(request_grant(&inner, "app", "app-token").is_ok());
-        assert!(request_grant(&inner, "control", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", None).is_ok());
+        assert!(request_grant(&inner, "control", "app-token", None).is_err());
         inner.active.get_mut("ordinary").unwrap().app_allowed = false;
-        assert!(request_grant(&inner, "app", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", None).is_err());
         inner.active.remove("ordinary");
-        assert!(request_grant(&inner, "app", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", None).is_err());
     }
+    #[test]
+    fn local_engine_tokens_are_scoped_to_the_named_active_session() {
+        let mut inner = Inner::default();
+        inner.app_grants.insert(
+            LOCAL_ENGINE_SESSION.into(),
+            Grant {
+                window: String::new(),
+                session: LOCAL_ENGINE_SESSION.into(),
+                cwd: String::new(),
+                token: "engine-token".into(),
+            },
+        );
+        for (id, cwd, allowed) in [("one", "/one", false), ("two", "/two", true)] {
+            inner.active.insert(
+                id.into(),
+                ActiveTurn {
+                    window: String::new(),
+                    cwd: cwd.into(),
+                    app_allowed: allowed,
+                },
+            );
+        }
+        assert!(request_grant(&inner, "app", "engine-token", None).is_err());
+        assert!(local_engine_grant_scope(&inner, "engine-token", Some("missing")).is_none());
+        assert_eq!(
+            turn_scope(&inner, "engine-token", Some("one"), "code.search").unwrap(),
+            ("one".into(), "/one".into(), String::new())
+        );
+        assert!(matches!(
+            request_grant(&inner, "app", "engine-token", Some("one")),
+            Err(error) if error == APP_TURN_INACTIVE
+        ));
+        assert!(request_grant(&inner, "control", "engine-token", Some("two")).is_ok());
+        assert!(request_grant(&inner, "app", "engine-token", Some("two")).is_ok());
+        inner.active.remove("two");
+        assert!(request_grant(&inner, "app", "engine-token", Some("two")).is_err());
+    }
+
     #[test]
     fn read_only_search_needs_a_live_turn_but_not_the_operator_opt_in() {
         let mut inner = Inner::default();
         assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
         let token = inner.app_grants["ordinary"].token.clone();
-        assert!(turn_scope(&inner, &token, "code.search").is_err());
+        assert!(turn_scope(&inner, &token, None, "code.search").is_err());
         inner.active.insert(
             "ordinary".into(),
             ActiveTurn {
@@ -893,21 +1086,21 @@ mod tests {
             },
         );
         assert_eq!(
-            turn_scope(&inner, &token, "code.search").unwrap(),
+            turn_scope(&inner, &token, None, "code.search").unwrap(),
             (
                 "ordinary".to_string(),
                 "/repo/sub".to_string(),
                 "main".to_string()
             )
         );
-        assert!(turn_scope(&inner, "forged", "mail.read").is_err());
+        assert!(turn_scope(&inner, "forged", None, "mail.read").is_err());
         // A turn in another window does not lend its scope.
         inner.active.get_mut("ordinary").unwrap().window = "other".into();
-        assert!(turn_scope(&inner, &token, "code.search").is_err());
+        assert!(turn_scope(&inner, &token, None, "code.search").is_err());
         inner.active.get_mut("ordinary").unwrap().window = "main".into();
         // Orchestration sessions never answer to an app token.
         inner.workers.insert("ordinary".into(), "lead".into());
-        assert!(turn_scope(&inner, &token, "code.search").is_err());
+        assert!(turn_scope(&inner, &token, None, "code.search").is_err());
     }
     #[test]
     fn app_token_survives_normal_turns_but_only_works_when_opted_in() {
@@ -922,7 +1115,7 @@ mod tests {
                 app_allowed: false,
             },
         );
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, None).is_err());
         assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
         assert_eq!(inner.app_grants["ordinary"].token, token);
         inner.grants.insert(
@@ -936,14 +1129,14 @@ mod tests {
         );
         assert!(!inner.prepare_app_grant("ordinary", "main", "/repo"));
         inner.active.get_mut("ordinary").unwrap().app_allowed = true;
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, None).is_err());
         inner.grants.remove("ordinary");
         assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
         assert_eq!(inner.app_grants["ordinary"].token, token);
         inner.active.get_mut("ordinary").unwrap().app_allowed = true;
-        assert!(request_grant(&inner, "app", &token).is_ok());
+        assert!(request_grant(&inner, "app", &token, None).is_ok());
         inner.active.remove("ordinary");
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, None).is_err());
     }
     #[cfg(not(windows))]
     #[test]
