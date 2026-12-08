@@ -20,7 +20,7 @@ import type { HostSession } from "../../connections/model/protocol";
 import { listRemoteAgentSessions } from "../../connections/model/remoteAgentSessions";
 import { remoteProjectsOn } from "../../connections/model/remoteProjects";
 import { newSession } from "../../sessions/model/session";
-import { appRemoteHost, remoteWebSession, transientRemoteError } from "./remote";
+import { appRemoteHost, remoteWebSession, hostRefused } from "./remote";
 
 const KEY = "remote://env-1/home/t/api";
 const UNREACHABLE = "Machine is unreachable. Check the host and SSH tunnel, then reconnect.";
@@ -122,9 +122,23 @@ describe("remote chats", () => {
   });
 
   it("tells a failed trip from a host's answer", () => {
-    for (const message of [UNREACHABLE, TIMED_OUT, "Host returned HTTP 503", "Host returned HTTP 429", "Session transfer ended early"])
-      expect(transientRemoteError(new Error(message)), message).toBe(true);
-    for (const message of ["Host returned HTTP 401", "Host returned HTTP 403", "Host rejected request: Unauthorized", "Machine is no longer connected"])
-      expect(transientRemoteError(new Error(message)), message).toBe(false);
+    for (const message of [
+      UNREACHABLE,
+      TIMED_OUT,
+      "SSH timed out. Open Settings → Connections and reconnect to authenticate.",
+      "SSH connection failed: Connection refused. Open Settings → Connections and reconnect to check access.",
+      "Host returned HTTP 503",
+      "Host returned HTTP 429",
+      "Session transfer ended early",
+    ])
+      expect(hostRefused(new Error(message)), message).toBe(false);
+    for (const message of [
+      "Host returned HTTP 401",
+      "Host returned HTTP 403",
+      "Host rejected request: Unauthorized",
+      "Host identity changed. Add this machine again before continuing.",
+      "Machine is no longer connected",
+    ])
+      expect(hostRefused(new Error(message)), message).toBe(true);
   });
 });

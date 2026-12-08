@@ -84,16 +84,17 @@ async function running(sessionId: string) {
 }
 
 /**
- * A read that failed on the way (the machine unreachable, timed out or briefly failing), as
- * opposed to an answer from the host: a refusal, such as a revoked credential, is final.
+ * The host's own refusal (a revoked credential, a changed identity, a machine the user
+ * removed), which is final. Anything else failed on the way to it, such as an unreachable
+ * machine, a down SSH tunnel or a timeout, and keeps the last good read.
  */
-export function transientRemoteError(error: unknown): boolean {
+export function hostRefused(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
-    message.startsWith("Machine is unreachable") ||
-    message.startsWith("The host request did not complete") ||
-    message.startsWith("Session transfer ended early") ||
-    /^Host returned HTTP (5\d\d|408|429)\b/.test(message)
+    message.startsWith("Host rejected request") ||
+    message.startsWith("Host identity changed") ||
+    message.startsWith("Machine is no longer connected") ||
+    (/^Host returned HTTP 4\d\d\b/.test(message) && !/^Host returned HTTP (408|429)\b/.test(message))
   );
 }
 
@@ -126,7 +127,7 @@ export function appRemoteHost(): RemoteHost {
           try {
             listed = await listRemoteAgentSessions(project.key);
           } catch (error) {
-            if (transientRemoteError(error)) for (const chat of previous) keep(chat, chats);
+            if (!hostRefused(error)) for (const chat of previous) keep(chat, chats);
             continue;
           }
           const shown = listed
@@ -143,7 +144,7 @@ export function appRemoteHost(): RemoteHost {
             } catch (error) {
               // Still listed but unreachable now: shown as last read until it can be read.
               const last = previous.find((entry) => entry.sessionId === chat.id);
-              if (last && transientRemoteError(error)) keep(last, chats);
+              if (last && !hostRefused(error)) keep(last, chats);
             }
           }
         }
