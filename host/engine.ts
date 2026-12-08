@@ -28,6 +28,7 @@ import {
   type HostSession,
   type CommandReceipt,
   type RemoteProvider,
+  type SessionSync,
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
 import { HostStore } from "./store";
@@ -254,6 +255,19 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+/** A persisted session change, published once its revision is committed.
+ * `rev` is the session's revision, which the event journal is keyed by. */
+export type HostLiveEvent =
+  | {
+      type: "session";
+      sessionId: string;
+      projectId: string;
+      rev: number;
+      /** What changed since revision `rev - 1`. */
+      sync: SessionSync;
+    }
+  | { type: "deleted"; sessionId: string; projectId: string; rev: number };
+
 /** Below the desktop's 30-second RPC timeout, so a queued write never starts
  * after its caller has given up on it. */
 const GIT_QUEUE_WAIT_MS = 10_000;
@@ -275,6 +289,7 @@ export class HostEngine {
   >();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private closing = false;
+  private listeners = new Set<(event: HostLiveEvent) => void>();
 
   constructor(
     readonly store: HostStore,
@@ -378,21 +393,61 @@ export class HostEngine {
     return provider;
   }
 
+  /** Receives every committed session change until the returned function
+   * is called. Listeners run synchronously and must not throw. */
+  subscribe(listener: (event: HostLiveEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(event: HostLiveEvent): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.debug("[irgat] live event listener", error);
+      }
+    }
+  }
+
+  /** Publishes the stored state of a session just after it was committed. */
+  private publish(saved: HostSession): void {
+    if (!this.listeners.size) return;
+    const id = saved.session.id;
+    this.emit({
+      type: "session",
+      sessionId: id,
+      projectId: saved.projectId,
+      rev: saved.revision,
+      sync: this.store.sync(id, saved.revision > 1 ? saved.revision - 1 : undefined),
+    });
+  }
+
   private save(value: HostSession, event: unknown): HostSession {
-    return this.store.transaction(() =>
+    const saved = this.store.transaction(() =>
       this.store.save(
         { ...value, revision: value.revision + 1, updatedAt: Date.now() },
         event,
       ),
     );
+    this.publish(saved);
+    return saved;
   }
 
   updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1]) {
     this.flush(id);
     const summary = this.store.updateSession(id, patch);
+    const saved = this.store.session(id);
     const live = this.live.get(id);
-    if (live) live.value = this.store.session(id);
+    if (live) live.value = saved;
+    this.publish(saved);
     return summary;
+  }
+
+  deleteSession(id: string): void {
+    const { projectId, revision } = this.store.session(id);
+    this.store.deleteSession(id);
+    this.emit({ type: "deleted", sessionId: id, projectId, rev: revision });
   }
 
   private flush(id: string): void {
@@ -763,6 +818,7 @@ export class HostEngine {
     });
     const live = this.live.get(saved.session.id);
     if (live) live.value = saved;
+    this.publish(saved);
     // A receipt means durable host acceptance, not provider completion.
     effect?.(saved);
     return receipt;

@@ -30,8 +30,10 @@ import { useProjectBranchesState } from "../../source-control/hooks/useProjectBr
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import { withStandingPrompt } from "../../sessions/model/standingPrompt";
 import {
+  applyRemoteSessionSync,
   clearPendingRemoteCommand,
   loadRemoteSession,
+  openRemoteSessionEvents,
   OPEN_CONNECTIONS_EVENT,
   pendingRemoteCommand,
   pendingRemoteFollowup,
@@ -65,6 +67,7 @@ import {
   type RemoteAttachment,
   type RemoteMachine,
   type RemoteProvider,
+  type SessionSync,
 } from "../model/protocol";
 
 export type RemoteSessionOverrides = Partial<SessionPaneProps> & {
@@ -379,9 +382,16 @@ function ConnectedRemoteSession({
       );
   }, [hostSession, unseenSend]);
 
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const wasVisible = useRef(visible);
+  // Asks the effect below for a sync now: after a command, or when a hidden
+  // tab becomes visible. A live event stream makes both unnecessary.
+  const syncNow = useRef<() => void>(noop);
+  const [restart, setRestart] = useState(0);
   useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let failed = 0;
     const version = bindingVersion.current;
     const stale = () => disposed || version !== bindingVersion.current ||
@@ -389,11 +399,90 @@ function ConnectedRemoteSession({
     // Every request carries the expected host identity; describe again only
     // after a failure, when the host may have been replaced.
     let described = false;
+    let host = cachedDescriptors.get(machine.id);
+    // A host with `events.sse` pushes each committed change. `sessions.sync`
+    // then only loads the session, catches up after a reconnect or `resync`,
+    // and serves hosts without the stream.
+    let closeStream: (() => void) | undefined;
+    let opening = false;
+    let streamFailures = 0;
+    let streamRetryAt = 0;
+    // Syncs and pushed changes apply one at a time, in arrival order.
+    let queue = Promise.resolve();
+    const serially = (task: () => Promise<void>) => {
+      queue = queue.then(task).catch(() => {});
+    };
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (!disposed) timer = setTimeout(() => serially(poll), delay);
+    };
+    const show = (next: HostSession) => {
+      if (next.projectId !== project.projectId)
+        throw new Error("This session belongs to a different host project");
+      rememberSessionSnapshot(snapshotKey(machine.id, next.session.id), next);
+      setSnapshot(next);
+      onSnapshot?.(shell.id, next);
+    };
+    const streamEnded = () => {
+      closeStream = undefined;
+      streamFailures = Math.min(4, streamFailures + 1);
+      streamRetryAt = Date.now() + 1_000 * 2 ** streamFailures;
+      // Catch up on whatever the dropped stream missed, then reopen it.
+      schedule(250);
+    };
+    const pushed = (event: string, data: unknown) => {
+      if (event === "ready") {
+        streamFailures = 0;
+        return;
+      }
+      if (event !== "session") return serially(poll);
+      serially(async () => {
+        if (stale()) return;
+        const known = snapshotRef.current?.session.id === sessionId
+          ? snapshotRef.current
+          : undefined;
+        let next: HostSession;
+        try {
+          next = await applyRemoteSessionSync(
+            machine.id,
+            known,
+            (data as { sync: SessionSync }).sync,
+          );
+        } catch {
+          return poll();
+        }
+        if (!stale()) show(next);
+      });
+    };
+    const openStream = async (id: string, revision: number) => {
+      opening = true;
+      let ended = false;
+      try {
+        const close = await openRemoteSessionEvents(machine.id, id, revision, {
+          onEvent: pushed,
+          onEnd: () => {
+            ended = true;
+            if (!disposed && closeStream) streamEnded();
+          },
+        });
+        if (disposed) return close();
+        if (ended) return streamEnded();
+        closeStream = close;
+        clearTimeout(timer);
+      } catch {
+        // Polling continues; the stream is tried again later.
+        streamFailures = Math.min(4, streamFailures + 1);
+        streamRetryAt = Date.now() + 1_000 * 2 ** streamFailures;
+      } finally {
+        opening = false;
+      }
+    };
     const poll = async () => {
+      if (stale()) return;
       let active = false;
       try {
         if (!described) {
-          const host = requireHostDescriptor(
+          host = requireHostDescriptor(
             await remoteRequest<HostDescriptor>(
               machine.id,
               "environment.describe",
@@ -424,45 +513,70 @@ function ConnectedRemoteSession({
         // A catalog request that failed while offline is retried on recovery.
         if (failed) setCatalogRefresh((value) => value + 1);
         failed = 0;
-        if (next && sessionId)
-          rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
-        setSnapshot(next);
-        if (next) onSnapshot?.(shell.id, next);
+        if (next) show(next);
+        else setSnapshot(next);
         active = !!next?.session.busy;
-      } catch (reason) {
+        if (
+          next &&
+          sessionId &&
+          !closeStream &&
+          !opening &&
+          Date.now() >= streamRetryAt &&
+          host?.capabilities.includes("events.sse")
+        )
+          await openStream(sessionId, next.revision);
+      } catch {
         if (stale()) return;
+        closeStream?.();
+        closeStream = undefined;
         setOnline(false);
         reportRemoteMachineStatus(machine.id, false);
         described = false;
         failed++;
       }
-      if (!disposed)
-        timer = setTimeout(
-          () => void poll(),
-          failed
-            ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
-            : active
-              ? 750
-              : visible
-                ? 3_000
-                : 10_000,
-        );
+      if (closeStream || stale()) return;
+      schedule(
+        failed
+          ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
+          : active
+            ? 750
+            : visibleRef.current
+              ? 3_000
+              : 10_000,
+      );
     };
-    void poll();
+    syncNow.current = () => {
+      if (disposed) return;
+      if (version !== bindingVersion.current) return setRestart((value) => value + 1);
+      // The stream already delivers the change a command made.
+      if (closeStream) return;
+      clearTimeout(timer);
+      serially(poll);
+    };
+    serially(poll);
     return () => {
       disposed = true;
+      syncNow.current = noop;
       clearTimeout(timer);
+      closeStream?.();
+      closeStream = undefined;
     };
   }, [
     machine.id,
     machine.environmentId,
     project.projectId,
     sessionId,
-    refresh,
-    visible,
+    restart,
     onSnapshot,
     shell.id,
   ]);
+  useEffect(() => {
+    if (refresh) syncNow.current();
+  }, [refresh]);
+  useEffect(() => {
+    if (visible && !wasVisible.current) syncNow.current();
+    wasVisible.current = visible;
+  }, [visible]);
 
   const descriptorEnvironment = descriptor?.environmentId;
   useEffect(() => {
