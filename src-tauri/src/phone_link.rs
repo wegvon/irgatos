@@ -6,6 +6,7 @@
 //! (`phone-link-request`), which answers with `phone_link_reply`; live events come back
 //! with `phone_link_emit`. Pairing asks the user in the main window too.
 
+use base64::Engine as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::StreamExt as _;
@@ -254,10 +255,17 @@ impl Projection {
 }
 
 #[derive(Default)]
+struct PhoneUpload {
+    name: String,
+    data: String,
+}
+
+#[derive(Default)]
 struct PhoneState {
     projection: Projection,
     new_chats: HashMap<String, Value>,
     chat_bots: HashMap<String, String>,
+    uploads: HashMap<String, PhoneUpload>,
 }
 
 #[derive(Default)]
@@ -272,6 +280,10 @@ struct EnginePhone {
 
 trait PhoneActions {
     fn call(&mut self, action: &str, input: Value) -> Result<Value, String>;
+
+    fn upload(&mut self, _id: &str, _name: String, _bytes: Vec<u8>) -> Result<Value, String> {
+        Err("Uploads need the Irgatos window on this Mac.".into())
+    }
 }
 
 impl<F> PhoneActions for F
@@ -290,6 +302,28 @@ struct LocalPhoneActions<'a> {
 impl PhoneActions for LocalPhoneActions<'_> {
     fn call(&mut self, action: &str, input: Value) -> Result<Value, String> {
         crate::web_access::surface_action(self.app, action, input)
+    }
+
+    fn upload(&mut self, id: &str, name: String, bytes: Vec<u8>) -> Result<Value, String> {
+        if bytes.is_empty() {
+            crate::local_engine::surface_request(
+                self.app,
+                "attachments.upload",
+                json!({"id":id,"data":"","offset":0,"size":0}),
+            )?;
+        }
+        for (index, chunk) in bytes.chunks(384 * 1024).enumerate() {
+            crate::local_engine::surface_request(
+                self.app,
+                "attachments.upload",
+                json!({"id":id,"data":base64::engine::general_purpose::STANDARD.encode(chunk),"offset":index * 384 * 1024,"size":bytes.len()}),
+            )?;
+        }
+        crate::web_access::store_native_attachment(
+            self.app,
+            json!({"id":id,"name":name,"mimeType":"application/octet-stream","kind":"file","size":bytes.len()}),
+        );
+        Ok(json!({"id":id,"name":name,"size":bytes.len()}))
     }
 }
 
@@ -587,6 +621,80 @@ fn session_for_bot(state: &PhoneState, bot_id: &str) -> Result<String, ApiError>
         .ok_or_else(|| ApiError::new(404, "That chat is no longer on this Mac."))
 }
 
+fn phone_upload(
+    host: &PhoneLinkHost,
+    actions: &mut dyn PhoneActions,
+    body: Value,
+) -> Result<Value, ApiError> {
+    let id = body
+        .get("uploadId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let data = body.get("data").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty()
+        || !data
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+    {
+        return Err(ApiError::new(400, "The file arrived damaged. Try again."));
+    }
+    let offset = body
+        .get("offset")
+        .and_then(Value::as_u64)
+        .unwrap_or_default() as usize;
+    let done = body.get("done").and_then(Value::as_bool) == Some(true);
+    {
+        let mut state = lock(&host.engine.state);
+        if offset == 0 {
+            state.uploads.insert(
+                id.to_string(),
+                PhoneUpload {
+                    name: body
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("file")
+                        .chars()
+                        .take(200)
+                        .collect(),
+                    data: String::new(),
+                },
+            );
+        }
+        let upload = state
+            .uploads
+            .get_mut(id)
+            .ok_or_else(|| ApiError::new(400, "The upload expired. Attach it again."))?;
+        let current = base64::engine::general_purpose::STANDARD
+            .decode(&upload.data)
+            .map_err(|_| ApiError::new(400, "The file arrived damaged. Try again."))?
+            .len();
+        if current != offset {
+            return Err(ApiError::new(
+                400,
+                "A piece of the file went missing. Attach it again.",
+            ));
+        }
+        upload.data.push_str(data);
+    }
+    if !done {
+        return Ok(json!({}));
+    }
+    let upload = lock(&host.engine.state)
+        .uploads
+        .remove(id)
+        .ok_or_else(|| ApiError::new(400, "The upload expired. Attach it again."))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(upload.data)
+        .map_err(|_| ApiError::new(400, "The file arrived damaged. Try again."))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(ApiError::new(400, "Files up to 20 MB can be sent."));
+    }
+    let attachment = actions
+        .upload(id, upload.name, bytes)
+        .map_err(|error| ApiError::new(422, error))?;
+    Ok(json!({"attachment":attachment}))
+}
+
 fn phone_call(
     host: &PhoneLinkHost,
     actions: &mut dyn PhoneActions,
@@ -640,6 +748,7 @@ fn phone_call(
                 .min(200) as usize;
             Ok(json!({"entries":lock(&host.engine.state).projection.history(bot_id,before,limit)}))
         }
+        "upload" => phone_upload(host, actions, body),
         "send" => {
             let bot_id = body
                 .get("botId")
@@ -650,18 +759,13 @@ fn phone_call(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .trim();
-            if text.is_empty() {
-                return Err(ApiError::new(400, "Write a message first."));
-            }
-            if body
+            let files = body
                 .get("attachments")
                 .and_then(Value::as_array)
-                .is_some_and(|files| !files.is_empty())
-            {
-                return Err(ApiError::new(
-                    400,
-                    "Files need the Irgatos window on this Mac.",
-                ));
+                .cloned()
+                .unwrap_or_default();
+            if text.is_empty() && files.is_empty() {
+                return Err(ApiError::new(400, "Write a message first."));
             }
             let new_chat = lock(&host.engine.state).new_chats.get(bot_id).cloned();
             let command_id = if let Some(chat) = new_chat {
@@ -672,6 +776,7 @@ fn phone_call(
                         "text":text,"cwd":chat.get("cwd").and_then(Value::as_str).unwrap_or_default(),
                         "harness":chat.get("backend").and_then(Value::as_str).unwrap_or("claude"),
                         "model":chat.get("model").cloned().unwrap_or(Value::Null),
+                        "files":files,"_native":true,
                     }),
                 )?;
                 let session_id = started
@@ -690,12 +795,22 @@ fn phone_call(
                 command_id
             } else {
                 let session_id = session_for_bot(&lock(&host.engine.state), bot_id)?;
-                let sent = perform(actions, "send", json!({"sessionId":session_id,"text":text}))?;
+                let sent = perform(
+                    actions,
+                    "send",
+                    json!({"sessionId":session_id,"text":text,"files":files}),
+                )?;
                 sent.get("commandId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ApiError::new(500, "Irgatos did not acknowledge the message."))?
                     .to_string()
             };
+            {
+                let mut state = lock(&host.engine.state);
+                for id in files.iter().filter_map(Value::as_str) {
+                    state.uploads.remove(id);
+                }
+            }
             publish(host, actions)?;
             let state = lock(&host.engine.state);
             let history = state.projection.history(bot_id, u64::MAX, 50);
@@ -1115,30 +1230,71 @@ fn use_local_engine<R: tauri::Runtime>(app: &AppHandle<R>, kind: &str, running: 
     app.get_webview_window(WINDOW).is_none() && kind != "pair" && running
 }
 
+fn native_bot(app: &AppHandle, host: &PhoneLinkHost, bot_id: &str) -> bool {
+    if let Some(session_id) = bot_id.strip_prefix("s-") {
+        return crate::local_engine::is_surface_session(app, session_id);
+    }
+    let state = lock(&host.engine.state);
+    state.new_chats.contains_key(bot_id) || state.chat_bots.values().any(|mapped| mapped == bot_id)
+}
+
+fn native_request(app: &AppHandle, host: &PhoneLinkHost, request: &Request) -> bool {
+    if request.kind == "catchUp" {
+        return true;
+    }
+    let Some(method) = request.method.as_deref() else {
+        return false;
+    };
+    if matches!(method, "hello" | "history" | "createBot") {
+        return true;
+    }
+    let bot_id = match method {
+        "respondPermission" | "respondDecision" => request
+            .body
+            .get("entryId")
+            .and_then(Value::as_str)
+            .and_then(|id| id.split('/').next()),
+        "send" | "stop" | "upload" | "deleteBot" => {
+            request.body.get("botId").and_then(Value::as_str)
+        }
+        "updateBot" => request
+            .body
+            .get("id")
+            .or_else(|| request.body.get("botId"))
+            .and_then(Value::as_str),
+        _ => None,
+    };
+    bot_id.is_some_and(|id| native_bot(app, host, id))
+}
+
 impl WindowBackend {
-    /// Hands a request to the main window; its answer, or an error the phone can show.
-    fn ask(
-        &self,
-        mut request: Request,
-        wait: Duration,
-    ) -> BoxFuture<'static, Result<Value, ApiError>> {
+    fn ask(&self, request: Request, wait: Duration) -> BoxFuture<'static, Result<Value, ApiError>> {
         let native = use_local_engine(
             &self.app,
             request.kind,
             crate::local_engine::running(&self.app),
-        ) || (request.kind != "pair"
-            && crate::web_access::hybrid_phone_active(&self.app));
-        if native {
-            let app = self.app.clone();
-            return Box::pin(async move {
-                tauri::async_runtime::spawn_blocking(move || {
-                    let host = app.state::<PhoneLinkHost>();
-                    engine_request(&host, &mut LocalPhoneActions { app: &app }, request)
-                })
-                .await
-                .map_err(|_| ApiError::new(503, "The local engine did not answer."))?
-            });
+        ) || (crate::web_access::hybrid_phone_active(&self.app)
+            && native_request(&self.app, &self.app.state::<PhoneLinkHost>(), &request));
+        if !native {
+            return self.ask_window(request, wait);
         }
+        let app = self.app.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                let host = app.state::<PhoneLinkHost>();
+                engine_request(&host, &mut LocalPhoneActions { app: &app }, request)
+            })
+            .await
+            .map_err(|_| ApiError::new(503, "The local engine did not answer."))?
+        })
+    }
+
+    /// Hands a request to the main window; its answer, or an error the phone can show.
+    fn ask_window(
+        &self,
+        mut request: Request,
+        wait: Duration,
+    ) -> BoxFuture<'static, Result<Value, ApiError>> {
         let id = uuid::Uuid::new_v4().to_string();
         request.id = id.clone();
         let (entry, rx) = PendingEntry::register(&self.pending, id);

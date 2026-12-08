@@ -25,6 +25,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -239,11 +240,19 @@ impl Drop for Slot {
 }
 
 #[derive(Default)]
+struct NativeUpload {
+    data: String,
+    mime_type: String,
+}
+
+#[derive(Default)]
 struct Inner {
     token: String,
     running: Option<Running>,
     error: Option<String>,
     pending: HashMap<String, mpsc::Sender<Value>>,
+    native_uploads: HashMap<String, NativeUpload>,
+    native_attachments: HashMap<String, Value>,
 }
 
 /// What changed, as the main window tells it: a chat, or the lists.
@@ -662,7 +671,7 @@ fn reply_timeout(action: &str) -> Duration {
     }
 }
 
-const ENGINE_ACTIONS: [&str; 16] = [
+const ENGINE_ACTIONS: [&str; 17] = [
     "overview",
     "session",
     "projects",
@@ -675,6 +684,7 @@ const ENGINE_ACTIONS: [&str; 16] = [
     "setEffort",
     "setMode",
     "renameChat",
+    "forkChat",
     "deleteChat",
     "newChat",
     "worktrees",
@@ -695,6 +705,18 @@ pub(crate) trait EngineRpc {
     fn free_chat_dir(&mut self) -> Result<String, String> {
         Err("Choose one of your projects.".into())
     }
+
+    fn attachments(&mut self, input: &Value) -> Result<Vec<Value>, String> {
+        if input
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| !files.is_empty())
+        {
+            Err("Attachments need the Irgatos window on this Mac.".into())
+        } else {
+            Ok(Vec::new())
+        }
+    }
 }
 
 impl<F> EngineRpc for F
@@ -703,6 +725,21 @@ where
 {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self(method, params)
+    }
+}
+
+pub(crate) fn store_native_attachment(app: &AppHandle, attachment: Value) {
+    let Some(id) = attachment
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if let Some(host) = app.try_state::<WebAccess>() {
+        if let Ok(mut state) = host.inner.lock() {
+            state.native_attachments.insert(id, attachment);
+        }
     }
 }
 
@@ -717,6 +754,28 @@ impl EngineRpc for LocalEngineRpc<'_> {
 
     fn free_chat_dir(&mut self) -> Result<String, String> {
         crate::local_engine::free_chat_dir(self.app)
+    }
+
+    fn attachments(&mut self, input: &Value) -> Result<Vec<Value>, String> {
+        let host = self.app.state::<WebAccess>();
+        let state = host
+            .inner
+            .lock()
+            .map_err(|_| "Browser access unavailable")?;
+        input
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let id = id.as_str().ok_or("Invalid attachment")?;
+                state
+                    .native_attachments
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| "A file is missing. Attach it again.".into())
+            })
+            .collect()
     }
 }
 
@@ -1219,15 +1278,9 @@ pub(crate) fn engine_action(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .trim();
-            if prompt.is_empty() {
+            let attachments = engine.attachments(&input)?;
+            if prompt.is_empty() && attachments.is_empty() {
                 return Err("Write what the chat should do.".into());
-            }
-            if input
-                .get("files")
-                .and_then(Value::as_array)
-                .is_some_and(|files| !files.is_empty())
-            {
-                return Err("Attachments need the Irgatos window on this Mac.".into());
             }
             let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or_default();
             let listed = projects(engine)?;
@@ -1381,7 +1434,7 @@ pub(crate) fn engine_action(
             let command_id = uuid::Uuid::new_v4().to_string();
             let mut send = json!({
                 "type":"send","commandId":command_id,"sessionId":session_id,"text":prompt,
-                "cwd":execution_cwd,
+                "attachments":attachments,"cwd":execution_cwd,
                 "appAccess":input.get("appAccess").and_then(Value::as_bool).unwrap_or(false),
             });
             if input.get("plan").and_then(Value::as_bool) == Some(true) {
@@ -1397,15 +1450,9 @@ pub(crate) fn engine_action(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .trim();
-            if message.is_empty() {
+            let attachments = engine.attachments(&input)?;
+            if message.is_empty() && attachments.is_empty() {
                 return Err("Write a message first.".into());
-            }
-            if input
-                .get("files")
-                .and_then(Value::as_array)
-                .is_some_and(|files| !files.is_empty())
-            {
-                return Err("Attachments need the Irgatos window on this Mac.".into());
             }
             let snapshot = session_snapshot(engine, &session_id)?;
             let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
@@ -1413,7 +1460,7 @@ pub(crate) fn engine_action(
             let command_id = uuid::Uuid::new_v4().to_string();
             let mut call = json!({
                 "type":if running && !plan { "steer" } else if running { "queue" } else { "send" },
-                "commandId":command_id,"sessionId":session_id,"text":message,
+                "commandId":command_id,"sessionId":session_id,"text":message,"attachments":attachments,
                 "cwd":snapshot.pointer("/session/cwd").and_then(Value::as_str).unwrap_or_default(),
                 "appAccess":input.get("appAccess").and_then(Value::as_bool).unwrap_or(false),
             });
@@ -1608,6 +1655,17 @@ pub(crate) fn engine_action(
                 _ => json!({"model":input.get("model"),"effort":input.get("effort")}),
             })
         }
+        "forkChat" => {
+            let session_id = session_id(&input)?;
+            let mut fork = json!({
+                "type":"fork","commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,
+            });
+            if let Some(block_id) = input.get("blockId").and_then(Value::as_str) {
+                fork["throughBlockId"] = json!(block_id);
+            }
+            let receipt = command(engine, fork)?;
+            Ok(json!({"sessionId":receipt["sessionId"]}))
+        }
         "renameChat" | "deleteChat" => {
             let session_id = session_id(&input)?;
             let snapshot = session_snapshot(engine, &session_id)?;
@@ -1743,7 +1801,21 @@ pub(crate) fn hybrid_phone_active(app: &AppHandle) -> bool {
         && crate::local_engine::has_surface_sessions(app)
 }
 
-fn merge_overviews(window: Value, native: Value) -> Value {
+fn merge_overviews(
+    window: Value,
+    native: Value,
+    surface_sessions: &std::collections::HashSet<String>,
+) -> Value {
+    let mut native = native;
+    for bucket in ["needsYou", "running", "review", "interrupted", "idle"] {
+        if let Some(entries) = native["result"][bucket].as_array_mut() {
+            entries.retain(|entry| {
+                entry["sessionId"]
+                    .as_str()
+                    .is_some_and(|id| surface_sessions.contains(id))
+            });
+        }
+    }
     let native_ids: std::collections::HashSet<String> =
         ["needsYou", "running", "interrupted", "idle"]
             .into_iter()
@@ -1776,13 +1848,15 @@ fn merge_overviews(window: Value, native: Value) -> Value {
 
 fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
     let running = crate::local_engine::running(app);
+    let forced_native = input.get("_native").and_then(Value::as_bool) == Some(true);
     let native_target = input
         .get("sessionId")
         .or_else(|| input.get("id"))
         .and_then(Value::as_str)
         .is_some_and(|id| crate::local_engine::is_surface_session(app, id));
     if ENGINE_ACTIONS.contains(&action.as_str())
-        && ((use_local_engine(app, &action, running)) || (running && native_target))
+        && ((use_local_engine(app, &action, running))
+            || (running && (native_target || forced_native)))
     {
         return native_envelope(local_action(app, &action, input));
     }
@@ -1795,7 +1869,11 @@ fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Valu
         if native["ok"] != true {
             return native;
         }
-        return merge_overviews(window, native);
+        return merge_overviews(
+            window,
+            native,
+            &crate::local_engine::surface_session_ids(app),
+        );
     }
     relay_window(app, inner, action, input)
 }
@@ -1811,6 +1889,79 @@ pub(crate) fn surface_action(app: &AppHandle, action: &str, input: Value) -> Res
             .unwrap_or("Irgatos could not do that.")
             .to_string())
     }
+}
+
+/// A browser upload has no chat ID yet. Mirror it into both stores under the
+/// same ID so either the window or an engine-owned chat can consume it later.
+fn hybrid_upload(app: &AppHandle, inner: &Arc<Mutex<Inner>>, input: Value) -> Value {
+    let reply = relay_window(app, inner, "upload".into(), input.clone());
+    if reply["ok"] != true {
+        return reply;
+    }
+    let Some(id) = reply["result"]["uploadId"].as_str().map(str::to_string) else {
+        return json!({"ok":false,"error":"Invalid upload response"});
+    };
+    let last = input.get("last").and_then(Value::as_bool) == Some(true);
+    {
+        let Ok(mut state) = inner.lock() else {
+            return json!({"ok":false,"error":"Browser access unavailable"});
+        };
+        let upload = state.native_uploads.entry(id.clone()).or_default();
+        upload.data.push_str(
+            input
+                .get("chunk")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        if let Some(mime) = input.get("type").and_then(Value::as_str) {
+            upload.mime_type = mime.to_string();
+        }
+    }
+    if !last {
+        return reply;
+    }
+    let upload = inner
+        .lock()
+        .ok()
+        .and_then(|mut state| state.native_uploads.remove(&id));
+    let Some(upload) = upload else {
+        return json!({"ok":false,"error":"The upload expired. Attach it again."});
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(upload.data);
+    let Ok(bytes) = bytes else {
+        return json!({"ok":false,"error":"The file arrived damaged. Try again."});
+    };
+    if bytes.is_empty() {
+        if let Err(error) = crate::local_engine::surface_request(
+            app,
+            "attachments.upload",
+            json!({"id":id,"data":"","offset":0,"size":0}),
+        ) {
+            return json!({"ok":false,"error":error});
+        }
+    }
+    for (offset, chunk) in bytes.chunks(384 * 1024).enumerate() {
+        let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+        let uploaded = crate::local_engine::surface_request(
+            app,
+            "attachments.upload",
+            json!({"id":id,"data":data,"offset":offset * 384 * 1024,"size":bytes.len()}),
+        );
+        if let Err(error) = uploaded {
+            return json!({"ok":false,"error":error});
+        }
+    }
+    let attachment = json!({
+        "id":id,
+        "name":reply["result"]["name"].as_str().unwrap_or("file"),
+        "mimeType":if upload.mime_type.is_empty() { "application/octet-stream" } else { &upload.mime_type },
+        "kind":reply["result"]["kind"].as_str().unwrap_or("file"),
+        "size":bytes.len(),
+    });
+    if let Ok(mut state) = inner.lock() {
+        state.native_attachments.insert(id, attachment);
+    }
+    reply
 }
 
 /// Keys of the bundled frontend, so a missing file is a 404 rather than the
@@ -1988,8 +2139,12 @@ fn serve(
                 query_object(request.url())
             };
             // Push subscriptions live in the app's data folder, not the window.
-            let reply = crate::web_push::handle_web_action(app, &action, &input)
-                .unwrap_or_else(|| relay(app, inner, action, input));
+            let reply = if action == "upload" && hybrid_phone_active(app) {
+                hybrid_upload(app, inner, input)
+            } else {
+                crate::web_push::handle_web_action(app, &action, &input)
+                    .unwrap_or_else(|| relay(app, inner, action, input))
+            };
             let ok = reply.get("ok").and_then(Value::as_bool) == Some(true);
             if action_is_frame {
                 return respond_frame(request, ok, &reply);
@@ -3038,6 +3193,19 @@ mod tests {
         fn free_chat_dir(&mut self) -> Result<String, String> {
             Ok("/repo".into())
         }
+
+        fn attachments(&mut self, input: &Value) -> Result<Vec<Value>, String> {
+            if input
+                .get("files")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            {
+                return Ok(Vec::new());
+            }
+            Ok(vec![
+                json!({"id":"file-1","name":"notes.txt","mimeType":"text/plain","kind":"file","size":4}),
+            ])
+        }
     }
 
     #[test]
@@ -3099,6 +3267,12 @@ mod tests {
             json!({"id":"s1","text":"Plan next","plan":true}),
         )
         .unwrap();
+        engine_action(
+            &mut engine,
+            "send",
+            json!({"id":"s1","text":"With file","files":["file-1"]}),
+        )
+        .unwrap();
         let created = engine_action(
             &mut engine,
             "newChat",
@@ -3121,6 +3295,7 @@ mod tests {
             ("setEffort", json!({"sessionId":"s1","value":"high"})),
             ("setMode", json!({"sessionId":"s1","mode":"full-access"})),
             ("renameChat", json!({"id":"s1","title":"Renamed"})),
+            ("forkChat", json!({"id":"s1","blockId":"u1"})),
             ("deleteChat", json!({"sessionId":"s1"})),
             ("worktrees", json!({"cwd":"/repo"})),
             (
@@ -3147,6 +3322,12 @@ mod tests {
             .iter()
             .any(|command| command["type"] == "answer" && command["requestId"] == 8));
         assert!(commands.iter().any(|command| command["type"] == "cancel"));
+        assert!(commands
+            .iter()
+            .any(|command| { command["type"] == "fork" && command["throughBlockId"] == "u1" }));
+        assert!(commands.iter().any(|command| {
+            command["text"] == "With file" && command["attachments"][0]["id"] == "file-1"
+        }));
         assert!(commands
             .iter()
             .any(|command| command["type"] == "create" && command["harness"] == "vibe"));
@@ -3257,9 +3438,13 @@ mod tests {
             "review":[],"interrupted":[],"idle":[],"appearance":{"preference":"system"},"owner":"Mac","at":1,
         }});
         let native = json!({"ok":true,"result":{
-            "needsYou":[{"sessionId":"native","title":"live"}],"running":[],"review":[],"interrupted":[],"idle":[],"at":2,
+            "needsYou":[{"sessionId":"native","title":"live"}],"running":[{"sessionId":"host-copy","title":"duplicate"}],"review":[],"interrupted":[],"idle":[],"at":2,
         }});
-        let merged = merge_overviews(window, native);
+        let merged = merge_overviews(
+            window,
+            native,
+            &std::collections::HashSet::from(["native".to_string()]),
+        );
         assert_eq!(merged["result"]["needsYou"][0]["title"], "live");
         assert_eq!(merged["result"]["running"].as_array().unwrap().len(), 1);
         assert_eq!(merged["result"]["running"][0]["sessionId"], "desktop");

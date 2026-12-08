@@ -691,6 +691,12 @@ pub(crate) fn has_surface_sessions(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn surface_session_ids(app: &AppHandle) -> HashSet<String> {
+    app.try_state::<LocalEngine>()
+        .and_then(|state| state.surface_sessions.lock().ok().map(|ids| ids.clone()))
+        .unwrap_or_default()
+}
+
 /// An internal call from a native surface. Unlike the renderer command this
 /// never starts a stopped host just because a browser or phone polled it.
 pub(crate) fn surface_request(
