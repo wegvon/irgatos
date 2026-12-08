@@ -1274,3 +1274,38 @@ it("keeps polling a host without live events", async () => {
   expect(syncs).toBeGreaterThanOrEqual(2);
   expect(streams).toEqual([]);
 });
+
+it("keeps a worktree conversation's folder when its draft is pushed before the receipt", async () => {
+  capabilities = [...capabilities, "events.sse"];
+  runningHost("worktree-draft-session");
+  host = {
+    ...host!,
+    status: "idle",
+    session: { ...host!.session, busy: false, cwd: "/home/me/repo-worktrees/dev" },
+  };
+  const onOpenFile = vi.fn();
+  await render(shell(), { onOpenFile });
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  let release = () => {};
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const { method, params } = (input ?? {}) as { method?: string; params?: HostCommand };
+    if (method !== "commands.dispatch" || params?.type !== "draft")
+      return base(command, input);
+    const receipt = dispatch(params);
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return receipt;
+  });
+  const before = host!.revision;
+  await saveDraft("Review this later");
+  await push("session", delta(before, host!));
+  await act(async () => release());
+  await settle();
+  expect(byLabel("Send remote draft")).not.toBeNull();
+  await act(async () => byLabel("Open transcript file")!.click());
+  expect(onOpenFile).toHaveBeenCalledWith(
+    "remote://env/home/me/repo-worktrees/dev/src/app.ts",
+  );
+  expect(syncs).toBe(1);
+});

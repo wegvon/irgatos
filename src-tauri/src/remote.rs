@@ -11,13 +11,15 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State};
 
 /// A live `GET /events` reader. A newer stream under the same ID replaces it;
 /// the generation keeps the old reader from ending or removing the new one.
 struct EventStream {
     generation: u64,
     stop: Arc<AtomicBool>,
+    /// The window that opened it; closing the window stops the stream.
+    owner: String,
 }
 
 #[derive(Default)]
@@ -396,6 +398,9 @@ const EVENTS: &str = "irgat:remote-events";
 const EVENTS_READ_TIMEOUT: Duration = Duration::from_millis(500);
 /// For links too slow to answer a connection within the short timeout.
 const EVENTS_SLOW_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The host sends a keepalive every 15 seconds. A socket silent for three of
+/// them is treated as dead, as after a network change that sent no reset.
+const EVENTS_IDLE_LIMIT: Duration = Duration::from_secs(45);
 /// One event's frame; larger session changes come through `sessions.sync`.
 const MAX_EVENT_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -450,20 +455,24 @@ impl SseParser {
     }
 }
 
-/// Reads frames until the host closes the stream, a read fails, or `stop` is
-/// set. Read timeouts only give the loop a chance to notice `stop`.
+/// Reads frames until the host closes the stream, a read fails, nothing
+/// (not even a keepalive) arrives for `idle`, or `stop` is set. Read timeouts
+/// only give the loop a chance to notice `stop`.
 fn pump_events(
     mut reader: impl Read,
     stop: &AtomicBool,
+    idle: Duration,
     mut emit: impl FnMut(&str, &str),
 ) -> Result<(), String> {
     let mut parser = SseParser::default();
     let mut buffer = vec![0; 64 * 1024];
     let mut frames = Vec::new();
+    let mut heard = std::time::Instant::now();
     while !stop.load(Ordering::SeqCst) {
         match reader.read(&mut buffer) {
             Ok(0) => return Err("The host closed the event stream".into()),
             Ok(read) => {
+                heard = std::time::Instant::now();
                 parser.push(&buffer[..read], &mut frames)?;
                 for (event, data) in frames.drain(..) {
                     if stop.load(Ordering::SeqCst) {
@@ -478,7 +487,12 @@ fn pump_events(
                     std::io::ErrorKind::TimedOut
                         | std::io::ErrorKind::WouldBlock
                         | std::io::ErrorKind::Interrupted
-                ) => {}
+                ) =>
+            {
+                if heard.elapsed() >= idle {
+                    return Err("The host stopped responding".into());
+                }
+            }
             Err(_) => return Err("The event stream was interrupted".into()),
         }
     }
@@ -563,6 +577,7 @@ fn open_events(url: &str, token: &str) -> Result<ureq::Response, String> {
 #[tauri::command(async)]
 pub fn remote_events_open(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, RemoteConnections>,
     machine_id: String,
     stream_id: String,
@@ -599,6 +614,7 @@ pub fn remote_events_open(
         }
     }
     let reader = response?.into_reader();
+    let owner = window.label().to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let generation = state.stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
     {
@@ -606,19 +622,27 @@ pub fn remote_events_open(
             .streams
             .lock()
             .map_err(|_| "Event streams are unavailable")?;
+        // `window_closed` holds this lock too: a window that closed while the
+        // stream was connecting gets no reader.
+        if !app.webview_windows().contains_key(&owner) {
+            return Err("The window that opened this stream has closed".into());
+        }
         if let Some(old) = streams.insert(
             stream_id.clone(),
             EventStream {
                 generation,
                 stop: stop.clone(),
+                owner: owner.clone(),
             },
         ) {
             old.stop.store(true, Ordering::SeqCst);
         }
     }
     std::thread::spawn(move || {
-        let result = pump_events(reader, &stop, |event, data| {
-            let _ = app.emit(
+        let target = EventTarget::webview_window(owner);
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, data| {
+            let _ = app.emit_to(
+                target.clone(),
                 EVENTS,
                 StreamMessage {
                     stream_id: &stream_id,
@@ -639,7 +663,8 @@ pub fn remote_events_open(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let _ = app.emit(
+        let _ = app.emit_to(
+            target,
             EVENTS,
             StreamMessage {
                 stream_id: &stream_id,
@@ -650,6 +675,22 @@ pub fn remote_events_open(
         );
     });
     Ok(())
+}
+
+/// Stops the streams a closed window opened. A destroyed webview never runs
+/// its React cleanup, which would otherwise close them.
+pub fn window_closed(app: &AppHandle, label: &str) {
+    let state = app.state::<RemoteConnections>();
+    let Ok(mut streams) = state.streams.lock() else {
+        return;
+    };
+    streams.retain(|_, stream| {
+        let owned = stream.owner == label;
+        if owned {
+            stream.stop.store(true, Ordering::SeqCst);
+        }
+        !owned
+    });
 }
 
 /// Stops a stream; its reader exits within one short read timeout and sends
@@ -1221,7 +1262,7 @@ mod tests {
             stop_after: Some(&stop),
             timeouts: 0,
         };
-        let result = pump_events(reader, &stop, |event, data| {
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, data| {
             seen.push(format!("{event}:{data}"))
         });
         assert_eq!(result, Ok(()));
@@ -1234,7 +1275,21 @@ mod tests {
             stop_after: None,
             timeouts: 0,
         };
-        assert!(pump_events(reader, &idle, |_, _| {}).is_err());
+        assert_eq!(
+            pump_events(reader, &idle, EVENTS_IDLE_LIMIT, |_, _| {}),
+            Err("The host closed the event stream".into())
+        );
+
+        // A socket that goes silent past the idle limit is given up on.
+        let reader = Scripted {
+            chunks: [&b": keepalive\n\n"[..]].into(),
+            stop_after: None,
+            timeouts: 0,
+        };
+        assert_eq!(
+            pump_events(reader, &idle, Duration::ZERO, |_, _| {}),
+            Err("The host stopped responding".into())
+        );
     }
 
     #[test]
@@ -1286,7 +1341,9 @@ mod tests {
         let reader = open_events(&url, "token").unwrap().into_reader();
         let mut seen = Vec::new();
         let stop = AtomicBool::new(false);
-        let result = pump_events(reader, &stop, |event, _| seen.push(event.to_string()));
+        let result = pump_events(reader, &stop, EVENTS_IDLE_LIMIT, |event, _| {
+            seen.push(event.to_string())
+        });
         assert!(result.is_err());
         assert_eq!(seen, ["ready", "session"]);
         server.join().unwrap();

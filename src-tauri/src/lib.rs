@@ -917,6 +917,7 @@ pub fn run() {
                 .iter()
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
+            remote::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             irgat_chat::window_closed(handle, &label);
             #[cfg(target_os = "macos")]

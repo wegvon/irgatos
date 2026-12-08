@@ -728,25 +728,30 @@ function ConnectedRemoteSession({
       if (!alive.current || version !== bindingVersion.current) return receipt;
       if (command.type === "draft") {
         // Accepted drafts are actionable before the next snapshot arrives.
-        setSnapshot((current) => ({
-          ...(current?.session.id === command.sessionId ? current : {
-            projectId: project.projectId, revision: 0, updatedAt: Date.now(),
-          }),
-          status: "idle",
-          session: {
-            ...(current?.session.id === command.sessionId ? current.session : shell),
-            id: command.sessionId, cwd: selectedCwd,
-            harness: configuration.harness, model: configuration.model,
-            modelSettings: configuration.settings, runtimeMode: configuration.mode,
-            busy: false,
-            blocks: [
-              ...(current?.session.id === command.sessionId ? current.session.blocks : [])
-                .filter((block) => !block.draft && block.id !== command.commandId),
-              { id: command.commandId, role: "user", text: command.text,
-                draft: true, attachments: optimistic?.attachments ?? [] },
-            ],
-          },
-        }));
+        setSnapshot((current) => {
+          const known = current?.session.id === command.sessionId ? current : undefined;
+          // A pushed change can arrive before the receipt with the host's copy.
+          if (known && known.revision >= receipt.revision) return known;
+          return {
+            ...(known ?? {
+              projectId: project.projectId, revision: 0, updatedAt: Date.now(),
+            }),
+            status: "idle",
+            session: {
+              ...(known?.session ?? shell),
+              id: command.sessionId, cwd: known?.session.cwd ?? selectedCwd,
+              harness: configuration.harness, model: configuration.model,
+              modelSettings: configuration.settings, runtimeMode: configuration.mode,
+              busy: false,
+              blocks: [
+                ...(known?.session.blocks ?? [])
+                  .filter((block) => !block.draft && block.id !== command.commandId),
+                { id: command.commandId, role: "user", text: command.text,
+                  draft: true, attachments: optimistic?.attachments ?? [] },
+              ],
+            },
+          };
+        });
         setStarting(undefined);
       }
       setPending(

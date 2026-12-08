@@ -255,6 +255,8 @@ function serveEvents(
   };
   const deliver = (event: HostLiveEvent) => {
     if ((sessionId && event.sessionId !== sessionId) || behind) return;
+    // A revoked device gets nothing more, not even until the next keepalive.
+    if (!engine.store.authenticated(token)) return void response.end();
     if (event.type === "deleted") {
       known.delete(event.sessionId);
       write(`event: deleted\ndata: ${frame(event)}\n\n`);

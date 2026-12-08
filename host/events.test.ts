@@ -307,6 +307,18 @@ describe("host live events", () => {
     await vi.waitFor(() => expect(s.listeners()).toBe(0));
   });
 
+  it("sends a revoked device no further changes, even before a keepalive", async () => {
+    const s = await setup();
+    const id = s.create();
+    const stream = await s.open({ sessionId: id });
+    await stream.next("ready");
+    s.store.revokeToken(s.device.token);
+    s.configure(id, "codex:secret-change");
+    await new Promise<void>((resolve) => stream.response.on("end", resolve));
+    expect(stream.body()).not.toContain("secret-change");
+    expect(stream.frames.some((frame) => frame.event === "session")).toBe(false);
+  });
+
   it("rejects unauthenticated, browser, and mismatched requests", async () => {
     const s = await setup();
     const id = s.create();
