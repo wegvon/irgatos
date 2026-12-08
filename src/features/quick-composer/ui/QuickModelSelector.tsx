@@ -146,8 +146,13 @@ export function QuickModelSelector({
       void emit(QUICK_COMPOSER_CATALOG_REQUEST_EVENT, visibleTab);
   }, [visibleTab]);
 
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  // The list is rebuilt every render; reselect only when what it shows changes.
   useLayoutEffect(() => {
-    const selected = models.findIndex((item) => item.id === model.id);
+    const selected = modelsRef.current.findIndex(
+      (item) => item.id === model.id,
+    );
     setActive(selected >= 0 ? selected : 0);
   }, [visibleTab, query, catalogVersion, model.id, favorites]);
 

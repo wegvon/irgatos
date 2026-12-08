@@ -126,6 +126,7 @@ import {
   markInboxItemSeen,
   markInboxItemsSeen,
   rememberInboxItems,
+  useInboxSeen,
   useInboxSeenTick,
 } from "../model/inboxSeen";
 import {
@@ -774,7 +775,7 @@ export function InboxView({
     };
   }, [cwd, items, target, targetSelectionKey]);
 
-  const inboxSeenTick = useInboxSeenTick();
+  const inboxSeen = useInboxSeen();
   const snoozes = useInboxSnoozes();
   const drafts = useInboxDrafts();
   const [triage, setTriage] = useInboxTriageFilter();
@@ -797,16 +798,14 @@ export function InboxView({
       snoozes,
       drafts,
       isUnseen: (item) =>
-        isInboxEntryUnseen({
+        inboxSeen.isUnseen({
           key: inboxItemKey(item),
           updatedAt: item.updatedAt,
         }),
       relatedSessionCount: (item) =>
         relatedSessionsForInboxItem(item, sessions).length,
     }),
-    // The seen tick invalidates isUnseen, which reads outside React.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [drafts, inboxSeenTick, sessions, snoozes],
+    [drafts, inboxSeen, sessions, snoozes],
   );
   const triageCounts = useMemo(
     () => inboxTriageCounts(filteredItems, triageContext),
@@ -854,8 +853,8 @@ export function InboxView({
     [items, source, sourceAvailable],
   );
   const sourceHasUnseen = useMemo(
-    () => sourceEntries.some(isInboxEntryUnseen),
-    [inboxSeenTick, sourceEntries],
+    () => sourceEntries.some(inboxSeen.isUnseen),
+    [inboxSeen, sourceEntries],
   );
 
   const searchNarrowed = searchInput.trim().length > 0;

@@ -49,6 +49,7 @@ import {
 import { useModelSource, type ModelSource } from "./modelSource";
 import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../model/session";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
+import { useStableValue } from "../../../shared/hooks/useStableValue";
 import { LAYER } from "../../../shared/lib/layers";
 import { HarnessIcon } from "./HarnessIcon";
 import { FavoriteModels } from "./FavoriteModels";
@@ -381,7 +382,7 @@ export function ModelPicker({
   ]
     .filter(Boolean)
     .join(" · ");
-  const pickerHarnesses = useMemo(() => {
+  const pickerHarnessList = useMemo(() => {
     void availabilityVersion;
     void visibilityVersion;
     void projectVersion;
@@ -399,7 +400,13 @@ export function ModelPicker({
     projectVersion,
     project,
   ]);
-  const providerKey = pickerHarnesses.join(",");
+  // Keeps its identity while the same providers are listed.
+  const pickerHarnesses = useStableValue(pickerHarnessList);
+  // Effects below read these when they run; both are rebuilt every render.
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const pickerHarnessesRef = useRef(pickerHarnesses);
+  pickerHarnessesRef.current = pickerHarnesses;
   const visibleTab = coerceModelPickerTab(tab, (id) =>
     pickerHarnesses.includes(id),
   );
@@ -422,7 +429,7 @@ export function ModelPicker({
         .toLowerCase()
         .includes(needle),
     );
-  }, [source, catalogVersion, favorites, providerKey, query, visibleTab]);
+  }, [source, catalogVersion, favorites, pickerHarnesses, query, visibleTab]);
 
   const favoriteModels = useMemo(() => {
     void catalogVersion;
@@ -432,7 +439,7 @@ export function ModelPicker({
         (item): item is AgentModel =>
           item != null && pickerHarnesses.includes(item.harness),
       );
-  }, [source, catalogVersion, favorites, providerKey]);
+  }, [source, catalogVersion, favorites, pickerHarnesses]);
   const favoriteModelsRef = useRef(favoriteModels);
   favoriteModelsRef.current = favoriteModels;
 
@@ -482,11 +489,10 @@ export function ModelPicker({
 
   useEffect(() => {
     if (!open) return;
-    source.refresh([current.harness]);
+    const harnesses = pickerHarnessesRef.current;
+    sourceRef.current.refresh([current.harness]);
     setTab(
-      coerceModelPickerTab(current.harness, (id) =>
-        pickerHarnesses.includes(id),
-      ),
+      coerceModelPickerTab(current.harness, (id) => harnesses.includes(id)),
     );
     setActive(0);
     // Beside-picker mode leaves only the Model row; open its list directly
@@ -505,7 +511,7 @@ export function ModelPicker({
     if (!open || submenu?.kind !== "models" || visibleTab === "favorites") {
       return;
     }
-    source.refresh([visibleTab]);
+    sourceRef.current.refresh([visibleTab]);
   }, [open, submenu?.kind, visibleTab]);
 
   useEffect(() => {
@@ -528,7 +534,10 @@ export function ModelPicker({
     setActiveSetting(index >= 0 ? index : 0);
   }, [submenu, values]);
 
+  const toggleFromHotkeyRef = useRef(toggleFromHotkey);
+  toggleFromHotkeyRef.current = toggleFromHotkey;
   useEffect(() => {
+    const toggle = toggleFromHotkeyRef.current;
     const inBlockingUi = (target: EventTarget | null) => {
       if (!(target instanceof Element)) return false;
       if (target.closest(".irgat-terminal")) return true;
@@ -554,7 +563,7 @@ export function ModelPicker({
         if (!openRef.current && inBlockingUi(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
-        toggleFromHotkey();
+        toggle();
         return;
       }
       if (!openRef.current || event.key !== "Escape") return;
@@ -566,7 +575,7 @@ export function ModelPicker({
     const onMenu = () => {
       if (!hotkeys) return;
       if (inBlockingUi(document.activeElement)) return;
-      toggleFromHotkey();
+      toggle();
     };
 
     window.addEventListener("keydown", onKey, true);
@@ -587,9 +596,13 @@ export function ModelPicker({
     dismiss(true);
   };
 
+  const pickModelRef = useRef(pickModel);
+  pickModelRef.current = pickModel;
+  const recentMenuOpen = recentMenu != null;
   // ⌥1–⌥3 pick a favorite from any open picker menu.
   useEffect(() => {
-    if (!open && !recentMenu) return;
+    if (!open && !recentMenuOpen) return;
+    const pick = pickModelRef.current;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       const slot = favoriteSlotFromKey(event);
@@ -598,14 +611,15 @@ export function ModelPicker({
       if (!item) return;
       event.preventDefault();
       event.stopPropagation();
-      pickModel(item);
+      pick(item);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, recentMenu != null]);
+  }, [open, recentMenuOpen]);
 
   useEffect(() => {
     if (!recentMenu) return;
+    const pick = pickModelRef.current;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -623,7 +637,7 @@ export function ModelPicker({
       event.preventDefault();
       event.stopPropagation();
       const item = recentMenu.models[recentActive];
-      if (item) pickModel(item);
+      if (item) pick(item);
     };
 
     window.addEventListener("keydown", onKey, true);

@@ -462,7 +462,6 @@ import {
   forkedSession,
   planFork,
 } from "../../features/sessions/model/forkSession";
-import type { WorktreeFocus } from "../../features/source-control/model/worktreeFocus";
 import { trackCiRepair } from "../../features/inbox/model/ciRepairTracking";
 
 export type SubmitOptions = ComposerTurnOptions & {
@@ -898,7 +897,10 @@ export type SessionTurnContext = {
   removingWorktreePaths: RefObject<Set<string>>;
   switchingWorktrees: RefObject<Map<string, string>>;
   workspacePins: RefObject<Map<string, string>>;
-  workspaceNavigation: ReturnType<typeof useWorkspaceNavigation>;
+  workspaceNavigation: Pick<
+    ReturnType<typeof useWorkspaceNavigation>,
+    "isSwitching"
+  >;
   submitSessionRef: RefObject<Submit>;
   submitAfterProjectSyncRef: RefObject<Submit>;
   applyProjectLocationChange: (from: string, to: string) => Promise<void>;
@@ -5634,19 +5636,7 @@ export function changeSideQuestionModel(
 }
 
 export type SelectHistorySessionContext = {
-  workspaceNavigation: {
-    selectWorkspace: (project: string, focus?: WorktreeFocus) => void;
-    selectProject: (project: string) => void;
-    cancel: () => void;
-    isSwitching: (sessionId: string) => boolean;
-    pending:
-      | ({ project: string; focus?: WorktreeFocus } & {
-          kind: "project" | "workspace";
-        })
-      | null;
-    error: { project: string; message: string } | null;
-    revision: number;
-  };
+  workspaceNavigation: { cancel: () => void };
   ensureOpenSession: (sessionId: string) => Promise<Session | null>;
   onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
   openFreeChat: (id?: string) => void;
@@ -5722,7 +5712,7 @@ export async function selectHistorySession(
 
 export type RepairSessionChecksContext = {
   ensureOpenSession: (sessionId: string) => Promise<Session | null>;
-  sessionDefaults: Session;
+  sessionDefaults: Pick<Session, "runtimeMode"> | undefined;
   sessionsRef: RefObject<Session[]>;
   setSessions: Dispatch<SetStateAction<Session[]>>;
   onSubmit: (

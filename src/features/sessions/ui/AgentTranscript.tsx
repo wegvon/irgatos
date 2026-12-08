@@ -4059,7 +4059,8 @@ function SubagentPanel({
   const model = subagentModelName(block);
   const state = toolCallState(block);
   const active = live && state === "pending";
-  const steps = block.agentRun?.steps ?? [];
+  const runSteps = block.agentRun?.steps;
+  const steps = useMemo(() => runSteps ?? [], [runSteps]);
   // The run's trail as transcript blocks, so the panel groups it the way the
   // main transcript groups the agent's own work: what it said, then the calls
   // that line introduced, folding behind it once it moves on.

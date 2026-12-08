@@ -1,5 +1,6 @@
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { readStoredJson, writeStoredJson } from "../../../shared/lib/safeStorage";
+import { snapshotView } from "../../../shared/lib/snapshotView";
 import {
   loadTabGroupColors,
   loadTabGroupCustomColors,
@@ -536,6 +537,15 @@ export function irgatsSnapshot(): string {
     return "";
   }
 }
+
+/**
+ * The roster as of {@link irgatsSnapshot}, for `useSyncExternalStore`. A new
+ * list whenever the roster or a project label changes; never mutate it.
+ */
+export const irgatsView: () => readonly Irgat[] = snapshotView(
+  irgatsSnapshot,
+  listIrgats,
+);
 
 /** Mascots whose Irgat name is shorter than the mascot's. */
 const IRGAT_NAME: Record<string, string> = { mushroom: "Shroom" };

@@ -506,6 +506,7 @@ import {
   irgatSessionIds as allIrgatSessionIds,
   irgatLook,
   irgatsSnapshot,
+  irgatsView,
   irgatState,
   removeIrgat,
   saveOpenIrgat,
@@ -979,6 +980,46 @@ type AppProps = {
   historyCwd?: string | null;
 };
 
+
+
+/** What the usage meter needs from a session; stable while those fields are. */
+function useUsageSession(session: Session | undefined) {
+  const id = session?.id;
+  const harness = session?.harness;
+  const model = session?.model;
+  const blocks = session?.blocks;
+  const providerAccountId = session?.providerAccountId;
+  return useMemo(() => {
+    if (id === undefined || harness === undefined || blocks === undefined)
+      return undefined;
+    return {
+      id,
+      harness,
+      model,
+      authRequired: latestTurnNeedsHarnessLogin(blocks),
+      providerAccountId:
+        providerAccountId ??
+        (blocks.some((block) => block.role === "user")
+          ? DEFAULT_PROVIDER_ACCOUNT_ID
+          : undefined),
+    };
+  }, [id, harness, model, blocks, providerAccountId]);
+}
+/** The workspace a tab is pinned to, or else the worktree its sessions use. */
+function pinnedTabWorkspace(
+  pins: ReadonlyMap<string, string>,
+  tab: WorkspaceTab,
+  list: readonly Session[],
+) {
+  const pinnedTab = pins.get(tab.id);
+  if (pinnedTab) return pinnedTab;
+  for (const id of leafIds(tab.layout)) {
+    const pinned = pins.get(id);
+    if (pinned) return pinned;
+  }
+  return workspaceTabWorktree(tab, list);
+}
+
 export default function App(props: AppProps) {
   return (
     <Suspense fallback={null}>
@@ -1331,25 +1372,26 @@ function Workspace({
     () => true,
   );
   const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
+  const irgatRoster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const [providerSignInRequest, setProviderSignInRequest] = useState<{
     key: string;
     sessionId: string;
     harness: HarnessId;
   } | null>(null);
-  const seenProviderSignInRequestsRef = useRef<Set<string> | null>(null);
-  const seenProviderSignInRequests =
-    seenProviderSignInRequestsRef.current ??
-    (seenProviderSignInRequestsRef.current = new Set(
-      sessions.flatMap((session) => {
-        if (
-          !supportsHarnessLogin(session.harness) ||
-          !latestTurnNeedsHarnessLogin(session.blocks)
-        ) {
-          return [];
-        }
-        return [providerSignInRequestKey(session)];
-      }),
-    ));
+  const [seenProviderSignInRequests] = useState(
+    () =>
+      new Set(
+        sessions.flatMap((session) => {
+          if (
+            !supportsHarnessLogin(session.harness) ||
+            !latestTurnNeedsHarnessLogin(session.blocks)
+          ) {
+            return [];
+          }
+          return [providerSignInRequestKey(session)];
+        }),
+      ),
+  );
   const [settingsSection, setSettingsSection] =
     useState<SettingsSectionId>(loadSettingsSection);
   const [settingsAnchor, setSettingsAnchor] = useState<SettingsAnchor | null>(
@@ -1465,15 +1507,8 @@ function Workspace({
   );
   const workspacePins = useRef(restoredPins);
   const tabWorkspace = useCallback(
-    (tab: WorkspaceTab, list: readonly Session[]) => {
-      const pinnedTab = workspacePins.current.get(tab.id);
-      if (pinnedTab) return pinnedTab;
-      for (const id of leafIds(tab.layout)) {
-        const pinned = workspacePins.current.get(id);
-        if (pinned) return pinned;
-      }
-      return workspaceTabWorktree(tab, list);
-    },
+    (tab: WorkspaceTab, list: readonly Session[]) =>
+      pinnedTabWorkspace(workspacePins.current, tab, list),
     [],
   );
   const tabWorktreeOf = useCallback(
@@ -1513,15 +1548,22 @@ function Workspace({
     },
     createTab: (project, focus) => createWorkspaceTab(project, focus),
   });
+  const {
+    cancel: cancelWorkspaceNavigation,
+    selectWorkspace: selectNavigationWorkspace,
+    selectProject: selectNavigationProject,
+    isSwitching: isWorkspaceSwitching,
+    pinned: navigationPins,
+  } = workspaceNavigation;
   // Every ordinary tab activation supersedes an unfinished workspace request,
   // including opening a session in the same tab or selecting a project.
   const setActiveTabId = useCallback(
     (id: string) => {
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       closeIrgatView();
       setActiveTabIdState(id);
     },
-    [workspaceNavigation.cancel, closeIrgatView],
+    [cancelWorkspaceNavigation, closeIrgatView],
   );
 
   const projectCwdRef = useRef(projectCwd);
@@ -1588,7 +1630,7 @@ function Workspace({
   /** Shows the Chat page, on `id` when given, in place of every other view. */
   const openFreeChat = useCallback(
     (id?: string) => {
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       if (irgatViewIdRef.current) closeIrgatView();
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -1606,7 +1648,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [closeIrgatView],
+    [cancelWorkspaceNavigation, closeIrgatView],
   );
   const notesViewOpenRef = useRef(notesViewOpen);
   notesViewOpenRef.current = notesViewOpen;
@@ -2024,6 +2066,7 @@ function Workspace({
   }, [tabs]);
 
   const sessionDefaults = active ?? sessions[0];
+  const defaultRuntimeMode = sessionDefaults?.runtimeMode;
 
   useEffect(() => {
     const openSessionForAddToChat = (event: Event) => {
@@ -2056,16 +2099,19 @@ function Workspace({
     window.addEventListener(ADD_TO_CHAT_EVENT, openSessionForAddToChat);
     return () =>
       window.removeEventListener(ADD_TO_CHAT_EVENT, openSessionForAddToChat);
-  }, [sessionDefaults?.cwd, sessionDefaults?.runtimeMode]);
+  }, [sessionDefaults?.cwd, sessionDefaults?.runtimeMode, setActiveTabId]);
 
   const activeSkillContext = active
     ? nativeSkillContextForSession(active)
     : null;
   const activeSkillCwd = activeSkillContext?.cwd;
+  const activeSkillContextRef = useRef(activeSkillContext);
+  activeSkillContextRef.current = activeSkillContext;
 
   useEffect(() => {
-    if (!activeSkillContext || !activeSkillCwd) return;
-    warmNativeSkills(activeSkillContext);
+    const context = activeSkillContextRef.current;
+    if (!context || !activeSkillCwd) return;
+    warmNativeSkills(context);
   }, [activeSkillCwd, active?.id, active?.harness]);
 
   const activeFile = activeTab ? focusedFileTab(activeTab) : undefined;
@@ -2177,26 +2223,7 @@ function Workspace({
     }
     return [];
   }, [active?.harness]);
-  const usageSession = useMemo(() => {
-    if (!active) return undefined;
-    return {
-      id: active.id,
-      harness: active.harness,
-      model: active.model,
-      authRequired: latestTurnNeedsHarnessLogin(active.blocks),
-      providerAccountId:
-        active.providerAccountId ??
-        (active.blocks.some((block) => block.role === "user")
-          ? DEFAULT_PROVIDER_ACCOUNT_ID
-          : undefined),
-    };
-  }, [
-    active?.id,
-    active?.harness,
-    active?.model,
-    active?.blocks,
-    active?.providerAccountId,
-  ]);
+  const usageSession = useUsageSession(active);
   const activeProviderSignInRequest = useMemo(() => {
     if (
       !active ||
@@ -2308,7 +2335,7 @@ function Workspace({
   const habitApprovals = useHabitApprovals();
   // Snoozed requests stay out of the badge until they come back.
   const decisionDeferrals = useDecisionDeferrals();
-  const [deferralClock, setDeferralClock] = useState(0);
+  const [deferralClock, setDeferralClock] = useState(Date.now);
   useEffect(() => {
     const next = Object.values(decisionDeferrals)
       .map((deferral) => deferral.remindAt)
@@ -2316,15 +2343,20 @@ function Workspace({
       .sort((a, b) => a - b)[0];
     if (next == null) return;
     const timer = window.setTimeout(
-      () => setDeferralClock((tick) => tick + 1),
+      () => setDeferralClock(Date.now()),
       Math.min(next - Date.now() + 500, 24 * 60 * 60 * 1000),
     );
     return () => window.clearTimeout(timer);
   }, [decisionDeferrals, deferralClock]);
   const fleetNeedsYouCount = useMemo(
     () =>
-      countNeedsYou(fleetSessions, decisionDeferrals) + habitApprovals.length,
-    // deferralClock re-counts once a snooze runs out.
+      countNeedsYou(
+        fleetSessions,
+        decisionDeferrals,
+        // Never behind the wall clock; the timer re-counts once a snooze
+        // runs out.
+        Math.max(deferralClock, Date.now()),
+      ) + habitApprovals.length,
     [fleetSessions, habitApprovals, decisionDeferrals, deferralClock],
   );
   useInputNotifications(promptableSessions, activeSessionId);
@@ -2341,12 +2373,8 @@ function Workspace({
     activeSessionId,
   );
   const irgatSessionIds = useMemo(
-    () =>
-      new Set(
-        listIrgats().flatMap(allIrgatSessionIds),
-      ),
-    // The roster is read through its snapshot.
-    [irgatsSnap],
+    () => new Set(irgatRoster.flatMap(allIrgatSessionIds)),
+    [irgatRoster],
   );
   useGoalSync(promptableSessions, irgatSessionIds, interruptedSessionIds);
   // How many replies each Irgat has that the user has not read, for the rail.
@@ -2362,12 +2390,10 @@ function Workspace({
         ? liveAgentsFromSessions(
             promptableSessions,
             unseenFinishedIds,
-            new Set(
-              listIrgats().flatMap(allIrgatSessionIds),
-            ),
+            new Set(irgatRoster.flatMap(allIrgatSessionIds)),
           )
         : [],
-    [liveAgentsEnabled, promptableSessions, unseenFinishedIds, irgatsSnap],
+    [liveAgentsEnabled, promptableSessions, unseenFinishedIds, irgatRoster],
   );
   // Rebuilt for every streamed batch; identity only moves when a row does.
   const liveAgents = useStableValue(liveAgentRows);
@@ -2702,7 +2728,7 @@ function Workspace({
         paneId,
         reason,
       ),
-    [],
+    [closeIrgatView, setActiveTabId],
   );
 
   const commitTabVisit = useCallback((history: TabVisitHistory) => {
@@ -2797,7 +2823,7 @@ function Workspace({
     setActiveTabId(tab.id);
     setComposerFocused(true);
     return session.id;
-  }, [appendTab, sessionDefaults?.runtimeMode, sidebarCwd]);
+  }, [appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen, sidebarCwd]);
 
   const onSelectRemoteSession = useCallback(
     (project: string, remoteSessionId: string) => {
@@ -2826,7 +2852,7 @@ function Workspace({
       appendTab(tab, project);
       setActiveTabId(tab.id);
     },
-    [activateTab, appendTab, sessionDefaults?.runtimeMode],
+    [activateTab, appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen],
   );
 
   const onStartInboxItem = useCallback(
@@ -2860,13 +2886,7 @@ function Workspace({
 
       start(await inboxTrackerDescription(item, body));
     },
-    [
-      active?.cwd,
-      appendTab,
-      sessionDefaults?.cwd,
-      sessionDefaults?.runtimeMode,
-      projectCwd,
-    ],
+    [setFleetViewOpen, active?.cwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode, projectCwd, setSidebarTab, appendTab, setActiveTabId],
   );
 
   const onAddNoteToChat = useCallback(
@@ -2899,14 +2919,7 @@ function Workspace({
       setActiveTabId(tab.id);
       setComposerFocused(true);
     },
-    [
-      active?.cwd,
-      appendTab,
-      closeIrgatView,
-      sessionDefaults?.cwd,
-      sessionDefaults?.runtimeMode,
-      projectCwd,
-    ],
+    [setFleetViewOpen, closeIrgatView, active?.cwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode, projectCwd, setSidebarTab, appendTab, setActiveTabId],
   );
 
   const onInboxCardDismiss = useCallback((sessionId: string) => {
@@ -2994,7 +3007,7 @@ function Workspace({
       );
       setComposerFocused(true);
     },
-    [activeTab, projectCwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode],
+    [activeTab, closeIrgatView, projectCwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode],
   );
 
   const focusProjectTerminal = useCallback(() => {
@@ -3059,7 +3072,7 @@ function Workspace({
         asWorkspaceTab,
         occupySessionId,
       ),
-    [terminalCwd, activeTab, appendTab, openProjectTerminal, sidebarCwd],
+    [terminalCwd, openProjectTerminal, activeTab, sidebarCwd, appendTab, setActiveTabId],
   );
 
   const onNewTerminal = useCallback(() => {
@@ -3244,7 +3257,7 @@ function Workspace({
         fileId,
         toggle,
       ),
-    [focusProjectTerminal],
+    [focusProjectTerminal, setActiveTabId],
   );
 
   const onToggleRunningTerminal = useCallback(
@@ -3276,7 +3289,7 @@ function Workspace({
         id,
         opts,
       ),
-    [activateTab, persistSession, refreshHistory, sidebarCwd, tabCloseScope],
+    [activateTab, persistSession, refreshHistory, sidebarCwd, tabWorktreeOf],
   );
 
   const onCloseTabs = useCallback(
@@ -3331,7 +3344,7 @@ function Workspace({
         paneId,
         fileId,
       ),
-    [activeTabId, onCloseTab, projectCwd, tabCloseScope],
+    [activeTabId, onCloseTab, projectCwd, tabWorktreeOf],
   );
 
   const onCloseOtherFiles = useCallback((paneId: string, fileId: string) =>
@@ -3364,7 +3377,7 @@ function Workspace({
         },
         id,
       ),
-    [tabs, persistSession, refreshHistory, sidebarCwd],
+    [tabs, persistSession, tabWorkspace, refreshHistory, sidebarCwd],
   );
 
   const onRemoteSessionDeleted = useCallback(
@@ -3381,7 +3394,7 @@ function Workspace({
       if (closePlan.action === "keep") onClearTabSession(tab.id);
       else onCloseTab(tab.id);
     },
-    [onClearTabSession, onCloseTab, tabCloseScope],
+    [onClearTabSession, onCloseTab, tabWorktreeOf],
   );
 
   const onCloseAllTabs = useCallback(() =>
@@ -3403,7 +3416,7 @@ function Workspace({
                                            onCloseTabs,
                                            onClearTabSession,
                                          },
-                                       ), [onCloseTab, onCloseTabs, onClearTabSession, projectCwd, tabCloseScope]);
+                                       ), [closeIrgatView, tabWorktreeOf, onCloseTab, projectCwd, onCloseTabs, onClearTabSession]);
 
   const onClosePane = useCallback(
     (sessionId?: string) =>
@@ -3427,17 +3440,7 @@ function Workspace({
         },
         sessionId,
       ),
-    [
-      activeTab,
-      closeIrgatView,
-      onCloseFile,
-      onCloseTab,
-      onClearTabSession,
-      persistSession,
-      refreshHistory,
-      sidebarCwd,
-      tabCloseScope,
-    ],
+    [closeIrgatView, activeTab, onCloseFile, tabWorktreeOf, onClearTabSession, onCloseTab, persistSession, refreshHistory, sidebarCwd],
   );
 
   /** The dock terminal that ⌘T / ⌘W act on while the keyboard is in the dock. */
@@ -3485,7 +3488,7 @@ function Workspace({
       }
       onCloseTab(id);
     },
-    [onClosePane, onCloseTab, tabCloseScope],
+    [closeIrgatView, onClosePane, onCloseTab, tabWorktreeOf],
   );
 
   /** Open tabs per workspace in the sidebar's project, keyed by worktree
@@ -3495,7 +3498,8 @@ function Workspace({
     if (!sidebarCwd || sidebarCwd === "~" || isRemoteProjectPath(sidebarCwd))
       return stats;
     for (const tab of filterTabsForProject(tabs, sessions, sidebarCwd)) {
-      const workspace = tabWorkspace(tab, sessions) ?? sidebarCwd;
+      const workspace =
+        pinnedTabWorkspace(navigationPins.map, tab, sessions) ?? sidebarCwd;
       const key = pathKey(workspace);
       const entry = stats.get(key) ?? { tabs: 0, busy: false };
       entry.tabs += 1;
@@ -3505,7 +3509,7 @@ function Workspace({
       stats.set(key, entry);
     }
     return stats;
-  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision]);
+  }, [tabs, sessions, sidebarCwd, navigationPins]);
   const deckProjectTabs = useMemo(() => {
     // A projectless session belongs to no project, so it stands on its own
     // rather than trailing the last project's tabs.
@@ -3515,7 +3519,7 @@ function Workspace({
     const worktree = projectWorktree?.path ?? projectCwd;
     return filterTabsForProject(tabs, sessions, projectCwd).filter((tab) => {
       if (tab.id === activeTabId) return true;
-      const workspace = tabWorkspace(tab, sessions);
+      const workspace = pinnedTabWorkspace(navigationPins.map, tab, sessions);
       return !workspace || sameProjectPath(workspace, worktree);
     });
   }, [
@@ -3524,8 +3528,7 @@ function Workspace({
     sessions,
     projectCwd,
     projectWorktree?.path,
-    tabWorkspace,
-    workspaceNavigation.revision,
+    navigationPins,
   ]);
 
   const onNext = useCallback(() => {
@@ -3612,7 +3615,7 @@ function Workspace({
           tabsRef,
           closeIrgatView,
           activeTabIdRef,
-          workspaceNavigation,
+          workspaceNavigation: { cancel: cancelWorkspaceNavigation },
           inboxAskPortal,
           setTabs,
           activeTabId,
@@ -3620,7 +3623,7 @@ function Workspace({
         },
         paneId,
       ),
-    [activeTabId, inboxAskPortal, closeIrgatView],
+    [closeIrgatView, cancelWorkspaceNavigation, inboxAskPortal, activeTabId],
   );
 
   const onOpenDiff = useCallback(
@@ -3641,7 +3644,7 @@ function Workspace({
         pin,
         options,
       ),
-    [activeTabId],
+    [activeTabId, setSidebarTab],
   );
 
   // A Irgat view covers the workspace, so its session changes open on the
@@ -3722,7 +3725,7 @@ function Workspace({
 
   const onShowSourceControl = useCallback(() => {
     setSidebarTab("changes");
-  }, []);
+  }, [setSidebarTab]);
 
   const onToggleChanges = useCallback(() => {
     onShowSourceControl();
@@ -3817,7 +3820,7 @@ function Workspace({
     );
     setComposerFocused(true);
     return true;
-  }, []);
+  }, [setActiveTabId]);
 
   /**
    * Put a saved note into a chat that is already open, in front of the
@@ -3895,7 +3898,7 @@ function Workspace({
                                                         setComposerFocused,
                                                       },
                                                       session,
-                                                    ), []);
+                                                    ), [setActiveTabId]);
 
   const invalidateLoadedSession = useCallback((sessionId: string) => {
     openingSessionIds.current.delete(sessionId);
@@ -4102,7 +4105,7 @@ function Workspace({
   const onOpenIrgat = useCallback(
     async (irgatId: string, childId?: string) => {
       setIrgatActivity(null);
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       const request = ++irgatViewRequest.current;
       setSearchViewOpen(false);
       setInboxViewOpen(false);
@@ -4139,7 +4142,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [ensureOpenSession, workspaceNavigation.cancel],
+    [cancelWorkspaceNavigation, setFleetViewOpen, ensureOpenSession],
   );
 
   const onSelectProviderAccount = useCallback(
@@ -4159,7 +4162,7 @@ function Workspace({
         accountId,
         sessionId,
       ),
-    [appendTab, openFreeChat, onOpenIrgat],
+    [onOpenIrgat, openFreeChat, appendTab, setActiveTabId],
   );
   /**
    * Fork: a new chat holding this one through `turn` (or all of it). The
@@ -4183,7 +4186,7 @@ function Workspace({
         turn,
         reveal,
       ),
-    [appendTab, enqueueHarnessEvent, openFreeChat, onOpenIrgat],
+    [enqueueHarnessEvent, onOpenIrgat, openFreeChat, appendTab, setActiveTabId],
   );
   const onForkFromTurn = useCallback(
     (sourceId: string, turn: Block[]) => {
@@ -4226,7 +4229,7 @@ function Workspace({
   const onOpenIrgatGroup = useCallback(
     (groupId: string) => {
       setIrgatActivity(null);
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       irgatViewRequest.current += 1;
       setSearchViewOpen(false);
       setInboxViewOpen(false);
@@ -4241,7 +4244,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [workspaceNavigation.cancel],
+    [cancelWorkspaceNavigation],
   );
 
   /** A new Irgat opens straight away, ready to be told what it works on. */
@@ -4280,7 +4283,7 @@ function Workspace({
     (sessionId: string) =>
       selectHistorySession(
         {
-          workspaceNavigation,
+          workspaceNavigation: { cancel: cancelWorkspaceNavigation },
           ensureOpenSession,
           onOpenIrgat,
           openFreeChat,
@@ -4296,15 +4299,7 @@ function Workspace({
         },
         sessionId,
       ),
-    [
-      appendTab,
-      ensureOpenSession,
-      onOpenIrgat,
-      openFreeChat,
-      focusOpenSession,
-      replaceBlankPaneWithSession,
-      revealLinkedSessionUpdate,
-    ],
+    [cancelWorkspaceNavigation, ensureOpenSession, onOpenIrgat, openFreeChat, focusOpenSession, revealLinkedSessionUpdate, replaceBlankPaneWithSession, appendTab, setActiveTabId],
   );
 
   const onOpenIrgatLaunchedSession = useCallback(
@@ -4365,7 +4360,7 @@ function Workspace({
       setProjectTerminalFocused(false);
       setComposerFocused(true);
     },
-    [ensureOpenSession, closeIrgatView, onSelectRemoteSession],
+    [ensureOpenSession, closeIrgatView, setSidebarTab, onSelectRemoteSession],
   );
   const onOpenIrgatSession = useCallback(
     (
@@ -4399,7 +4394,7 @@ function Workspace({
       setRecents(rememberProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
-    [ensureOpenSession, onSelectHistorySession, openFreeChat],
+    [ensureOpenSession, onSelectHistorySession, openFreeChat, setFleetViewOpen, setSidebarTab],
   );
 
   const openReferencedSession = useCallback(
@@ -4455,10 +4450,11 @@ function Workspace({
       .filter((session) => !session.inboxAsk)
       .map((session) => session.id),
   );
+  const { dismissDue: dismissDueReminders } = sessionReminders;
 
   const dismissNoticesForContinuedSession = useCallback(
     (sessionId: string) => {
-      void sessionReminders.dismissDue(sessionId);
+      void dismissDueReminders(sessionId);
       const updatedAt = sessionsRef.current.find(
         (session) => session.id === sessionId,
       )?.linkedWorkItemUpdateCard?.updatedAt;
@@ -4468,7 +4464,7 @@ function Workspace({
         card?.updatedAt === updatedAt ? undefined : card,
       );
     },
-    [sessionReminders.dismissDue, setLinkedWorkItemUpdateCard],
+    [dismissDueReminders, setLinkedWorkItemUpdateCard],
   );
 
   const onPlaceSessionOnPane = useCallback(
@@ -4491,11 +4487,13 @@ function Workspace({
         targetId,
         edge,
       ),
-    [ensureOpenSession, tabCloseScope],
+    [ensureOpenSession, setActiveTabId],
   );
 
   // Chats open beside the Irgat's or the Chat page's own chat.
   const [sidePanes, setSidePanes] = useState<SidePaneMap>(loadSidePanes);
+  const sidePanesRef = useRef(sidePanes);
+  sidePanesRef.current = sidePanes;
   useEffect(() => saveSidePanes(sidePanes), [sidePanes]);
   const [sidePaneFocusId, setSidePaneFocusId] = useState<string | null>(null);
   const sidePaneIrgat = irgatViewId ? irgatForSession(irgatViewId) : undefined;
@@ -4513,7 +4511,7 @@ function Workspace({
   // A row saved before a restart loads its chats; ones that are gone leave it.
   useEffect(() => {
     if (!sidePaneKey) return;
-    for (const id of sidePanes[sidePaneKey]?.ids ?? []) {
+    for (const id of sidePanesRef.current[sidePaneKey]?.ids ?? []) {
       if (sessionsRef.current.some((session) => session.id === id)) continue;
       void ensureOpenSession(id)
         .catch(() => null)
@@ -4581,7 +4579,7 @@ function Workspace({
         targetId,
         edge,
       ),
-    [],
+    [setActiveTabId],
   );
 
   const onRenameHistorySession = useCallback(
@@ -4882,7 +4880,7 @@ function Workspace({
       removeIrgat(irgatId);
       if (lastIrgatIdRef.current === irgatId) lastIrgatIdRef.current = undefined;
     },
-    [closeIrgatView, history, onRemoveHistorySession],
+    [closeIrgatView, onRemoveHistorySession],
   );
 
   const onDeleteHistorySessions = useCallback(
@@ -4969,7 +4967,7 @@ function Workspace({
         sessionId,
         cwd,
       ),
-    [appendTab, projectOfTab],
+    [appendTab, projectOfTab, setActiveTabId],
   );
 
   const onBranchChange = useCallback(
@@ -5059,7 +5057,7 @@ function Workspace({
         fromComposer,
         isCurrent,
       ),
-    [appendTab, invalidateLoadedSession, refreshHistory],
+    [appendTab, invalidateLoadedSession, refreshHistory, setActiveTabId],
   );
 
   const onComposerWorktreeChange = useCallback(
@@ -5072,9 +5070,9 @@ function Workspace({
     (focus?: WorktreeFocus) => {
       closeIrgatView();
       setProjectCwd(sidebarCwdRef.current);
-      workspaceNavigation.selectWorkspace(sidebarCwdRef.current, focus);
+      selectNavigationWorkspace(sidebarCwdRef.current, focus);
     },
-    [workspaceNavigation.selectWorkspace, closeIrgatView],
+    [selectNavigationWorkspace, closeIrgatView],
   );
 
   /**
@@ -5109,21 +5107,21 @@ function Workspace({
         },
         paths,
       ),
-    [activateTab, insertBeside, onCwdChange, readProjectReturnMemory],
+    [activateTab, insertBeside, onCwdChange, readProjectReturnMemory, setActiveTabId, setFleetViewOpen],
   );
 
   const onSelectProject = useCallback(
     (path: string) => {
       closeIrgatView();
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       openProjects([path]);
-      workspaceNavigation.selectProject(path);
+      selectNavigationProject(path);
     },
     [
       openProjects,
       closeIrgatView,
-      workspaceNavigation.cancel,
-      workspaceNavigation.selectProject,
+      cancelWorkspaceNavigation,
+      selectNavigationProject,
     ],
   );
 
@@ -5220,7 +5218,7 @@ function Workspace({
         path,
         options,
       ),
-    [activeTabId, invalidateLoadedSession, onSelectProject, persistSession],
+    [activeTabId, invalidateLoadedSession, onSelectProject, persistSession, setActiveTabId],
   );
 
   const onRestoreProject = useCallback(
@@ -5379,7 +5377,7 @@ function Workspace({
         setComposerFocused(false);
       })();
     },
-    [activateTab, insertBesideActive, closeIrgatView],
+    [closeIrgatView, activateTab, setActiveTabId, insertBesideActive],
   );
   // Markdown files the system handed over (Finder "Open With", a
   // double-click, a launch path). Rust queues them; the window takes the
@@ -5509,7 +5507,7 @@ function Workspace({
         ),
       );
     },
-    [activateTab, appendTab, closeIrgatView, insertBesideActive, setSidebarTab],
+    [activateTab, appendTab, closeIrgatView, insertBesideActive, setActiveTabId, setSidebarTab],
   );
   useEffect(() => {
     const onOpen = (event: Event) => {
@@ -5569,7 +5567,7 @@ function Workspace({
       }),
     );
     setComposerFocused(false);
-  }, []);
+  }, [closeIrgatView]);
 
   const onModelChange = useCallback(
     (sessionId: string, harness: HarnessId, model: string) =>
@@ -5764,7 +5762,7 @@ function Workspace({
           removingWorktreePaths,
           switchingWorktrees,
           workspacePins,
-          workspaceNavigation,
+          workspaceNavigation: { isSwitching: isWorkspaceSwitching },
           submitSessionRef,
           submitAfterProjectSyncRef,
           applyProjectLocationChange,
@@ -5775,12 +5773,7 @@ function Workspace({
         attachments,
         options,
       ),
-    [
-      applyProjectLocationChange,
-      dismissNoticesForContinuedSession,
-      enqueueHarnessEvent,
-      flushHarnessEvents,
-    ],
+    [applyProjectLocationChange, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, flushHarnessEvents, isWorkspaceSwitching],
   );
   submitAfterProjectSyncRef.current = submitSession;
   completionGateSubmitRef.current = submitSession;
@@ -5789,14 +5782,14 @@ function Workspace({
   const onSubmit = useCallback(
     (...args: Parameters<Submit>): boolean => {
       // Reject before async preparation can make the composer clear its draft.
-      if (workspaceNavigation.isSwitching(args[0])) return false;
+      if (isWorkspaceSwitching(args[0])) return false;
       const result = submitSession(...args);
       if (typeof result === "boolean") return result;
       // Deferred errors have already been displayed by submitAfterProjectSync.
       void result.catch(() => undefined);
       return true;
     },
-    [submitSession],
+    [isWorkspaceSwitching, submitSession],
   );
   useEffect(
     () =>
@@ -6036,7 +6029,7 @@ function Workspace({
         sourceWorkItem,
         force,
       ),
-    [appendTab, ensureOpenSession, focusOpenSession, submitSession],
+    [appendTab, ensureOpenSession, focusOpenSession, setActiveTabId, setFleetViewOpen, setSidebarTab, submitSession],
   );
 
   // Held runs go once their hold ends, or right away on Run anyway.
@@ -6152,7 +6145,7 @@ function Workspace({
         onSettled,
         openTab,
       ),
-    [appendTab, submitSession, onSaveDraft],
+    [appendTab, setActiveTabId, setFleetViewOpen, setSidebarTab, submitSession, onSaveDraft],
   );
   useQuickComposerLaunches(launchQuickSession);
   const launchQuickSessionRef = useRef(launchQuickSession);
@@ -6642,6 +6635,7 @@ function Workspace({
   const [usageLimitTick, setUsageLimitTick] = useState(0);
   useEffect(() => {
     const now = Date.now();
+    const resuming = usageResumingRef.current;
     const timers: number[] = [];
     const scheduled = new Set<string>();
     let nextCheck = Number.POSITIVE_INFINITY;
@@ -6655,12 +6649,12 @@ function Workspace({
         );
         continue;
       }
-      if (usageResumingRef.current.has(session.id)) continue;
-      usageResumingRef.current.add(session.id);
+      if (resuming.has(session.id)) continue;
+      resuming.add(session.id);
       scheduled.add(session.id);
       timers.push(
         window.setTimeout(() => {
-          usageResumingRef.current.delete(session.id);
+          resuming.delete(session.id);
           const latest = sessionsRef.current.find(
             (entry) => entry.id === session.id,
           );
@@ -6681,7 +6675,7 @@ function Workspace({
     }
     return () => {
       for (const timer of timers) window.clearTimeout(timer);
-      for (const id of scheduled) usageResumingRef.current.delete(id);
+      for (const id of scheduled) resuming.delete(id);
     };
   }, [onUsageLimitResume, sessions, usageLimitTick]);
 
@@ -6745,7 +6739,7 @@ function Workspace({
       setProjectTerminalFocused(false);
       setComposerFocused(focusComposer);
     },
-    [appendTab],
+    [appendTab, setActiveTabId],
   );
 
   /**
@@ -7236,7 +7230,7 @@ function Workspace({
     );
     if (next.tabs !== tabs) setTabs(next.tabs);
     if (next.activeTabId !== activeTabId) setActiveTabId(next.activeTabId);
-  }, [tabs, activeTabId, orchestrationRuns]);
+  }, [tabs, activeTabId, orchestrationRuns, setActiveTabId]);
 
   useLayoutEffect(() => {
     bindOrchestrator({
@@ -7444,7 +7438,7 @@ function Workspace({
     );
     setActiveTabId(tab.id);
     setComposerFocused(false);
-  }, [tabs, workerDetailRequest]);
+  }, [setActiveTabId, tabs, workerDetailRequest]);
   const orchestrationWorkers = useMemo(
     () => ({
       selectedId: inspectedWorkerId,
@@ -7581,7 +7575,7 @@ function Workspace({
       }
       onOpenApprovalSession(sessionId);
     },
-    [onOpenApprovalSession, onOpenIrgat, onSelectRemoteSession],
+    [onOpenApprovalSession, onOpenIrgat, onSelectRemoteSession, setFleetViewOpen],
   );
 
   // Agents tree Retry: a fresh session in the failed one's project and model.
@@ -7622,7 +7616,7 @@ function Workspace({
       setFleetViewOpen(false);
       onOpenApprovalSession(sessionId);
     },
-    [onOpenApprovalSession],
+    [onOpenApprovalSession, setFleetViewOpen],
   );
 
   const nextTitleTabs: TitleTab[] = deckProjectTabs.map((tab) =>
@@ -7775,7 +7769,7 @@ function Workspace({
     setFilePickerInitialQuery("");
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
-  }, []);
+  }, [setFleetViewOpen]);
   const onOpenCommandPalette = useCallback(() => {
     setSearchViewOpen(false);
     setInboxViewOpen(false);
@@ -7786,7 +7780,7 @@ function Workspace({
     setFilePickerInitialQuery(">");
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
-  }, []);
+  }, [setFleetViewOpen]);
   const onReload = useCallback(() => {
     void (async () => {
       if (!(await confirmReload(dirtyFilesRef.current.size > 0))) return;
@@ -7804,10 +7798,10 @@ function Workspace({
     setSidebarTab("files");
     setFilesSearchOpen(true);
     setSearchFocusToken((token) => token + 1);
-  }, []);
+  }, [setFleetViewOpen, setSidebarTab]);
 
   const onOpenSearch = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -7819,14 +7813,14 @@ function Workspace({
       setSearchViewOpen(true);
       setSearchViewFocusToken((token) => token + 1);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveSearch = useCallback(() => {
     setSearchViewOpen(false);
   }, []);
 
   const onOpenInbox = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -7837,7 +7831,7 @@ function Workspace({
       setFleetViewOpen(false);
       setInboxViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onOpenLinkedWorkItem = useCallback(
     (item: LinkedWorkItem, sessionId: string) => {
@@ -7870,7 +7864,7 @@ function Workspace({
         });
       });
     },
-    [history, onSelectHistorySession, sidebarCwd],
+    [history, onSelectHistorySession, setFleetViewOpen, sidebarCwd],
   );
 
   const onLeaveInbox = useCallback(() => {
@@ -7886,7 +7880,7 @@ function Workspace({
       setSidebarTab("sessions", cwd);
       void onSelectHistorySession(sessionId);
     },
-    [history, onSelectHistorySession],
+    [history, onSelectHistorySession, setSidebarTab],
   );
 
   const onRepairChecks = useCallback(
@@ -7894,7 +7888,7 @@ function Workspace({
       repairSessionChecks(
         {
           ensureOpenSession,
-          sessionDefaults,
+          sessionDefaults: { runtimeMode: defaultRuntimeMode },
           sessionsRef,
           setSessions,
           onSubmit,
@@ -7912,12 +7906,13 @@ function Workspace({
       ensureOpenSession,
       onSubmit,
       onSelectHistorySession,
-      sessionDefaults?.runtimeMode,
+      defaultRuntimeMode,
+      setSidebarTab,
     ],
   );
 
   const onOpenNotes = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     if (!loadNotesEnabled()) return;
     startTransition(() => {
       setFilePickerOpen(false);
@@ -7929,7 +7924,7 @@ function Workspace({
       setFleetViewOpen(false);
       setNotesViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveNotes = useCallback(() => {
     setNotesViewOpen(false);
@@ -8050,7 +8045,7 @@ function Workspace({
   );
 
   const onOpenAutomations = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8061,14 +8056,14 @@ function Workspace({
       setFleetViewOpen(false);
       setAutomationsViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveAutomations = useCallback(() => {
     setAutomationsViewOpen(false);
   }, []);
 
   const onOpenKanban = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8080,14 +8075,14 @@ function Workspace({
       setKanbanFocus(null);
       setKanbanViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveKanban = useCallback(() => {
     setKanbanViewOpen(false);
   }, []);
 
   const onOpenFleet = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8098,11 +8093,11 @@ function Workspace({
       setKanbanViewOpen(false);
       setFleetViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveFleet = useCallback(() => {
     setFleetViewOpen(false);
-  }, []);
+  }, [setFleetViewOpen]);
 
   // A chat's goal line opens Fleet on that goal.
   const [fleetGoalFocus, setFleetGoalFocus] = useState<string>();
@@ -8166,11 +8161,11 @@ function Workspace({
       setActiveTabId(tab.id);
       setComposerFocused(true);
     },
-    [appendTab, sessionDefaults?.runtimeMode, setFleetViewOpen],
+    [appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen],
   );
 
   const onOpenMail = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8182,14 +8177,14 @@ function Workspace({
       setFleetViewOpen(false);
       setMailViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveMail = useCallback(() => {
     setMailViewOpen(false);
   }, []);
 
   const onOpenIdeas = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8201,14 +8196,14 @@ function Workspace({
       setFleetViewOpen(false);
       setIdeasViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveIdeas = useCallback(() => {
     setIdeasViewOpen(false);
   }, []);
 
   const onOpenFeed = useCallback(() => {
-    workspaceNavigation.cancel();
+    cancelWorkspaceNavigation();
     startTransition(() => {
       setFilePickerOpen(false);
       setSettingsOpen(false);
@@ -8220,7 +8215,7 @@ function Workspace({
       setFleetViewOpen(false);
       setFeedViewOpen(true);
     });
-  }, []);
+  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
   const onLeaveFeed = useCallback(() => {
     setFeedViewOpen(false);
@@ -8290,7 +8285,7 @@ function Workspace({
   // itself if it renders while a full-page view still covers the sidebar.
   const onOpenArtifacts = useCallback(
     (reveal: boolean) => {
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       setFilePickerOpen(false);
       setSettingsOpen(false);
       setSearchViewOpen(false);
@@ -8308,7 +8303,7 @@ function Workspace({
         });
       }
     },
-    [closeIrgatView, setSidebarTab],
+    [cancelWorkspaceNavigation, closeIrgatView, setFleetViewOpen, setSidebarTab],
   );
 
   // Board cards: carry a session on, or hand the work to the main Irgat.
@@ -8338,7 +8333,7 @@ function Workspace({
       const accepted = await submitSessionRef.current(target.id, text, []);
       if (!accepted) throw new Error("The main Irgat could not take the message");
     },
-    [homeDir],
+    [],
   );
   // The Plan tab's Fresh eyes button asks the main Irgat through this.
   useEffect(() => {
@@ -8385,13 +8380,13 @@ function Workspace({
       setComposerFocused(true);
       linkKanbanSession(card.id, session.id).catch(console.error);
     },
-    [appendTab, openFreeChat, sessionDefaults?.runtimeMode],
+    [appendTab, openFreeChat, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen, setSidebarTab],
   );
 
   const onSessionBoard = useCallback(
     async (sessionId: string) => {
       const showCard = (project: string, cardId: string) => {
-        workspaceNavigation.cancel();
+        cancelWorkspaceNavigation();
         startTransition(() => {
           setFilePickerOpen(false);
           setSettingsOpen(false);
@@ -8458,7 +8453,7 @@ function Workspace({
         showCard(project, "");
       }
     },
-    [sidebarHistory],
+    [cancelWorkspaceNavigation, setFleetViewOpen, sidebarHistory],
   );
 
   const [freeChatDir, setFreeChatDir] = useState<string | null>(null);
@@ -8499,26 +8494,7 @@ function Workspace({
       if (!session && freeChatIdRef.current === id) setFreeChatId(undefined);
     });
   }, [chatViewOpen, dockedSurfaces, freeChatId, ensureOpenSession]);
-  const freeChatUsage = useMemo(() => {
-    if (!freeChat) return undefined;
-    return {
-      id: freeChat.id,
-      harness: freeChat.harness,
-      model: freeChat.model,
-      authRequired: latestTurnNeedsHarnessLogin(freeChat.blocks),
-      providerAccountId:
-        freeChat.providerAccountId ??
-        (freeChat.blocks.some((block) => block.role === "user")
-          ? DEFAULT_PROVIDER_ACCOUNT_ID
-          : undefined),
-    };
-  }, [
-    freeChat?.id,
-    freeChat?.harness,
-    freeChat?.model,
-    freeChat?.blocks,
-    freeChat?.providerAccountId,
-  ]);
+  const freeChatUsage = useUsageSession(freeChat);
   const freeChatList = useMemo(
     () =>
       freeChatRows({
@@ -8693,7 +8669,7 @@ function Workspace({
     (item: DockItem) => {
       const irgatId = dockedIrgatId(item);
       if (irgatId) {
-        const irgat = findIrgat(irgatId);
+        const irgat = irgatRoster.find((entry) => entry.id === irgatId);
         return irgat ? irgatLook(irgat).name : "Irgat";
       }
       const projectPath = dockedProjectPath(item);
@@ -8706,7 +8682,7 @@ function Workspace({
         "Chat"
       );
     },
-    [freeChatList, sessions, irgatsSnap],
+    [freeChatList, sessions, irgatRoster],
   );
 
   /** Opens a fresh chat on the Chat page, or `beside` the one open there. */
@@ -8823,13 +8799,7 @@ function Workspace({
       setRecents(rememberProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
-    [
-      closeIrgatView,
-      ensureOpenSession,
-      onSelectHistorySession,
-      onSelectRemoteSession,
-      openFreeChat,
-    ],
+    [closeIrgatView, ensureOpenSession, onSelectHistorySession, onSelectRemoteSession, openFreeChat, setFleetViewOpen, setSidebarTab],
   );
 
   // Session cards in Irgat chats show each session's current state, at most
@@ -8870,7 +8840,7 @@ function Workspace({
 
   const openSettings = useCallback(
     (section?: SettingsSectionId, anchor?: SettingsAnchor) => {
-      workspaceNavigation.cancel();
+      cancelWorkspaceNavigation();
       if (!settingsOpenRef.current) {
         settingsReturnViewRef.current = {
           search: searchViewOpenRef.current,
@@ -8902,7 +8872,7 @@ function Workspace({
         setSettingsOpen(true);
       });
     },
-    [],
+    [cancelWorkspaceNavigation, setFleetViewOpen],
   );
 
   const onOpenSettings = useCallback(() => openSettings(), [openSettings]);
@@ -8953,7 +8923,7 @@ function Workspace({
     setIdeasViewOpen(!!returnView.ideas);
     setFeedViewOpen(!!returnView.feed);
     setSettingsOpen(false);
-  }, []);
+  }, [setFleetViewOpen]);
 
   const onSelectSettingsSection = useCallback((section: SettingsSectionId) => {
     setSettingsSection(section);
@@ -8998,22 +8968,7 @@ function Workspace({
                                        setComposerFocused,
                                        onVisitBack,
                                      },
-                                   ), [
-    onCloseSettings,
-    onVisitBack,
-    closeIrgatView,
-    searchViewOpen,
-    settingsOpen,
-    inboxViewOpen,
-    notesViewOpen,
-    automationsViewOpen,
-    kanbanViewOpen,
-    fleetViewOpen,
-    mailViewOpen,
-    ideasViewOpen,
-    feedViewOpen,
-    chatViewOpen,
-  ]);
+                                   ), [settingsOpen, onCloseSettings, searchViewOpen, inboxViewOpen, notesViewOpen, automationsViewOpen, kanbanViewOpen, fleetViewOpen, setFleetViewOpen, chatViewOpen, mailViewOpen, ideasViewOpen, feedViewOpen, closeIrgatView, onVisitBack]);
 
   const onRailForward = useCallback(() => {
     setSearchViewOpen(false);
@@ -9024,11 +8979,11 @@ function Workspace({
     setKanbanViewOpen(false);
     setFleetViewOpen(false);
     onVisitForward();
-  }, [onVisitForward]);
+  }, [onVisitForward, setFleetViewOpen]);
 
   useEffect(() => {
     if (sidebarTab === "inbox") setSidebarTab("sessions");
-  }, [sidebarTab]);
+  }, [setSidebarTab, sidebarTab]);
 
   useEffect(() => {
     if (!dockVisible) setProjectTerminalFocused(false);
@@ -9809,7 +9764,7 @@ function Workspace({
   const irgatRailState = useMemo(() => {
     const states = new Map<string, IrgatState>();
     const alerts = new Map<string, RailAlertCounts>();
-    for (const irgat of listIrgats()) {
+    for (const irgat of irgatRoster) {
       const chats = sessions.filter((entry) =>
         allIrgatSessionIds(irgat).includes(entry.id),
       );
@@ -9834,9 +9789,8 @@ function Workspace({
       if (needsYou || unread) alerts.set(irgat.id, { needsYou, unread });
     }
     return { states, alerts };
-    // The roster is read through its snapshot.
   }, [
-    irgatsSnap,
+    irgatRoster,
     sessions,
     irgatReplies.counts,
     unseenFinishedIds,

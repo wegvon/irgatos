@@ -1,4 +1,5 @@
 import {
+  Activity,
   Archive,
   ArrowLeft,
   Bot,
@@ -29,6 +30,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   connections: Internet,
   appearance: Palette,
   keybindings: Keyboard,
+  diagnostics: Activity,
   chat: MessageSquare,
   voice: Mic,
   adhd: Brain,

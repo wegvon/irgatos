@@ -47,8 +47,11 @@ export function McpServerPicker({
   useEffect(() => {
     search.current?.focus();
   }, []);
+  const selectableRef = useRef(selectable);
+  selectableRef.current = selectable;
+  // The list is rebuilt every render; reset only when its inputs change.
   useEffect(() => {
-    setActive(selectable[0] ?? 0);
+    setActive(selectableRef.current[0] ?? 0);
   }, [query, connections, harness, claudeStatus]);
   useEffect(() => {
     activeOption.current?.scrollIntoView?.({ block: "nearest" });

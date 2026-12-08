@@ -1,5 +1,6 @@
 import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useStableValue } from "../../../shared/hooks/useStableValue";
 import { projectName } from "../../../shared/lib/paths";
 import { LoaderCircle } from "../../../shared/ui/icons";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
@@ -47,8 +48,10 @@ export function AllProjectsBoard({
   onOpenCard,
   handlers,
 }: Props) {
-  const keys = useMemo(() => [...new Set(projects.map(kanbanProject))], [projects]);
-  const keysId = keys.join("\u0000");
+  // Keeps its identity while the same projects are shown.
+  const keys = useStableValue(
+    useMemo(() => [...new Set(projects.map(kanbanProject))], [projects]),
+  );
   const [boards, setBoards] = useState<ReadonlyMap<string, KanbanBoard>>(() => {
     const cached = new Map<string, KanbanBoard>();
     for (const key of keys) {
@@ -83,8 +86,7 @@ export function AllProjectsBoard({
       active = false;
       stop();
     };
-    // keysId stands for keys.
-  }, [keysId]);
+  }, [keys]);
 
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeSeq = useRef(0);

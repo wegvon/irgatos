@@ -16,7 +16,7 @@ export function useIrgatTranscript(session: Session, enabled: boolean) {
   useEffect(() => {
     setHistory(null);
     return () => {
-      request.current++;
+      request.current += 1;
     };
   }, [session.id]);
   const before = history ? history.before : session.irgatTranscript?.before;
@@ -69,7 +69,7 @@ export function useIrgatTranscript(session: Session, enabled: boolean) {
   );
 
   const latest = useCallback(() => {
-    request.current++;
+    request.current += 1;
     setHistory(null);
   }, []);
   const search = useCallback(async (query: string) => {

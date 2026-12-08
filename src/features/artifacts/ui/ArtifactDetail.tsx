@@ -433,7 +433,11 @@ export function ArtifactDetail({
   const { state, reload } = useArtifactContent(artifact);
   const visual = hasVisualPreview(artifact);
   const [mode, setMode] = useState<Mode>(visual ? "preview" : "source");
-  useEffect(() => setMode(hasVisualPreview(artifact) ? "preview" : "source"), [artifact.id, artifact.format]);
+  // Any change of artifact or format starts over on its default view.
+  useEffect(
+    () => setMode(visual ? "preview" : "source"),
+    [artifact.id, artifact.format, visual],
+  );
   const [feedback, showFeedback] = useFeedback();
   const [noteState, setNoteState] = useState<"idle" | "saving" | "saved">("idle");
   const noteBusy = useRef(false);

@@ -22,6 +22,7 @@ mod cursor_usage;
 mod dev_environment;
 mod devin_config;
 mod devin_usage;
+mod diagnostics;
 mod external_claude;
 mod external_editor;
 mod feed;
@@ -360,6 +361,7 @@ pub fn run() {
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            diagnostics::app_diagnostics,
             local_engine::local_engine_status,
             local_engine::local_engine_set_enabled,
             local_engine::local_engine_request,

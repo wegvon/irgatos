@@ -102,8 +102,10 @@ export function rememberOpenedFile(cwd: string, path: string) {
   );
 }
 
+const NO_RECENTS: string[] = [];
+
 export function recentOpenedFiles(cwd: string): string[] {
-  return recentsByCwd.get(normCwd(cwd)) ?? [];
+  return recentsByCwd.get(normCwd(cwd)) ?? NO_RECENTS;
 }
 
 export function prefetchProjectFiles(cwd: string) {

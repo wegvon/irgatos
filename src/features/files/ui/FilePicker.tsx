@@ -60,26 +60,27 @@ export function FilePicker({
   onRunAction,
   onClose,
 }: Props) {
-  const peekFiles = () => peekProjectFiles(cwd);
   const search = useRef<HTMLInputElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [query, setQuery] = useState(initialQuery);
   const [active, setActive] = useState(0);
-  const [files, setFiles] = useState(() => peekFiles() ?? []);
-  const [loading, setLoading] = useState(() => peekFiles() == null);
+  const [files, setFiles] = useState(() => peekProjectFiles(cwd) ?? []);
+  const [loading, setLoading] = useState(() => peekProjectFiles(cwd) == null);
   const [error, setError] = useState<string | null>(null);
 
+  // Opening a file records a new list, so this follows every change.
+  const openedRecents = recentOpenedFiles(cwd);
   const recents = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const path of [...recentOpenedFiles(cwd), ...openPaths]) {
+    for (const path of [...openedRecents, ...openPaths]) {
       if (seen.has(path)) continue;
       seen.add(path);
       out.push(path);
     }
     return out;
-  }, [cwd, openPaths, open]);
+  }, [openedRecents, openPaths]);
   const paletteMode = query.trim().startsWith(">");
   const actionQuery = paletteMode ? query.trim().slice(1).trim() : "";
 
@@ -109,7 +110,7 @@ export function FilePicker({
     setActive(0);
     setError(null);
     const searchable = looksLikeProject(cwd);
-    const cached = peekFiles();
+    const cached = peekProjectFiles(cwd);
     if (cached) {
       setFiles(cached);
       setLoading(false);

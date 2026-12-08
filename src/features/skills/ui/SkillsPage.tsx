@@ -83,6 +83,8 @@ export function SkillsPage({
 
   useEffect(() => {
     if (!previewOpen) return;
+    const buttons = previewButtons.current;
+    const filter = filterInput.current;
     closePreview.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -95,8 +97,8 @@ export function SkillsPage({
     return () => {
       document.removeEventListener("keydown", onKey);
       // A rescan replaces row elements, so restore by skill and trigger identity.
-      const opener = previewButtons.current.get(previewOpener.current ?? "");
-      const target = opener ?? filterInput.current;
+      const opener = buttons.get(previewOpener.current ?? "");
+      const target = opener ?? filter;
       if (target?.isConnected) target.focus();
     };
   }, [previewOpen]);

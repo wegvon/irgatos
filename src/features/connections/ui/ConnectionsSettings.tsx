@@ -116,15 +116,16 @@ export function ConnectionsSettings() {
       clearTimeout(timer);
     };
   }, [jobId, updatingMachine]);
+  const promptId = job?.prompt?.id;
   useEffect(() => {
     setAnswer("");
     setAnswering(false);
-    if (job?.prompt)
+    if (promptId !== undefined)
       progress.current?.scrollIntoView?.({
         block: "nearest",
         behavior: "smooth",
       });
-  }, [job?.prompt?.id]);
+  }, [promptId]);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;

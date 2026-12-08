@@ -96,6 +96,16 @@ impl HarnessHost {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Agent processes this window supervises now.
+    pub(crate) fn live_count(&self) -> usize {
+        self.lock_inner().children.len()
+    }
+
+    /// Whether this app supervises the agent for `session_id`.
+    pub(crate) fn owns(&self, session_id: &str) -> bool {
+        self.lock_inner().children.contains_key(session_id)
+    }
+
     fn get(&self, session_id: &str) -> Option<Arc<LiveChild>> {
         self.lock_inner().children.get(session_id).cloned()
     }

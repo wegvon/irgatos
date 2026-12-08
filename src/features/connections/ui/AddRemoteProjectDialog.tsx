@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LAYER } from "../../../shared/lib/layers";
 import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
@@ -32,11 +32,11 @@ export function AddRemoteProjectDialog({
   const [error, setError] = useState("");
   const alive = useRef(true);
   const requestVersion = useRef(0);
-  const cancel = () => {
+  const cancel = useCallback(() => {
     alive.current = false;
     requestVersion.current++;
     onCancel();
-  };
+  }, [onCancel]);
   // Set on every mount: development StrictMode mounts, unmounts and mounts
   // again, and responses after the first cleanup must still be shown.
   useEffect(() => {
@@ -55,7 +55,7 @@ export function AddRemoteProjectDialog({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel]);
+  }, [cancel]);
 
   const browse = async (next?: string) => {
     if (!machine) return;
@@ -79,11 +79,14 @@ export function AddRemoteProjectDialog({
     }
   };
 
+  const browseRef = useRef(browse);
+  browseRef.current = browse;
+  const browsedMachineId = machine?.id;
   useEffect(() => {
     setDirectory(undefined);
     setPath("");
-    if (machine) void browse();
-  }, [machine?.id]);
+    if (browsedMachineId !== undefined) void browseRef.current();
+  }, [browsedMachineId]);
 
   const open = async () => {
     if (!machine || !path.trim() || opening) return;

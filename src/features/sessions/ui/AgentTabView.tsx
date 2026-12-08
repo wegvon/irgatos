@@ -61,20 +61,25 @@ export function AgentTabView({
       navigateBlockRef.current?.(blockId, query) ?? false,
     [],
   );
+  const sessionId = session?.id;
+  const sessionCwd = session?.cwd;
+  const sessionTitle = session?.title;
+  const sessionHarness = session?.harness;
   const jumpRequest = useSyncExternalStore(
     subscribeTranscriptJump,
-    () => peekTranscriptJump(session?.id ?? ""),
+    () => peekTranscriptJump(sessionId ?? ""),
     () => null,
   );
   useEffect(() => {
-    if (!visible || !navigatorReady || !session || !jumpRequest) return;
+    if (!visible || !navigatorReady || sessionId === undefined || !jumpRequest)
+      return;
     const frame = requestAnimationFrame(() => {
       if (navigateBlock(jumpRequest.blockId, jumpRequest.query)) {
-        clearTranscriptJump(session.id, jumpRequest.token);
+        clearTranscriptJump(sessionId, jumpRequest.token);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [visible, navigatorReady, jumpRequest, navigateBlock, session?.id]);
+  }, [visible, navigatorReady, jumpRequest, navigateBlock, sessionId]);
   const notesEnabled = useSyncExternalStore(
     subscribeNotesEnabled,
     loadNotesEnabled,
@@ -82,31 +87,36 @@ export function AgentTabView({
   );
   const saveNote = useCallback(
     async (text: string) => {
-      if (!session) return;
-      const sessionTitle = sessionDisplayTitle(session.title, session.harness);
+      if (
+        sessionId === undefined ||
+        sessionHarness === undefined ||
+        sessionTitle === undefined
+      )
+        return;
+      const displayTitle = sessionDisplayTitle(sessionTitle, sessionHarness);
       await saveNoteOnce({
         title:
-          sessionTitle && sessionTitle !== "New session"
-            ? sessionTitle
+          displayTitle && displayTitle !== "New session"
+            ? displayTitle
             : noteTitle(text),
         body: text,
-        sourceSessionId: session.id,
-        sourceCwd: session.cwd,
+        sourceSessionId: sessionId,
+        sourceCwd: sessionCwd,
       });
     },
-    [session?.cwd, session?.harness, session?.id, session?.title],
+    [sessionCwd, sessionHarness, sessionId, sessionTitle],
   );
   const saveSelectionNote = useCallback(
     async (text: string) => {
-      if (!session) return;
+      if (sessionId === undefined) return;
       await saveNoteOnce({
         title: noteTitle(text),
         body: text,
-        sourceSessionId: session.id,
-        sourceCwd: session.cwd,
+        sourceSessionId: sessionId,
+        sourceCwd: sessionCwd,
       });
     },
-    [session?.cwd, session?.id],
+    [sessionCwd, sessionId],
   );
   const openLead = leadId
     ? () => requestOpenReferencedSession({ sessionId: leadId })

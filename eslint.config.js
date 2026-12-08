@@ -7,9 +7,8 @@ import tseslint from "typescript-eslint";
  * `react-hooks/exhaustive-deps`. Enabling just that one keeps the existing
  * `eslint-disable` comments meaningful without a repo-wide style migration.
  *
- * The rule reports 178 pre-existing warnings, so `npm run lint` runs with
- * `--max-warnings 178`: new violations fail, and paying debt down means
- * lowering that number.
+ * `npm run lint` runs with `--max-warnings 0`: the source is clean, so any
+ * new violation fails.
  */
 export default [
   {

@@ -210,8 +210,8 @@ export function useSessionReminders(
     return () => {
       disposed = true;
       unsubscribePreferences();
-      revision.current++;
-      configurationRevision.current++;
+      revision.current += 1;
+      configurationRevision.current += 1;
       subscriptions.forEach((unlisten) => unlisten());
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);

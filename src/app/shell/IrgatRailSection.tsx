@@ -45,13 +45,13 @@ import {
   defaultIrgatName,
   dismissIrgatIntro,
   findIrgat,
-  listIrgats,
   IRGAT_STATUS_LABEL,
   irgatIntroDismissed,
   nextIrgatLook,
   irgatLook,
   irgatProjectsPhrase,
   irgatsSnapshot,
+  irgatsView,
   reorderIrgats,
   saveIrgatMascot,
   saveIrgatName,
@@ -174,8 +174,7 @@ export function IrgatRailSection({
   introAvailable = false,
   groups,
 }: IrgatRailProps) {
-  const snapshot = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
-  const irgats = useMemo(() => listIrgats(), [snapshot]);
+  const irgats = useSyncExternalStore(subscribeIrgats, irgatsView);
   const [addButton, setAddButton] = useState<HTMLButtonElement | null>(null);
   // Shown once ever, and only the user's choice puts it away.
   const showIntro =

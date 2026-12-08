@@ -498,15 +498,18 @@ function LookButton({ irgatId, agent }: { irgatId: string; agent: IrgatLook }) {
 }
 
 /** Its abilities, one per line, saved when the field loses focus. */
+const savedAbilities = (irgatId: string) =>
+  findIrgat(irgatId)?.abilities ?? [];
+
 function AbilitiesField({ irgatId }: { irgatId: string }) {
-  const saved = () => findIrgat(irgatId)?.abilities ?? [];
+  const saved = () => savedAbilities(irgatId);
   const [draft, setDraft] = useState(() => saved().join("\n"));
   const editing = useRef(false);
   // The Irgat updates its own list while the settings are open.
   useEffect(
     () =>
       subscribeIrgats(() => {
-        if (!editing.current) setDraft(saved().join("\n"));
+        if (!editing.current) setDraft(savedAbilities(irgatId).join("\n"));
       }),
     [irgatId],
   );
@@ -539,15 +542,17 @@ function AbilitiesField({ irgatId }: { irgatId: string }) {
 }
 
 /** The Irgat's name, edited in place; empty goes back to its mascot's name. */
+const savedName = (irgatId: string) => findIrgat(irgatId)?.name ?? "";
+
 function NameField({ irgatId, fallback }: { irgatId: string; fallback: string }) {
-  const saved = () => findIrgat(irgatId)?.name ?? "";
+  const saved = () => savedName(irgatId);
   const [draft, setDraft] = useState(saved);
   const editing = useRef(false);
   // A reset clears the name while its settings are open.
   useEffect(
     () =>
       subscribeIrgats(() => {
-        if (!editing.current) setDraft(saved());
+        if (!editing.current) setDraft(savedName(irgatId));
       }),
     [irgatId],
   );
