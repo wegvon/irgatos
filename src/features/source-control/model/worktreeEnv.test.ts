@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatPortRange,
@@ -8,6 +9,8 @@ import {
   parsePortRangeInput,
   portUrl,
   rememberSetupEvent,
+  runWorktreeSetup,
+  trustWorktreeSetup,
   setupEventFor,
   setupSummary,
   type WorktreeSettings,
@@ -144,6 +147,24 @@ describe("setup progress", () => {
     expect(setupSummary(event({ status: "failed" }))).toBe(
       "Setup failed: pnpm install --offline",
     );
+  });
+});
+
+describe("trusting a committed setup command", () => {
+  it("asks with the command and trusts only the hash the user was shown", async () => {
+    expect(setupSummary(event({ status: "needs_trust", command: "pnpm i" }))).toBe(
+      "Setup waits for your trust: pnpm i",
+    );
+    await runWorktreeSetup("/repo-worktrees/a", "ab12");
+    expect(invoke).toHaveBeenLastCalledWith("worktree_setup_run", {
+      path: "/repo-worktrees/a",
+      trust: true,
+      sha256: "ab12",
+    });
+    await runWorktreeSetup("/repo-worktrees/a");
+    expect(invoke).toHaveBeenLastCalledWith("worktree_setup_run", { path: "/repo-worktrees/a" });
+    await trustWorktreeSetup("/repo", "ab12");
+    expect(invoke).toHaveBeenLastCalledWith("worktree_setup_trust", { cwd: "/repo", sha256: "ab12" });
   });
 });
 

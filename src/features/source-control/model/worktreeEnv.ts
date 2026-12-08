@@ -19,9 +19,15 @@ export type WorktreeSettings = {
   local: WorktreeConfig;
   effective: WorktreeConfig;
   defaultPortRange: [number, number];
+  /**
+   * SHA-256 of the committed setup command when new worktrees would run it
+   * and this clone has not trusted it yet.
+   */
+  setupAwaitingTrust?: string | null;
 };
 
-export type WorktreeSetupStatus = "running" | "succeeded" | "failed";
+/** `needs_trust`: the repository's committed setup waits for the user to trust it. */
+export type WorktreeSetupStatus = "running" | "succeeded" | "failed" | "needs_trust";
 
 export type WorktreeSetupEvent = {
   path: string;
@@ -33,6 +39,8 @@ export type WorktreeSetupEvent = {
   port: number | null;
   startedAt: number;
   finishedAt: number | null;
+  /** SHA-256 of `command`, set while it waits to be trusted. */
+  sha256?: string | null;
 };
 
 export const WORKTREE_SETUP_EVENT = "worktree-setup";
@@ -44,14 +52,26 @@ export const loadWorktreeSettings = (cwd: string) =>
 export const saveWorktreeSettings = (cwd: string, local: WorktreeConfig) =>
   invoke<WorktreeSettings>("worktree_settings_save", { cwd, local });
 
+/** Trusts the committed setup command the user was shown, by its hash. */
+export const trustWorktreeSetup = (cwd: string, sha256: string) =>
+  invoke<WorktreeSettings>("worktree_setup_trust", { cwd, sha256 });
+
 export const worktreePort = (cwd: string) =>
   invoke<number | null>("worktree_port", { cwd });
 
 export const worktreeSetupStatus = (path: string) =>
   invoke<WorktreeSetupEvent | null>("worktree_setup_status", { path });
 
-export const runWorktreeSetup = (path: string) =>
-  invoke<string | null>("worktree_setup_run", { path });
+/**
+ * Runs the worktree's setup again. With `trustSha256`, the hash of the
+ * command the user was shown, that exact committed command is trusted in
+ * this clone first.
+ */
+export const runWorktreeSetup = (path: string, trustSha256?: string) =>
+  invoke<string | null>(
+    "worktree_setup_run",
+    trustSha256 ? { path, trust: true, sha256: trustSha256 } : { path },
+  );
 
 export const listenWorktreeSetup = (
   handler: (event: WorktreeSetupEvent) => void,
@@ -173,6 +193,7 @@ export function subscribeSetupEvents(listener: () => void) {
 export function setupSummary(event: WorktreeSetupEvent): string {
   if (event.status === "running") return `Running ${event.command}`;
   if (event.status === "succeeded") return `Setup finished: ${event.command}`;
+  if (event.status === "needs_trust") return `Setup waits for your trust: ${event.command}`;
   const code = event.exitCode == null ? "" : ` (exit ${event.exitCode})`;
   return `Setup failed${code}: ${event.command}`;
 }

@@ -527,6 +527,7 @@ pub fn run() {
             worktree_lifecycle::worktree_port,
             worktree_lifecycle::worktree_setup_status,
             worktree_lifecycle::worktree_setup_run,
+            worktree_lifecycle::worktree_setup_trust,
             worktree_lifecycle::worktree_prepare_worker,
             check_command::check_command_run,
             check_command::check_command_cancel,
@@ -937,6 +938,7 @@ pub fn run() {
         }
         tauri::RunEvent::Exit => {
             handle.state::<remote::RemoteConnections>().shutdown();
+            worktree_lifecycle::stop_all_setups();
             reap_harness_children(handle);
             handoff_transcript::clear();
         }

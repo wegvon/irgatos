@@ -7,6 +7,7 @@ import {
   loadWorktreeSettings,
   localConfigFromForm,
   saveWorktreeSettings,
+  trustWorktreeSetup,
   type WorktreeSettings,
 } from "../model/worktreeEnv";
 
@@ -20,6 +21,7 @@ export function WorktreeEnvironmentSettings({ project }: { project: string }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string>();
+  const [trusting, setTrusting] = useState(false);
 
   const fill = (next: WorktreeSettings) => {
     setSettings(next);
@@ -169,6 +171,38 @@ export function WorktreeEnvironmentSettings({ project }: { project: string }) {
             "Changes here apply to this clone only."
           )}
         </p>
+        {settings.setupAwaitingTrust && settings.shared.setup ? (
+          <div
+            role="status"
+            className="flex flex-col gap-2 rounded-md bg-amber-500/10 p-2.5 text-[12px] text-amber-300"
+          >
+            <p>
+              The setup command from .irgatos/worktree.json is not trusted on this Mac, so
+              new worktrees and workers do not run it:
+            </p>
+            <pre className="whitespace-pre-wrap break-all rounded bg-content/6 p-2 font-mono text-[11px] text-content/75">
+              {settings.shared.setup}
+            </pre>
+            <button
+              type="button"
+              disabled={trusting}
+              onClick={() => {
+                const sha256 = settings.setupAwaitingTrust;
+                if (!sha256) return;
+                setTrusting(true);
+                setError(undefined);
+                void trustWorktreeSetup(project, sha256)
+                  .then(fill)
+                  .catch((reason) => setError(String(reason)))
+                  .finally(() => setTrusting(false));
+              }}
+              className="flex h-7 w-fit items-center gap-1.5 rounded-md bg-content/10 px-2.5 text-[12px] text-content hover:bg-content/15 disabled:opacity-40"
+            >
+              {trusting ? <Loader className="size-3.5 animate-spin" /> : null}
+              Trust setup command
+            </button>
+          </div>
+        ) : null}
         {settings.sharedError ? (
           <p role="alert" className="text-[12px] text-amber-400">
             .irgatos/worktree.json was ignored: {settings.sharedError}
