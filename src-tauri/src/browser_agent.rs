@@ -17,13 +17,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use tokio::sync::oneshot;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::agent_chrome::{self, Chrome};
 use crate::browser::{on_main, VIEWS};
-use crate::browser_picker::{encode_png, platform, shrink, Rgba};
+use crate::browser_picker::{encode_png, platform, shrink, Rgba, Snapshot};
 
 /// Where an agent's browser actions run: the window's Browser panel, or the
 /// separate Irgatos Chrome window (see agent_chrome.rs).
@@ -157,8 +159,15 @@ const TAKEN_OVER: &str = "The user took over the Browser and is using it now. Wa
 const DEFAULT_VIEW: &str = "main";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a click or submit gets to start a navigation before we report.
-const SETTLE: Duration = Duration::from_millis(800);
+/// How long a click or submit gets before we first look at what it changed.
+const SETTLE_FIRST: Duration = Duration::from_millis(150);
+/// Between later looks, while nothing has visibly changed yet.
+const SETTLE_STEP: Duration = Duration::from_millis(150);
+/// The longest a click or submit gets to start a navigation before we report.
+const SETTLE_MAX: Duration = Duration::from_millis(600);
+/// What the page script answers when its world has no agent yet: a new
+/// document (or a first call) needs the full script.
+const NEED_INIT: &str = "__IRGAT_NEED_INIT__";
 const MAX_REPLY_BYTES: usize = 512 * 1024;
 const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 const SCREENSHOT_EDGE: u32 = 1600;
@@ -402,9 +411,7 @@ pub fn fill_login(app: &AppHandle, window_label: &str, login: LoginFill) -> Resu
             if !submit || step.as_deref() == Some("code") || !more {
                 break;
             }
-            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(NEXT_STEP))
-                .await
-                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(NEXT_STEP).await;
         }
         let mut result = last.ok_or(NO_PAGE)?;
         if let Some(out) = result.as_object_mut() {
@@ -601,7 +608,10 @@ async fn dispatch(surface: Surface, action: &str, input: &Value) -> Result<Value
                 _ => "location.reload()",
             };
             history(surface.clone(), script).await?;
-            settled(surface, json!({})).await
+            // No snapshot was taken, so nothing would show as changed:
+            // give the navigation the whole settle time to commit.
+            tokio::time::sleep(SETTLE_MAX).await;
+            report(surface, json!({})).await
         }
         _ => Err(format!("Unknown browser action {action}")),
     }
@@ -651,10 +661,8 @@ async fn wait(surface: Surface, input: &Value) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let deadline = Duration::from_secs(seconds);
     let Some(text) = text else {
-        tauri::async_runtime::spawn_blocking(move || std::thread::sleep(deadline))
-            .await
-            .map_err(|e| e.to_string())?;
-        return settled(surface, json!({ "waited": seconds })).await;
+        tokio::time::sleep(deadline).await;
+        return report(surface, json!({ "waited": seconds })).await;
     };
     loop {
         // A page mid-navigation may not answer; that is not the end of the wait.
@@ -671,9 +679,7 @@ async fn wait(surface: Surface, input: &Value) -> Result<Value, String> {
                 if gone { "was still there" } else { "did not appear" }
             ));
         }
-        tauri::async_runtime::spawn_blocking(|| std::thread::sleep(WAIT_POLL))
-            .await
-            .map_err(|e| e.to_string())?;
+        tokio::time::sleep(WAIT_POLL).await;
     }
 }
 
@@ -747,17 +753,55 @@ fn target_of(input: &Value) -> Result<Value, String> {
 }
 
 /// Give a click or submit time to navigate, then report where the page is.
+///
+/// The page is looked at shortly after the action and then every
+/// `SETTLE_STEP`: an update that shows straight away (most single-page apps)
+/// is reported then, and only a page that shows no change yet, or doesn't
+/// answer while it navigates, gets up to `SETTLE_MAX`.
 async fn settled(surface: Surface, mut result: Value) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(|| std::thread::sleep(SETTLE))
-        .await
-        .map_err(|e| e.to_string())?;
-    // A page mid-navigation may not answer yet; the action itself succeeded.
-    if let Ok(page) = run_page(surface, "changed()".into()).await {
-        if let (Some(out), Some(page)) = (result.as_object_mut(), page.as_object()) {
-            out.extend(page.clone());
+    let started = std::time::Instant::now();
+    tokio::time::sleep(SETTLE_FIRST).await;
+    loop {
+        let last = started.elapsed() + SETTLE_STEP > SETTLE_MAX;
+        // Until the last look, an unchanged page keeps what it looked like
+        // before the action, so the next look can still compare with it.
+        let call = if last {
+            "changed()"
+        } else {
+            "changed({\"keep\":true})"
+        };
+        match run_page(surface.clone(), call.into()).await {
+            Ok(page) if last || !is_unchanged(&page) => {
+                merge(&mut result, &page);
+                return Ok(result);
+            }
+            // A page mid-navigation may not answer yet; the action itself succeeded.
+            Err(_) if last => return Ok(result),
+            _ => tokio::time::sleep(SETTLE_STEP).await,
         }
     }
+}
+
+/// Where the page is now, added to `result`, when the page answers.
+async fn report(surface: Surface, mut result: Value) -> Result<Value, String> {
+    if let Ok(page) = run_page(surface, "changed()".into()).await {
+        merge(&mut result, &page);
+    }
     Ok(result)
+}
+
+fn is_unchanged(page: &Value) -> bool {
+    page.get("unchanged").and_then(Value::as_bool) == Some(true)
+}
+
+fn merge(result: &mut Value, page: &Value) {
+    if let (Some(out), Some(page)) = (result.as_object_mut(), page.as_object()) {
+        out.extend(
+            page.clone()
+                .into_iter()
+                .filter(|(key, _)| key != "unchanged"),
+        );
+    }
 }
 
 fn with_active_view<T>(
@@ -798,10 +842,33 @@ async fn history(surface: Surface, script: &'static str) -> Result<(), String> {
     }
 }
 
+/// The agent script stays in the view's world until its document goes, so
+/// a call first runs on its own; only when the world answers that it has
+/// no agent (a new document) does the call go again with the script.
 async fn panel_run_page(window: WebviewWindow, call: String) -> Result<Value, String> {
+    let raw = panel_evaluate(window.clone(), quick_call(&call)).await?;
+    let raw = if raw == NEED_INIT {
+        panel_evaluate(
+            window,
+            format!("{AGENT_JS}\n;globalThis.__irgatAgent.{call}"),
+        )
+        .await?
+    } else {
+        raw
+    };
+    parse_reply(&raw)
+}
+
+/// `call` on the agent already in the world, or `NEED_INIT` without one.
+fn quick_call(call: &str) -> String {
+    format!("globalThis.__irgatAgent ? globalThis.__irgatAgent.{call} : {NEED_INIT:?}")
+}
+
+/// Evaluates `script` in the active view's agent world.
+async fn panel_evaluate(window: WebviewWindow, script: String) -> Result<String, String> {
     let rx = on_main(window, move |window| {
         let key = (window.label().to_string(), active_view(window.label()));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = oneshot::channel();
         VIEWS.with(|views| {
             let views = views.borrow();
             let view = views.get(&key).ok_or(NO_PAGE)?;
@@ -814,7 +881,6 @@ async fn panel_run_page(window: WebviewWindow, call: String) -> Result<Value, St
                 worlds.insert(key.clone(), world.clone());
                 Ok(world)
             })?;
-            let script = format!("{AGENT_JS}\n;globalThis.__irgatAgent.{call}");
             world.evaluate(view, &script, move |raw| {
                 let _ = tx.send(raw);
             })
@@ -822,12 +888,12 @@ async fn panel_run_page(window: WebviewWindow, call: String) -> Result<Value, St
         Ok(rx)
     })
     .await?;
-    let raw = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(PAGE_TIMEOUT))
+    tokio::time::timeout(PAGE_TIMEOUT, rx)
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|_| "The page didn't respond. It may still be loading; try again.".to_string())?
-        .ok_or("The page didn't answer. It may still be loading; try again.")?;
-    parse_reply(&raw)
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("The page didn't respond. It may still be loading; try again.")?
+        .ok_or_else(|| "The page didn't answer. It may still be loading; try again.".into())
 }
 
 fn parse_reply(raw: &str) -> Result<Value, String> {
@@ -902,10 +968,10 @@ fn panel_relay(window: &WebviewWindow, action: &str, input: &Value) -> Result<Va
 /// A PNG of the visible page, written to a temp file the agent can open.
 async fn screenshot(surface: Surface) -> Result<Value, String> {
     let key = surface.key();
-    let image: Rgba = match surface {
+    let snapshot = match surface {
         Surface::Panel(window) => {
             let rx = on_main(window, move |window| {
-                let (tx, rx) = mpsc::channel();
+                let (tx, rx) = oneshot::channel();
                 with_active_view(&window, move |view| {
                     platform::snapshot(view, move |image| {
                         let _ = tx.send(image);
@@ -914,21 +980,22 @@ async fn screenshot(surface: Surface) -> Result<Value, String> {
                 Ok(rx)
             })
             .await?;
-            tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(PAGE_TIMEOUT))
+            tokio::time::timeout(PAGE_TIMEOUT, rx)
                 .await
-                .map_err(|e| e.to_string())?
-                .map_err(|_| "The browser didn't respond".to_string())??
+                .ok()
+                .and_then(Result::ok)
+                .ok_or("The browser didn't respond")??
         }
         Surface::Chrome(chrome) => tauri::async_runtime::spawn_blocking(move || {
             let png = chrome.screenshot_png()?;
             let (width, height, pixels) = agent_chrome::decode_png(&png)?;
-            Ok::<_, String>(Rgba::from_parts(width, height, pixels))
+            Ok::<_, String>(Snapshot::Rgba(Rgba::from_parts(width, height, pixels)))
         })
         .await
         .map_err(|e| e.to_string())??,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let image = shrink(image, SCREENSHOT_EDGE);
+        let image = shrink(snapshot.into_rgba()?, SCREENSHOT_EDGE);
         let (width, height) = (image.width, image.height);
         if let Ok(mut shots) = last_shots().lock() {
             shots.insert(key, (width, height));
@@ -1047,6 +1114,28 @@ mod tests {
         assert!(batch_steps(&json!({"steps": []})).is_err());
         let many: Vec<Value> = (0..16).map(|_| json!({"action": "browser.read"})).collect();
         assert!(batch_steps(&json!({ "steps": many })).is_err());
+    }
+
+    #[test]
+    fn calls_run_alone_until_the_world_needs_the_script() {
+        let call = quick_call("page()");
+        assert_eq!(
+            call,
+            "globalThis.__irgatAgent ? globalThis.__irgatAgent.page() : \"__IRGAT_NEED_INIT__\""
+        );
+        assert!(!call.contains("const MAX_REFS"));
+        assert!(call.len() < 120);
+    }
+
+    #[test]
+    fn settling_reads_and_drops_the_unchanged_flag() {
+        assert!(is_unchanged(&json!({"url": "a", "unchanged": true})));
+        assert!(!is_unchanged(
+            &json!({"url": "a", "changed": "went to a new address"})
+        ));
+        let mut result = json!({"clicked": 3});
+        merge(&mut result, &json!({"url": "a", "unchanged": true}));
+        assert_eq!(result, json!({"clicked": 3, "url": "a"}));
     }
 
     #[test]

@@ -6,14 +6,16 @@
 //! its result by evaluating `take()` there. Everything it returns came from an
 //! untrusted page, so the payload is size-bounded, parsed strictly and clipped.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::WebviewWindow;
 use wry::WebView;
 
-use crate::browser::{on_main, VIEWS};
+use tokio::sync::oneshot;
+
+use crate::browser::{current_url, on_main, VIEWS};
 
 const PICKER_JS: &str = include_str!("browser_picker.js");
 const POLL_JS: &str = r#"(() => { const picker = globalThis.__irgatPicker; return picker ? picker.take() : '{"state":"missing"}'; })()"#;
@@ -291,6 +293,147 @@ impl Rgba {
     }
 }
 
+/// A page snapshot as it leaves the main thread. Turning it into RGBA
+/// (and any PNG work) is left to a worker thread, so a capture never holds
+/// up the UI for longer than a copy of its pixels.
+pub(crate) enum Snapshot {
+    /// Pixels copied straight out of the platform's bitmap.
+    #[cfg(any(target_os = "macos", test))]
+    Bitmap(RawBitmap),
+    /// An encoded image, for bitmap layouts `RawBitmap` doesn't read.
+    #[cfg(any(target_os = "macos", test))]
+    Png(Vec<u8>),
+    /// Pixels that are already RGBA.
+    Rgba(Rgba),
+}
+
+impl Snapshot {
+    pub(crate) fn into_rgba(self) -> Result<Rgba, String> {
+        match self {
+            #[cfg(any(target_os = "macos", test))]
+            Snapshot::Bitmap(bitmap) => bitmap.into_rgba(),
+            #[cfg(any(target_os = "macos", test))]
+            Snapshot::Png(png) => decode_png(&png),
+            Snapshot::Rgba(image) => Ok(image),
+        }
+    }
+}
+
+/// How the pixels of a `RawBitmap` are laid out, as `NSBitmapImageRep`
+/// describes them.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BitmapLayout {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Bytes from one row to the next, padding included.
+    pub(crate) bytes_per_row: usize,
+    pub(crate) samples_per_pixel: usize,
+    pub(crate) bits_per_sample: usize,
+    pub(crate) bits_per_pixel: usize,
+    pub(crate) has_alpha: bool,
+    /// Alpha (or the padding of a pixel without one) comes before the colors.
+    pub(crate) alpha_first: bool,
+    /// Colors are multiplied by alpha.
+    pub(crate) premultiplied: bool,
+    /// Each pixel is a little-endian 32-bit word, so its bytes are reversed.
+    pub(crate) little_endian: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl BitmapLayout {
+    fn bytes_per_pixel(&self) -> usize {
+        self.bits_per_pixel / 8
+    }
+
+    fn colors(&self) -> usize {
+        self.samples_per_pixel
+            .saturating_sub(usize::from(self.has_alpha))
+    }
+
+    /// 8-bit gray or RGB samples, with or without alpha and padding, in at
+    /// most 32 bits a pixel. Anything else takes the PNG path.
+    pub(crate) fn supported(&self) -> bool {
+        let bytes = self.bytes_per_pixel();
+        self.bits_per_sample == 8
+            && matches!(self.colors(), 1 | 3)
+            && self.bits_per_pixel.is_multiple_of(8)
+            && (self.samples_per_pixel..=4).contains(&bytes)
+            && (!self.little_endian || bytes == 4)
+            && self.width > 0
+            && self.height > 0
+            && self.bytes_per_row >= self.width as usize * bytes
+    }
+
+    /// The bytes the pixels take, from the first row to the end of the last.
+    pub(crate) fn len(&self) -> Option<usize> {
+        self.bytes_per_row.checked_mul(self.height as usize)
+    }
+}
+
+/// Pixels copied out of a platform bitmap, not yet normalized.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct RawBitmap {
+    pub(crate) layout: BitmapLayout,
+    pub(crate) data: Vec<u8>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl RawBitmap {
+    /// Straight RGBA rows without padding: samples reordered, padding
+    /// dropped and premultiplied colors divided back by their alpha.
+    fn into_rgba(self) -> Result<Rgba, String> {
+        let layout = self.layout;
+        if !layout.supported() || layout.len().is_none_or(|len| self.data.len() < len) {
+            return Err("The page snapshot couldn't be read".into());
+        }
+        let (width, height) = (layout.width as usize, layout.height as usize);
+        let bytes = layout.bytes_per_pixel();
+        let colors = layout.colors();
+        let color_at = if layout.alpha_first {
+            bytes - colors
+        } else {
+            0
+        };
+        let alpha_at = if layout.alpha_first { 0 } else { colors };
+        let unpremultiply = layout.has_alpha && layout.premultiplied;
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for row in self.data.chunks(layout.bytes_per_row).take(height) {
+            for source in row[..width * bytes].chunks_exact(bytes) {
+                let mut px = [0u8; 4];
+                px[..bytes].copy_from_slice(source);
+                if layout.little_endian {
+                    px.reverse();
+                }
+                let alpha = if layout.has_alpha { px[alpha_at] } else { 255 };
+                let channel = |i: usize| {
+                    let value = px[color_at + i];
+                    match alpha {
+                        _ if !unpremultiply => value,
+                        0 => 0,
+                        255 => value,
+                        _ => {
+                            let (value, alpha) = (u32::from(value), u32::from(alpha));
+                            ((value * 255 + alpha / 2) / alpha).min(255) as u8
+                        }
+                    }
+                };
+                let [r, g, b] = if colors == 3 {
+                    [channel(0), channel(1), channel(2)]
+                } else {
+                    [channel(0); 3]
+                };
+                pixels.extend([r, g, b, alpha]);
+            }
+        }
+        Ok(Rgba {
+            width: layout.width,
+            height: layout.height,
+            pixels,
+        })
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn decode_png(bytes: &[u8]) -> Result<Rgba, String> {
     let fail = |_| "The page snapshot couldn't be read".to_string();
@@ -429,11 +572,12 @@ fn stop(key: &ViewKey) {
     }
 }
 
-async fn wait<T: Send + 'static>(rx: mpsc::Receiver<Result<T, String>>) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(NATIVE_TIMEOUT))
+async fn wait<T>(rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String> {
+    let no_answer = || "The browser didn't respond".to_string();
+    tokio::time::timeout(NATIVE_TIMEOUT, rx)
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|_| "The browser didn't respond".to_string())?
+        .map_err(|_| no_answer())?
+        .map_err(|_| no_answer())?
 }
 
 /// Turn the page's reply to a poll into the panel's answer. Runs on the main
@@ -459,7 +603,7 @@ fn settle(key: &ViewKey, raw: Option<String>) -> Result<PickerPoll, String> {
         }
         Ok(PageReply::Picked { selection }) => {
             deactivate(key);
-            let url = with_view(key, |view| view.url().map_err(|e| e.to_string()))?;
+            let url = with_view(key, |view| Ok(current_url(view).unwrap_or_default()))?;
             Ok(PickerPoll::Picked {
                 selection: Box::new(selection.sanitized(url)?),
             })
@@ -508,7 +652,7 @@ pub async fn browser_picker_poll(window: WebviewWindow, id: String) -> Result<Pi
         let Some(world) = active_world(&key) else {
             return Ok(None);
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = oneshot::channel();
         let settle_key = key.clone();
         with_view(&key, move |view| {
             world.evaluate(view, POLL_JS, move |raw| {
@@ -537,7 +681,7 @@ pub async fn browser_capture(
     rect: CaptureRect,
 ) -> Result<String, String> {
     let rx = on_main(window, move |window| {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = oneshot::channel();
         with_view(&view_key(&window, &id), move |view| {
             platform::snapshot(view, move |image| {
                 let _ = tx.send(image);
@@ -546,8 +690,9 @@ pub async fn browser_capture(
         Ok(rx)
     })
     .await?;
-    let image = wait(rx).await?;
+    let snapshot = wait(rx).await?;
     tauri::async_runtime::spawn_blocking(move || {
+        let image = snapshot.into_rgba()?;
         let png = encode_png(&shrink(crop(&image, rect)?, MAX_IMAGE_EDGE))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(png))
     })
@@ -561,12 +706,12 @@ pub(crate) mod platform {
 
     use block2::RcBlock;
     use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    use objc2_app_kit::{NSBitmapFormat, NSBitmapImageFileType, NSBitmapImageRep, NSImage};
     use objc2_foundation::{NSDictionary, NSError, NSString};
     use objc2_web_kit::WKContentWorld;
     use wry::{WebView, WebViewExtMacOS};
 
-    use super::{decode_png, Rgba, WORLD};
+    use super::{BitmapLayout, RawBitmap, Snapshot, WORLD};
 
     /// The picker's content world, alive for as long as this is.
     pub struct World(Retained<WKContentWorld>);
@@ -610,17 +755,17 @@ pub(crate) mod platform {
         }
     }
 
-    /// Snapshot the visible page at the screen's pixel density.
+    /// Snapshot the visible page at the screen's pixel density. The handler
+    /// runs on the main thread, so it only copies the pixels out.
     pub fn snapshot(
         view: &WebView,
-        done: impl FnOnce(Result<Rgba, String>) + 'static,
+        done: impl FnOnce(Result<Snapshot, String>) + 'static,
     ) -> Result<(), String> {
         let done = Cell::new(Some(done));
         let handler = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
             let result = unsafe { image.as_ref() }
                 .ok_or_else(|| "The page couldn't be captured".to_string())
-                .and_then(png_of)
-                .and_then(|png| decode_png(&png));
+                .and_then(snapshot_of);
             if let Some(done) = done.take() {
                 done(result);
             }
@@ -632,15 +777,63 @@ pub(crate) mod platform {
         Ok(())
     }
 
-    fn png_of(image: &NSImage) -> Result<Vec<u8>, String> {
+    /// The image's pixels, from a bitmap it already holds or else its TIFF
+    /// data. Only a layout `RawBitmap` can't read is encoded here, as PNG.
+    fn snapshot_of(image: &NSImage) -> Result<Snapshot, String> {
         let fail = || "The page snapshot couldn't be read".to_string();
-        let tiff = image.TIFFRepresentation().ok_or_else(fail)?;
-        let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(fail)?;
+        let held = image
+            .representations()
+            .iter()
+            .find_map(|rep| rep.downcast::<NSBitmapImageRep>().ok());
+        let rep = match held {
+            Some(rep) => rep,
+            None => {
+                let tiff = image.TIFFRepresentation().ok_or_else(fail)?;
+                NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(fail)?
+            }
+        };
+        if let Some(bitmap) = raw_of(&rep) {
+            return Ok(Snapshot::Bitmap(bitmap));
+        }
         let png = unsafe {
             rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
         }
         .ok_or_else(fail)?;
-        Ok(png.to_vec())
+        Ok(Snapshot::Png(png.to_vec()))
+    }
+
+    fn raw_of(rep: &NSBitmapImageRep) -> Option<RawBitmap> {
+        let format = rep.bitmapFormat();
+        let wide = NSBitmapFormat::FloatingPointSamples
+            | NSBitmapFormat::SixteenBitLittleEndian
+            | NSBitmapFormat::SixteenBitBigEndian;
+        if rep.isPlanar() || format.intersects(wide) {
+            return None;
+        }
+        let layout = BitmapLayout {
+            width: u32::try_from(rep.pixelsWide()).ok()?,
+            height: u32::try_from(rep.pixelsHigh()).ok()?,
+            bytes_per_row: usize::try_from(rep.bytesPerRow()).ok()?,
+            samples_per_pixel: usize::try_from(rep.samplesPerPixel()).ok()?,
+            bits_per_sample: usize::try_from(rep.bitsPerSample()).ok()?,
+            bits_per_pixel: usize::try_from(rep.bitsPerPixel()).ok()?,
+            has_alpha: rep.hasAlpha(),
+            alpha_first: format.contains(NSBitmapFormat::AlphaFirst),
+            premultiplied: !format.contains(NSBitmapFormat::AlphaNonpremultiplied),
+            little_endian: format.contains(NSBitmapFormat::ThirtyTwoBitLittleEndian),
+        };
+        if !layout.supported() {
+            return None;
+        }
+        let len = layout.len()?;
+        let data = rep.bitmapData();
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: a meshed bitmap holds `bytesPerRow * pixelsHigh` bytes at
+        // `bitmapData`, alive for as long as `rep` is.
+        let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+        Some(RawBitmap { layout, data })
     }
 }
 
@@ -653,7 +846,7 @@ pub(crate) mod platform {
     };
     use wry::{WebView, WebViewExtUnix};
 
-    use super::{Rgba, WORLD};
+    use super::{Rgba, Snapshot, WORLD};
 
     /// The picker's script world, alive for as long as this is. WebKitGTK
     /// only keeps a named world while something registered in it exists, so
@@ -716,13 +909,20 @@ pub(crate) mod platform {
     /// Snapshot the visible page at the screen's pixel density.
     pub fn snapshot(
         view: &WebView,
-        done: impl FnOnce(Result<Rgba, String>) + 'static,
+        done: impl FnOnce(Result<Snapshot, String>) + 'static,
     ) -> Result<(), String> {
         view.webview().snapshot(
             SnapshotRegion::Visible,
             SnapshotOptions::NONE,
             None::<&Cancellable>,
-            move |result| done(result.map_err(|e| e.to_string()).and_then(rgba_of)),
+            move |result| {
+                done(
+                    result
+                        .map_err(|e| e.to_string())
+                        .and_then(rgba_of)
+                        .map(Snapshot::Rgba),
+                )
+            },
         );
         Ok(())
     }
@@ -771,7 +971,7 @@ pub(crate) mod platform {
 pub(crate) mod platform {
     use wry::WebView;
 
-    use super::Rgba;
+    use super::Snapshot;
 
     const UNSUPPORTED: &str = "Selecting page content isn't available on this system yet";
 
@@ -794,7 +994,7 @@ pub(crate) mod platform {
 
     pub fn snapshot(
         _: &WebView,
-        _: impl FnOnce(Result<Rgba, String>) + 'static,
+        _: impl FnOnce(Result<Snapshot, String>) + 'static,
     ) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
@@ -1004,6 +1204,134 @@ mod tests {
             ..rect
         };
         assert!(crop(&image, invalid).is_err());
+    }
+
+    fn layout(width: u32, height: u32, bytes_per_row: usize) -> BitmapLayout {
+        BitmapLayout {
+            width,
+            height,
+            bytes_per_row,
+            samples_per_pixel: 4,
+            bits_per_sample: 8,
+            bits_per_pixel: 32,
+            has_alpha: true,
+            alpha_first: false,
+            premultiplied: false,
+            little_endian: false,
+        }
+    }
+
+    fn convert(layout: BitmapLayout, data: Vec<u8>) -> Result<Rgba, String> {
+        Snapshot::Bitmap(RawBitmap { layout, data }).into_rgba()
+    }
+
+    #[test]
+    fn raw_bitmaps_drop_row_padding() {
+        // Two 2-pixel rows, each padded to 12 bytes.
+        let data = vec![
+            1, 2, 3, 255, 4, 5, 6, 255, 0xee, 0xee, 0xee, 0xee, //
+            7, 8, 9, 255, 10, 11, 12, 255, 0xee, 0xee, 0xee, 0xee,
+        ];
+        let out = convert(layout(2, 2, 12), data).unwrap();
+        assert_eq!((out.width, out.height), (2, 2));
+        assert_eq!(
+            out.pixels,
+            [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
+        );
+        // A buffer shorter than its rows say is rejected.
+        let short = vec![1, 2, 3, 255, 0, 0, 0, 0, 4, 5, 6, 255];
+        assert!(convert(layout(1, 2, 8), short).is_err());
+        assert!(convert(layout(1, 2, 8), vec![0; 15]).is_err());
+    }
+
+    #[test]
+    fn raw_bitmaps_undo_premultiplied_alpha() {
+        let premultiplied = BitmapLayout {
+            premultiplied: true,
+            ..layout(3, 1, 12)
+        };
+        let data = vec![100, 50, 0, 128, 9, 9, 9, 0, 200, 100, 50, 255];
+        let out = convert(premultiplied, data.clone()).unwrap();
+        assert_eq!(
+            out.pixels,
+            [199, 100, 0, 128, 0, 0, 0, 0, 200, 100, 50, 255]
+        );
+        // Straight alpha is passed through.
+        assert_eq!(
+            convert(layout(3, 1, 12), data.clone()).unwrap().pixels,
+            data
+        );
+    }
+
+    #[test]
+    fn raw_bitmaps_read_padded_alpha_first_and_little_endian_pixels() {
+        let rgbx = BitmapLayout {
+            samples_per_pixel: 3,
+            has_alpha: false,
+            premultiplied: true,
+            ..layout(1, 1, 4)
+        };
+        assert_eq!(
+            convert(rgbx, vec![1, 2, 3, 0]).unwrap().pixels,
+            [1, 2, 3, 255]
+        );
+        let argb = BitmapLayout {
+            alpha_first: true,
+            ..layout(1, 1, 4)
+        };
+        assert_eq!(
+            convert(argb, vec![255, 1, 2, 3]).unwrap().pixels,
+            [1, 2, 3, 255]
+        );
+        // ARGB words in little-endian memory are B, G, R, A.
+        let bgra = BitmapLayout {
+            little_endian: true,
+            ..argb
+        };
+        assert_eq!(
+            convert(bgra, vec![3, 2, 1, 255]).unwrap().pixels,
+            [1, 2, 3, 255]
+        );
+        let rgb = BitmapLayout {
+            samples_per_pixel: 3,
+            bits_per_pixel: 24,
+            has_alpha: false,
+            ..layout(2, 1, 6)
+        };
+        assert_eq!(
+            convert(rgb, vec![1, 2, 3, 4, 5, 6]).unwrap().pixels,
+            [1, 2, 3, 255, 4, 5, 6, 255]
+        );
+        let gray_alpha = BitmapLayout {
+            samples_per_pixel: 2,
+            bits_per_pixel: 16,
+            ..layout(1, 1, 2)
+        };
+        assert_eq!(
+            convert(gray_alpha, vec![9, 200]).unwrap().pixels,
+            [9, 9, 9, 200]
+        );
+    }
+
+    #[test]
+    fn unusual_bitmap_layouts_are_left_to_png() {
+        let sixteen = BitmapLayout {
+            bits_per_sample: 16,
+            bits_per_pixel: 64,
+            ..layout(1, 1, 8)
+        };
+        assert!(!sixteen.supported());
+        let cmyk = BitmapLayout {
+            has_alpha: false,
+            ..layout(1, 1, 4)
+        };
+        assert!(!cmyk.supported());
+        let narrow_row = layout(4, 1, 8);
+        assert!(!narrow_row.supported());
+        assert!(layout(2, 1, 8).supported());
+        let small = checker(3, 2);
+        let png = encode_png(&small).unwrap();
+        assert_eq!(Snapshot::Png(png).into_rgba().unwrap(), small);
     }
 
     #[test]
