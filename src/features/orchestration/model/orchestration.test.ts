@@ -1638,6 +1638,63 @@ describe("worker reliability", () => {
     );
   });
 
+  const pendingScopes = (f: ReturnType<typeof setup>) => {
+    let finish!: () => void;
+    let waiting = false;
+    const scopes = f.store.scopes.getMockImplementation()!;
+    f.store.scopes.mockImplementation((cwd, files) =>
+      cwd.startsWith("/worktrees/")
+        ? new Promise<string[]>((resolve) => {
+            waiting = true;
+            finish = () => resolve(scopes(cwd, files));
+          })
+        : scopes(cwd, files),
+    );
+    return { waiting: () => waiting, finish: () => finish() };
+  };
+
+  it.each([
+    [
+      "cancelled",
+      (f: ReturnType<typeof setup>, taskId: string) =>
+        f.call("cancel", { taskId }),
+    ],
+    [
+      "stopped",
+      (f: ReturnType<typeof setup>) => f.manager.stopRun("lead"),
+    ],
+  ])(
+    "keeps a task %s while its write scopes resolve instead of restarting it",
+    async (_label, interrupt) => {
+      const f = setup();
+      const scopes = pendingScopes(f);
+      await f.start();
+      await f.delegate(["src/a"]);
+      await vi.waitFor(() => expect(scopes.waiting()).toBe(true));
+      const task = f.tasks()[0];
+      await interrupt(f, task.id);
+      const interrupted = f.manager.run("lead")!;
+      scopes.finish();
+
+      await vi.waitFor(() =>
+        expect(f.host.cleanupWorker).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ id: task.id }),
+          true,
+        ),
+      );
+      expect(f.manager.run("lead")!.status).toBe(interrupted.status);
+      expect(f.tasks()[0].status).toBe(interrupted.tasks[0].status);
+      expect(f.tasks()[0].status).not.toBe("running");
+      expect(f.tasks()[0].writeScopes).toBeUndefined();
+      expect(f.host.submit).not.toHaveBeenCalledWith(
+        task.sessionId,
+        expect.anything(),
+        expect.anything(),
+      );
+    },
+  );
+
   it("caps worker permissions at the worker's own checkout", () => {
     expect(workerRuntimeMode("full-access")).toBe("auto");
     expect(workerRuntimeMode("auto")).toBe("auto");

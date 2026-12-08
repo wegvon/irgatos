@@ -415,6 +415,35 @@ describe("phone link server", () => {
     await expect(server.call("updateBot", { id: "r-far", name: "x" })).rejects.toThrow("on the Mac");
   });
 
+  it("keeps other machines' chats through a failed read and drops them when the machine says so", async () => {
+    const { server } = fakeMac();
+    const remoteChat = session("far", [block("x1", "user", "deploy")]);
+    const chats = vi.fn(async () => [{ sessionId: "far", section: "boss · api", session: remoteChat }]);
+    (server as unknown as { deps: { remote: unknown } }).deps.remote = { chats };
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await server.catchUp(0);
+      expect(server.projection.bot("r-far")).toBeDefined();
+      const reread = async () => {
+        now += 10_000;
+        await server.refresh();
+        await (server as unknown as { remoteLoading: Promise<void> | null }).remoteLoading;
+        return server.refresh();
+      };
+      chats.mockRejectedValueOnce(new Error("timed out"));
+      const events = await reread();
+      expect(chats).toHaveBeenCalledTimes(2);
+      expect(events).not.toContainEqual(expect.objectContaining({ bot: expect.objectContaining({ id: "r-far", deleted: true }) }));
+      expect(server.projection.bot("r-far")).toBeDefined();
+
+      chats.mockResolvedValueOnce([]);
+      expect(await reread()).toContainEqual(expect.objectContaining({ bot: expect.objectContaining({ id: "r-far", deleted: true }) }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("carries plan limits in the stream's hello and the usage call", async () => {
     const { server } = fakeMac();
     const [hello] = await server.catchUp(0);

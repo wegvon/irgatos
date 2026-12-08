@@ -1679,11 +1679,23 @@ export class Orchestrator {
               );
               continue;
             }
-            const preparedRun = this.run(run.leadId)!;
             const writeScopes = await this.store.scopes(
               prepared.workspace.checkoutCwd,
               task.files,
             );
+            const preparedRun = this.run(run.leadId);
+            if (
+              !preparedRun ||
+              !this.dispatchLive(run.leadId, task.id, dispatchId)
+            ) {
+              await this.releaseLateWorker(
+                activeRun,
+                activeTask,
+                dispatchId,
+                prepared,
+              );
+              continue;
+            }
             await this.commit({
               ...preparedRun,
               tasks: preparedRun.tasks.map((entry) =>

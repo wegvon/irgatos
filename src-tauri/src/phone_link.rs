@@ -85,6 +85,71 @@ struct WindowBackend {
     events: broadcast::Sender<Value>,
 }
 
+/// Keeps a request in `pending` exactly as long as its answer can still be awaited:
+/// it is removed when the wait ends and also when the phone drops the call (it
+/// disconnected or gave up) before the window answered.
+struct PendingEntry {
+    pending: Pending,
+    id: String,
+}
+
+impl PendingEntry {
+    fn register(pending: &Pending, id: String) -> (Self, oneshot::Receiver<Value>) {
+        let (tx, rx) = oneshot::channel();
+        lock(pending).insert(id.clone(), tx);
+        let entry = Self {
+            pending: pending.clone(),
+            id,
+        };
+        (entry, rx)
+    }
+}
+
+impl Drop for PendingEntry {
+    fn drop(&mut self) {
+        lock(&self.pending).remove(&self.id);
+    }
+}
+
+/// The window's answer to a registered request, or an error the phone can show.
+async fn await_reply(
+    entry: PendingEntry,
+    rx: oneshot::Receiver<Value>,
+    delivered: bool,
+    wait: Duration,
+) -> Result<Value, ApiError> {
+    let reply = if delivered {
+        tokio::time::timeout(wait, rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
+    drop(entry);
+    let Some(reply) = reply else {
+        let message = if delivered {
+            "Irgatos did not answer in time. Is its window open on the Mac?"
+        } else {
+            "The Irgatos window is closed on the Mac."
+        };
+        return Err(ApiError::new(503, message));
+    };
+    if reply["ok"] == true {
+        return Ok(reply["result"].clone());
+    }
+    let status = reply["status"]
+        .as_u64()
+        .and_then(|s| u16::try_from(s).ok())
+        .unwrap_or(400);
+    Err(ApiError::new(
+        status,
+        reply["error"]
+            .as_str()
+            .unwrap_or("Irgatos could not do that."),
+    ))
+}
+
 impl WindowBackend {
     /// Hands a request to the main window; its answer, or an error the phone can show.
     fn ask(
@@ -94,43 +159,10 @@ impl WindowBackend {
     ) -> BoxFuture<'static, Result<Value, ApiError>> {
         let id = uuid::Uuid::new_v4().to_string();
         request.id = id.clone();
-        let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(id.clone(), tx);
+        let (entry, rx) = PendingEntry::register(&self.pending, id);
         let delivered = self.app.get_webview_window(WINDOW).is_some()
             && self.app.emit_to(WINDOW, EVENT, request).is_ok();
-        let pending = self.pending.clone();
-        Box::pin(async move {
-            let reply = if delivered {
-                tokio::time::timeout(wait, rx)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-            } else {
-                None
-            };
-            lock(&pending).remove(&id);
-            let Some(reply) = reply else {
-                let message = if delivered {
-                    "Irgatos did not answer in time. Is its window open on the Mac?"
-                } else {
-                    "The Irgatos window is closed on the Mac."
-                };
-                return Err(ApiError::new(503, message));
-            };
-            if reply["ok"] == true {
-                return Ok(reply["result"].clone());
-            }
-            let status = reply["status"]
-                .as_u64()
-                .and_then(|s| u16::try_from(s).ok())
-                .unwrap_or(400);
-            Err(ApiError::new(
-                status,
-                reply["error"]
-                    .as_str()
-                    .unwrap_or("Irgatos could not do that."),
-            ))
-        })
+        Box::pin(await_reply(entry, rx, delivered, wait))
     }
 }
 
@@ -614,6 +646,52 @@ pub fn phone_link_emit(window: WebviewWindow, host: State<'_, PhoneLinkHost>, ev
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_ids(pending: &Pending) -> Vec<String> {
+        lock(pending).keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_dropped_call_forgets_its_pending_request() {
+        let pending = Pending::default();
+        let (entry, rx) = PendingEntry::register(&pending, "unpolled".into());
+        let call = await_reply(entry, rx, true, PAIR_TIMEOUT);
+        assert_eq!(pending_ids(&pending), ["unpolled"]);
+        drop(call);
+        assert!(pending_ids(&pending).is_empty());
+
+        tauri::async_runtime::block_on(async {
+            let (entry, rx) = PendingEntry::register(&pending, "waiting".into());
+            let mut call = Box::pin(await_reply(entry, rx, true, PAIR_TIMEOUT));
+            assert!(futures::poll!(call.as_mut()).is_pending());
+            assert_eq!(pending_ids(&pending), ["waiting"]);
+            // The phone disconnected mid-wait.
+            drop(call);
+        });
+        assert!(pending_ids(&pending).is_empty());
+    }
+
+    #[test]
+    fn an_answered_or_undelivered_call_forgets_its_pending_request() {
+        let pending = Pending::default();
+        tauri::async_runtime::block_on(async {
+            let (entry, rx) = PendingEntry::register(&pending, "answered".into());
+            let call = await_reply(entry, rx, true, CALL_TIMEOUT);
+            let tx = lock(&pending).remove("answered").unwrap();
+            tx.send(json!({"ok": true, "result": 7})).unwrap();
+            assert_eq!(call.await.unwrap(), json!(7));
+
+            let (entry, rx) = PendingEntry::register(&pending, "closed".into());
+            assert_eq!(
+                await_reply(entry, rx, false, CALL_TIMEOUT)
+                    .await
+                    .unwrap_err()
+                    .status,
+                503
+            );
+        });
+        assert!(pending_ids(&pending).is_empty());
+    }
 
     #[test]
     fn relay_addresses_are_parsed_not_prefix_matched() {
