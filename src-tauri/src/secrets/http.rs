@@ -232,6 +232,25 @@ pub fn target(url: &str) -> Result<Target, String> {
     })
 }
 
+/// The host a request goes to, with its port when one is written.
+pub fn target_label(target: &Target) -> String {
+    match target.port {
+        Some(port) => format!("{}:{port}", target.host),
+        None => target.host.clone(),
+    }
+}
+
+/// The path of a request URL as written, without its query or fragment.
+/// `target` has already checked the URL starts with `https://`.
+pub fn path(url: &str) -> String {
+    let rest = url.trim().get(8..).unwrap_or("");
+    let after_host = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
+    match after_host.split(['?', '#']).next().unwrap_or("") {
+        "" => "/".into(),
+        path => path.into(),
+    }
+}
+
 /// A host pattern as the user may bind a value to: `api.stripe.com`,
 /// `*.stripe.com` (any subdomain, not the bare domain) or `host:port`.
 pub fn normalize_host(input: &str) -> Result<String, String> {

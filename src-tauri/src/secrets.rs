@@ -24,14 +24,15 @@ mod redact;
 mod run;
 mod vault;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use zeroize::Zeroizing;
 
@@ -63,14 +64,127 @@ pub const AGENT_ACTIONS: [&str; 5] = [
 struct Loaded {
     vault: Vault,
     values: Vec<(SecretMeta, Zeroizing<String>)>,
-    /// Approvals the user gave for "ask" values, by (secret id, chat): true
-    /// for one use, false for the rest of the chat. Kept in memory only, so
-    /// a restart asks again.
-    grants: HashMap<(String, String), bool>,
+    /// Approvals the user gave for "ask" values, by (secret id, chat,
+    /// binding digest): a `Binding::once` digest for one use of exactly that
+    /// action, a `Binding::chat` digest for its scope for the rest of the
+    /// chat. Kept in memory only, so a restart asks again.
+    grants: HashSet<Grant>,
     /// Programs the user let `secrets.run` hand a value to from its card,
-    /// by (secret id, chat, program): true for one run, false for the chat.
+    /// keyed the same way; the digest covers the program and its arguments.
     /// "Always" goes into the secret's commands instead.
-    program_grants: HashMap<(String, String, String), bool>,
+    program_grants: HashSet<Grant>,
+}
+
+/// (secret id, chat, binding digest).
+type Grant = (String, String, String);
+
+/// What a yes on an approval card covers, as digests of the action: `once`
+/// the exact action the card was shown for, `chat` the scope a "for this
+/// chat" answer allows (a request's method and host, a run's program and
+/// arguments, a login's site). The card carries both in its request id and
+/// hands them back with the answer, so a yes for one action can never be
+/// spent on another. Digests are keyed per launch: an agent cannot predict
+/// them, and a card left from an earlier launch allows nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Binding {
+    once: String,
+    chat: String,
+}
+
+const NONCE_HEX: usize = 8;
+const DIGEST_HEX: usize = 24;
+const STALE_CARD: &str =
+    "This approval card is out of date. Nothing was allowed; the agent asks again when it retries.";
+
+fn launch_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key
+    })
+}
+
+fn digest(scope: &str, action: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(launch_key());
+    hasher.update(scope.as_bytes());
+    hasher.update([0]);
+    hasher.update(action.to_string().as_bytes());
+    hasher.finalize()[..DIGEST_HEX / 2]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl Binding {
+    fn new(once: Value, chat: Value) -> Self {
+        Self {
+            once: digest("once", &once),
+            chat: digest("chat", &chat),
+        }
+    }
+
+    /// A request: its method, host, path and where each value goes; for the
+    /// chat, its method and host.
+    fn http(template: &http::Template) -> Self {
+        let host = http::target_label(&template.target);
+        let places: Vec<Value> = template
+            .uses
+            .iter()
+            .map(|(name, places)| json!([name, places]))
+            .collect();
+        Self::new(
+            json!(["secrets.http", template.method, host, http::path(&template.url), places]),
+            json!(["secrets.http", template.method, host]),
+        )
+    }
+
+    /// A run: the resolved program, its exact arguments, the variables set
+    /// and whether stdin carries a value; for the chat, the program and its
+    /// arguments.
+    fn run(program: &Path, template: &run::Template) -> Self {
+        let program = program.to_string_lossy();
+        let vars: Vec<&str> = template.env.iter().map(|(var, _)| var.as_str()).collect();
+        Self::new(
+            json!(["secrets.run", program, template.args, vars, template.stdin.is_some()]),
+            json!(["secrets.run", program, template.args]),
+        )
+    }
+
+    /// A login: the site it is filled on.
+    fn login(target: &http::Target) -> Self {
+        let site = json!(["secrets.login", http::target_label(target)]);
+        Self::new(site.clone(), site)
+    }
+
+    /// The card's request id: a nonce, so every card differs, then both
+    /// digests.
+    fn request_id(&self) -> String {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        format!("{}{}{}", &nonce[..NONCE_HEX], self.once, self.chat)
+    }
+
+    fn from_request_id(id: &str) -> Option<Self> {
+        (id.len() == NONCE_HEX + 2 * DIGEST_HEX && id.bytes().all(|b| b.is_ascii_hexdigit())).then(
+            || Self {
+                once: id[NONCE_HEX..NONCE_HEX + DIGEST_HEX].to_ascii_lowercase(),
+                chat: id[NONCE_HEX + DIGEST_HEX..].to_ascii_lowercase(),
+            },
+        )
+    }
+}
+
+fn grant(secret_id: &str, session_id: &str, digest: &str) -> Grant {
+    (secret_id.to_string(), session_id.to_string(), digest.to_string())
+}
+
+/// Whether the user allowed this action, once or by its scope for the chat.
+fn granted(grants: &HashSet<Grant>, secret_id: &str, session_id: &str, binding: &Binding) -> bool {
+    [&binding.once, &binding.chat]
+        .iter()
+        .any(|digest| grants.contains(&grant(secret_id, session_id, digest)))
 }
 
 impl Loaded {
@@ -78,8 +192,8 @@ impl Loaded {
         let mut loaded = Self {
             vault,
             values: Vec::new(),
-            grants: HashMap::new(),
-            program_grants: HashMap::new(),
+            grants: HashSet::new(),
+            program_grants: HashSet::new(),
         };
         loaded.reload(now)?;
         Ok(loaded)
@@ -101,8 +215,13 @@ impl Loaded {
     }
 
     /// The saved values among `names` that wait for the user's approval
-    /// before this chat may use them.
-    fn awaiting_approval(&self, session_id: &str, names: &[String]) -> Vec<SecretMeta> {
+    /// before this chat may use them for the action `binding` names.
+    fn awaiting_approval(
+        &self,
+        session_id: &str,
+        names: &[String],
+        binding: &Binding,
+    ) -> Vec<SecretMeta> {
         names
             .iter()
             .filter_map(|name| self.visible(session_id, name))
@@ -110,21 +229,17 @@ impl Loaded {
             .filter(|meta| {
                 meta.persistent()
                     && meta.policy == "ask"
-                    && !self
-                        .grants
-                        .contains_key(&(meta.id.clone(), session_id.to_string()))
+                    && !granted(&self.grants, &meta.id, session_id, binding)
             })
             .cloned()
             .collect()
     }
 
     /// Spends one-use approvals once a value has gone out.
-    fn spend_grants(&mut self, session_id: &str, used: &[SecretMeta]) {
+    fn spend_grants(&mut self, session_id: &str, used: &[SecretMeta], binding: &Binding) {
         for meta in used {
-            let key = (meta.id.clone(), session_id.to_string());
-            if self.grants.get(&key) == Some(&true) {
-                self.grants.remove(&key);
-            }
+            self.grants
+                .remove(&grant(&meta.id, session_id, &binding.once));
         }
     }
 
@@ -326,8 +441,8 @@ pub fn init(app: &AppHandle) {
 /// A chat was archived or deleted: its values end with it.
 pub fn end_session(app: &AppHandle, session_id: &str) {
     let result = with_existing(app, false, |loaded| {
-        loaded.grants.retain(|(_, chat), _| chat != session_id);
-        loaded.program_grants.retain(|(_, chat, _), _| chat != session_id);
+        loaded.grants.retain(|(_, chat, _)| chat != session_id);
+        loaded.program_grants.retain(|(_, chat, _)| chat != session_id);
         let gone = loaded.vault.end_session(session_id)?;
         for meta in &gone {
             let _ = loaded
@@ -548,6 +663,8 @@ enum Checked<T> {
         target: String,
         /// Set when the cards ask to hand the values to this program.
         program: Option<String>,
+        /// What a yes on the cards allows.
+        binding: Binding,
     },
 }
 
@@ -560,6 +677,7 @@ fn http_prepare(
     let input: http::HttpInput =
         serde_json::from_value(input.clone()).map_err(|e| format!("secrets.http: {e}"))?;
     let template = http::template(input)?;
+    let binding = Binding::http(&template);
     let method = template.method.clone();
     let host = template.target.host.clone();
     let mut chosen: Vec<SecretMeta> = Vec::new();
@@ -585,13 +703,18 @@ fn http_prepare(
         values.insert(name.clone(), value.clone());
     }
     let names: Vec<String> = template.uses.keys().cloned().collect();
-    let waiting = loaded.awaiting_approval(session_id, &names);
+    let waiting = loaded.awaiting_approval(session_id, &names, &binding);
     if !waiting.is_empty() {
         return Ok(Checked::Approval {
             waiting,
             method,
-            target: host,
+            target: format!(
+                "{}{}",
+                http::target_label(&template.target),
+                http::path(&template.url)
+            ),
             program: None,
+            binding,
         });
     }
     let prepared = http::prepare(&template, &values);
@@ -599,7 +722,7 @@ fn http_prepare(
     for meta in &chosen {
         spent |= loaded.vault.record_use(&meta.id)?;
     }
-    loaded.spend_grants(session_id, &chosen);
+    loaded.spend_grants(session_id, &chosen, &binding);
     if spent {
         loaded.reload(at)?;
     }
@@ -723,9 +846,10 @@ pub(crate) fn agent_action(
                     waiting,
                     method,
                     target,
+                    binding,
                     ..
                 } => {
-                    return ask_approval(app, session_id, window, &waiting, "secrets.http", &method, &target, None)
+                    return ask_approval(app, session_id, window, &waiting, "secrets.http", &method, &target, None, &binding)
                 }
             };
             // The vault stays unlocked while the request is out, so saving
@@ -746,7 +870,7 @@ pub(crate) fn agent_action(
                 .and_then(|path| std::fs::canonicalize(path).ok())
                 .ok_or_else(|| format!("{} is not installed, or not on your terminal's PATH", template.program))?;
             let checked = with_existing(app, None, |loaded| {
-                run_prepare(loaded, session_id, template, now()).map(Some)
+                run_prepare(loaded, session_id, &program, template, now()).map(Some)
             })?
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
             let outgoing = match checked {
@@ -756,6 +880,7 @@ pub(crate) fn agent_action(
                     method,
                     target,
                     program,
+                    binding,
                 } => {
                     return ask_approval(
                         app,
@@ -766,6 +891,7 @@ pub(crate) fn agent_action(
                         &method,
                         &target,
                         program.as_deref(),
+                        &binding,
                     )
                 }
             };
@@ -805,8 +931,13 @@ pub(crate) fn agent_action(
             .ok_or("No secrets are saved. The user can add a login in Settings > Vault.")?;
             let login = match checked {
                 Checked::Ready(login) => login,
-                Checked::Approval { waiting, target, .. } => {
-                    return ask_approval(app, session_id, window, &waiting, "secrets.login", "", &target, None)
+                Checked::Approval {
+                    waiting,
+                    target,
+                    binding,
+                    ..
+                } => {
+                    return ask_approval(app, session_id, window, &waiting, "secrets.login", "", &target, None, &binding)
                 }
             };
             let filled = crate::browser_agent::fill_login(
@@ -1058,19 +1189,21 @@ fn login_prepare(
             .audit(&audit(&meta, "blocked", "secrets.login", "", &target.host, &reason));
         return Err(format!("Blocked: {reason}. Nothing was filled."));
     }
-    let waiting = loaded.awaiting_approval(session_id, &[name.to_string()]);
+    let binding = Binding::login(target);
+    let waiting = loaded.awaiting_approval(session_id, &[name.to_string()], &binding);
     if !waiting.is_empty() {
         return Ok(Checked::Approval {
             waiting,
             method: String::new(),
             target: target.host.clone(),
             program: None,
+            binding,
         });
     }
     if loaded.vault.record_use(&meta.id)? {
         loaded.reload(at)?;
     }
-    loaded.spend_grants(session_id, std::slice::from_ref(&meta));
+    loaded.spend_grants(session_id, std::slice::from_ref(&meta), &binding);
     Ok(Checked::Ready(Login { meta, password }))
 }
 
@@ -1082,13 +1215,17 @@ struct Running {
     stdin: Option<Zeroizing<String>>,
 }
 
+/// `program_path` is the resolved program that will run, which a card's
+/// approval is bound to along with the arguments.
 fn run_prepare(
     loaded: &mut Loaded,
     session_id: &str,
+    program_path: &Path,
     template: run::Template,
     at: i64,
 ) -> Result<Checked<Running>, String> {
     let program = template.program.clone();
+    let binding = Binding::run(program_path, &template);
     let mut chosen: Vec<SecretMeta> = Vec::new();
     let mut unlisted: Vec<SecretMeta> = Vec::new();
     for name in run::secret_names(&template) {
@@ -1108,13 +1245,9 @@ fn run_prepare(
             ));
             return Err(format!("Blocked: {reason}. Nothing was run."));
         }
-        let granted = run::program_allowed(meta, &program)
-            || loaded.program_grants.contains_key(&(
-                meta.id.clone(),
-                session_id.to_string(),
-                program.clone(),
-            ));
-        if !granted && !unlisted.iter().any(|m| m.id == meta.id) {
+        let allowed = run::program_allowed(meta, &program)
+            || granted(&loaded.program_grants, &meta.id, session_id, &binding);
+        if !allowed && !unlisted.iter().any(|m| m.id == meta.id) {
             unlisted.push(meta.clone());
         }
         if !chosen.iter().any(|m| m.id == meta.id) {
@@ -1129,20 +1262,15 @@ fn run_prepare(
             method: "+program".into(),
             target: run::command_line(&template),
             program: Some(program),
+            binding,
         });
     }
     let names = run::secret_names(&template);
     let waiting: Vec<SecretMeta> = loaded
-        .awaiting_approval(session_id, &names)
+        .awaiting_approval(session_id, &names, &binding)
         .into_iter()
         // A program grant from a card already carries the user's yes.
-        .filter(|meta| {
-            !loaded.program_grants.contains_key(&(
-                meta.id.clone(),
-                session_id.to_string(),
-                program.clone(),
-            ))
-        })
+        .filter(|meta| !granted(&loaded.program_grants, &meta.id, session_id, &binding))
         .collect();
     if !waiting.is_empty() {
         return Ok(Checked::Approval {
@@ -1150,6 +1278,7 @@ fn run_prepare(
             method: String::new(),
             target: run::command_line(&template),
             program: None,
+            binding,
         });
     }
     let value = |name: &str| {
@@ -1167,12 +1296,11 @@ fn run_prepare(
     for meta in &chosen {
         spent |= loaded.vault.record_use(&meta.id)?;
     }
-    loaded.spend_grants(session_id, &chosen);
+    loaded.spend_grants(session_id, &chosen, &binding);
     for meta in &chosen {
-        let key = (meta.id.clone(), session_id.to_string(), program.clone());
-        if loaded.program_grants.get(&key) == Some(&true) {
-            loaded.program_grants.remove(&key);
-        }
+        loaded
+            .program_grants
+            .remove(&grant(&meta.id, session_id, &binding.once));
     }
     if spent {
         loaded.reload(at)?;
@@ -1231,12 +1359,13 @@ fn ask_approval(
     method: &str,
     target: &str,
     program: Option<&str>,
+    binding: &Binding,
 ) -> Result<Value, String> {
     // The cards of one call settle together: the agent hears once, after
     // the last is answered.
     let call_id = uuid::Uuid::new_v4().simple().to_string();
     for meta in waiting {
-        let mut card = approval_card(session_id, meta, action, method, target);
+        let mut card = approval_card(session_id, meta, action, method, target, binding);
         card["callId"] = json!(call_id);
         if let Some(program) = program {
             card["program"] = json!(program);
@@ -1267,10 +1396,11 @@ fn approval_card(
     action: &str,
     method: &str,
     target: &str,
+    binding: &Binding,
 ) -> Value {
     json!({
         "sessionId": session_id,
-        "requestId": uuid::Uuid::new_v4().simple().to_string(),
+        "requestId": binding.request_id(),
         "secretId": meta.id,
         "name": meta.name,
         "label": meta.label,
@@ -1503,6 +1633,8 @@ pub struct ApprovalInput {
     session_id: String,
     /// "once", "chat", "deny", or "always" for a program.
     answer: String,
+    /// The card's request id, which names the action it was shown for.
+    request_id: String,
     /// Set when the card asked to hand the value to this program.
     #[serde(default)]
     program: Option<String>,
@@ -1514,20 +1646,32 @@ fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String>
         .get(&input.secret_id)?
         .ok_or("The secret is no longer in the vault")?;
     if let Some(program) = &input.program {
-        return approve_program(loaded, meta, input.session_id, program, &input.answer);
+        return approve_program(
+            loaded,
+            meta,
+            input.session_id,
+            program,
+            &input.answer,
+            &input.request_id,
+        );
     }
-    let key = (meta.id.clone(), input.session_id.clone());
+    let binding = || Binding::from_request_id(&input.request_id).ok_or(STALE_CARD);
     let (outcome, detail) = match input.answer.as_str() {
         "once" => {
-            loaded.grants.insert(key, true);
+            let digest = binding()?.once;
+            loaded.grants.insert(grant(&meta.id, &input.session_id, &digest));
             ("approved", "once")
         }
         "chat" => {
-            loaded.grants.insert(key, false);
+            let digest = binding()?.chat;
+            loaded.grants.insert(grant(&meta.id, &input.session_id, &digest));
             ("approved", "for this chat")
         }
+        // Takes back everything this value was allowed in the chat.
         "deny" => {
-            loaded.grants.remove(&key);
+            loaded
+                .grants
+                .retain(|(id, chat, _)| !(id == &meta.id && chat == &input.session_id));
             ("denied", "")
         }
         _ => return Err("answer takes once, chat or deny".into()),
@@ -1548,21 +1692,25 @@ fn approve_program(
     session_id: String,
     program: &str,
     answer: &str,
+    request_id: &str,
 ) -> Result<(), String> {
     if !run::valid_program(program) {
         return Err(format!("{program} is not a program name"));
     }
-    let key = (meta.id.clone(), session_id.clone(), program.to_string());
+    let binding = || Binding::from_request_id(request_id).ok_or(STALE_CARD);
     let detail = match answer {
         "once" => {
-            loaded.program_grants.insert(key, true);
+            let digest = binding()?.once;
+            loaded.program_grants.insert(grant(&meta.id, &session_id, &digest));
             format!("{program} once")
         }
         "chat" => {
-            loaded.program_grants.insert(key, false);
+            let digest = binding()?.chat;
+            loaded.program_grants.insert(grant(&meta.id, &session_id, &digest));
             format!("{program} for this chat")
         }
         "always" => {
+            let digest = binding()?.once;
             if run::interpreter(program) {
                 return Err(format!(
                     "{program} runs any script it is given, so it can only be allowed once or for this chat"
@@ -1595,11 +1743,13 @@ fn approve_program(
                 *held = updated.clone();
             }
             // This run goes ahead; an "ask" value still asks next time.
-            loaded.program_grants.insert(key, true);
+            loaded.program_grants.insert(grant(&meta.id, &session_id, &digest));
             format!("{program} always")
         }
         "deny" => {
-            loaded.program_grants.remove(&key);
+            loaded
+                .program_grants
+                .retain(|(id, chat, _)| !(id == &meta.id && chat == &session_id));
             let mut entry = audit(&meta, "denied", "secrets.run", "", program, "");
             entry.session_id = Some(session_id);
             let _ = loaded.vault.audit(&entry);
@@ -1697,6 +1847,28 @@ mod tests {
 
     fn never(_: &http::Prepared) -> Result<Value, String> {
         panic!("a refused request must not be sent");
+    }
+
+    /// The request id of the card a call waiting on the user would show.
+    fn card<T>(checked: Checked<T>) -> String {
+        match checked {
+            Checked::Approval { binding, .. } => binding.request_id(),
+            Checked::Ready(_) => panic!("the call should wait for the user"),
+        }
+    }
+
+    fn http_card(loaded: &mut Loaded, chat: &str, request: &Value) -> String {
+        card(http_prepare(loaded, chat, request, 2_000).unwrap())
+    }
+
+    /// Where a program the tests name would resolve; nothing is run.
+    fn bin(program: &str) -> PathBuf {
+        Path::new("/usr/bin").join(program)
+    }
+
+    fn prepare_run(loaded: &mut Loaded, chat: &str, template: run::Template) -> Checked<Running> {
+        let path = bin(&template.program);
+        run_prepare(loaded, chat, &path, template, 2_000).unwrap()
     }
 
     #[test]
@@ -1927,17 +2099,19 @@ mod tests {
         );
         let request = json!({"url": "https://api.github.com/user", "headers": {"Authorization": "token {{secret:GH_TOKEN}}"}});
         let names = vec!["GH_TOKEN".to_string()];
-        assert_eq!(loaded.awaiting_approval("chat-1", &names).len(), 1);
+        assert_eq!(loaded.awaiting_approval("chat-1", &names, &Binding::new(json!("any"), json!("any"))).len(), 1);
         let error = http_core(&mut loaded, "chat-1", &request, 2_000, &never).unwrap_err();
         assert!(error.contains("approval"), "{error}");
 
         let answer = |loaded: &mut Loaded, chat: &str, answer: &str| {
+            let request_id = http_card(loaded, chat, &request);
             approve_core(
                 loaded,
                 ApprovalInput {
                     secret_id: meta.id.clone(),
                     session_id: chat.into(),
                     answer: answer.into(),
+                    request_id,
                     program: None,
                 },
             )
@@ -1969,7 +2143,17 @@ mod tests {
         assert_eq!(&*loaded.vault.reveal(&meta.id).unwrap(), "saved-FAKE-token");
 
         // Deny takes it back.
-        answer(&mut loaded, "chat-1", "deny");
+        approve_core(
+            &mut loaded,
+            ApprovalInput {
+                secret_id: meta.id.clone(),
+                session_id: "chat-1".into(),
+                answer: "deny".into(),
+                request_id: String::new(),
+                program: None,
+            },
+        )
+        .unwrap();
         assert!(http_core(&mut loaded, "chat-1", &request, 2_000, &never).is_err());
         let outcomes: Vec<String> = loaded
             .vault
@@ -1991,7 +2175,7 @@ mod tests {
             json!({"persistent": true, "name": "FREE_KEY", "hosts": ["api.stripe.com"], "value": "free-FAKE-value"}),
         );
         let names = vec!["STRIPE_KEY".to_string(), "FREE_KEY".to_string()];
-        assert!(loaded.awaiting_approval("chat-1", &names).is_empty());
+        assert!(loaded.awaiting_approval("chat-1", &names, &Binding::new(json!("any"), json!("any"))).is_empty());
     }
 
     #[test]
@@ -2047,20 +2231,14 @@ mod tests {
             .unwrap()
         };
         // A program the user did not name asks them; nothing runs yet.
-        let asked = run_prepare(&mut loaded, "chat-1", template(json!(["gh", "api"])), 2_000).unwrap();
+        let asked = prepare_run(&mut loaded, "chat-1", template(json!(["gh", "api"])));
         let Checked::Approval { program, method, target, .. } = asked else {
             panic!("an unlisted program asks the user")
         };
         assert_eq!((program.as_deref(), method.as_str()), (Some("gh"), "+program"));
         assert_eq!(target, "GH_TOKEN={{secret:GH_TOKEN}} gh api");
 
-        let running = run_prepare(
-            &mut loaded,
-            "chat-1",
-            template(json!(["printenv", "GH_TOKEN"])),
-            2_000,
-        )
-        .unwrap();
+        let running = prepare_run(&mut loaded, "chat-1", template(json!(["printenv", "GH_TOKEN"])));
         let Checked::Ready(running) = running else {
             panic!("a free value needs no approval")
         };
@@ -2099,25 +2277,28 @@ mod tests {
             .unwrap()
         };
         let ssh = || template(json!(["ssh", "hawk", "sudo", "-S", "poweroff"]));
-        let answer = |loaded: &mut Loaded, chat: &str, program: &str, answer: &str| {
+        let answer = |loaded: &mut Loaded, chat: &str, t: run::Template, answer: &str| {
+            let program = t.program.clone();
+            let request_id = card(prepare_run(loaded, chat, t));
             approve_core(
                 loaded,
                 ApprovalInput {
                     secret_id: meta.id.clone(),
                     session_id: chat.into(),
                     answer: answer.into(),
-                    program: Some(program.into()),
+                    request_id,
+                    program: Some(program),
                 },
             )
         };
         let asks = |loaded: &mut Loaded, chat: &str, t: run::Template| {
-            matches!(run_prepare(loaded, chat, t, 2_000).unwrap(), Checked::Approval { program: Some(_), .. })
+            matches!(prepare_run(loaded, chat, t), Checked::Approval { program: Some(_), .. })
         };
         assert!(asks(&mut loaded, "chat-1", ssh()));
 
         // Once: this run gets the value on stdin, the next asks again.
-        answer(&mut loaded, "chat-1", "ssh", "once").unwrap();
-        let Checked::Ready(running) = run_prepare(&mut loaded, "chat-1", ssh(), 2_000).unwrap() else {
+        answer(&mut loaded, "chat-1", ssh(), "once").unwrap();
+        let Checked::Ready(running) = prepare_run(&mut loaded, "chat-1", ssh()) else {
             panic!("allowed once")
         };
         assert_eq!(running.stdin.as_deref().map(String::as_str), Some("FAKE-sudo-pass"));
@@ -2125,26 +2306,26 @@ mod tests {
         assert!(asks(&mut loaded, "chat-1", ssh()));
 
         // For the chat: every run in this chat, no other chat.
-        answer(&mut loaded, "chat-1", "ssh", "chat").unwrap();
+        answer(&mut loaded, "chat-1", ssh(), "chat").unwrap();
         for _ in 0..2 {
-            assert!(matches!(run_prepare(&mut loaded, "chat-1", ssh(), 2_000).unwrap(), Checked::Ready(_)));
+            assert!(matches!(prepare_run(&mut loaded, "chat-1", ssh()), Checked::Ready(_)));
         }
         assert!(asks(&mut loaded, "chat-2", ssh()));
 
         // A shell may be allowed for a chat, never always.
         let bash = || template(json!(["bash", "-c", "ssh hawk sudo -S poweroff"]));
         assert!(asks(&mut loaded, "chat-2", bash()));
-        assert!(answer(&mut loaded, "chat-2", "bash", "always").is_err());
-        answer(&mut loaded, "chat-2", "bash", "chat").unwrap();
-        assert!(matches!(run_prepare(&mut loaded, "chat-2", bash(), 2_000).unwrap(), Checked::Ready(_)));
+        assert!(answer(&mut loaded, "chat-2", bash(), "always").is_err());
+        answer(&mut loaded, "chat-2", bash(), "chat").unwrap();
+        assert!(matches!(prepare_run(&mut loaded, "chat-2", bash()), Checked::Ready(_)));
 
         // Always: saved in the secret's commands, for every chat.
-        answer(&mut loaded, "chat-3", "ssh", "always").unwrap();
+        answer(&mut loaded, "chat-3", ssh(), "always").unwrap();
         assert!(loaded.vault.get(&meta.id).unwrap().unwrap().commands.contains(&"ssh".to_string()));
-        assert!(matches!(run_prepare(&mut loaded, "chat-4", ssh(), 2_000).unwrap(), Checked::Ready(_)));
+        assert!(matches!(prepare_run(&mut loaded, "chat-4", ssh()), Checked::Ready(_)));
 
         // Deny leaves nothing behind.
-        answer(&mut loaded, "chat-5", "psql", "deny").unwrap();
+        answer(&mut loaded, "chat-5", template(json!(["psql"])), "deny").unwrap();
         assert!(asks(&mut loaded, "chat-5", template(json!(["psql"]))));
         let log = loaded.vault.audit_list(50).unwrap();
         assert!(log.iter().any(|e| e.outcome == "approved" && e.detail == "ssh always"));
@@ -2183,5 +2364,152 @@ mod tests {
         }
         assert!(page_target("http://github.com/login").is_err());
         assert!(login_prepare(&mut loaded, "chat-1", "MISSING", &site("https://github.com/"), None, 2_000).is_err());
+    }
+
+    fn approve(loaded: &mut Loaded, meta: &SecretMeta, request_id: String, answer: &str, program: Option<&str>) {
+        approve_core(
+            loaded,
+            ApprovalInput {
+                secret_id: meta.id.clone(),
+                session_id: "chat-1".into(),
+                answer: answer.into(),
+                request_id,
+                program: program.map(str::to_string),
+            },
+        )
+        .unwrap();
+    }
+
+    fn waits<T>(checked: Checked<T>) -> bool {
+        matches!(checked, Checked::Approval { .. })
+    }
+
+    #[test]
+    fn a_yes_for_one_request_cannot_be_spent_on_another() {
+        let mut loaded = loaded();
+        let meta = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "API_TOKEN", "hosts": ["api.example.com", "other.example.com"],
+                   "allowIn": ["header", "url"], "policy": "ask", "value": "saved-FAKE-token"}),
+        );
+        let request = |method: &str, url: &str| {
+            json!({"method": method, "url": url, "headers": {"Authorization": "Bearer {{secret:API_TOKEN}}"}})
+        };
+        let get_a = request("GET", "https://api.example.com/a");
+        let prepare = |loaded: &mut Loaded, request: &Value| http_prepare(loaded, "chat-1", request, 2_000).unwrap();
+
+        // Once, for GET /a: no other method, path or host rides on it.
+        let request_id = http_card(&mut loaded, "chat-1", &get_a);
+        approve(&mut loaded, &meta, request_id, "once", None);
+        for other in [
+            request("DELETE", "https://api.example.com/a"),
+            request("GET", "https://api.example.com/b"),
+            request("GET", "https://other.example.com/a"),
+            json!({"url": "https://api.example.com/a?token={{secret:API_TOKEN}}"}),
+        ] {
+            assert!(waits(prepare(&mut loaded, &other)), "{other}");
+        }
+        // The approved request goes out once, then asks again.
+        assert!(matches!(prepare(&mut loaded, &get_a), Checked::Ready(_)));
+        assert!(waits(prepare(&mut loaded, &get_a)));
+
+        // For the chat: its method and host, any path; not another method.
+        let request_id = http_card(&mut loaded, "chat-1", &get_a);
+        approve(&mut loaded, &meta, request_id, "chat", None);
+        assert!(matches!(prepare(&mut loaded, &request("GET", "https://api.example.com/b")), Checked::Ready(_)));
+        assert!(matches!(prepare(&mut loaded, &get_a), Checked::Ready(_)));
+        assert!(waits(prepare(&mut loaded, &request("DELETE", "https://api.example.com/a"))));
+        assert!(waits(prepare(&mut loaded, &request("GET", "https://other.example.com/a"))));
+
+        // A card from another launch, or an id that names nothing, allows nothing.
+        for stale in ["0123456789abcdef0123456789abcdef".to_string(), "zz".repeat(28)] {
+            let error = approve_core(
+                &mut loaded,
+                ApprovalInput {
+                    secret_id: meta.id.clone(),
+                    session_id: "chat-2".into(),
+                    answer: "once".into(),
+                    request_id: stale,
+                    program: None,
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains("out of date"), "{error}");
+        }
+        assert!(loaded.grants.iter().all(|(_, chat, _)| chat != "chat-2"));
+    }
+
+    #[test]
+    fn a_yes_for_one_command_cannot_be_spent_on_another() {
+        let mut loaded = loaded();
+        let meta = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "BOX_PASS", "kind": "login", "username": "turel",
+                   "hosts": ["box"], "value": "FAKE-box-pass"}),
+        );
+        let ssh = |args: &[&str]| {
+            let mut command = vec!["ssh"];
+            command.extend_from_slice(args);
+            run::template(serde_json::from_value(json!({"command": command, "stdin": "{{secret:BOX_PASS}}"})).unwrap())
+                .unwrap()
+        };
+
+        // A program card answered once for `ssh box uptime`.
+        let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
+        approve(&mut loaded, &meta, request_id, "once", Some("ssh"));
+        assert!(waits(prepare_run(&mut loaded, "chat-1", ssh(&["attacker.com", "id"]))));
+        assert!(waits(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime", ";", "id"]))));
+        // The same program found elsewhere on PATH is not the one approved.
+        let elsewhere = ssh(&["box", "uptime"]);
+        let checked = run_prepare(&mut loaded, "chat-1", Path::new("/tmp/ssh"), elsewhere, 2_000).unwrap();
+        assert!(waits(checked));
+        assert!(matches!(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])), Checked::Ready(_)));
+        assert!(waits(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"]))));
+
+        // For the chat: the same command again, not a different one.
+        let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
+        approve(&mut loaded, &meta, request_id, "chat", Some("ssh"));
+        for _ in 0..2 {
+            assert!(matches!(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])), Checked::Ready(_)));
+        }
+        assert!(waits(prepare_run(&mut loaded, "chat-1", ssh(&["attacker.com", "id"]))));
+
+        // An "ask" value for a listed program is bound the same way.
+        let listed = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "GH_TOKEN", "commands": ["gh"], "policy": "ask",
+                   "value": "FAKE-gh-token-123"}),
+        );
+        let gh = |args: &[&str]| {
+            let mut command = vec!["gh"];
+            command.extend_from_slice(args);
+            run::template(
+                serde_json::from_value(json!({"command": command, "env": {"GH_TOKEN": "{{secret:GH_TOKEN}}"}})).unwrap(),
+            )
+            .unwrap()
+        };
+        let request_id = card(prepare_run(&mut loaded, "chat-1", gh(&["api", "user"])));
+        approve(&mut loaded, &listed, request_id, "once", None);
+        assert!(waits(prepare_run(&mut loaded, "chat-1", gh(&["repo", "delete", "wegvon/irgatos"]))));
+        assert!(matches!(prepare_run(&mut loaded, "chat-1", gh(&["api", "user"])), Checked::Ready(_)));
+    }
+
+    #[test]
+    fn a_login_yes_covers_only_its_site() {
+        let mut loaded = loaded();
+        let meta = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "GITHUB_LOGIN", "kind": "login", "username": "wegvon",
+                   "hosts": ["github.com", "*.github.com"], "policy": "ask", "value": "FAKE-password-1"}),
+        );
+        let site = |url: &str| page_target(url).unwrap();
+        let login = |loaded: &mut Loaded, url: &str| {
+            login_prepare(loaded, "chat-1", "GITHUB_LOGIN", &site(url), None, 2_000).unwrap()
+        };
+        let request_id = card(login(&mut loaded, "https://github.com/login"));
+        approve(&mut loaded, &meta, request_id, "once", None);
+        assert!(waits(login(&mut loaded, "https://gist.github.com/login")));
+        assert!(matches!(login(&mut loaded, "https://github.com/login"), Checked::Ready(_)));
+        assert!(waits(login(&mut loaded, "https://github.com/login")));
     }
 }
