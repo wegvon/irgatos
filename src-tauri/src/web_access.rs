@@ -728,6 +728,15 @@ fn text(input: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("Missing {key}"))
 }
 
+fn session_id(input: &Value) -> Result<String, String> {
+    input
+        .get("sessionId")
+        .or_else(|| input.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "Missing sessionId".into())
+}
+
 fn command(engine: &mut dyn EngineRpc, value: Value) -> Result<Value, String> {
     engine.call("commands.dispatch", value)
 }
@@ -773,6 +782,10 @@ fn session_snapshot(engine: &mut dyn EngineRpc, session_id: &str) -> Result<Valu
         }
         _ => Err("Invalid session snapshot".into()),
     }
+}
+
+pub(crate) fn local_session_snapshot(app: &AppHandle, session_id: &str) -> Result<Value, String> {
+    session_snapshot(&mut LocalEngineRpc { app }, session_id)
 }
 
 fn projects(engine: &mut dyn EngineRpc) -> Result<Vec<Value>, String> {
@@ -1157,17 +1170,18 @@ pub(crate) fn engine_action(
     match action {
         "overview" => engine_overview(engine),
         "session" => {
-            let id = input
-                .get("sessionId")
-                .or_else(|| input.get("id"))
-                .and_then(Value::as_str)
-                .ok_or("Missing sessionId")?;
+            let id = session_id(&input)?;
             let limit = input
                 .get("limit")
-                .and_then(Value::as_u64)
-                .map(|limit| limit.clamp(1, 2_000) as usize)
+                .and_then(|limit| {
+                    limit
+                        .as_u64()
+                        .or_else(|| limit.as_str()?.parse::<u64>().ok())
+                })
+                .filter(|&limit| limit > 0)
+                .map(|limit| limit.min(2_000) as usize)
                 .unwrap_or(80);
-            Ok(session_view(&session_snapshot(engine, id)?, limit))
+            Ok(session_view(&session_snapshot(engine, &id)?, limit))
         }
         "models" => {
             let catalog = catalog(engine, None)?;
@@ -1279,30 +1293,105 @@ pub(crate) fn engine_action(
                 .get("mode")
                 .and_then(Value::as_str)
                 .unwrap_or("supervised");
-            let created = command(
-                engine,
-                json!({
-                    "type":"create","commandId":uuid::Uuid::new_v4().to_string(),"projectId":project_id,
-                    "harness":selected["harness"],"model":model,"runtimeMode":mode,
-                }),
-            )?;
+            let harness = selected["harness"].as_str().unwrap_or_default();
+            let mut model_settings = json!({});
+            if let Some(effort) = input
+                .get("effort")
+                .and_then(Value::as_str)
+                .filter(|effort| !effort.is_empty())
+            {
+                let setting = current_model(&catalog, harness, &model)
+                    .and_then(effort_setting)
+                    .ok_or("This model has no effort levels to choose from.")?;
+                let id = setting
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let valid = setting
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|options| {
+                        options.iter().any(|option| {
+                            option.get("value").and_then(Value::as_str) == Some(effort)
+                        })
+                    });
+                if !valid {
+                    return Err("This model has no such effort level.".into());
+                }
+                model_settings[id] = json!(effort);
+            }
+            let project_cwd = project
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut execution_cwd = project_cwd.to_string();
+            let mut worktree_cwd = None;
+            let mut auto_branch = None;
+            let workspace = input
+                .get("worktree")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !workspace.is_empty() && workspace != "current" {
+                let branches = engine.call(
+                    "git.branches",
+                    json!({"projectId":project_id,"cwd":project_cwd}),
+                )?;
+                let current = branches
+                    .get("current")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let base = match workspace {
+                    "auto" => current,
+                    "HEAD" => "HEAD",
+                    named => named,
+                };
+                // Automatic isolation is a no-op for a non-git project. Every
+                // explicit worktree request still goes through host validation.
+                if workspace != "auto" || !base.is_empty() {
+                    let branch =
+                        format!("irgat/{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let tree = engine.call(
+                        "git.worktreeCreate",
+                        json!({"projectId":project_id,"cwd":project_cwd,"branch":branch,"base":base,"existing":false}),
+                    )?;
+                    execution_cwd = tree
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or("Invalid worktree")?
+                        .to_string();
+                    worktree_cwd = Some(execution_cwd.clone());
+                    auto_branch = tree.get("branch").cloned();
+                }
+            }
+            let mut create = json!({
+                "type":"create","commandId":uuid::Uuid::new_v4().to_string(),"projectId":project_id,
+                "harness":selected["harness"],"model":model,"modelSettings":model_settings,"runtimeMode":mode,
+            });
+            if let Some(cwd) = worktree_cwd {
+                create["worktreeCwd"] = json!(cwd);
+            }
+            if let Some(branch) = auto_branch {
+                create["autoWorktreeBranch"] = branch;
+            }
+            let created = command(engine, create)?;
             let session_id = created
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .ok_or("Invalid create receipt")?;
+            let command_id = uuid::Uuid::new_v4().to_string();
             let mut send = json!({
-                "type":"send","commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,"text":prompt,
-                "cwd":project.get("cwd").and_then(Value::as_str).unwrap_or_default(),
+                "type":"send","commandId":command_id,"sessionId":session_id,"text":prompt,
+                "cwd":execution_cwd,
                 "appAccess":input.get("appAccess").and_then(Value::as_bool).unwrap_or(false),
             });
             if input.get("plan").and_then(Value::as_bool) == Some(true) {
                 send["intent"] = json!("plan");
             }
             command(engine, send)?;
-            Ok(json!({"sessionId":session_id}))
+            Ok(json!({"sessionId":session_id,"commandId":command_id}))
         }
         "send" => {
-            let session_id = text(&input, "sessionId")?;
+            let session_id = session_id(&input)?;
             let message = input
                 .get("text")
                 .and_then(Value::as_str)
@@ -1320,25 +1409,28 @@ pub(crate) fn engine_action(
             }
             let snapshot = session_snapshot(engine, &session_id)?;
             let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
+            let plan = input.get("plan").and_then(Value::as_bool) == Some(true);
+            let command_id = uuid::Uuid::new_v4().to_string();
             let mut call = json!({
-                "type":if running { "steer" } else { "send" },
-                "commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,"text":message,
+                "type":if running && !plan { "steer" } else if running { "queue" } else { "send" },
+                "commandId":command_id,"sessionId":session_id,"text":message,
                 "cwd":snapshot.pointer("/session/cwd").and_then(Value::as_str).unwrap_or_default(),
                 "appAccess":input.get("appAccess").and_then(Value::as_bool).unwrap_or(false),
             });
-            if running {
+            if running && !plan {
                 call["runId"] = snapshot
                     .get("runId")
                     .cloned()
                     .ok_or("This turn is not ready for a message.")?;
-            } else if input.get("plan").and_then(Value::as_bool) == Some(true) {
+            }
+            if plan {
                 call["intent"] = json!("plan");
             }
             command(engine, call)?;
-            Ok(json!({"sent":true}))
+            Ok(json!({"sent":true,"commandId":command_id}))
         }
         "approval" | "answer" => {
-            let session_id = text(&input, "sessionId")?;
+            let session_id = session_id(&input)?;
             let snapshot = session_snapshot(engine, &session_id)?;
             let run_id = snapshot
                 .get("runId")
@@ -1388,7 +1480,7 @@ pub(crate) fn engine_action(
             }
         }
         "stop" => {
-            let session_id = text(&input, "sessionId")?;
+            let session_id = session_id(&input)?;
             let snapshot = session_snapshot(engine, &session_id)?;
             let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
             if running {
@@ -1400,7 +1492,7 @@ pub(crate) fn engine_action(
             Ok(json!({"stopped":running}))
         }
         "setModel" | "setEffort" | "setMode" => {
-            let session_id = text(&input, "sessionId")?;
+            let session_id = session_id(&input)?;
             let mut snapshot = session_snapshot(engine, &session_id)?;
             let project_id = snapshot
                 .get("projectId")
@@ -1517,7 +1609,7 @@ pub(crate) fn engine_action(
             })
         }
         "renameChat" | "deleteChat" => {
-            let session_id = text(&input, "sessionId")?;
+            let session_id = session_id(&input)?;
             let snapshot = session_snapshot(engine, &session_id)?;
             let project_id = snapshot
                 .get("projectId")
@@ -1565,7 +1657,21 @@ pub(crate) fn engine_action(
 }
 
 pub(crate) fn local_action(app: &AppHandle, action: &str, input: Value) -> Result<Value, String> {
-    engine_action(&mut LocalEngineRpc { app }, action, input)
+    let result = engine_action(&mut LocalEngineRpc { app }, action, input.clone());
+    if let Ok(value) = &result {
+        let session_id = if action == "newChat" {
+            value.get("sessionId").and_then(Value::as_str)
+        } else {
+            input
+                .get("sessionId")
+                .or_else(|| input.get("id"))
+                .and_then(Value::as_str)
+        };
+        if let Some(session_id) = session_id {
+            crate::local_engine::mark_surface_session(app, session_id);
+        }
+    }
+    result
 }
 
 pub(crate) fn local_engine_event<R: tauri::Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
@@ -1592,13 +1698,7 @@ fn use_local_engine<R: tauri::Runtime>(app: &AppHandle<R>, action: &str, running
 }
 
 /// Hands one API call to the main window and waits for its answer.
-fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
-    if use_local_engine(app, &action, crate::local_engine::running(app)) {
-        return match local_action(app, &action, input) {
-            Ok(result) => json!({"ok":true,"result":result}),
-            Err(error) => json!({"ok":false,"error":error}),
-        };
-    }
+fn relay_window(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = mpsc::channel();
     if let Ok(mut state) = inner.lock() {
@@ -1628,6 +1728,89 @@ fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Valu
         state.pending.remove(&id);
     }
     reply
+}
+
+fn native_envelope(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(result) => json!({"ok":true,"result":result}),
+        Err(error) => json!({"ok":false,"error":error}),
+    }
+}
+
+pub(crate) fn hybrid_phone_active(app: &AppHandle) -> bool {
+    app.get_webview_window(WINDOW).is_some()
+        && crate::local_engine::running(app)
+        && crate::local_engine::has_surface_sessions(app)
+}
+
+fn merge_overviews(window: Value, native: Value) -> Value {
+    let native_ids: std::collections::HashSet<String> =
+        ["needsYou", "running", "interrupted", "idle"]
+            .into_iter()
+            .flat_map(|bucket| {
+                native["result"][bucket]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry["sessionId"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    let mut merged = window;
+    for bucket in ["needsYou", "running", "review", "interrupted", "idle"] {
+        let native_entries = native["result"][bucket]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let entries = merged["result"][bucket].as_array_mut().unwrap();
+        entries.retain(|entry| {
+            entry["sessionId"]
+                .as_str()
+                .is_none_or(|id| !native_ids.contains(id))
+        });
+        entries.extend(native_entries);
+    }
+    merged["result"]["at"] = native["result"]["at"].clone();
+    merged
+}
+
+fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
+    let running = crate::local_engine::running(app);
+    let native_target = input
+        .get("sessionId")
+        .or_else(|| input.get("id"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| crate::local_engine::is_surface_session(app, id));
+    if ENGINE_ACTIONS.contains(&action.as_str())
+        && ((use_local_engine(app, &action, running)) || (running && native_target))
+    {
+        return native_envelope(local_action(app, &action, input));
+    }
+    if action == "overview" && hybrid_phone_active(app) {
+        let window = relay_window(app, inner, action, input);
+        if window["ok"] != true {
+            return window;
+        }
+        let native = native_envelope(local_action(app, "overview", json!({})));
+        if native["ok"] != true {
+            return native;
+        }
+        return merge_overviews(window, native);
+    }
+    relay_window(app, inner, action, input)
+}
+
+pub(crate) fn surface_action(app: &AppHandle, action: &str, input: Value) -> Result<Value, String> {
+    let host = app.state::<WebAccess>();
+    let reply = relay(app, &host.inner, action.to_string(), input);
+    if reply["ok"] == true {
+        Ok(reply["result"].clone())
+    } else {
+        Err(reply["error"]
+            .as_str()
+            .unwrap_or("Irgatos could not do that.")
+            .to_string())
+    }
 }
 
 /// Keys of the bundled frontend, so a missing file is a 404 rather than the
@@ -2840,6 +3023,10 @@ mod tests {
                 "commands.dispatch" => Ok(
                     json!({"commandId":params["commandId"],"sessionId":params.get("sessionId").cloned().unwrap_or(json!("created-1")),"revision":5}),
                 ),
+                "git.branches" => Ok(json!({"current":"main","branches":[{"name":"main"}]})),
+                "git.worktreeCreate" => {
+                    Ok(json!({"path":"/repo-worktree","branch":params["branch"],"isMain":false}))
+                }
                 "git.worktrees" => {
                     Ok(json!([{"path":"/repo-copy","branch":"feature","isMain":false}]))
                 }
@@ -2873,6 +3060,10 @@ mod tests {
         let session = engine_action(&mut engine, "session", json!({"sessionId":"s1"})).unwrap();
         assert_eq!(session["busy"], true);
         assert_eq!(session["requests"][0]["requestId"], 7);
+        let limited =
+            engine_action(&mut engine, "session", json!({"id":"s1","limit":"1"})).unwrap();
+        assert_eq!(limited["omitted"], 1);
+        assert_eq!(limited["blocks"].as_array().unwrap().len(), 1);
         let models = engine_action(&mut engine, "models", json!({})).unwrap();
         assert_eq!(models["harnesses"].as_array().unwrap().len(), 3);
         assert!(models["harnesses"]
@@ -2892,7 +3083,7 @@ mod tests {
         engine_action(
             &mut engine,
             "approval",
-            json!({"sessionId":"s1","requestId":7,"decision":"allow"}),
+            json!({"id":"s1","requestId":7,"decision":"allow"}),
         )
         .unwrap();
         engine_action(
@@ -2901,7 +3092,13 @@ mod tests {
             json!({"sessionId":"s1","requestId":8,"answers":{"q":["yes"]}}),
         )
         .unwrap();
-        engine_action(&mut engine, "stop", json!({"sessionId":"s1"})).unwrap();
+        engine_action(&mut engine, "stop", json!({"id":"s1"})).unwrap();
+        engine_action(
+            &mut engine,
+            "send",
+            json!({"id":"s1","text":"Plan next","plan":true}),
+        )
+        .unwrap();
         let created = engine_action(
             &mut engine,
             "newChat",
@@ -2909,6 +3106,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created["sessionId"], "created-1");
+        let isolated = engine_action(
+            &mut engine,
+            "newChat",
+            json!({"cwd":"/repo","harness":"claude","model":"claude:test","effort":"high","worktree":"auto","text":"Isolated work"}),
+        )
+        .unwrap();
+        assert!(isolated["commandId"].is_string());
         for (action, input) in [
             (
                 "setModel",
@@ -2916,7 +3120,7 @@ mod tests {
             ),
             ("setEffort", json!({"sessionId":"s1","value":"high"})),
             ("setMode", json!({"sessionId":"s1","mode":"full-access"})),
-            ("renameChat", json!({"sessionId":"s1","title":"Renamed"})),
+            ("renameChat", json!({"id":"s1","title":"Renamed"})),
             ("deleteChat", json!({"sessionId":"s1"})),
             ("worktrees", json!({"cwd":"/repo"})),
             (
@@ -2946,6 +3150,17 @@ mod tests {
         assert!(commands
             .iter()
             .any(|command| command["type"] == "create" && command["harness"] == "vibe"));
+        assert!(commands.iter().any(|command| {
+            command["type"] == "queue"
+                && command["intent"] == "plan"
+                && command["text"] == "Plan next"
+        }));
+        assert!(commands.iter().any(|command| {
+            command["type"] == "create"
+                && command["worktreeCwd"] == "/repo-worktree"
+                && command["modelSettings"]["effort"] == "high"
+                && command["autoWorktreeBranch"].is_string()
+        }));
         assert!(
             commands
                 .iter()
@@ -2973,7 +3188,7 @@ mod tests {
             ("send", json!({"sessionId":"s1","text":"Continue"})),
             (
                 "approval",
-                json!({"sessionId":"s1","requestId":7,"decision":"allow"}),
+                json!({"id":"s1","requestId":7,"decision":"allow"}),
             ),
             (
                 "answer",
@@ -3033,6 +3248,22 @@ mod tests {
                 .any(|note| note.contains(r#""type":"overview""#)),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn reopened_window_overview_merges_desktop_and_native_sessions() {
+        let window = json!({"ok":true,"result":{
+            "needsYou":[],"running":[{"sessionId":"desktop"},{"sessionId":"native","title":"stale"}],
+            "review":[],"interrupted":[],"idle":[],"appearance":{"preference":"system"},"owner":"Mac","at":1,
+        }});
+        let native = json!({"ok":true,"result":{
+            "needsYou":[{"sessionId":"native","title":"live"}],"running":[],"review":[],"interrupted":[],"idle":[],"at":2,
+        }});
+        let merged = merge_overviews(window, native);
+        assert_eq!(merged["result"]["needsYou"][0]["title"], "live");
+        assert_eq!(merged["result"]["running"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["result"]["running"][0]["sessionId"], "desktop");
+        assert_eq!(merged["result"]["owner"], "Mac");
     }
 
     #[test]

@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import {
   HostChildBackend,
   hostChildOptionsFromEnv,
@@ -94,7 +96,23 @@ it("spawns providers with the guarded, account-scoped environment", async () => 
     file,
     "console.log(JSON.stringify({ gog: process.env.GOG_GMAIL_NO_SEND, claude: process.env.CLAUDE_CONFIG_DIR, control: process.env.IRGAT_CONTROL_TOKEN, session: process.env.IRGAT_SESSION_ID }))",
   );
-  const backend = new HostChildBackend({}, { control: { endpoint: "http://127.0.0.1:1", token: "grant" } });
+  const grants = createServer((socket) => {
+    let raw = "";
+    socket.on("data", (chunk) => {
+      raw += chunk.toString("utf8");
+      if (!raw.includes("\n")) return;
+      const request = JSON.parse(raw);
+      expect(request).toMatchObject({ namespace: "engine", action: "session.grant", sessionId: "env", token: "bootstrap" });
+      socket.end(`${JSON.stringify({ ok: true, result: { token: "session-grant" } })}\n`);
+    });
+  });
+  await new Promise<void>((resolve) => grants.listen(0, "127.0.0.1", resolve));
+  const endpoint = `127.0.0.1:${(grants.address() as AddressInfo).port}`;
+  const options = {
+    control: { endpoint, token: "bootstrap" },
+    app: { endpoint, token: "bootstrap" },
+  };
+  const backend = new HostChildBackend({}, options);
   let output: Record<string, string> | undefined;
   const stop = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => {
     output = JSON.parse(payload.line) as Record<string, string>;
@@ -111,12 +129,13 @@ it("spawns providers with the guarded, account-scoped environment", async () => 
     expect(output).toEqual({
       gog: "1",
       claude: join(directory, "accounts", "claude", "work"),
-      control: "grant",
+      control: "session-grant",
       session: "env",
     });
   } finally {
     stop();
     await backend.close();
+    await new Promise<void>((resolve) => grants.close(() => resolve()));
   }
 });
 

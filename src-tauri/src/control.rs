@@ -176,24 +176,16 @@ fn local_engine_grant_scope(
     token: &str,
     session_id: Option<&str>,
 ) -> Option<(Grant, bool)> {
-    let synthetic = host.app_grants.get(LOCAL_ENGINE_SESSION)?;
-    if synthetic.token != token {
+    let session_id = session_id?;
+    let grant = host.app_grants.get(session_id)?;
+    if grant.token != token || !grant.window.is_empty() {
         return None;
     }
-    let session_id = session_id?;
     let turn = host.active.get(session_id)?;
     if !turn.window.is_empty() {
         return None;
     }
-    Some((
-        Grant {
-            window: String::new(),
-            session: session_id.to_string(),
-            cwd: turn.cwd.clone(),
-            token: token.to_string(),
-        },
-        turn.app_allowed,
-    ))
+    Some((grant.clone(), turn.app_allowed))
 }
 
 fn request_grant(
@@ -365,6 +357,7 @@ pub(crate) fn local_engine_turn_finished(app: &AppHandle, session_id: &str) {
             .is_some_and(|turn| turn.window.is_empty())
         {
             inner.active.remove(session_id);
+            inner.grants.remove(session_id);
         }
     };
 }
@@ -375,6 +368,7 @@ pub(crate) fn local_engine_stopped(app: &AppHandle) {
     };
     if let Ok(mut inner) = host.inner.lock() {
         inner.active.retain(|_, turn| !turn.window.is_empty());
+        inner.grants.retain(|_, grant| !grant.window.is_empty());
     };
 }
 
@@ -393,10 +387,11 @@ pub(crate) fn local_engine_event(app: &AppHandle, session_id: &str, running: Opt
         return;
     };
     let running = running.unwrap_or_else(|| {
-        crate::local_engine::surface_request(app, "sessions.sync", json!({"sessionId":session_id}))
+        crate::web_access::local_session_snapshot(app, session_id)
             .ok()
-            .and_then(|sync| sync.get("value").cloned())
-            .is_some_and(|snapshot| snapshot.get("status").and_then(Value::as_str) == Some("running"))
+            .is_some_and(|snapshot| {
+                snapshot.get("status").and_then(Value::as_str) == Some("running")
+            })
     });
     if running {
         local_engine_turn_started(app, session_id, &cwd, app_allowed);
@@ -408,7 +403,12 @@ pub(crate) fn local_engine_event(app: &AppHandle, session_id: &str, running: Opt
 /// Chats with a turn running right now.
 pub fn active_sessions(app: &AppHandle) -> HashSet<String> {
     app.try_state::<ControlHost>()
-        .and_then(|host| host.inner.lock().ok().map(|inner| inner.active.keys().cloned().collect()))
+        .and_then(|host| {
+            host.inner
+                .lock()
+                .ok()
+                .map(|inner| inner.active.keys().cloned().collect())
+        })
         .unwrap_or_default()
 }
 
@@ -468,9 +468,76 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn issue_local_engine_grant(
+    app: &AppHandle,
+    inner: &Arc<Mutex<Inner>>,
+    request: &Request,
+) -> Result<Value, String> {
+    if request.action != "session.grant" {
+        return Err("Unsupported engine grant action".into());
+    }
+    let session_id = request
+        .session_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or("A session is required")?;
+    let token = {
+        let mut host = inner.lock().map_err(|_| "Control service unavailable")?;
+        let bootstrap = host
+            .app_grants
+            .get(LOCAL_ENGINE_SESSION)
+            .filter(|grant| grant.token == request.token)
+            .ok_or("Connection revoked or unauthorized")?;
+        let _ = bootstrap;
+        let (cwd, app_allowed) = host
+            .active
+            .get(session_id)
+            .filter(|turn| turn.window.is_empty())
+            .map(|turn| (turn.cwd.clone(), turn.app_allowed))
+            .or_else(|| {
+                request
+                    .input
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|cwd| !cwd.is_empty() && cwd.len() <= 4096)
+                    .map(|cwd| (cwd.to_string(), false))
+            })
+            .ok_or(APP_TURN_INACTIVE)?;
+        let token = host
+            .app_grants
+            .get(session_id)
+            .map(|grant| grant.token.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            });
+        let grant = Grant {
+            window: String::new(),
+            session: session_id.to_string(),
+            cwd,
+            token: token.clone(),
+        };
+        host.app_grants
+            .insert(session_id.to_string(), grant.clone());
+        if app_allowed {
+            host.grants.insert(session_id.to_string(), grant);
+        }
+        token
+    };
+    let endpoint = app
+        .try_state::<ControlHost>()
+        .map(|host| host.endpoint.clone())
+        .ok_or("Control service unavailable")?;
+    Ok(json!({"ok":true,"result":{"endpoint":endpoint,"token":token}}))
+}
+
 fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut host_grant = false;
     let result = (|| -> Result<Value, String> {
         let mut raw = String::new();
         BufReader::new(&mut stream)
@@ -487,29 +554,21 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
         {
             return Err("Invalid input or request ID".into());
         }
+        if request.namespace == "engine" {
+            host_grant = true;
+            return issue_local_engine_grant(app, inner, &request);
+        }
         let action = request.action.as_str();
-        let engine_session = inner
-            .lock()
-            .ok()
-            .and_then(|host| {
-                local_engine_grant_scope(
-                    &host,
-                    &request.token,
-                    request.session_id.as_deref(),
-                )
+        let engine_session = inner.lock().ok().and_then(|host| {
+            local_engine_grant_scope(&host, &request.token, request.session_id.as_deref())
                 .map(|(grant, _)| grant.session)
-            });
+        });
         if let Some(session_id) = engine_session {
-            let running = crate::local_engine::surface_request(
-                app,
-                "sessions.sync",
-                json!({"sessionId":session_id}),
-            )
-            .ok()
-            .and_then(|sync| sync.get("value").cloned())
-            .is_some_and(|snapshot| {
-                snapshot.get("status").and_then(Value::as_str) == Some("running")
-            });
+            let running = crate::web_access::local_session_snapshot(app, &session_id)
+                .ok()
+                .is_some_and(|snapshot| {
+                    snapshot.get("status").and_then(Value::as_str) == Some("running")
+                });
             if !running {
                 local_engine_turn_finished(app, &session_id);
                 return Err(APP_TURN_INACTIVE.into());
@@ -534,7 +593,14 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
             } else if action.starts_with("secrets.") {
                 crate::secrets::agent_action(app, &session, &window, &cwd, action, &request.input)?
             } else if action.starts_with("tools.") || action.starts_with("servers.") {
-                crate::mac_tools::agent_action(app, &session, &window, &cwd, action, &request.input)?
+                crate::mac_tools::agent_action(
+                    app,
+                    &session,
+                    &window,
+                    &cwd,
+                    action,
+                    &request.input,
+                )?
             } else if action.starts_with("feed.") {
                 crate::feed::agent_action(app, &session, action, &request.input)?
             } else {
@@ -592,8 +658,11 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
         }
     });
     // Everything an agent reads back, errors included, is scrubbed of saved
-    // secret values and well-known secret formats first.
-    crate::secrets::scrub_for_model(app, &mut response);
+    // secret values and well-known secret formats first. A grant response is
+    // for the trusted host process, never a provider child.
+    if !host_grant {
+        crate::secrets::scrub_for_model(app, &mut response);
+    }
     let _ = writeln!(stream, "{response}");
 }
 
@@ -802,7 +871,9 @@ pub fn window_closed(app: &AppHandle, label: &str) {
 /// `<session>#<n>` (Antigravity recycles its transport this way). Grants are
 /// keyed by the thread's session, so look them up under that part.
 fn owning_session(child_id: &str) -> &str {
-    child_id.split_once('#').map_or(child_id, |(session, _)| session)
+    child_id
+        .split_once('#')
+        .map_or(child_id, |(session, _)| session)
 }
 
 pub fn configure_child(app: &AppHandle, child_id: &str, cmd: &mut Command) {
@@ -982,8 +1053,16 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join("src")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("missing"), project.path().join("escape")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("gone/dir"), project.path().join("src/link")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("missing"),
+            project.path().join("escape"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("gone/dir"),
+            project.path().join("src/link"),
+        )
+        .unwrap();
         for scope in ["escape", "escape/new.txt", "src/link/deep/file.rs"] {
             let error = resolve_scope(project.path(), scope).unwrap_err();
             assert!(error.contains("dangling symlink"), "{scope}: {error}");
@@ -1054,21 +1133,32 @@ mod tests {
                     app_allowed: allowed,
                 },
             );
+            let grant = Grant {
+                window: String::new(),
+                session: id.into(),
+                cwd: cwd.into(),
+                token: format!("{id}-token"),
+            };
+            inner.app_grants.insert(id.into(), grant.clone());
+            if allowed {
+                inner.grants.insert(id.into(), grant);
+            }
         }
-        assert!(request_grant(&inner, "app", "engine-token", None).is_err());
-        assert!(local_engine_grant_scope(&inner, "engine-token", Some("missing")).is_none());
+        assert!(request_grant(&inner, "app", "engine-token", Some("two")).is_err());
+        assert!(local_engine_grant_scope(&inner, "one-token", Some("two")).is_none());
+        assert!(local_engine_grant_scope(&inner, "one-token", Some("missing")).is_none());
         assert_eq!(
-            turn_scope(&inner, "engine-token", Some("one"), "code.search").unwrap(),
+            turn_scope(&inner, "one-token", Some("one"), "code.search").unwrap(),
             ("one".into(), "/one".into(), String::new())
         );
         assert!(matches!(
-            request_grant(&inner, "app", "engine-token", Some("one")),
+            request_grant(&inner, "app", "one-token", Some("one")),
             Err(error) if error == APP_TURN_INACTIVE
         ));
-        assert!(request_grant(&inner, "control", "engine-token", Some("two")).is_ok());
-        assert!(request_grant(&inner, "app", "engine-token", Some("two")).is_ok());
+        assert!(request_grant(&inner, "control", "two-token", Some("two")).is_ok());
+        assert!(request_grant(&inner, "app", "two-token", Some("two")).is_ok());
         inner.active.remove("two");
-        assert!(request_grant(&inner, "app", "engine-token", Some("two")).is_err());
+        assert!(request_grant(&inner, "app", "two-token", Some("two")).is_err());
     }
 
     #[test]

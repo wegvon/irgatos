@@ -5,11 +5,11 @@ import {
 } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { ChildBackend } from "../src/integrations/harness/core/child";
 import { devinAskEditsConfig } from "../src/integrations/harness/providers/devin/devinProtocol";
@@ -63,6 +63,73 @@ export function hostChildOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): H
       ? { sharedMcpFile: env.IRGAT_HOST_SHARED_MCP_FILE }
       : {}),
   };
+}
+
+/** The host, not the provider child, exchanges its bootstrap credential for
+ * one bound to the session's live turn. */
+async function sessionGrant(
+  options: HostChildOptions,
+  sessionId: string,
+  cwd: unknown,
+): Promise<string | undefined> {
+  const bootstrap = options.control;
+  if (!bootstrap || !options.app) return undefined;
+  const parsed = new URL(
+    bootstrap.endpoint.includes("://")
+      ? bootstrap.endpoint
+      : `tcp://${bootstrap.endpoint}`,
+  );
+  if (!["127.0.0.1", "::1", "localhost"].includes(parsed.hostname)) {
+    throw new Error("Irgatos control only connects to localhost");
+  }
+  return new Promise((resolve, reject) => {
+    const socket = connect({
+      host: parsed.hostname,
+      port: Number(parsed.port),
+    });
+    let raw = "";
+    const fail = (error: Error) => {
+      socket.destroy();
+      reject(error);
+    };
+    const timer = setTimeout(
+      () => fail(new Error("Irgatos session grant timed out")),
+      5_000,
+    );
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token: bootstrap.token,
+        namespace: "engine",
+        action: "session.grant",
+        sessionId,
+        input: { cwd: typeof cwd === "string" ? cwd : "" },
+        requestId: randomUUID(),
+      })}\n`);
+    });
+    socket.on("data", (chunk) => {
+      raw += chunk.toString("utf8");
+      const end = raw.indexOf("\n");
+      if (end < 0) return;
+      try {
+        const reply = JSON.parse(raw.slice(0, end));
+        const token = reply.result?.token;
+        if (reply.ok !== true || typeof token !== "string") {
+          throw new Error(reply.error ?? "Irgatos refused the session grant");
+        }
+        clearTimeout(timer);
+        socket.end();
+        resolve(token);
+      } catch (error) {
+        clearTimeout(timer);
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("close", () => clearTimeout(timer));
+  });
 }
 
 /** The environment of a provider process (harness.rs `harness_spawn`). */
@@ -436,9 +503,15 @@ export class HostChildBackend implements ChildBackend {
     const env = providerChildEnv(
       process.env,
       args.account as { provider?: string; id?: string } | undefined,
-      this.options,
+      { ...this.options, control: undefined, app: undefined },
     );
-    // The desktop binds the host-wide credential to this turn's session only.
+    const grant = await sessionGrant(this.options, id, args.cwd);
+    if (grant && this.options.control && this.options.app) {
+      env.IRGAT_CONTROL_ENDPOINT = this.options.control.endpoint;
+      env.IRGAT_CONTROL_TOKEN = grant;
+      env.IRGAT_APP_ENDPOINT = this.options.app.endpoint;
+      env.IRGAT_APP_TOKEN = grant;
+    }
     env.IRGAT_SESSION_ID = id;
     let commandArgs = args.args as string[];
     if (args.devinAskEdits) {

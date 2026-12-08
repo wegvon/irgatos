@@ -289,7 +289,7 @@ struct LocalPhoneActions<'a> {
 
 impl PhoneActions for LocalPhoneActions<'_> {
     fn call(&mut self, action: &str, input: Value) -> Result<Value, String> {
-        crate::web_access::local_action(self.app, action, input)
+        crate::web_access::surface_action(self.app, action, input)
     }
 }
 
@@ -664,7 +664,7 @@ fn phone_call(
                 ));
             }
             let new_chat = lock(&host.engine.state).new_chats.get(bot_id).cloned();
-            let session_id = if let Some(chat) = new_chat {
+            let command_id = if let Some(chat) = new_chat {
                 let started = perform(
                     actions,
                     "newChat",
@@ -679,28 +679,54 @@ fn phone_call(
                     .and_then(Value::as_str)
                     .ok_or_else(|| ApiError::new(500, "Irgatos did not start the chat."))?
                     .to_string();
+                let command_id = started
+                    .get("commandId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ApiError::new(500, "Irgatos did not acknowledge the message."))?
+                    .to_string();
                 let mut state = lock(&host.engine.state);
                 state.new_chats.remove(bot_id);
-                state
-                    .chat_bots
-                    .insert(session_id.clone(), bot_id.to_string());
-                session_id
+                state.chat_bots.insert(session_id, bot_id.to_string());
+                command_id
             } else {
                 let session_id = session_for_bot(&lock(&host.engine.state), bot_id)?;
-                perform(actions, "send", json!({"sessionId":session_id,"text":text}))?;
-                session_id
+                let sent = perform(actions, "send", json!({"sessionId":session_id,"text":text}))?;
+                sent.get("commandId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ApiError::new(500, "Irgatos did not acknowledge the message."))?
+                    .to_string()
             };
-            let _ = session_id;
             publish(host, actions)?;
             let state = lock(&host.engine.state);
-            let mut sent = state
-                .projection
-                .history(bot_id, u64::MAX, 50)
-                .into_iter()
-                .rfind(|entry| entry.get("kind").and_then(Value::as_str) == Some("user"))
-                .ok_or_else(|| {
-                    ApiError::new(500, "Irgatos sent the message but could not show it.")
-                })?;
+            let history = state.projection.history(bot_id, u64::MAX, 50);
+            let entry_id = format!("{bot_id}/{command_id}");
+            let mut sent = if let Some(entry) = history
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&entry_id))
+                .cloned()
+            {
+                entry
+            } else {
+                // A queued host command has no transcript block yet. Acknowledge
+                // its exact command instead of naming the previous user turn.
+                let (seq, turn) = history
+                    .last()
+                    .map(|entry| {
+                        (
+                            entry.get("seq").and_then(Value::as_u64).unwrap_or_default() + 1,
+                            entry
+                                .get("turn")
+                                .and_then(Value::as_u64)
+                                .unwrap_or_default()
+                                + 1,
+                        )
+                    })
+                    .unwrap_or((0, 1));
+                json!({
+                    "id":entry_id,"seq":seq,"botId":bot_id,"kind":"user","turn":turn,
+                    "data":{"text":text,"queued":true},"createdAt":now(),"updatedAt":now(),
+                })
+            };
             if let Some(nonce) = body.get("clientNonce") {
                 sent["data"]["clientNonce"] = nonce.clone();
             }
@@ -1096,7 +1122,13 @@ impl WindowBackend {
         mut request: Request,
         wait: Duration,
     ) -> BoxFuture<'static, Result<Value, ApiError>> {
-        if use_local_engine(&self.app, request.kind, crate::local_engine::running(&self.app)) {
+        let native = use_local_engine(
+            &self.app,
+            request.kind,
+            crate::local_engine::running(&self.app),
+        ) || (request.kind != "pair"
+            && crate::web_access::hybrid_phone_active(&self.app));
+        if native {
             let app = self.app.clone();
             return Box::pin(async move {
                 tauri::async_runtime::spawn_blocking(move || {
@@ -1557,7 +1589,9 @@ pub(crate) fn local_engine_event(app: &AppHandle) {
     let Some(host) = app.try_state::<PhoneLinkHost>() else {
         return;
     };
-    if app.get_webview_window(WINDOW).is_some() {
+    let window_only =
+        app.get_webview_window(WINDOW).is_some() && !crate::web_access::hybrid_phone_active(app);
+    if window_only {
         if host.engine.headless.swap(false, Ordering::SeqCst) {
             let _ = host.events.send(json!({"type":"resync"}));
         }
@@ -1608,6 +1642,10 @@ pub fn phone_link_listening(host: State<'_, PhoneLinkHost>) -> bool {
 #[tauri::command]
 pub fn phone_link_emit(window: WebviewWindow, host: State<'_, PhoneLinkHost>, events: Vec<Value>) {
     if window.label() != WINDOW {
+        return;
+    }
+    if crate::web_access::hybrid_phone_active(window.app_handle()) {
+        local_engine_event(window.app_handle());
         return;
     }
     for event in events {
@@ -1762,6 +1800,20 @@ mod tests {
         .unwrap();
         assert_eq!(sent["entry"]["data"]["text"], "Continue");
         assert_eq!(sent["entry"]["data"]["clientNonce"], "phone-1");
+        fake.queue_steer();
+        let queued = engine_request(
+            &host,
+            &mut actions,
+            request(
+                "call",
+                Some("send"),
+                json!({"botId":"s-s1","text":"Queued follow-up","clientNonce":"phone-2"}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(queued["entry"]["data"]["text"], "Queued follow-up");
+        assert_eq!(queued["entry"]["data"]["queued"], true);
+        assert_eq!(queued["entry"]["data"]["clientNonce"], "phone-2");
         for (method, body) in [
             (
                 "respondPermission",

@@ -6,7 +6,7 @@
 //!
 //! The host keeps its own database in the app data folder; `irgat.db` and the
 //! sessions in it are never read or written by this module.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -110,6 +110,9 @@ pub struct LocalEngine {
     streams: Mutex<HashMap<String, EventStream>>,
     /// The window-independent host stream behind browser and phone push.
     surface_stream: Mutex<Option<SurfaceStream>>,
+    /// Host sessions a native surface created or acted on. A reopened window
+    /// keeps those IDs on the engine instead of looking in desktop storage.
+    surface_sessions: Mutex<HashSet<String>>,
     stream_generation: AtomicU64,
 }
 
@@ -653,6 +656,41 @@ pub(crate) fn running(app: &AppHandle) -> bool {
             .is_some_and(|state| state.current().ok().flatten().is_some())
 }
 
+pub(crate) fn mark_surface_session(app: &AppHandle, session_id: &str) {
+    if session_id.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<LocalEngine>() {
+        if let Ok(mut sessions) = state.surface_sessions.lock() {
+            sessions.insert(session_id.to_string());
+        }
+    }
+}
+
+pub(crate) fn is_surface_session(app: &AppHandle, session_id: &str) -> bool {
+    app.try_state::<LocalEngine>()
+        .and_then(|state| {
+            state
+                .surface_sessions
+                .lock()
+                .ok()
+                .map(|sessions| sessions.contains(session_id))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn has_surface_sessions(app: &AppHandle) -> bool {
+    app.try_state::<LocalEngine>()
+        .and_then(|state| {
+            state
+                .surface_sessions
+                .lock()
+                .ok()
+                .map(|sessions| !sessions.is_empty())
+        })
+        .unwrap_or(false)
+}
+
 /// An internal call from a native surface. Unlike the renderer command this
 /// never starts a stopped host just because a browser or phone polled it.
 pub(crate) fn surface_request(
@@ -678,14 +716,8 @@ pub(crate) fn surface_request(
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| {
-                        state
-                            .request(
-                                &|| launch(app),
-                                "sessions.sync",
-                                json!({"sessionId":session_id}),
-                            )
+                        crate::web_access::local_session_snapshot(app, session_id)
                             .ok()
-                            .and_then(|sync| sync.get("value").cloned())
                             .and_then(|snapshot| {
                                 snapshot
                                     .pointer("/session/cwd")
@@ -1035,6 +1067,7 @@ pub(crate) mod surface_test_support {
         sessions: HashMap<String, Value>,
         revision: u64,
         last_session: String,
+        queue_steer: bool,
     }
 
     fn snapshot() -> Value {
@@ -1061,6 +1094,7 @@ pub(crate) mod surface_test_support {
                 sessions: HashMap::from([("s1".to_string(), snapshot())]),
                 revision: 0,
                 last_session: "s1".into(),
+                queue_steer: false,
             }));
             let stop = Arc::new(AtomicBool::new(false));
             let thread_state = state.clone();
@@ -1086,6 +1120,10 @@ pub(crate) mod surface_test_support {
                 stop,
                 listener: Some(handle),
             }
+        }
+
+        pub(crate) fn queue_steer(&self) {
+            self.state.lock().unwrap().queue_steer = true;
         }
 
         pub(crate) fn session(&self, id: &str) -> Value {
@@ -1250,8 +1288,10 @@ pub(crate) mod surface_test_support {
                     created["runId"] = Value::Null;
                     state.sessions.insert(id.clone(), created);
                 }
+                let queue_steer = state.queue_steer;
                 let session = state.sessions.get_mut(&id).ok_or("Unknown session")?;
                 match kind {
+                    "steer" if queue_steer => {}
                     "send" | "steer" => {
                         let command_id = params["commandId"].clone();
                         session["session"]["blocks"].as_array_mut().unwrap().push(json!({"id":command_id,"role":"user","text":params["text"],"startedAt":60}));
