@@ -3,7 +3,9 @@ import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import type { AgentModel } from "../../sessions/model/models";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 
-export const HOST_PROTOCOL_VERSION = 1;
+import { HOST_PROTOCOL_VERSION } from "../../../contracts/hostRpc";
+
+export { HOST_PROTOCOL_VERSION };
 export const REMOTE_PROVIDERS = [
   "codex",
   "claude",

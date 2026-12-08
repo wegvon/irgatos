@@ -16,6 +16,30 @@ import { homedir, platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import {
+  isJsonObject,
+  JSON_RPC_ERRORS,
+  jsonRpcIdOf,
+  readJsonRpcRequest,
+  readWebApiEnvelope,
+  WEB_OVERVIEW_BUCKETS,
+  type JsonObject,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type WebBlockWire,
+  type WebFleetEntryWire,
+  type WebModelsWire,
+  type WebNewChatResult,
+  type WebOverviewBucket,
+  type WebOverviewWire,
+  type WebProjectsWire,
+  type WebQuestionWire,
+  type WebReadAction,
+  type WebRequestWire,
+  type WebSessionWire,
+  type WebWriteAction,
+} from '../src/contracts';
+
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -108,12 +132,12 @@ export class IrgatosClient {
     }
   }
 
-  async read<T = unknown>(action: string, params: Record<string, string> = {}): Promise<T> {
+  async read<T = unknown>(action: WebReadAction, params: Record<string, string> = {}): Promise<T> {
     const query = new URLSearchParams(params).toString();
     return this.call<T>('GET', `${action}${query ? `?${query}` : ''}`);
   }
 
-  async write<T = unknown>(action: string, body: Record<string, unknown>): Promise<T> {
+  async write<T = unknown>(action: WebWriteAction, body: Record<string, unknown>): Promise<T> {
     return this.call<T>('POST', action, body);
   }
 
@@ -140,21 +164,21 @@ export class IrgatosClient {
     }
     if (response.status === 401 || response.status === 403)
       throw new Error(`Irgatos "${this.instance.name}" refused the access token.`);
-    let payload: { ok?: boolean; result?: T; error?: string };
+    let raw: unknown;
     try {
-      payload = (await response.json()) as typeof payload;
+      raw = await response.json();
     } catch {
       throw new Error(`Irgatos "${this.instance.name}" answered HTTP ${response.status}.`);
     }
-    if (!payload.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
-    return payload.result as T;
+    const payload = readWebApiEnvelope<T>(raw);
+    if (!payload?.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`);
+    return payload.result;
   }
 }
 
 // ------------------------------------------------------------- shaping --
 
-type Json = Record<string, unknown>;
-const BUCKETS = ['needsYou', 'running', 'review', 'interrupted', 'idle'] as const;
+const BUCKETS = WEB_OVERVIEW_BUCKETS;
 
 /** `remote://host/path` → its host id; local paths → "local". */
 export function hostOf(path: string, names: HostNames = {}): string {
@@ -175,8 +199,8 @@ export function readHostNames(dataDir: string, read: (path: string) => string): 
     const machines = JSON.parse(read(join(dataDir, 'remote-machines.json'))) as unknown;
     if (!Array.isArray(machines)) return {};
     const names: HostNames = {};
-    for (const machine of machines as Json[])
-      if (typeof machine.environmentId === 'string' && typeof machine.name === 'string')
+    for (const machine of machines)
+      if (isJsonObject(machine) && typeof machine.environmentId === 'string' && typeof machine.name === 'string')
         names[machine.environmentId] = machine.name;
     return names;
   } catch {
@@ -189,13 +213,57 @@ function clip(value: unknown, limit: number): string | undefined {
   return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more chars]` : value;
 }
 
-type RawQuestion = {
-  id: string;
+type RawQuestion = WebQuestionWire;
+
+/** What the tools answer with: shaped for an outside agent, not the app's own shapes. */
+export type McpQuestion = {
+  key: string;
   header?: string;
-  prompt?: string;
-  multiSelect?: boolean;
-  allowCustom?: boolean;
-  options?: { id: string; label?: string; wireLabel?: string; description?: string; recommended?: boolean }[];
+  question: string;
+  multiSelect: boolean;
+  allowsFreeText: boolean;
+  options: { key: string; label: string; description?: string; recommended?: true }[];
+};
+export type McpRequest =
+  | { kind: 'approval'; requestId?: number; label?: string; detail?: string; howToAnswer: string }
+  | { kind: 'question'; requestId?: number; title?: string; questions: McpQuestion[]; howToAnswer: string };
+export type McpEntry = {
+  sessionId?: string;
+  state?: string;
+  title?: string;
+  harness?: string;
+  project?: string;
+  host: string;
+  branch?: string;
+  irgat?: string;
+  doing?: string;
+  waitingOn?: McpRequest[];
+  edited?: string[];
+};
+export type McpOverview = Partial<Record<WebOverviewBucket, McpEntry[]>> & { idleCount?: number };
+export type McpBlock = {
+  role?: string;
+  text?: string;
+  tool?: { label?: string; status?: string; detail?: string; output?: string };
+  approval?: WebBlockWire['approval'];
+  streaming?: true;
+};
+export type McpSession = {
+  sessionId?: string;
+  title?: string;
+  harness?: string;
+  model?: string;
+  effort?: string;
+  project?: string;
+  host: string;
+  cwd?: string;
+  branch?: string;
+  state: 'needsInput' | 'running' | 'idle';
+  doing?: string;
+  waitingOn?: McpRequest[];
+  lastReply?: string;
+  olderMessagesOmitted?: number;
+  transcript: McpBlock[];
 };
 
 /**
@@ -203,7 +271,7 @@ type RawQuestion = {
  * whole question or option text, which agents retype wrong, so each question
  * gets a short key (q1, q2…) and each option a number (1, 2…).
  */
-function shapeQuestion(question: RawQuestion, index: number): Json {
+function shapeQuestion(question: RawQuestion, index: number): McpQuestion {
   return {
     key: `q${index + 1}`,
     ...(question.header ? { header: question.header } : {}),
@@ -219,7 +287,7 @@ function shapeQuestion(question: RawQuestion, index: number): Json {
   };
 }
 
-function shapeRequest(request: Json): Json {
+function shapeRequest(request: WebRequestWire): McpRequest {
   if (request.kind === 'approval')
     return {
       kind: 'approval',
@@ -228,8 +296,8 @@ function shapeRequest(request: Json): Json {
       ...(request.detail ? { detail: request.detail } : {}),
       howToAnswer: 'irgatos_respond with decision allow, deny or allowAll',
     };
-  const prompt = (request.prompt ?? {}) as Json;
-  const questions = Array.isArray(prompt.questions) ? (prompt.questions as RawQuestion[]) : [];
+  const prompt = request.prompt ?? {};
+  const questions = Array.isArray(prompt.questions) ? prompt.questions : [];
   return {
     kind: 'question',
     requestId: request.requestId,
@@ -308,8 +376,8 @@ export function resolveAnswers(
   return { answers: outAnswers, custom: outCustom };
 }
 
-export function shapeEntry(entry: Json, names: HostNames = {}): Json {
-  const requests = Array.isArray(entry.requests) ? (entry.requests as Json[]) : [];
+export function shapeEntry(entry: WebFleetEntryWire, names: HostNames = {}): McpEntry {
+  const requests = Array.isArray(entry.requests) ? entry.requests : [];
   const project = typeof entry.project === 'string' ? entry.project : '';
   return {
     sessionId: entry.sessionId,
@@ -329,14 +397,15 @@ export function shapeEntry(entry: Json, names: HostNames = {}): Json {
 }
 
 export function shapeOverview(
-  overview: Json,
+  overview: WebOverviewWire,
   host?: string,
   includeIdle = false,
   names: HostNames = {},
-): Json {
-  const out: Json = {};
+): McpOverview {
+  const out: McpOverview = {};
   for (const bucket of BUCKETS) {
-    const rows = (Array.isArray(overview[bucket]) ? (overview[bucket] as Json[]) : [])
+    const listed = overview[bucket];
+    const rows = (Array.isArray(listed) ? listed : [])
       .map((entry) => shapeEntry(entry, names))
       .filter((row) => !host || row.host === host);
     // Idle chats pile up by the hundred; only their count unless asked.
@@ -346,8 +415,8 @@ export function shapeOverview(
   return out;
 }
 
-export function shapeBlock(block: Json): Json {
-  const tool = block.tool as Json | undefined;
+export function shapeBlock(block: WebBlockWire): McpBlock {
+  const tool = block.tool;
   return {
     role: block.role,
     ...(clip(block.text, TEXT_LIMIT) ? { text: clip(block.text, TEXT_LIMIT) } : {}),
@@ -366,18 +435,16 @@ export function shapeBlock(block: Json): Json {
   };
 }
 
-export function shapeSession(session: Json, names: HostNames = {}): Json {
-  const blocks = Array.isArray(session.blocks) ? (session.blocks as Json[]) : [];
-  const requests = Array.isArray(session.requests) ? (session.requests as Json[]) : [];
+export function shapeSession(session: WebSessionWire, names: HostNames = {}): McpSession {
+  const blocks = Array.isArray(session.blocks) ? session.blocks : [];
+  const requests = Array.isArray(session.requests) ? session.requests : [];
   const lastReply = [...blocks].reverse().find((block) => block.role === 'assistant' && block.text);
   return {
     sessionId: session.id,
     title: session.title,
     harness: session.harness,
     model: session.model,
-    ...((session.effort as Json | undefined)?.value
-      ? { effort: (session.effort as Json).value }
-      : {}),
+    ...(session.effort?.value ? { effort: session.effort.value } : {}),
     project: session.projectLabel,
     host: hostOf(String(session.cwd ?? ''), names),
     cwd: session.cwd,
@@ -406,21 +473,21 @@ const slug = (text: unknown) =>
  * rather than let a near miss start the work on another model.
  */
 export function pickModel(
-  models: Json,
+  models: WebModelsWire,
   asked: string,
   harness?: string,
 ): { harness: string; model: string } {
   const want = slug(asked);
-  const groups = ((models.harnesses as Json[]) ?? []).filter(
+  const groups = (models.harnesses ?? []).filter(
     (entry) => !harness || entry.harness === harness,
   );
   if (harness && !groups.length) {
-    const ids = ((models.harnesses as Json[]) ?? []).map((entry) => entry.harness);
+    const ids = (models.harnesses ?? []).map((entry) => entry.harness);
     throw new Error(`No harness "${harness}". Use one of: ${ids.join(', ')}.`);
   }
   const hits: { harness: string; model: string; exact: boolean }[] = [];
   for (const group of groups)
-    for (const model of (group.models as Json[]) ?? []) {
+    for (const model of group.models ?? []) {
       const id = String(model.id);
       const keys = [
         id,
@@ -435,7 +502,7 @@ export function pickModel(
   const found = exact.length ? exact : hits;
   if (found.length === 1) return { harness: found[0].harness, model: found[0].model };
   const listed = (found.length ? found.map((hit) => ({ harness: hit.harness, id: hit.model })) : groups.flatMap(
-    (group) => ((group.models as Json[]) ?? []).map((model) => ({
+    (group) => (group.models ?? []).map((model) => ({
       harness: String(group.harness),
       id: `${model.id} (${model.name})`,
     })),
@@ -467,9 +534,9 @@ const modelProps = {
 type Tool = {
   name: string;
   description: string;
-  inputSchema: Json;
-  annotations?: Json;
-  run: (args: Json, ctx: Context) => Promise<unknown>;
+  inputSchema: JsonObject;
+  annotations?: JsonObject;
+  run: (args: JsonObject, ctx: Context) => Promise<unknown>;
 };
 
 export type Context = {
@@ -492,21 +559,21 @@ const sessionProps = {
   sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
 };
 
-function str(args: Json, key: string, required = true): string {
+function str(args: JsonObject, key: string, required = true): string {
   const value = args[key];
   if (typeof value === 'string' && value.trim()) return value;
   if (required) throw new Error(`"${key}" is required.`);
   return '';
 }
 
-function instanceArg(args: Json): string | undefined {
+function instanceArg(args: JsonObject): string | undefined {
   return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
 }
 
-async function readSession(ctx: Context, args: Json, limit = 30): Promise<Json> {
+async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<McpSession> {
   const session = await ctx
     .client(instanceArg(args))
-    .read<Json>('session', { id: str(args, 'sessionId'), limit: String(limit) });
+    .read<WebSessionWire>('session', { id: str(args, 'sessionId'), limit: String(limit) });
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
 
@@ -522,9 +589,9 @@ export const TOOLS: Tool[] = [
       Promise.all(
         ctx.instances().map(async (instance) => {
           try {
-            const overview = await ctx.client(instance.name).read<Json>('overview');
+            const overview = await ctx.client(instance.name).read<WebOverviewWire>('overview');
             const counts = Object.fromEntries(
-              BUCKETS.map((bucket) => [bucket, (overview[bucket] as unknown[] | undefined)?.length ?? 0]),
+              BUCKETS.map((bucket) => [bucket, overview[bucket]?.length ?? 0]),
             );
             return { name: instance.name, url: instance.url, reachable: true, chats: counts };
           } catch (error) {
@@ -545,16 +612,16 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const [projects, models] = await Promise.all([
-        client.read<Json>('projects'),
-        client.read<Json>('models'),
+        client.read<WebProjectsWire>('projects'),
+        client.read<WebModelsWire>('models'),
       ]);
-      const rows = (projects.projects as Json[]) ?? [];
+      const rows = projects.projects ?? [];
       const names = ctx.hostNames(instanceArg(args));
-      const hosts: Record<string, Json[]> = {};
+      const hosts: Record<string, JsonObject[]> = {};
       for (const project of rows) {
         const path = String(project.path ?? '');
         const host = path ? hostOf(path, names) : 'local';
-        const choice = (project.choice ?? {}) as Json;
+        const choice = project.choice ?? {};
         (hosts[host] ??= []).push({
           project: path || '(free chat, no project)',
           label: project.label,
@@ -565,11 +632,11 @@ export const TOOLS: Tool[] = [
       return {
         hosts,
         defaultAccessMode: projects.mode,
-        harnesses: ((models.harnesses as Json[]) ?? []).map((entry) => ({
+        harnesses: (models.harnesses ?? []).map((entry) => ({
           harness: entry.harness,
           title: entry.title,
-          models: ((entry.models as Json[]) ?? []).map((model) => {
-            const effort = model.effort as Json | undefined;
+          models: (entry.models ?? []).map((model) => {
+            const effort = model.effort;
             return {
               id: model.id,
               name: model.name,
@@ -622,7 +689,7 @@ export const TOOLS: Tool[] = [
     },
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
-      const body: Json = { text: str(args, 'prompt') };
+      const body: JsonObject = { text: str(args, 'prompt') };
       for (const key of ['harness', 'mode', 'worktree', 'effort'] as const)
         if (str(args, key, false)) body[key] = args[key];
       const asked = str(args, 'model', false);
@@ -632,7 +699,7 @@ export const TOOLS: Tool[] = [
         Object.assign(
           body,
           pickModel(
-            await client.read<Json>('models', project.startsWith(REMOTE_PREFIX) ? { cwd: project } : {}),
+            await client.read<WebModelsWire>('models', project.startsWith(REMOTE_PREFIX) ? { cwd: project } : {}),
             asked,
             str(args, 'harness', false) || undefined,
           ),
@@ -642,7 +709,7 @@ export const TOOLS: Tool[] = [
         body.worktree ??= 'auto';
       }
       if (args.plan === true) body.plan = true;
-      const { sessionId } = await client.write<{ sessionId: string }>('newChat', body);
+      const { sessionId } = await client.write<WebNewChatResult>('newChat', body);
       const title = str(args, 'title', false);
       if (title) await client.write('renameChat', { id: sessionId, title }).catch(() => undefined);
       return {
@@ -672,7 +739,7 @@ export const TOOLS: Tool[] = [
       const project = str(args, 'project');
       const listed = await ctx
         .client(instanceArg(args))
-        .read<{ worktrees: Json[] }>('worktrees', { cwd: project });
+        .read<{ worktrees: unknown[] }>('worktrees', { cwd: project });
       return { host: hostOf(project, ctx.hostNames(instanceArg(args))), ...listed };
     },
   },
@@ -722,7 +789,7 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: true },
     run: async (args, ctx) =>
       shapeOverview(
-        await ctx.client(instanceArg(args)).read<Json>('overview'),
+        await ctx.client(instanceArg(args)).read<WebOverviewWire>('overview'),
         str(args, 'host', false) || undefined,
         args.includeIdle === true,
         ctx.hostNames(instanceArg(args)),
@@ -850,16 +917,16 @@ export const TOOLS: Tool[] = [
       const client = ctx.client(instanceArg(args));
       const id = str(args, 'sessionId');
       if (args.skip === true) return client.write('answer', { id, requestId: args.requestId, skip: true });
-      const session = await client.read<Json>('session', { id, limit: '1' });
-      const request = ((session.requests as Json[]) ?? []).find(
+      const session = await client.read<WebSessionWire>('session', { id, limit: '1' });
+      const request = (session.requests ?? []).find(
         (entry) => entry.kind === 'question' && entry.requestId === Number(args.requestId),
       );
       if (!request) throw new Error('That question is no longer open. Check irgatos_status.');
-      const questions = (((request.prompt ?? {}) as Json).questions ?? []) as RawQuestion[];
+      const questions = request.prompt?.questions ?? [];
       const resolved = resolveAnswers(
         questions,
-        (args.answers ?? {}) as Json,
-        (args.custom ?? {}) as Json,
+        (args.answers ?? {}) as JsonObject,
+        (args.custom ?? {}) as JsonObject,
       );
       return client.write('answer', { id, requestId: Number(args.requestId), ...resolved });
     },
@@ -900,12 +967,12 @@ export const TOOLS: Tool[] = [
       if (!asked && !effort) throw new Error('Give a model, an effort, or both.');
       if (!asked) return client.write('setEffort', { id, value: effort });
       // A chat on another machine picks from that machine's catalog, within its provider.
-      const session = await client.read<Json>('session', { id, limit: '1' });
+      const session = await client.read<WebSessionWire>('session', { id, limit: '1' });
       const cwd = typeof session.cwd === 'string' ? session.cwd : '';
       const remote = cwd.startsWith(REMOTE_PREFIX);
       const harness =
         str(args, 'harness', false) || (remote && typeof session.harness === 'string' ? session.harness : undefined);
-      const picked = pickModel(await client.read<Json>('models', remote ? { cwd } : {}), asked, harness);
+      const picked = pickModel(await client.read<WebModelsWire>('models', remote ? { cwd } : {}), asked, harness);
       return client.write('setModel', { id, ...picked, ...(effort ? { effort } : {}) });
     },
   },
@@ -928,8 +995,6 @@ export const TOOLS: Tool[] = [
 ];
 
 // -------------------------------------------------------------- JSON-RPC --
-
-type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json };
 
 export function createContext(fetchImpl: Fetch = fetch): Context {
   const clients = new Map<string, IrgatosClient>();
@@ -960,11 +1025,15 @@ const INSTRUCTIONS =
   'with irgatos_send. irgatos_overview shows everything Irgatos is running.';
 
 /** Handles one JSON-RPC message; returns the response, or null for notifications. */
-export async function handleMessage(message: RpcRequest, ctx: Context): Promise<Json | null> {
+export async function handleMessage(message: JsonRpcRequest, ctx: Context): Promise<JsonRpcResponse | null> {
   const { id, method, params = {} } = message;
   const isNotification = id === undefined || id === null;
-  const reply = (result: unknown): Json => ({ jsonrpc: '2.0', id, result });
-  const fail = (code: number, text: string): Json => ({ jsonrpc: '2.0', id, error: { code, message: text } });
+  const reply = (result: unknown): JsonRpcResponse => ({ jsonrpc: '2.0', id, result });
+  const fail = (code: number, text: string): JsonRpcResponse => ({
+    jsonrpc: '2.0',
+    id,
+    error: { code, message: text },
+  });
 
   switch (method) {
     case 'initialize': {
@@ -989,9 +1058,9 @@ export async function handleMessage(message: RpcRequest, ctx: Context): Promise<
       });
     case 'tools/call': {
       const tool = TOOLS.find((entry) => entry.name === params.name);
-      if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
+      if (!tool) return fail(JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params.name)}`);
       try {
-        const result = await tool.run((params.arguments ?? {}) as Json, ctx);
+        const result = await tool.run((params.arguments ?? {}) as JsonObject, ctx);
         return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] });
       } catch (error) {
         return reply({
@@ -1002,26 +1071,38 @@ export async function handleMessage(message: RpcRequest, ctx: Context): Promise<
     }
     default:
       if (isNotification) return null;
-      return fail(-32601, `Method not found: ${method}`);
+      return fail(JSON_RPC_ERRORS.methodNotFound, `Method not found: ${method}`);
   }
 }
 
 export function serve(ctx = createContext()): void {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const write = (value: Json) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const write = (value: JsonRpcResponse) => process.stdout.write(`${JSON.stringify(value)}\n`);
   lines.on('line', (line) => {
     if (!line.trim()) return;
-    let message: RpcRequest;
+    let decoded: unknown;
     try {
-      message = JSON.parse(line) as RpcRequest;
+      decoded = JSON.parse(line);
     } catch {
-      write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      write({ jsonrpc: '2.0', id: null, error: { code: JSON_RPC_ERRORS.parse, message: 'Parse error' } });
+      return;
+    }
+    const message = readJsonRpcRequest(decoded);
+    if (!message) {
+      // Without an id it reads as a notification, which gets no answer.
+      const id = jsonRpcIdOf(decoded);
+      if (id !== null)
+        write({ jsonrpc: '2.0', id, error: { code: JSON_RPC_ERRORS.invalidRequest, message: 'Invalid Request' } });
       return;
     }
     void handleMessage(message, ctx).then(
       (response) => response && write(response),
       (error) =>
-        write({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: String(error) } }),
+        write({
+          jsonrpc: '2.0',
+          id: message.id ?? null,
+          error: { code: JSON_RPC_ERRORS.internal, message: String(error) },
+        }),
     );
   });
   lines.on('close', () => process.exit(0));

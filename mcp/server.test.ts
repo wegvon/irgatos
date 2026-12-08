@@ -91,6 +91,20 @@ describe('protocol', () => {
     const unknown = await callTool(ctx, 'irgatos_status', { sessionId: 's', instance: 'mars' });
     expect(unknown.isError).toBe(true);
   });
+
+  it('reads any reply that is not an envelope as an HTTP error', async () => {
+    const client = (body: string, status = 200) =>
+      new IrgatosClient(
+        { name: 'local', url: 'http://127.0.0.1:47620', token: 't0k' },
+        (async () => new Response(body, { status })) as unknown as Fetch,
+      );
+    await expect(client('null', 502).read('overview')).rejects.toThrow('HTTP 502');
+    await expect(client('{"ok":false,"error":"Busy, try again"}', 503).read('overview')).rejects.toThrow(
+      'Busy, try again',
+    );
+    await expect(client('not json', 500).read('overview')).rejects.toThrow('answered HTTP 500');
+    await expect(client('{"ok":true,"result":{"a":1}}').read('overview')).resolves.toEqual({ a: 1 });
+  });
 });
 
 describe('tools', () => {

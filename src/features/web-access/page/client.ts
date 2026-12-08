@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { WebReadAction, WebWriteAction } from "../../../contracts/actions";
+import { readWebApiEnvelope } from "../../../contracts/webAccess";
 
 /**
  * Talks to the running Irgatos on the Mac. Reads are GETs; writes are POSTs
@@ -32,21 +34,20 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
   } catch {
     throw new Unreachable("Can't reach your Mac.");
   }
-  const body = (await response.json().catch(() => null)) as {
-    ok?: boolean;
-    result?: T;
-    error?: string;
-  } | null;
+  const body = readWebApiEnvelope<T>(
+    await response.json().catch(() => null),
+  );
+  const error = body && !body.ok ? body.error : undefined;
   if (response.status === 401) {
     for (const listener of signedOutListeners) listener();
-    throw new SignedOut(body?.error ?? "Signed out");
+    throw new SignedOut(error ?? "Signed out");
   }
-  if (!body?.ok) throw new Error(body?.error ?? `Error ${response.status}`);
-  return body.result as T;
+  if (!body?.ok) throw new Error(error ?? `Error ${response.status}`);
+  return body.result;
 }
 
 export function read<T>(
-  action: string,
+  action: WebReadAction,
   query: Record<string, string> = {},
 ): Promise<T> {
   const search = new URLSearchParams(query).toString();
@@ -55,7 +56,7 @@ export function read<T>(
 
 /** `refresh: false` skips reloading every view, e.g. for each upload piece. */
 export async function write<T = unknown>(
-  action: string,
+  action: WebWriteAction,
   body: Record<string, unknown>,
   refresh = true,
 ): Promise<T> {
@@ -68,7 +69,7 @@ export async function write<T = unknown>(
 
 /** A write that changes nothing on screen, such as a piece of dictation. */
 export function quietWrite<T = unknown>(
-  action: string,
+  action: WebWriteAction,
   body: Record<string, unknown>,
 ): Promise<T> {
   return call<T>(`/api/${action}`, {

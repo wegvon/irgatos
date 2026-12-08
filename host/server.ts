@@ -9,6 +9,10 @@ import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   HOST_PROTOCOL_VERSION,
+  readHostRpcRequest,
+  type HostRpcResponse,
+} from "../src/contracts/hostRpc";
+import {
   REMOTE_PROVIDERS,
   type HostModelCatalog,
   type RemoteProvider,
@@ -305,23 +309,16 @@ export function createHostServer(
           }));
           return;
         }
-        if (input.version !== HOST_PROTOCOL_VERSION)
-          throw new Error("Incompatible protocol version");
+        const { method, environmentId, params } = readHostRpcRequest(input);
         if (
-          input.method !== "environment.describe" &&
-          input.environmentId !== engine.store.environmentId
+          method !== "environment.describe" &&
+          environmentId !== engine.store.environmentId
         )
           throw new Error(
             "Host identity changed; reconnect this machine explicitly",
           );
-        const params =
-          input.params &&
-          typeof input.params === "object" &&
-          !Array.isArray(input.params)
-            ? (input.params as Record<string, unknown>)
-            : {};
         let result: unknown;
-        switch (input.method) {
+        switch (method) {
           case "environment.describe":
             result = {
               protocolVersion: HOST_PROTOCOL_VERSION,
@@ -719,14 +716,14 @@ export function createHostServer(
           default:
             throw new Error("Unsupported host method");
         }
-        response.end(JSON.stringify({ result }));
+        response.end(JSON.stringify({ result } satisfies HostRpcResponse));
       } catch (error) {
         if (!response.destroyed)
           response.writeHead(400).end(
             JSON.stringify({
               error:
                 error instanceof Error ? error.message : "Host request failed",
-            }),
+            } satisfies HostRpcResponse),
           );
       }
     },

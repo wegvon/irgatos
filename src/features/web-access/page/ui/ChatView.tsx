@@ -14,6 +14,7 @@ import type {
   WebSession,
 } from "../../model/protocol";
 import { SignedOut, quietWrite, read, usePoll, write } from "../client";
+import type { WebWriteAction } from "../../../../contracts/actions";
 import { clock, duration } from "../format";
 import { AttachButton, UploadChips, pastedFiles, useUploads } from "./Attach";
 import { Markdown } from "./Markdown";
@@ -901,7 +902,7 @@ function Composer({
       setPlan(false);
     } else setText(message);
   };
-  const change = (action: string, body: Record<string, unknown>) =>
+  const change = (action: WebWriteAction, body: Record<string, unknown>) =>
     void run(action, () => write(action, { sessionId: session.id, ...body }));
 
   const stop = () =>

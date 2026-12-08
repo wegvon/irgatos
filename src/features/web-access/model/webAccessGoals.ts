@@ -15,6 +15,7 @@ import type { CompletionGateStatus } from "../../sessions/model/completionGate";
 import type { Session } from "../../sessions/model/session";
 import type { RecoveryCause } from "../../goals/model/recovery";
 import type { WebGoal, WebGoalItem, WebGoals } from "./protocol";
+import type { WebReadAction, WebWriteAction } from "../../../contracts/actions";
 
 /**
  * The desktop's Goals on the phone: each goal's state, progress, decisions
@@ -22,8 +23,13 @@ import type { WebGoal, WebGoalItem, WebGoals } from "./protocol";
  * Goals view uses so both screens say the same thing.
  */
 
-export const WEB_GOALS_READS = ["goals"] as const;
-export const WEB_GOALS_WRITES = ["goalDone", "goalResume"] as const;
+export const WEB_GOALS_READS = [
+  "goals",
+] as const satisfies readonly WebReadAction[];
+export const WEB_GOALS_WRITES = [
+  "goalDone",
+  "goalResume",
+] as const satisfies readonly WebWriteAction[];
 const ACTIONS = new Set<string>([...WEB_GOALS_READS, ...WEB_GOALS_WRITES]);
 
 export function isWebGoalsAction(action: string): boolean {

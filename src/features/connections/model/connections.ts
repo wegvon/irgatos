@@ -12,6 +12,7 @@ import {
 } from "./protocol";
 import { remoteProjectFor } from "./remoteProjects";
 import { withRemoteAttachmentPreviews } from "./remoteAttachmentPreviews";
+import type { RemoteRpcMethod } from "../../../contracts/actions";
 
 const CHANGE = "irgat:remote-machines";
 export const REMOTE_HISTORY_CHANGE = "irgat:remote-history";
@@ -152,7 +153,7 @@ export const clearPendingRemoteCommand = (
 
 export function remoteRequest<T>(
   machineId: string,
-  method: string,
+  method: RemoteRpcMethod,
   params: unknown = {},
 ): Promise<T> {
   return invoke<T>("remote_request", { machineId, method, params });
@@ -414,25 +415,28 @@ export function useRemoteProjectSessions(
   );
   const [loaded, setLoaded] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const hasRemote = !!remote;
+  const projectId = remote?.projectId;
+  const machineId = machine?.id;
   useEffect(() => {
-    if (!remote) return;
+    if (!hasRemote) return;
     const changed = () => setRefresh((value) => value + 1);
     window.addEventListener(REMOTE_HISTORY_CHANGE, changed);
     return () => window.removeEventListener(REMOTE_HISTORY_CHANGE, changed);
-  }, [!!remote]);
+  }, [hasRemote]);
   useEffect(() => {
-    setSessions(remote ? cachedSessions(project) : []);
+    setSessions(projectId !== undefined ? cachedSessions(project) : []);
     setLoaded(false);
-    if (!remote || !machine) return;
+    if (projectId === undefined || machineId === undefined) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     const poll = async () => {
       try {
         const next = await remoteRequest<HostSessionSummary[]>(
-          machine.id,
+          machineId,
           "sessions.list",
-          { projectId: remote.projectId },
+          { projectId },
         );
         if (disposed) return;
         failures = 0;
@@ -459,6 +463,6 @@ export function useRemoteProjectSessions(
       disposed = true;
       clearTimeout(timer);
     };
-  }, [project, remote?.projectId, machine?.id, refresh]);
+  }, [project, projectId, machineId, refresh]);
   return { machine, sessions, loaded };
 }
