@@ -255,7 +255,7 @@ export function parseCommand(input: unknown): HostCommand {
 }
 
 export class HostEngine {
-  private switchingProjects = new Set<string>();
+  private switchingProjects = new Map<string, Promise<void>>();
   private running = new Map<
     string,
     { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean }
@@ -308,25 +308,42 @@ export class HostEngine {
     return this.store.addProject(cwd, basename(cwd));
   }
 
+  /** Runs `action` while no turn uses the project. Concurrent Git writes on
+   * one project queue behind each other instead of failing, and new turns are
+   * refused until the queue drains. */
   async withIdleProject<T>(
     projectId: string,
     action: () => Promise<T>,
   ): Promise<T> {
-    if (this.switchingProjects.has(projectId))
-      throw new Error("A branch switch is already in progress");
-    if (
-      this.store
-        .summaries(projectId)
-        .some((session) => session.status === "running")
-    )
-      throw new Error(
-        "Wait for running host sessions before switching branches",
-      );
-    this.switchingProjects.add(projectId);
+    const idle = () => {
+      if (
+        this.store
+          .summaries(projectId)
+          .some((session) => session.status === "running")
+      )
+        throw new Error(
+          "Wait for running host sessions before changing this working copy",
+        );
+    };
+    idle();
+    const previous = this.switchingProjects.get(projectId);
+    const run = (async () => {
+      if (previous) {
+        await previous;
+        idle();
+      }
+      return action();
+    })();
+    const tail = run.then(
+      () => {},
+      () => {},
+    );
+    this.switchingProjects.set(projectId, tail);
     try {
-      return await action();
+      return await run;
     } finally {
-      this.switchingProjects.delete(projectId);
+      if (this.switchingProjects.get(projectId) === tail)
+        this.switchingProjects.delete(projectId);
     }
   }
 
@@ -438,7 +455,7 @@ export class HostEngine {
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
-          throw new Error("Wait for the branch switch to finish");
+          throw new Error("Wait for the Git operation on the host to finish");
         this.provider(command.harness);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
@@ -469,7 +486,7 @@ export class HostEngine {
           (command.type === "send" || command.type === "compact") &&
           this.switchingProjects.has(value.projectId)
         )
-          throw new Error("Wait for the branch switch to finish");
+          throw new Error("Wait for the Git operation on the host to finish");
         const provider = this.provider(value.session.harness);
         if (command.type === "configure") {
           if (value.status === "running")

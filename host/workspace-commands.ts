@@ -156,31 +156,34 @@ export class WorkspaceCommands {
       case "git_file_diff":
         return this.gitFileDiff(input.cwd, input.relative, input.staged);
       case "git_stage_contents":
-        return this.gitAction(input.cwd, "stageContents", input.relative, undefined, input.contents);
+        return this.gitWrite(input.cwd, () =>
+          this.gitAction(input.cwd, "stageContents", input.relative, undefined, input.contents));
       case "git_stage_file":
-        return this.gitAction(input.cwd, "stage", input.relative);
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "stage", input.relative));
       case "git_unstage_file":
-        return this.gitAction(input.cwd, "unstage", input.relative);
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "unstage", input.relative));
       case "git_discard_file":
-        return this.gitAction(input.cwd, "discard", input.relative);
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "discard", input.relative));
       case "git_discard_all":
-        return this.gitAction(input.cwd, "discardAll");
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "discardAll"));
       case "git_stage_all":
-        return this.gitAction(input.cwd, "stageAll");
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "stageAll"));
       case "git_unstage_all":
-        return this.gitAction(input.cwd, "unstageAll");
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "unstageAll"));
       case "git_commit":
-        return this.gitCommit(input.cwd, input.message, input.amend, input.paths);
+        return this.gitWrite(input.cwd, () =>
+          this.gitCommit(input.cwd, input.message, input.amend, input.paths));
       case "git_locate_files":
         return this.gitLocateFiles(input.paths);
       case "git_head_message":
         return this.gitCommand(input.cwd, ["log", "-1", "--format=%B"]);
       case "git_push":
-        return this.gitAction(input.cwd, "push");
+        return this.gitWrite(input.cwd, () => this.gitAction(input.cwd, "push"));
       case "git_pull":
-        return this.gitCommand(input.cwd, ["pull", "--ff-only"]).then(() => undefined);
+        return this.gitWrite(input.cwd, () =>
+          this.gitCommand(input.cwd, ["pull", "--ff-only"]).then(() => undefined));
       case "git_sync":
-        return this.gitSync(input.cwd);
+        return this.gitWrite(input.cwd, () => this.gitSync(input.cwd));
       case "git_pr_status":
         return this.gitPrStatus(input.cwd);
       case "git_pr_create":
@@ -202,7 +205,7 @@ export class WorkspaceCommands {
       case "git_create_branch":
         return this.gitCreateBranch(input.cwd, input.name);
       case "git_stash":
-        return this.gitStash(input.cwd, input.message);
+        return this.gitWrite(input.cwd, () => this.gitStash(input.cwd, input.message));
       case "git_worktrees":
         return this.gitWorktrees(input.cwd);
       case "search_project":
@@ -212,27 +215,27 @@ export class WorkspaceCommands {
 
   /** The project folders and worktrees files may be read and written in. */
   private async allowedRoots(): Promise<string[]> {
-    const generation = this.rootsGeneration;
     const out: string[] = [];
-    for (const project of this.store.projects()) {
-      const cached = this.roots.get(project.cwd);
-      if (cached && Date.now() - cached.at < ROOTS_TTL_MS) {
-        out.push(...cached.roots);
-        continue;
-      }
-      const roots = await hostWorktrees(project.cwd)
-        .then((listed) => [
-          project.cwd,
-          ...listed.worktrees
-            .filter((tree) => !tree.missing && tree.path !== project.cwd)
-            .map((tree) => tree.path),
-        ])
-        .catch(() => [project.cwd]);
-      if (generation === this.rootsGeneration)
-        this.roots.set(project.cwd, { at: Date.now(), roots });
-      out.push(...roots);
-    }
+    for (const project of this.store.projects()) out.push(...(await this.projectRoots(project)));
     return out;
+  }
+
+  /** One project's folder and worktrees, cached briefly. */
+  private async projectRoots(project: { cwd: string }): Promise<string[]> {
+    const cached = this.roots.get(project.cwd);
+    if (cached && Date.now() - cached.at < ROOTS_TTL_MS) return cached.roots;
+    const generation = this.rootsGeneration;
+    const roots = await hostWorktrees(project.cwd)
+      .then((listed) => [
+        project.cwd,
+        ...listed.worktrees
+          .filter((tree) => !tree.missing && tree.path !== project.cwd)
+          .map((tree) => tree.path),
+      ])
+      .catch(() => [project.cwd]);
+    if (generation === this.rootsGeneration)
+      this.roots.set(project.cwd, { at: Date.now(), roots });
+    return roots;
   }
 
   /** Finds the project root that contains `input`, which may not exist yet. */
@@ -786,10 +789,21 @@ export class WorkspaceCommands {
     return state.current ?? "HEAD";
   }
 
+  /** Writing Git commands wait for no agent turn to be using the project. */
+  private async gitWrite<T>(cwd: unknown, action: () => Promise<T>): Promise<T> {
+    return this.withIdleGitProject(await this.gitRoot(cwd), action);
+  }
+
   private async withIdleGitProject<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     const { root } = await this.locate(cwd);
-    const project = this.store.projects().find((candidate) =>
-      candidate.cwd === root || this.roots.get(candidate.cwd)?.roots.includes(root));
+    let project;
+    // A concurrent invalidateRoots() may clear the cache locate() just filled.
+    for (const candidate of this.store.projects()) {
+      if (candidate.cwd === root || (await this.projectRoots(candidate)).includes(root)) {
+        project = candidate;
+        break;
+      }
+    }
     if (!project) throw new Error("Project is unavailable");
     return this.withIdleProject(project.id, action);
   }

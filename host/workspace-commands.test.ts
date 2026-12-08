@@ -316,3 +316,30 @@ it.skipIf(process.platform === "win32")(
     expect(readFileSync(join(cwd, "fresh.txt"), "utf8")).toBe("new file\n");
   },
 );
+
+it("locks a worktree's project even when the root cache is invalidated mid-command", async () => {
+  const { home, repo } = fixture();
+  const a = repo("a");
+  const tree = join(home, "a-tree");
+  a.git("worktree", "add", "-q", "-b", "tree", tree);
+  const store = new HostStore(join(home, "locks.db"));
+  cleanups.push(() => store.close());
+  const project = store.addProject(a.cwd, "a");
+  const locked: string[] = [];
+  const commands = new WorkspaceCommands(store, async (id, action) => {
+    locked.push(id);
+    return action();
+  });
+  const internals = commands as unknown as { locate: (input: unknown) => Promise<unknown> };
+  const locate = internals.locate.bind(commands);
+  internals.locate = async (input) => {
+    const found = await locate(input);
+    commands.invalidateRoots();
+    return found;
+  };
+  writeFileSync(join(tree, "chosen.txt"), "tree work\n");
+  await commands.run("git_stage_file", { cwd: tree, relative: "chosen.txt" });
+  expect(locked).toEqual([project.id]);
+  expect(execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: tree, encoding: "utf8" }))
+    .toBe("chosen.txt\n");
+});

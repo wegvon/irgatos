@@ -193,8 +193,10 @@ export async function createHostWorktree(
       ["worktree", "add", "--no-track", "-b", branch, "--", path, commit],
       options(cwd),
     );
+  // Git lists canonical paths; `defaultRoot` may sit behind a symlink.
+  const actual = realpathSync.native(path);
   const created = (await hostWorktrees(cwd)).worktrees.find(
-    (tree) => tree.path === path,
+    (tree) => tree.path === actual,
   );
   if (!created)
     throw new Error(

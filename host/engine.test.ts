@@ -477,7 +477,7 @@ describe("headless session ownership", () => {
         sessionId: id,
         text: "Work",
       }),
-    ).toThrow("branch switch");
+    ).toThrow("Git operation");
     expect(() =>
       engine.command({
         type: "create",
@@ -487,7 +487,7 @@ describe("headless session ownership", () => {
         model: "codex:test",
         runtimeMode: "supervised",
       }),
-    ).toThrow("branch switch");
+    ).toThrow("Git operation");
     finishSwitch();
     await switching;
     engine.command({
@@ -498,6 +498,31 @@ describe("headless session ownership", () => {
     });
     await vi.waitFor(() => expect(turns).toHaveLength(1));
     turns[0].finish();
+  });
+
+  it("queues concurrent Git writes on one project instead of failing them", async () => {
+    const { engine, project } = setup();
+    const order: string[] = [];
+    let finishFirst = () => {};
+    const first = engine.withIdleProject(project.id, async () => {
+      order.push("first:start");
+      await new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+      order.push("first:end");
+    });
+    const second = engine.withIdleProject(project.id, async () => {
+      order.push("second");
+      throw new Error("second failed");
+    });
+    const third = engine.withIdleProject(project.id, async () => {
+      order.push("third");
+    });
+    finishFirst();
+    await first;
+    await expect(second).rejects.toThrow("second failed");
+    await third;
+    expect(order).toEqual(["first:start", "first:end", "second", "third"]);
   });
 
   it("runs provider context compaction once and persists its transcript marker", async () => {

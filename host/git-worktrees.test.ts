@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -239,4 +239,25 @@ it("deletes a linked worktree only when it is safe", async () => {
   expect((await hostWorktrees(cwd)).worktrees.map((item) => item.branch)).toEqual(["main"]);
   // The branch stays, so its commits are not lost.
   expect(git("branch", "--list", "feature/gone").toString()).toContain("feature/gone");
+});
+
+it("creates a worktree when its default root is a symlink", async () => {
+  const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "irgat-host-linked-root-")));
+  const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "irgat-host-linked-target-")));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  git("init", "-q");
+  git("checkout", "-q", "-b", "main");
+  writeFileSync(join(cwd, "file.txt"), "initial\n");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initial");
+  const root = (await hostWorktrees(cwd)).defaultRoot;
+  symlinkSync(elsewhere, root, "dir");
+  cleanups.push(() => {
+    rmSync(root, { force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const tree = await createHostWorktree(cwd, "feature/linked", "HEAD", false);
+  expect(tree.path).toBe(join(elsewhere, "wt-feature-linked"));
+  expect(tree.branch).toBe("feature/linked");
 });
