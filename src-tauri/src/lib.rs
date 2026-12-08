@@ -56,6 +56,7 @@ mod mac_tools;
 mod mail;
 mod mcp;
 mod menu;
+mod net_guard;
 mod notes;
 mod notifications;
 mod opened_files;

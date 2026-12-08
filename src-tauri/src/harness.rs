@@ -1591,10 +1591,14 @@ pub async fn harness_http(
     timeout_ms: Option<u64>,
 ) -> Result<HarnessHttpResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        assert_loopback(&url)?;
+        let url = crate::net_guard::validate_loopback_http(&url)?;
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
-        let mut request = agent.request(&method, &url);
+        // A loopback server must not send the request on to another host.
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .build();
+        let mut request = agent.request(&method, url.as_str());
         if let Some(headers) = &headers {
             for (key, value) in headers {
                 request = request.set(key, value);
@@ -1625,7 +1629,7 @@ pub fn harness_sse_open(
     url: String,
     headers: Option<HashMap<String, String>>,
 ) -> Result<(), String> {
-    assert_loopback(&url)?;
+    let url = crate::net_guard::validate_loopback_http(&url)?;
     host.stop_sse(&session_id);
     let stop = Arc::new(AtomicBool::new(false));
     host.insert_sse(
@@ -1640,8 +1644,9 @@ pub fn harness_sse_open(
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60 * 60 * 6))
             .timeout_write(Duration::from_secs(30))
+            .redirects(0)
             .build();
-        let mut request = agent.get(&url).set("Accept", "text/event-stream");
+        let mut request = agent.get(url.as_str()).set("Accept", "text/event-stream");
         if let Some(headers) = &headers {
             for (key, value) in headers {
                 request = request.set(key, value);
@@ -1735,18 +1740,6 @@ fn emit_sse_end(app: &AppHandle, session_id: &str, error: Option<String>) {
             error,
         },
     );
-}
-
-fn assert_loopback(url: &str) -> Result<(), String> {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("http://127.0.0.1:")
-        || lower.starts_with("http://127.0.0.1/")
-        || lower.starts_with("http://localhost:")
-        || lower.starts_with("http://localhost/")
-    {
-        return Ok(());
-    }
-    Err("OpenCode HTTP is limited to localhost".into())
 }
 
 const EXEC_ALLOWED_ARGS: &[&[&str]] = &[
@@ -3628,6 +3621,52 @@ fn command_basename(command: &str) -> &str {
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+
+    /// A one-shot HTTP server on loopback answering with `reply`; the flag
+    /// says whether anything connected.
+    fn serve_once(reply: String) -> (u16, Arc<AtomicBool>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&hit);
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                seen.store(true, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = std::io::Write::write_all(&mut stream, reply.as_bytes());
+            }
+        });
+        (port, hit)
+    }
+
+    #[test]
+    fn harness_http_refuses_lookalike_hosts_and_does_not_follow_redirects() {
+        for url in [
+            "http://127.0.0.1:x@169.254.169.254/",
+            "http://localhost:x@evil.example/",
+            "http://localhost.attacker.example/",
+            "http://127.0.0.1.attacker.example/",
+        ] {
+            let result = tauri::async_runtime::block_on(harness_http(url.into(), "GET".into(), None, None, Some(2_000)));
+            assert!(result.is_err(), "{url}");
+        }
+        let (target, followed) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno".into());
+        let (port, _) = serve_once(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target}/\r\nContent-Length: 0\r\n\r\n"
+        ));
+        let response = tauri::async_runtime::block_on(harness_http(
+            format!("http://127.0.0.1:{port}/"),
+            "GET".into(),
+            None,
+            None,
+            Some(5_000),
+        ))
+        .unwrap();
+        assert_eq!(response.status, 302);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!followed.load(Ordering::SeqCst), "the redirect was followed");
+    }
 
     fn spawn_group(script: &str) -> std::process::Child {
         Command::new("sh")

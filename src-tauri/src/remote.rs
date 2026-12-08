@@ -73,12 +73,8 @@ impl StoredMachine {
 
 fn endpoint(value: &str) -> Result<String, String> {
     let url = url::Url::parse(value.trim()).map_err(|_| "Enter a valid host URL")?;
-    let host = url.host_str().ok_or("Host URL has no hostname")?;
-    let loopback = host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+    url.host_str().ok_or("Host URL has no hostname")?;
+    let loopback = crate::net_guard::is_loopback_host(&url);
     if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
         return Err("Use HTTPS, or an HTTP loopback address forwarded through SSH".into());
     }
