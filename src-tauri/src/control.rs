@@ -712,6 +712,11 @@ fn resolve_scope(root: &Path, value: &str) -> Result<String, String> {
     let mut existing = root.join(path);
     let mut missing = Vec::new();
     while !existing.exists() {
+        // A dangling symlink would let the scope name a file outside the
+        // project once something creates its target.
+        if std::fs::symlink_metadata(&existing).is_ok() {
+            return Err("Write scope contains a dangling symlink".into());
+        }
         missing.push(existing.file_name().ok_or("Invalid scope")?.to_os_string());
         if !existing.pop() {
             return Err("Invalid scope".into());
@@ -774,6 +779,27 @@ pub fn control_scopes(cwd: String, files: Vec<String>) -> Result<Vec<String>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_scopes_refuse_dangling_symlinks_out_of_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("src")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("missing"), project.path().join("escape")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("gone/dir"), project.path().join("src/link")).unwrap();
+        for scope in ["escape", "escape/new.txt", "src/link/deep/file.rs"] {
+            let error = resolve_scope(project.path(), scope).unwrap_err();
+            assert!(error.contains("dangling symlink"), "{scope}: {error}");
+        }
+        // Ordinary new paths inside the project still resolve.
+        let root = project.path().canonicalize().unwrap();
+        assert_eq!(
+            resolve_scope(project.path(), "src/new/file.rs").unwrap(),
+            comparison_path(&root.join("src/new/file.rs"))
+        );
+    }
+
     #[test]
     fn suffixed_child_ids_resolve_to_their_session() {
         assert_eq!(owning_session("abc#0"), "abc");
