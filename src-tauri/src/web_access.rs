@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::sys_info::tailnet_address;
+
 pub const PORT: u16 = 47620;
 const EVENT: &str = "web-access-request";
 const WINDOW: &str = "main";
@@ -423,19 +425,6 @@ fn load_token(dir: &Path) -> Result<String, String> {
 
 fn valid_token(token: &str) -> bool {
     (32..=128).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-fn tailnet_address(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            a == 100 && (b & 0xC0) == 64
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
-        }
-    }
 }
 
 /// Loopback always; an address Tailscale hands out to tailnet devices only
@@ -1055,29 +1044,7 @@ static TAILSCALE_HTTPS: Cached<Option<String>> = Cached::new();
 
 /// This Mac's Tailscale IPv4 address, read from the interface list.
 fn tailscale_ip() -> Option<String> {
-    TAILSCALE_IP.get(|| {
-        let output = std::process::Command::new("/sbin/ifconfig").output().ok()?;
-        tailscale_ip_in(&String::from_utf8_lossy(&output.stdout))
-    })
-}
-
-/// A tailnet address on one of Tailscale's `utun` interfaces. The same range
-/// on another interface is an ISP's carrier-grade NAT, not a tailnet.
-fn tailscale_ip_in(ifconfig: &str) -> Option<String> {
-    let mut on_utun = false;
-    ifconfig.lines().find_map(|line| {
-        if !line.starts_with(char::is_whitespace) {
-            on_utun = line.starts_with("utun");
-            return None;
-        }
-        let address = line
-            .trim()
-            .strip_prefix("inet ")?
-            .split_whitespace()
-            .next()?;
-        let ip: IpAddr = address.parse().ok()?;
-        (on_utun && tailnet_address(ip)).then(|| address.to_string())
-    })
+    TAILSCALE_IP.get(crate::sys_info::tailscale_ip)
 }
 
 /// Tailscale CLIs to try: a GUI app's PATH misses Homebrew and /usr/local.
@@ -1289,7 +1256,7 @@ mod tests {
         }
         // Carrier-grade NAT on Wi-Fi is not a tailnet.
         let isp = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 100.72.1.9 netmask 0xffc00000\n";
-        assert_eq!(tailscale_ip_in(isp), None);
+        assert_eq!(crate::sys_info::tailscale_ip_in(isp), None);
     }
 
     #[test]
@@ -1631,13 +1598,6 @@ mod tests {
             query_object("/api/session?id=s1&token=x"),
             json!({"id": "s1"})
         );
-    }
-
-    #[test]
-    fn finds_the_tailscale_address() {
-        let ifconfig = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 192.168.1.20 netmask\nutun4: flags\n\tinet 100.88.7.6 --> 100.88.7.6 netmask 0xffffffff\n";
-        assert_eq!(tailscale_ip_in(ifconfig), Some("100.88.7.6".into()));
-        assert_eq!(tailscale_ip_in("en0:\n\tinet 10.0.0.1 netmask\n"), None);
     }
 
     #[test]

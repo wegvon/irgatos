@@ -334,19 +334,8 @@ fn read_config(dir: &Path) -> Config {
 
 /// This computer's name as phones show it.
 fn computer_name() -> String {
-    #[cfg(target_os = "macos")]
-    if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-    {
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    std::env::var("HOSTNAME")
-        .ok()
-        .filter(|n| !n.is_empty())
+    crate::sys_info::computer_name()
+        .or_else(|| std::env::var("HOSTNAME").ok().filter(|n| !n.is_empty()))
         .unwrap_or_else(|| "My computer".into())
 }
 
@@ -363,37 +352,11 @@ fn rank(ip: IpAddr) -> Option<u8> {
     }
 }
 
-/// IPv4 addresses from `ifconfig` (macOS) or `ip -o -4 addr` (Linux) output.
-fn addresses_in(listing: &str) -> Vec<IpAddr> {
-    listing
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().split_once("inet ")?.1;
-            let address = rest.split_whitespace().next()?.split('/').next()?;
-            address.parse().ok()
-        })
-        .collect()
-}
-
 /// Direct addresses for phones, best first.
 fn direct_urls() -> Vec<String> {
-    let listing = ["/sbin/ifconfig", "ifconfig"]
-        .iter()
-        .find_map(|cmd| {
-            std::process::Command::new(cmd)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        })
-        .or_else(|| {
-            std::process::Command::new("ip")
-                .args(["-o", "-4", "addr"])
-                .output()
-                .ok()
-        })
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    ranked_urls(&addresses_in(&listing))
+    ranked_urls(&crate::sys_info::inet_addresses_in(
+        &crate::sys_info::interface_listing(),
+    ))
 }
 
 fn ranked_urls(ips: &[IpAddr]) -> Vec<String> {
@@ -724,7 +687,7 @@ mod tests {
             utun4: flags=8051\n\tinet 100.101.102.103 --> 100.101.102.103 netmask 0xffffffff\n\
             en5: flags=8863\n\tinet 8.8.8.8 netmask 0xffffff00\n";
         assert_eq!(
-            ranked_urls(&addresses_in(ifconfig)),
+            ranked_urls(&crate::sys_info::inet_addresses_in(ifconfig)),
             vec![
                 format!("http://100.101.102.103:{PORT}"),
                 format!("http://192.168.1.20:{PORT}")
@@ -732,7 +695,7 @@ mod tests {
         );
         let ip = "2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n";
         assert_eq!(
-            ranked_urls(&addresses_in(ip)),
+            ranked_urls(&crate::sys_info::inet_addresses_in(ip)),
             vec![format!("http://10.0.0.5:{PORT}")]
         );
     }

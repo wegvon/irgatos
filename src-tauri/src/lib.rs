@@ -83,6 +83,7 @@ pub mod shared_mcp;
 mod skills;
 pub mod ssh_askpass;
 mod state_file;
+mod sys_info;
 #[cfg(target_os = "macos")]
 mod trackpad_zoom;
 #[cfg(target_os = "windows")]
