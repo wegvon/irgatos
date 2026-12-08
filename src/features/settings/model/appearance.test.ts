@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -39,6 +40,8 @@ import {
   DIFF_PALETTE_DEFAULT,
   applyDiffPalette,
   applyInterfaceStyle,
+  INTERFACE_STYLES,
+  interfaceStyleIsStudio,
   interfaceStyleIsV2,
   loadInterfaceStyle,
   saveInterfaceStyle,
@@ -72,6 +75,7 @@ const NEW_THREAD_BACKGROUND_EFFECT_KEY = "irgat.newThreadBackgroundEffect";
 const THEME_DARK_LIGHTNESS_KEY = "irgat.themeDarkLightness";
 const DIFF_PALETTE_KEY = "irgat.diffPalette";
 const PALETTE_KEY = "irgat.palette";
+const INTERFACE_STYLE_KEY = "irgat.interfaceStyle";
 
 function mockLocalStorage() {
   const data = new Map<string, string>();
@@ -269,6 +273,8 @@ describe("colour palette setting", () => {
     expect(loadThemePalette()).toBe("sage");
     saveThemePalette("claude");
     expect(localStorage.getItem(PALETTE_KEY)).toBe("claude");
+    saveThemePalette("ember");
+    expect(loadThemePalette()).toBe("ember");
     localStorage.setItem(PALETTE_KEY, "neon");
     expect(loadThemePalette()).toBe(THEME_PALETTE_DEFAULT);
   });
@@ -298,6 +304,15 @@ describe("colour palette classes", () => {
     expect(classes().contains("palette-rose")).toBe(false);
     expect(classes().contains("theme-light")).toBe(true);
     expect(classes().contains("has-theme-tint")).toBe(true);
+  });
+
+  it("swaps a built-in palette for Ember and back", () => {
+    applyThemePalette("claude");
+    applyThemePalette("ember");
+    expect(classes().contains("palette-ember")).toBe(true);
+    expect(classes().contains("palette-claude")).toBe(false);
+    applyThemePalette("sage");
+    expect(classes().contains("palette-ember")).toBe(false);
   });
 
   it("uses no class for the default paper palette", () => {
@@ -361,6 +376,127 @@ describe("interface style", () => {
     unsubscribe();
     applyInterfaceStyle("classic");
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Classic, v2 and Studio, in that order", () => {
+    expect(INTERFACE_STYLES).toEqual(["classic", "v2", "studio"]);
+  });
+
+  it("keeps a saved Studio style", () => {
+    saveInterfaceStyle("studio");
+    expect(localStorage.getItem(INTERFACE_STYLE_KEY)).toBe("studio");
+    expect(loadInterfaceStyle()).toBe("studio");
+    saveInterfaceStyle("classic");
+    expect(loadInterfaceStyle()).toBe("classic");
+  });
+
+  it("turns ui-studio on alone and hands over cleanly between looks", () => {
+    const classes = document.documentElement.classList;
+    classes.add("theme-light", "palette-ember", "has-native-glass");
+    applyInterfaceStyle("studio");
+    expect(interfaceStyleIsStudio()).toBe(true);
+    expect(interfaceStyleIsV2()).toBe(false);
+    applyInterfaceStyle("v2");
+    expect(interfaceStyleIsV2()).toBe(true);
+    expect(interfaceStyleIsStudio()).toBe(false);
+    applyInterfaceStyle("studio");
+    expect(classes.contains("ui-v2")).toBe(false);
+    applyInterfaceStyle("classic");
+    expect(classes.contains("ui-studio")).toBe(false);
+    expect(classes.contains("ui-v2")).toBe(false);
+    for (const kept of ["theme-light", "palette-ember", "has-native-glass"]) {
+      expect(classes.contains(kept)).toBe(true);
+    }
+  });
+
+  it("tells subscribers when Studio turns on", () => {
+    const onChange = vi.fn();
+    const unsubscribe = subscribeInterfaceStyle(onChange);
+    applyInterfaceStyle("studio");
+    unsubscribe();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("is turned on by the boot script for every look but Classic", () => {
+    const html = readFileSync("index.html", "utf8");
+    const looks = [...html.matchAll(/interfaceStyle === "(\w+)"/g)].map(
+      ([, look]) => look,
+    );
+    expect(looks).toEqual(INTERFACE_STYLES.filter((look) => look !== "classic"));
+    expect(html).toContain('root.classList.add("ui-" + interfaceStyle)');
+  });
+});
+
+/** Every selector in a stylesheet, outside @keyframes. */
+function selectorsOf(source: string): string[] {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let skipUntil = -1;
+  for (let at = 0; at < css.length; at++) {
+    const char = css[at];
+    if (char === "{") {
+      const prelude = css.slice(start, at).trim();
+      if (skipUntil < 0) {
+        if (prelude.startsWith("@keyframes")) skipUntil = depth;
+        else if (!prelude.startsWith("@")) selectors.push(...splitList(prelude));
+      }
+      depth++;
+      start = at + 1;
+    } else if (char === "}") {
+      depth--;
+      start = at + 1;
+      if (depth === skipUntil) skipUntil = -1;
+    } else if (char === ";") {
+      start = at + 1;
+    }
+  }
+  return selectors;
+}
+
+/** Splits a selector list on its top-level commas only. */
+function splitList(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at < list.length; at++) {
+    if (list[at] === "(") depth++;
+    else if (list[at] === ")") depth--;
+    else if (list[at] === "," && depth === 0) {
+      parts.push(list.slice(start, at));
+      start = at + 1;
+    }
+  }
+  parts.push(list.slice(start));
+  return parts.map((part) => part.replace(/\s+/g, " ").trim());
+}
+
+describe("studio.css", () => {
+  const studio = readFileSync("src/styles/studio.css", "utf8");
+  const index = readFileSync("src/styles/index.css", "utf8");
+
+  it("keeps every rule behind html.ui-studio", () => {
+    const selectors = selectorsOf(studio);
+    expect(selectors.length).toBeGreaterThan(50);
+    for (const selector of selectors) {
+      expect(selector, selector).toMatch(/^html\.ui-studio(?![\w-])/);
+    }
+  });
+
+  it("is imported by index.css right after v2.css", () => {
+    expect(index).toMatch(
+      /@import "\.\/v2\.css";\s*@import "\.\/studio\.css";/,
+    );
+  });
+
+  it("animates nothing but transform and opacity in a loop", () => {
+    const keyframes = [...studio.matchAll(/@keyframes[^{]+\{([\s\S]*?)\n\}/g)];
+    expect(keyframes.length).toBeGreaterThan(0);
+    for (const [, body] of keyframes) {
+      const properties = [...body.matchAll(/([\w-]+):/g)].map(([, name]) => name);
+      expect(new Set(properties)).toEqual(new Set(["opacity", "transform"]));
+    }
   });
 });
 
@@ -455,6 +591,19 @@ describe("theme changes from another window", () => {
     changeInOtherWindow(PALETTE_KEY, "sage");
 
     expect(document.documentElement.classList.contains("palette-sage")).toBe(
+      true,
+    );
+  });
+
+  it("applies an interface style saved by another window", () => {
+    initAppearance();
+    expect(document.documentElement.classList.contains("ui-studio")).toBe(
+      false,
+    );
+
+    changeInOtherWindow(INTERFACE_STYLE_KEY, "studio");
+
+    expect(document.documentElement.classList.contains("ui-studio")).toBe(
       true,
     );
   });

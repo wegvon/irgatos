@@ -4,13 +4,13 @@ import { dismissIrgatIntro } from "../../src/features/irgats/model/irgat";
 
 // The whole app over an IPC mock: sample data for Mail, Ideas and Feed, an
 // empty value for everything else. For theme checks; add ?scheme=light,
-// ?palette=sage, ?ui=v2 and ?project=1.
+// ?palette=sage, ?ui=v2 (or ?ui=studio) and ?project=1.
 const scheme = new URLSearchParams(location.search).get("scheme");
 if (scheme) localStorage.setItem("irgat.colorScheme", scheme);
 const palette = new URLSearchParams(location.search).get("palette");
 if (palette) localStorage.setItem("irgat.palette", palette);
 if (scheme === "light") document.documentElement.classList.add("theme-light");
-// ?ui=v2 turns the v2 look on, ?ui=classic turns it back off.
+// ?ui=v2 or ?ui=studio turns that look on, ?ui=classic turns it back off.
 const ui = new URLSearchParams(location.search).get("ui");
 if (ui) localStorage.setItem("irgat.interfaceStyle", ui);
 

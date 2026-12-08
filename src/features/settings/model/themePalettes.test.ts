@@ -9,6 +9,7 @@ import { hslToRgb } from "../../../shared/lib/colorUtils";
 import {
   THEME_DARK_LIGHTNESS_DEFAULT,
   THEME_PALETTE_DEFAULT,
+  THEME_PALETTE_LABELS,
   THEME_PALETTE_SWATCHES,
   THEME_PALETTES,
 } from "./appearance";
@@ -17,6 +18,7 @@ import {
 // Settings swatches. These tests keep the three copies in step.
 const css = readFileSync(new URL("../../../styles/index.css", import.meta.url), "utf8");
 const html = readFileSync(new URL("../../../../index.html", import.meta.url), "utf8");
+const studio = readFileSync(new URL("../../../styles/studio.css", import.meta.url), "utf8");
 const LIGHT_BACKGROUND = 95;
 
 function rule(source: string, selector: string): Record<string, string> {
@@ -94,3 +96,70 @@ describe("colour palettes", () => {
     expect(JSON.parse(`[${list}]`)).toEqual(others);
   });
 });
+
+const EMBER_DARK = "html.palette-ember:not(.theme-light):not(.has-theme-tint)";
+const EMBER_DARK_INK = "html.palette-ember:not(.theme-light)";
+const EMBER_LIGHT = "html.theme-light.palette-ember:not(.has-theme-tint)";
+const EMBER_LIGHT_INK = "html.theme-light.palette-ember";
+
+describe("Ember palette", () => {
+  it("is the last built-in palette, labelled Ember", () => {
+    expect(THEME_PALETTES.at(-1)).toBe("ember");
+    expect(THEME_PALETTE_LABELS.ember).toBe("Ember");
+  });
+
+  it("shows warm obsidian and vellum swatches with its ember accents", () => {
+    expect(THEME_PALETTE_SWATCHES.ember).toEqual({
+      dark: { background: "#151110", accent: "#e07850" },
+      light: { background: "#faf8f5", accent: "#c95d38" },
+    });
+  });
+
+  it("names its dark surface tiers and ink", () => {
+    expect(rule(css, EMBER_DARK)).toMatchObject({
+      "--color-content": "#eae8e6",
+      "--palette-panel": "#1a1716",
+      "--palette-card": "#201e1c",
+      "--palette-active": "#252220",
+      "--palette-border": "#2a2827",
+      "--palette-muted": "#a8a5a3",
+    });
+    expect(rule(css, EMBER_DARK_INK)).toMatchObject({
+      "--palette-success": "#00c950",
+      "--palette-warning": "#e5c07b",
+      "--palette-danger": "#cc4444",
+    });
+  });
+
+  it("names its light surface tiers and ink", () => {
+    expect(rule(css, EMBER_LIGHT)).toMatchObject({
+      "--color-content": "#1c1917",
+      "--palette-panel": "#f3efe9",
+      "--palette-card": "#ffffff",
+      "--palette-border": "#e5e0d8",
+    });
+    expect(hslHex(rule(css, EMBER_LIGHT_INK)["--color-accent"])).toBe("#c95d38");
+  });
+
+  it("steps its surfaces aside for a user tint but keeps its accent", () => {
+    for (const ink of [rule(css, EMBER_DARK_INK), rule(css, EMBER_LIGHT_INK)]) {
+      expect(ink["--color-accent"]).toBeDefined();
+      for (const name of Object.keys(ink)) {
+        expect(name, name).not.toMatch(/^--(surface-|palette-(panel|card|active|border|muted))/);
+      }
+    }
+  });
+
+  it("only names tiers that the Studio interface reads", () => {
+    const named = new Set(
+      [EMBER_DARK, EMBER_DARK_INK, EMBER_LIGHT, EMBER_LIGHT_INK].flatMap((selector) =>
+        Object.keys(rule(css, selector)).filter((name) => name.startsWith("--palette-")),
+      ),
+    );
+    expect(named.size).toBeGreaterThan(0);
+    for (const name of named) {
+      expect(studio, name).toMatch(new RegExp(`var\\(\\s*${name},`));
+    }
+  });
+});
+

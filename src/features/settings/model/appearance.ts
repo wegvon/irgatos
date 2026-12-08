@@ -58,7 +58,8 @@ export type ThemePalette =
   | "sea"
   | "lavender"
   | "rose"
-  | "claude";
+  | "claude"
+  | "ember";
 
 /** Colour palettes for both themes; index.css holds their tokens. */
 export const THEME_PALETTES: readonly ThemePalette[] = [
@@ -68,6 +69,7 @@ export const THEME_PALETTES: readonly ThemePalette[] = [
   "lavender",
   "rose",
   "claude",
+  "ember",
 ];
 
 export const THEME_PALETTE_DEFAULT: ThemePalette = "paper";
@@ -79,6 +81,7 @@ export const THEME_PALETTE_LABELS: Record<ThemePalette, string> = {
   lavender: "Lavender",
   rose: "Rose",
   claude: "Claude",
+  ember: "Ember",
 };
 
 /** Swatch colours for the picker, per scheme. Mirrors index.css. */
@@ -109,6 +112,10 @@ export const THEME_PALETTE_SWATCHES: Record<
   claude: {
     light: { background: "#fcfcfb", accent: "#c7603d" },
     dark: { background: "#262624", accent: "#d97959" },
+  },
+  ember: {
+    light: { background: "#faf8f5", accent: "#c95d38" },
+    dark: { background: "#151110", accent: "#e07850" },
   },
 };
 
@@ -160,9 +167,16 @@ export const CHANGES_VIEW_DEFAULT: ChangesView = "list";
 export const DIFF_PALETTE_DEFAULT: DiffPalette = "default";
 
 /** The look of the whole window. "classic" is the flat, line-divided layout;
- *  "v2" floats the same panels as rounded cards on a darker ground. Only the
- *  styling changes: every panel keeps its place. */
-export type InterfaceStyle = "classic" | "v2";
+ *  "v2" floats the same panels as rounded cards on a darker ground; "studio"
+ *  draws them as flat, hairline-framed tiers with quiet monochrome chrome.
+ *  Only the styling changes: every panel keeps its place. */
+export type InterfaceStyle = "classic" | "v2" | "studio";
+
+export const INTERFACE_STYLES: readonly InterfaceStyle[] = [
+  "classic",
+  "v2",
+  "studio",
+];
 
 export const INTERFACE_STYLE_DEFAULT: InterfaceStyle = "classic";
 
@@ -902,11 +916,14 @@ export function saveDiffPalette(value: DiffPalette) {
   }
 }
 
+function isInterfaceStyle(value: unknown): value is InterfaceStyle {
+  return INTERFACE_STYLES.includes(value as InterfaceStyle);
+}
+
 export function loadInterfaceStyle(): InterfaceStyle {
   try {
-    return localStorage.getItem(INTERFACE_STYLE_KEY) === "v2"
-      ? "v2"
-      : INTERFACE_STYLE_DEFAULT;
+    const raw = localStorage.getItem(INTERFACE_STYLE_KEY);
+    return isInterfaceStyle(raw) ? raw : INTERFACE_STYLE_DEFAULT;
   } catch {
     return INTERFACE_STYLE_DEFAULT;
   }
@@ -920,10 +937,13 @@ export function saveInterfaceStyle(value: InterfaceStyle) {
   }
 }
 
-/** Turns the v2 look on or off via the `ui-v2` class on html; v2.css holds
- *  every rule behind it. */
+/** Turns the v2 or Studio look on via the `ui-v2` / `ui-studio` class on
+ *  html; v2.css and studio.css hold every rule behind them. At most one is
+ *  on, and Classic is neither. */
 export function applyInterfaceStyle(value: InterfaceStyle) {
-  document.documentElement.classList.toggle("ui-v2", value === "v2");
+  const root = document.documentElement.classList;
+  root.toggle("ui-v2", value === "v2");
+  root.toggle("ui-studio", value === "studio");
   window.dispatchEvent(new Event(INTERFACE_STYLE_CHANGE_EVENT));
   return value;
 }
@@ -932,6 +952,11 @@ export function applyInterfaceStyle(value: InterfaceStyle) {
  *  different control in it. */
 export function interfaceStyleIsV2(): boolean {
   return document.documentElement.classList.contains("ui-v2");
+}
+
+/** Whether the Studio look is on right now. */
+export function interfaceStyleIsStudio(): boolean {
+  return document.documentElement.classList.contains("ui-studio");
 }
 
 export function subscribeInterfaceStyle(onChange: () => void): () => void {

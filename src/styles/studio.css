@@ -1,0 +1,620 @@
+/* The Studio look (Settings > Appearance > Interface). Everything here sits
+   behind `html.ui-studio`, so Classic and v2 are untouched when the class is
+   off.
+
+   Studio moves nothing either. Where v2 lifts the panels into floating
+   cards, Studio keeps them flush and draws the structure with 1px hairlines
+   and three quiet surface tiers: the ground under the work, a panel tier for
+   the rails, and a raised card tier for the composer, popovers and cards.
+   Chrome is monochrome and muted until it is hovered or chosen; colour is
+   kept for state (accent, status, diff).
+
+   These rules are unlayered on purpose, so they win over Tailwind's
+   utilities without `!important`. index.css imports this file before its own
+   rules, so a selector here must out-rank the index.css rule it replaces.
+   The native-glass rules in index.css are left to win: over glass Studio
+   only adds hairlines and veils, so translucency keeps working.
+
+   Motion stays on transform and opacity, plus one-shot colour fades on
+   hover; nothing loops on a layout or paint property. */
+
+/* ---- Tokens ------------------------------------------------------------ */
+
+/* A palette may name its tiers (--palette-*, see Ember in index.css). The
+   others get tiers mixed from their ground and ink. */
+html.ui-studio {
+  --studio-ground: var(--color-background-base);
+  --studio-panel: var(
+    --palette-panel,
+    color-mix(in srgb, var(--color-content) 2.5%, var(--color-background-base))
+  );
+  --studio-card: var(
+    --palette-card,
+    color-mix(in srgb, var(--color-content) 5%, var(--color-background-base))
+  );
+  --studio-active: var(
+    --palette-active,
+    color-mix(in srgb, var(--color-content) 8%, var(--color-background-base))
+  );
+  --studio-hover: color-mix(in srgb, var(--color-content) 5%, transparent);
+  --studio-sunk: color-mix(in srgb, black 22%, var(--studio-panel));
+  --studio-border: var(
+    --palette-border,
+    color-mix(in srgb, var(--color-content) 8%, transparent)
+  );
+  --studio-border-strong: color-mix(
+    in srgb,
+    var(--color-content) 17%,
+    transparent
+  );
+  --studio-muted: var(
+    --palette-muted,
+    color-mix(in srgb, var(--color-content) 62%, transparent)
+  );
+  --studio-faint: color-mix(in srgb, var(--color-content) 42%, transparent);
+  --studio-success: var(--palette-success, var(--color-emerald-400));
+  --studio-warning: var(--palette-warning, var(--color-amber-400));
+  --studio-danger: var(--palette-danger, var(--color-rose-400));
+  --studio-radius: 7px;
+  --studio-radius-card: 12px;
+  --studio-radius-composer: 14px;
+  --studio-shadow-pop:
+    0 16px 36px -16px rgb(0 0 0 / 0.6), 0 2px 6px -2px rgb(0 0 0 / 0.35);
+  --studio-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --studio-fade: 120ms var(--studio-ease);
+  /* Tight corners wherever Tailwind's radius scale is used. */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.4375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 0.875rem;
+  --radius-3xl: 1rem;
+  /* Every structural separator becomes the Studio hairline. */
+  --color-stroke: var(--studio-border);
+}
+
+html.ui-studio.theme-light {
+  --studio-panel: var(
+    --palette-panel,
+    color-mix(in srgb, var(--color-content) 3.5%, var(--color-background-base))
+  );
+  --studio-card: var(
+    --palette-card,
+    color-mix(in srgb, var(--color-background-base) 25%, white)
+  );
+  --studio-active: var(
+    --palette-active,
+    color-mix(in srgb, var(--color-content) 7%, var(--color-background-base))
+  );
+  --studio-hover: color-mix(in srgb, var(--color-content) 4.5%, transparent);
+  --studio-sunk: color-mix(in srgb, var(--color-content) 5%, var(--studio-panel));
+  --studio-border: var(
+    --palette-border,
+    color-mix(in srgb, var(--color-content) 11%, transparent)
+  );
+  --studio-border-strong: color-mix(
+    in srgb,
+    var(--color-content) 24%,
+    transparent
+  );
+  --studio-muted: var(
+    --palette-muted,
+    color-mix(in srgb, var(--color-content) 66%, transparent)
+  );
+  --studio-faint: color-mix(in srgb, var(--color-content) 48%, transparent);
+  --studio-shadow-pop:
+    0 16px 36px -18px rgb(40 30 20 / 0.22), 0 2px 6px -2px rgb(40 30 20 / 0.1);
+}
+
+/* Claude names its own sidebar and raised panel; Studio's tiers use them so
+   both rails and the composer agree. */
+html.ui-studio.palette-claude:not(.has-theme-tint) {
+  --studio-panel: var(--claude-sidebar);
+  --studio-card: var(--claude-panel);
+}
+
+/* Over native glass the window is the ground, so tiers are veils of the ink
+   instead of opaque fills, and the panels keep the user's translucency. */
+html.ui-studio.has-native-glass:not(.theme-light) {
+  --studio-card: color-mix(in srgb, var(--color-content) 6%, transparent);
+  --studio-active: color-mix(in srgb, var(--color-content) 9%, transparent);
+  --studio-sunk: rgb(0 0 0 / 0.2);
+  --studio-border: color-mix(in srgb, var(--color-content) 9%, transparent);
+}
+
+/* ---- Panel tier: both rails ------------------------------------------- */
+
+html.ui-studio:not(.has-native-glass) [data-shell-rail],
+html.ui-studio.theme-light [data-shell-rail],
+html.ui-studio:not(.has-native-glass) [data-workspace-sidebar],
+html.ui-studio.theme-light [data-workspace-sidebar] {
+  background: var(--studio-panel);
+}
+
+/* ---- View rail: quiet monochrome icons -------------------------------- */
+
+html.ui-studio button[data-rail-tone] {
+  color: color-mix(in srgb, var(--color-content) 55%, transparent);
+  transition:
+    color var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio button[data-rail-tone]:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--color-content) 95%, transparent);
+  background: var(--studio-hover);
+}
+
+html.ui-studio button[data-rail-tone][aria-pressed="true"],
+html.ui-studio button[data-rail-tone][aria-selected="true"] {
+  color: var(--color-content);
+  background: var(--studio-active);
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+}
+
+/* The chosen view's mark: a short bar at the rail's outer edge. The rail is
+   48px and its buttons 32px, so -8px reaches the edge. */
+html.ui-studio button[data-rail-tone]::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: -8px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--color-content);
+  opacity: 0;
+  transform: scaleY(0.4);
+  transition:
+    opacity 160ms var(--studio-ease),
+    transform 160ms var(--studio-ease);
+  pointer-events: none;
+}
+
+html.ui-studio button[data-rail-tone][aria-pressed="true"]::before,
+html.ui-studio button[data-rail-tone][aria-selected="true"]::before {
+  opacity: 0.85;
+  transform: none;
+}
+
+/* ---- Rail rows: search, projects, chats ------------------------------- */
+
+html.ui-studio [data-rail-search] {
+  border-color: var(--studio-border);
+  background: var(--studio-card);
+  box-shadow: none;
+  transition: border-color var(--studio-fade);
+}
+
+html.ui-studio [data-rail-search]:hover:not(:disabled) {
+  border-color: var(--studio-border-strong);
+}
+
+html.ui-studio [data-rail-search] > span:last-child {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+html.ui-studio [data-projects-list] .project-reorder-item {
+  transition:
+    opacity var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio [data-projects-list] .project-reorder-item:not([data-selected]):hover {
+  background: var(--studio-hover);
+  opacity: 1;
+}
+
+html.ui-studio [data-projects-list] .project-reorder-item[data-selected] {
+  background: var(--studio-active);
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+}
+
+/* ---- Workspace sidebar ------------------------------------------------ */
+
+/* Sessions / Explorer / Changes: a segmented control in a hairline frame. */
+html.ui-studio [data-workspace-sidebar] > [role="tablist"] {
+  height: auto;
+  margin: 8px 8px 6px;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-sunk);
+}
+
+html.ui-studio [data-workspace-sidebar] > [role="tablist"] [role="tab"] {
+  height: 24px;
+  border-radius: 6px;
+  transition:
+    color var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio [data-workspace-sidebar] > [role="tablist"] [role="tab"]:hover {
+  color: var(--color-content);
+}
+
+html.ui-studio [data-workspace-sidebar] > [role="tablist"] [role="tab"][aria-selected="true"] {
+  background: var(--studio-card);
+  box-shadow:
+    0 0 0 1px var(--studio-border),
+    0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+/* Session rows: the open one is a raised row with an accent mark. Multi-
+   selection keeps its accent tint, an approval its dashed edge. */
+html.ui-studio [data-session-card] {
+  transition: background-color var(--studio-fade);
+}
+
+html.ui-studio
+  [data-session-card]:not([data-session-selected]):has(
+    > [data-session-select][aria-current="true"]
+  ) {
+  background: var(--studio-active);
+}
+
+html.ui-studio
+  [data-session-card]:has(> [data-session-select][aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+
+/* Metadata reads as data: branch, time and diff counts in mono. */
+html.ui-studio [data-session-meta] > span:first-child,
+html.ui-studio [data-session-status="idle"] {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: -0.01em;
+}
+
+html.ui-studio [data-diff-stat] {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* Status: a crisp dot in the state's colour instead of a glyph. A working
+   session's dot breathes on opacity and scale only. */
+html.ui-studio [data-session-status="attention"] {
+  color: var(--studio-warning);
+}
+
+html.ui-studio [data-session-status="working"] {
+  color: var(--color-accent);
+}
+
+html.ui-studio [data-session-status="done"] {
+  color: var(--studio-success);
+}
+
+html.ui-studio [data-session-status="interrupted"] {
+  color: var(--studio-danger);
+}
+
+html.ui-studio
+  [data-session-status]:is(
+    [data-session-status="attention"],
+    [data-session-status="working"],
+    [data-session-status="done"],
+    [data-session-status="interrupted"]
+  )::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-right: 1px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+html.ui-studio [data-session-status="attention"] > svg,
+html.ui-studio [data-session-status="done"] > svg,
+html.ui-studio [data-session-status="interrupted"] svg,
+html.ui-studio [data-session-status="working"] > :first-child {
+  display: none;
+}
+
+html.ui-studio [data-session-status="working"]::before {
+  animation: studio-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes studio-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+/* ---- Title bar and pane tabs ------------------------------------------ */
+
+html.ui-studio [data-title-tab],
+html.ui-studio [data-surface-tabs] [role="tab"] {
+  border-radius: var(--studio-radius);
+  transition:
+    color var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio [data-title-tab=""]:hover,
+html.ui-studio [data-surface-tabs] [role="tab"][aria-selected="false"]:hover {
+  background: var(--studio-hover);
+}
+
+html.ui-studio [data-title-tab="active"],
+html.ui-studio [data-surface-tabs] [role="tab"][aria-selected="true"] {
+  background: var(--studio-card);
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+}
+
+html.ui-studio [data-title-tab]:focus-visible,
+html.ui-studio [data-surface-tabs] [role="tab"]:focus-visible {
+  outline: 1.5px solid var(--color-accent);
+  outline-offset: -1.5px;
+}
+
+/* ---- Composer: one calm raised card ----------------------------------- */
+
+html.ui-studio [data-composer-box]:not([data-composer-editing]):not([data-file-drag]) {
+  border-color: var(--studio-border-strong);
+  border-radius: var(--studio-radius-composer);
+  background: var(--studio-card);
+  box-shadow: none;
+  transition: border-color 160ms var(--studio-ease);
+}
+
+html.ui-studio [data-composer-box]:not([data-composer-editing]):not([data-file-drag]):focus-within {
+  border-color: color-mix(in srgb, var(--color-content) 30%, transparent);
+}
+
+html.ui-studio.theme-light [data-composer-box]:not([data-composer-editing]):not([data-file-drag]) {
+  box-shadow: 0 1px 2px rgb(40 30 20 / 0.04);
+}
+
+html.ui-studio [data-composer-box][data-composer-editing],
+html.ui-studio [data-composer-box][data-file-drag] {
+  border-radius: var(--studio-radius-composer);
+}
+
+/* Model, effort, access: quiet hairline chips that fill on hover or while
+   their menu is open. Only popup triggers: a switch keeps its accent fill. */
+html.ui-studio [data-composer-box] .composer-toolbar button[aria-haspopup] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+  color: var(--studio-muted);
+  transition:
+    color var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio [data-composer-box] .composer-toolbar button[aria-haspopup]:hover,
+html.ui-studio
+  [data-composer-box]
+  .composer-toolbar
+  button[aria-haspopup][aria-expanded="true"] {
+  background: var(--studio-hover);
+  color: var(--color-content);
+}
+
+/* Send: a solid, high-contrast square that sinks a touch when pressed. The
+   ink and fill stay index.css's (light on dark, dark on light, or the user's
+   accent). */
+html.ui-studio [data-composer-box] .composer-send {
+  border-radius: 8px;
+  transition:
+    transform 120ms var(--studio-ease),
+    opacity 120ms var(--studio-ease);
+}
+
+html.ui-studio [data-composer-box] .composer-send:not(:disabled):active {
+  transform: scale(0.92);
+}
+
+html.ui-studio [data-composer-box] .composer-send:disabled {
+  background: color-mix(in srgb, var(--color-content) 12%, transparent);
+  color: var(--studio-faint);
+}
+
+/* ---- Transcript ------------------------------------------------------- */
+
+/* The prompt is a flat raised block with a hairline edge, not a pill with a
+   tail. The user's own accent colour still wins. */
+html.ui-studio .user-message-bubble:not([data-draft="true"]) {
+  border-radius: var(--studio-radius-card);
+}
+
+html.ui-studio .user-message-bubble.agent-chat-bubble-tail-right::after {
+  content: none;
+}
+
+html.ui-studio:not(.has-user-accent)
+  .user-message-bubble:not([data-draft="true"]) {
+  border-color: var(--studio-border);
+  background: var(--studio-card);
+}
+
+html.ui-studio:not(.has-user-accent)
+  .user-message-bubble:not([data-draft="true"]):not(.border):not(
+    .edit-last-turn-bubble
+  ) {
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+}
+
+/* Tool calls: a muted mono line, and an opened call's detail in a
+   hairline-framed well. */
+html.ui-studio [data-tool-call-detail] {
+  padding: 8px 10px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-sunk);
+  color: var(--studio-muted);
+}
+
+html.ui-studio .zen-phase-step,
+html.ui-studio .zen-fold-drop,
+html.ui-studio .zen-fold-rail {
+  --zen-rail: color-mix(
+    in srgb,
+    var(--color-content) 11%,
+    var(--color-background-base)
+  );
+}
+
+/* Code and tables: hairline cards on the card tier, a mono caption on top. */
+html.ui-studio .agent-markdown [data-streamdown="code-block"],
+html.ui-studio .agent-markdown [data-streamdown="table-wrapper"] {
+  border-color: var(--studio-border);
+  border-radius: 10px;
+  background: var(--studio-card);
+}
+
+html.ui-studio .agent-markdown [data-streamdown="code-block-header"] {
+  border-bottom-color: var(--studio-border);
+  font-family: var(--font-mono);
+  color: var(--studio-muted);
+}
+
+html.ui-studio .agent-markdown [data-streamdown="table-header-cell"] {
+  color: var(--studio-muted);
+  font-weight: 500;
+}
+
+/* ---- Popovers and menus ----------------------------------------------- */
+
+html.ui-studio [data-popover-side]:has(> .popover-backdrop) {
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-shadow-pop);
+}
+
+html.ui-studio:not(.has-native-glass) .popover-backdrop,
+html.ui-studio.theme-light .popover-backdrop {
+  background: color-mix(in srgb, var(--studio-card) 94%, transparent);
+}
+
+html.ui-studio.has-native-glass:not(.theme-light) .popover-backdrop {
+  background: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+/* ---- Changes and diffs ------------------------------------------------ */
+
+/* Every changed file is a hairline card. `clip`, not `hidden`, so a stacked
+   file's header still sticks while it scrolls. */
+html.ui-studio [data-diff-file] {
+  margin: 0 10px 10px;
+  overflow: clip;
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
+}
+
+html.ui-studio [data-diff-file]:first-of-type {
+  margin-top: 10px;
+}
+
+html.ui-studio [data-diff-file] > header {
+  border-bottom-color: var(--studio-border);
+  background: var(--studio-card);
+}
+
+/* A firmer edge on added and removed lines, so a hunk reads at a glance. */
+html.ui-studio [data-diff-gutter="add"] {
+  box-shadow: inset 2px 0 0 var(--color-diff-add);
+}
+
+html.ui-studio [data-diff-gutter="del"] {
+  box-shadow: inset 2px 0 0 var(--color-diff-del);
+}
+
+html.ui-studio [data-commit-actions] > button,
+html.ui-studio [data-commit-actions] > a {
+  border-radius: var(--studio-radius);
+}
+
+/* ---- Settings --------------------------------------------------------- */
+
+/* The border colour stays: a setting found by search flashes it. */
+html.ui-studio [data-setting-group] {
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-card);
+}
+
+html.ui-studio [data-setting-group] .settings-row {
+  border-bottom-color: var(--studio-border);
+}
+
+html.ui-studio [data-segmented] {
+  border-color: var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-sunk);
+}
+
+html.ui-studio [data-segmented] > [role="radio"] {
+  border-radius: 6px;
+  transition:
+    color var(--studio-fade),
+    background-color var(--studio-fade);
+}
+
+html.ui-studio [data-segmented] > [role="radio"][aria-checked="true"] {
+  background: var(--studio-active);
+  box-shadow: inset 0 0 0 1px var(--studio-border);
+}
+
+/* ---- Fleet and home --------------------------------------------------- */
+
+/* Cards on the card tier; their border colours stay, since some carry
+   meaning (a waiting card's amber edge). */
+html.ui-studio [data-app-fleet] article,
+html.ui-studio [data-home-stats],
+html.ui-studio [data-home-timeline],
+html.ui-studio [data-home-tools],
+html.ui-studio [data-waiting-card] {
+  border-radius: 10px;
+  background: var(--studio-card);
+  font-variant-numeric: tabular-nums;
+}
+
+/* In the sidebar Fleet sits on the panel, so its rows stay flat. */
+html.ui-studio [data-project-panel] > [data-app-fleet] article {
+  background: transparent;
+}
+
+html.ui-studio [data-waiting-card] > header strong {
+  letter-spacing: -0.01em;
+}
+
+/* ---- Reduced motion --------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  html.ui-studio button[data-rail-tone],
+  html.ui-studio button[data-rail-tone]::before,
+  html.ui-studio [data-rail-search],
+  html.ui-studio [data-projects-list] .project-reorder-item,
+  html.ui-studio [data-workspace-sidebar] > [role="tablist"] [role="tab"],
+  html.ui-studio [data-session-card],
+  html.ui-studio [data-title-tab],
+  html.ui-studio [data-surface-tabs] [role="tab"],
+  html.ui-studio [data-composer-box],
+  html.ui-studio [data-composer-box] .composer-toolbar button[aria-haspopup],
+  html.ui-studio [data-composer-box] .composer-send,
+  html.ui-studio [data-segmented] > [role="radio"] {
+    transition: none;
+  }
+
+  html.ui-studio [data-session-status="working"]::before {
+    animation: none;
+  }
+}

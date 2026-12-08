@@ -8,13 +8,17 @@ import {
 import "../../src/styles/index.css";
 
 // A short chat with markdown, code and tool calls, for judging a theme.
-// Add ?scheme=light for the light theme and ?palette=sage for a palette.
+// Add ?scheme=light for the light theme, ?palette=sage for a palette and
+// ?ui=v2 or ?ui=studio for an interface style.
 const params = new URLSearchParams(location.search);
 if (params.get("scheme") === "light") {
   document.documentElement.classList.add("theme-light");
 }
 if (params.get("palette")) {
   document.documentElement.classList.add(`palette-${params.get("palette")}`);
+}
+if (params.get("ui") === "v2" || params.get("ui") === "studio") {
+  document.documentElement.classList.add(`ui-${params.get("ui")}`);
 }
 saveTranscriptAnchor(false);
 saveTranscriptLayout("chat");

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./v2.css";
+@import "./studio.css";
 @source "../../node_modules/streamdown/dist/*.js";
 @source "../../node_modules/@streamdown/code/dist/*.js";
 @source "../../node_modules/@streamdown/mermaid/dist/*.js";
@@ -429,6 +430,53 @@ html.palette-claude:not(.has-user-accent) .agent-chat-user-bubble {
 html.palette-claude .agent-markdown p,
 html.palette-claude .agent-markdown li {
   color: var(--color-content);
+}
+
+/* Ember: warm obsidian in the dark and vellum in the light, after Paradev's
+   palette. Like Claude it sets the ground's lightness and the ink outright.
+   It also names its surface tiers (--palette-*): panel for the rails, card
+   for raised surfaces, active for a selected row, plus a hairline and a
+   muted ink. Only the Studio interface (studio.css) reads them, so Classic
+   and v2 draw Ember with their own surfaces. */
+html.palette-ember:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 12;
+  --surface-saturation: 13.5%;
+  --background-lightness: 7.3%;
+  --color-content: #eae8e6;
+  --palette-panel: #1a1716;
+  --palette-card: #201e1c;
+  --palette-active: #252220;
+  --palette-border: #2a2827;
+  --palette-muted: #a8a5a3;
+}
+
+html.palette-ember:not(.theme-light) {
+  --color-on-accent: #151110;
+  --color-accent: hsl(17 69.9% 59.5%);
+  --link-color: hsl(18 72% 72%);
+  --palette-success: #00c950;
+  --palette-warning: #e5c07b;
+  --palette-danger: #cc4444;
+}
+
+html.theme-light.palette-ember:not(.has-theme-tint) {
+  --surface-hue: 36;
+  --surface-saturation: 33%;
+  --background-lightness: 97%;
+  --color-content: #1c1917;
+  --palette-panel: #f3efe9;
+  --palette-card: #ffffff;
+  --palette-active: #ebe6de;
+  --palette-border: #e5e0d8;
+  --palette-muted: #6f6a65;
+}
+
+html.theme-light.palette-ember {
+  --color-accent: hsl(15 57.3% 50.5%);
+  --link-color: hsl(16 52% 40%);
+  --palette-success: #2f8a4c;
+  --palette-warning: #a8741c;
+  --palette-danger: #b83c3c;
 }
 
 /* Blue/orange stays distinguishable for protanopia, deuteranopia and
