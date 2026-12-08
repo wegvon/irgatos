@@ -2293,8 +2293,6 @@ function Workspace({
     () => withRemoteRunning(promptableSessions, remoteRunning),
     [promptableSessions, remoteRunning],
   );
-  const fleetSessionsRef = useRef(fleetSessions);
-  fleetSessionsRef.current = fleetSessions;
   const habitApprovals = useHabitApprovals();
   // Snoozed requests stay out of the badge until they come back.
   const decisionDeferrals = useDecisionDeferrals();
