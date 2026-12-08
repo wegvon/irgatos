@@ -974,6 +974,20 @@ it("shows answers to mid-turn follow-ups immediately and retains them during lat
   expect(container.textContent).toContain("Stopping the review now.");
   expect(container.textContent).not.toContain("Inspect second");
   expect(container.querySelectorAll("[data-irgat-work]")).toHaveLength(1);
+  // "You can stop" landed after "I am checking browser security.", so it stays
+  // below that reply rather than jumping above it next to the earlier prompts.
+  const orderedText = container.textContent ?? "";
+  expect(orderedText.indexOf("I am checking browser security.")).toBeLessThan(
+    orderedText.indexOf("You can stop"),
+  );
+  expect(orderedText.indexOf("You can stop")).toBeLessThan(
+    orderedText.indexOf("Stopping the review now."),
+  );
+  expect(
+    container
+      .querySelector('[data-prompt-anchor="stop"]')!
+      .classList.contains("pt-5"),
+  ).toBe(true);
   render(continued, { ...props, busy: false });
   expect(container.textContent).toContain("I am checking browser security.");
   expect(container.textContent).toContain("Stopping the review now.");

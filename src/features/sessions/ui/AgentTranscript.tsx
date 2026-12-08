@@ -1401,6 +1401,13 @@ function AgentTranscriptComponent({
                 bubbleTail={!!agentMascot}
                 localMedia={isIrgatChat}
                 compactFollowUp={isCompactFollowUp(item, itemIndex)}
+                afterReply={
+                  inlineWork &&
+                  item.type === "block" &&
+                  item.block.role === "user" &&
+                  itemIndex > 0 &&
+                  !isCompactFollowUp(items[itemIndex - 1], itemIndex - 1)
+                }
                 stackedOnPrevious={
                   itemIndex === 0
                     ? stackedOnPreviousTurn
@@ -2298,6 +2305,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
   layout,
   bubbleTail = false,
   compactFollowUp = false,
+  afterReply = false,
   stackedOnPrevious = false,
   delivery,
   onRetryMessage,
@@ -2327,6 +2335,8 @@ const TranscriptBlock = memo(function TranscriptBlock({
   layout: TranscriptLayout;
   bubbleTail?: boolean;
   compactFollowUp?: boolean;
+  /** True when a mid-turn follow-up sits below an earlier visible reply. */
+  afterReply?: boolean;
   /** True when this message stacks onto the one above it. */
   stackedOnPrevious?: boolean;
   delivery?: MessageDelivery;
@@ -2363,6 +2373,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
         layout={layout}
         bubbleTail={bubbleTail}
         compactFollowUp={compactFollowUp}
+        afterReply={afterReply}
         stackedOnPrevious={stackedOnPrevious}
         delivery={delivery}
         onRetryMessage={onRetryMessage}
@@ -2552,6 +2563,7 @@ function UserMessageBlock({
   layout,
   bubbleTail = false,
   compactFollowUp = false,
+  afterReply = false,
   stackedOnPrevious = false,
   delivery,
   onRetryMessage,
@@ -2568,6 +2580,7 @@ function UserMessageBlock({
   layout: TranscriptLayout;
   bubbleTail?: boolean;
   compactFollowUp?: boolean;
+  afterReply?: boolean;
   stackedOnPrevious?: boolean;
   delivery?: MessageDelivery;
   onRetryMessage?: (blockId: string) => void;
@@ -2600,10 +2613,14 @@ function UserMessageBlock({
   const chat = layout === "chat";
   const messageAt = block.sentAt ?? block.startedAt;
   const chatSpacing = compactFollowUp
-    ? "pt-1 pb-0"
-    : bubbleTail && (block.sentAt != null || stackedOnPrevious)
-      ? "pt-1 pb-5"
-      : "pt-1.5 pb-5";
+    ? afterReply
+      ? "pt-5 pb-0"
+      : "pt-1 pb-0"
+    : afterReply
+      ? "pt-5 pb-5"
+      : bubbleTail && (block.sentAt != null || stackedOnPrevious)
+        ? "pt-1 pb-5"
+        : "pt-1.5 pb-5";
   // A Irgat's chat shows sent images above the bubble, like photos in a
   // messaging app; only other files stay inside it.
   const photos =

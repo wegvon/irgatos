@@ -553,9 +553,9 @@ export function groupIrgatTurnItems(
     undeliveredMessageIds?: ReadonlySet<string>;
   },
 ): TurnItem[] {
-  // Read the original order before moving user bubbles above the work. Once
-  // the user joins in, hiding subsequent replies makes a delivered message
-  // look ignored. Queued or failed messages have not reached the agent yet.
+  // Once the user joins a running turn, hiding subsequent replies makes a
+  // delivered message look ignored. Queued or failed messages have not reached
+  // the agent yet.
   const followUpReplies = new Set<string>();
   let interactive = false;
   for (const block of blocks) {
@@ -570,11 +570,7 @@ export function groupIrgatTurnItems(
       interactive = true;
     if (interactive && isProseBlock(block)) followUpReplies.add(block.id);
   }
-  // Keep the user's messages together above the work, without mutating history.
-  const items = groupTurnItems([
-    ...blocks.filter((block) => block.role === "user"),
-    ...blocks.filter((block) => block.role !== "user"),
-  ]);
+  const items = groupTurnItems(blocks);
   const start = items.findIndex(
     (item) => item.type !== "block" || item.block.role !== "user",
   );
@@ -606,37 +602,73 @@ export function groupIrgatTurnItems(
     )
       end = index;
   }
-  if (end < start) return items;
 
-  const grouped: TurnItem[] = [];
-  let work: Block[] = [];
-  const flush = () => {
-    if (work.length) grouped.push({ type: "activity", blocks: work });
-    work = [];
-  };
-  items.forEach((item, index) => {
-    if (
-      index >= start &&
-      index <= end &&
-      !(item.type === "block" && item.block.irgatProjectAccess) &&
-      !(item.type === "block" && item.block.irgatProposal) &&
-      !(item.type === "block" && item.block.secretRequest) &&
-      !(item.type === "block" && item.block.secretApproval) &&
-      !(item.type === "block" && followUpReplies.has(item.block.id)) &&
-      // A reply already delivered before background work resumed stays put.
-      !(boundary < items.length && index === boundary - 1) &&
-      (item.type !== "block" ||
-        isAsideProse(item.block) ||
-        isToolBlock(item.block))
-    ) {
-      work.push(...(item.type === "block" ? [item.block] : item.blocks));
-    } else {
-      flush();
-      grouped.push(item);
+  let grouped: TurnItem[];
+  if (end < start) {
+    grouped = items;
+  } else {
+    grouped = [];
+    let work: Block[] = [];
+    const flush = () => {
+      if (work.length) grouped.push({ type: "activity", blocks: work });
+      work = [];
+    };
+    items.forEach((item, index) => {
+      if (
+        index >= start &&
+        index <= end &&
+        !(item.type === "block" && item.block.role === "user") &&
+        !(item.type === "block" && item.block.irgatProjectAccess) &&
+        !(item.type === "block" && item.block.irgatProposal) &&
+        !(item.type === "block" && item.block.secretRequest) &&
+        !(item.type === "block" && item.block.secretApproval) &&
+        !(item.type === "block" && followUpReplies.has(item.block.id)) &&
+        // A reply already delivered before background work resumed stays put.
+        !(boundary < items.length && index === boundary - 1) &&
+        (item.type !== "block" ||
+          isAsideProse(item.block) ||
+          isToolBlock(item.block))
+      ) {
+        work.push(...(item.type === "block" ? [item.block] : item.blocks));
+      } else {
+        flush();
+        grouped.push(item);
+      }
+    });
+    flush();
+  }
+  return hoistPreReplyUsers(grouped);
+}
+
+/**
+ * Keep follow-up user bubbles stacked above the leading silent work while no
+ * visible reply, card, or approval has landed yet. Once anything visible
+ * appears, later follow-ups stay in chronological order below it.
+ */
+function hoistPreReplyUsers(items: TurnItem[]): TurnItem[] {
+  const leadingUsers: TurnItem[] = [];
+  const leadingWork: Block[] = [];
+  let split = 0;
+  while (split < items.length) {
+    const item = items[split];
+    if (item.type === "block" && item.block.role === "user") {
+      leadingUsers.push(item);
+      split += 1;
+      continue;
     }
-  });
-  flush();
-  return grouped;
+    if (item.type === "activity" && !item.blocks.some(needsApproval)) {
+      leadingWork.push(...item.blocks);
+      split += 1;
+      continue;
+    }
+    break;
+  }
+  if (leadingUsers.length === 0 || leadingWork.length === 0) return items;
+  return [
+    ...leadingUsers,
+    { type: "activity", blocks: leadingWork },
+    ...items.slice(split),
+  ];
 }
 
 /**

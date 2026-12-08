@@ -290,7 +290,7 @@ describe("groupIrgatTurnItems", () => {
     ]);
   });
 
-  it("keeps replies after mid-turn follow-ups visible while tools continue", () => {
+  it("keeps replies after mid-turn follow-ups visible while tools continue and preserves chronological order", () => {
     const blocks: Block[] = [
       { id: "user", role: "user", text: "Review the PR" },
       note("intro", "I will inspect the files."),
@@ -306,14 +306,36 @@ describe("groupIrgatTurnItems", () => {
       const items = groupIrgatTurnItems(blocks, { live });
       expect(
         items.flatMap((item) =>
-          item.type === "block" && item.block.role === "assistant"
-            ? [item.block.text]
-            : [],
+          item.type === "block" ? [item.block.id] : [],
         ),
-      ).toEqual([
-        "I am checking browser security.",
-        "Stopping the background review now.",
-      ]);
+      ).toEqual(["user", "status", "status-reply", "stop", "stop-reply"]);
+    }
+  });
+
+  it("keeps a steered follow-up below an already-visible reply instead of hoisting it to the top", () => {
+    const firstReply =
+      "Tamam: sunucuya Ubuntu 24.04 kuruluyor.\n\n1. Güncellemeleri kuracağım.\n2. Güvenliği sıkılaştıracağım.";
+    const secondReply =
+      "Kurulumu takip etmeyi bıraktım; sen haber verdiğinde devam edeceğim.";
+    const background: Block = {
+      ...shell("watch"),
+      tool: { kind: "shell", status: "completed", background: true },
+    };
+    const blocks: Block[] = [
+      { id: "initial", role: "user", text: "Yeni sunucumuz geldi.", startedAt: 1 },
+      shell("ovh"),
+      note("first-reply", firstReply),
+      background,
+      { id: "steer", role: "user", text: "Ben bitince sana bilgi veririm.", sentAt: 20 },
+      note("second-reply", secondReply),
+    ];
+    for (const live of [true, false]) {
+      const items = groupIrgatTurnItems(blocks, { live });
+      expect(
+        items.flatMap((item) =>
+          item.type === "block" ? [item.block.id] : [],
+        ),
+      ).toEqual(["initial", "first-reply", "steer", "second-reply"]);
     }
   });
 
