@@ -1587,12 +1587,13 @@ pub(crate) fn local_engine_event<R: tauri::Runtime>(app: &AppHandle<R>, session_
     broadcast(&host.events, &events);
 }
 
+fn use_local_engine<R: tauri::Runtime>(app: &AppHandle<R>, action: &str, running: bool) -> bool {
+    app.get_webview_window(WINDOW).is_none() && ENGINE_ACTIONS.contains(&action) && running
+}
+
 /// Hands one API call to the main window and waits for its answer.
 fn relay(app: &AppHandle, inner: &Arc<Mutex<Inner>>, action: String, input: Value) -> Value {
-    if app.get_webview_window(WINDOW).is_none()
-        && ENGINE_ACTIONS.contains(&action.as_str())
-        && crate::local_engine::running(app)
-    {
+    if use_local_engine(app, &action, crate::local_engine::running(app)) {
         return match local_action(app, &action, input) {
             Ok(result) => json!({"ok":true,"result":result}),
             Err(error) => json!({"ok":false,"error":error}),
@@ -2856,6 +2857,9 @@ mod tests {
     fn headless_web_actions_use_host_rpc_without_a_main_window() {
         let app = tauri::test::mock_app();
         assert!(app.handle().get_webview_window(WINDOW).is_none());
+        assert!(use_local_engine(app.handle(), "overview", true));
+        assert!(!use_local_engine(app.handle(), "overview", false));
+        assert!(!use_local_engine(app.handle(), "mail", true));
         let mut engine = FakeEngine::new();
         let overview = engine_action(&mut engine, "overview", json!({})).unwrap();
         assert_eq!(overview["needsYou"][0]["sessionId"], "s1");
