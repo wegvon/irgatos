@@ -1085,6 +1085,10 @@ async fn await_reply(
     ))
 }
 
+fn use_local_engine<R: tauri::Runtime>(app: &AppHandle<R>, kind: &str, running: bool) -> bool {
+    app.get_webview_window(WINDOW).is_none() && kind != "pair" && running
+}
+
 impl WindowBackend {
     /// Hands a request to the main window; its answer, or an error the phone can show.
     fn ask(
@@ -1092,10 +1096,7 @@ impl WindowBackend {
         mut request: Request,
         wait: Duration,
     ) -> BoxFuture<'static, Result<Value, ApiError>> {
-        if self.app.get_webview_window(WINDOW).is_none()
-            && request.kind != "pair"
-            && crate::local_engine::running(&self.app)
-        {
+        if use_local_engine(&self.app, request.kind, crate::local_engine::running(&self.app)) {
             let app = self.app.clone();
             return Box::pin(async move {
                 tauri::async_runtime::spawn_blocking(move || {
@@ -1712,6 +1713,10 @@ mod tests {
         let app = tauri::test::mock_app();
         let app = app.handle();
         assert!(app.get_webview_window(WINDOW).is_none());
+        assert!(use_local_engine(app, "call", true));
+        assert!(use_local_engine(app, "catchUp", true));
+        assert!(!use_local_engine(app, "pair", true));
+        assert!(!use_local_engine(app, "call", false));
         let fake = crate::local_engine::surface_test_support::FakeSurfaceHost::start();
         app.manage(PhoneLinkHost::default());
         let host = app.state::<PhoneLinkHost>();
