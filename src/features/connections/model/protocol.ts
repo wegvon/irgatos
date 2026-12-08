@@ -162,6 +162,8 @@ export type HostCommand =
       runtimeMode: RuntimeMode;
       /** Named Claude credential profile; absent uses the default login. */
       providerAccountId?: string;
+      /** Provider conversation to continue (a desktop chat moving to the host). */
+      resumeProviderSessionId?: string;
     }
   | {
       type: "configure";

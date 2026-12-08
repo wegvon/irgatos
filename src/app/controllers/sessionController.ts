@@ -1,4 +1,15 @@
 import {
+  respondSessionApproval,
+  steerSessionTurn,
+} from "../../features/local-engine/model/localEngineRouting";
+import {
+  type LocalEngineHarness,
+  localEngineTransport,
+  mergeLocalEngineTurn,
+  prepareLocalEngineResume,
+  routesToLocalEngine,
+} from "../../features/local-engine/model/localEngineTransport";
+import {
   type LinkedWorkItemPanelState,
   currentWorkspace,
   filesInWorkspaceTabs,
@@ -55,12 +66,10 @@ import {
   isLiveHarness,
   promoteLastAssistantToPlan,
   sendHarnessTurn,
-  steerHarnessTurn,
   stopHarnessSession,
   stopStreaming,
   pickTextHarness,
   runHarnessTextPrompt,
-  respondHarnessApproval,
   type ApprovalDecision,
   bindHarnessSession,
   applyHarnessEvent,
@@ -1243,7 +1252,7 @@ export function submitSessionTurn(
         };
       },
       steer: (prepared) =>
-        steerHarnessTurn({
+        steerSessionTurn({
           harness: current.harness,
           sessionId,
           cwd: initialWorkCwd,
@@ -1398,7 +1407,7 @@ export function submitSessionTurn(
         }),
       }),
       steer: (prepared) =>
-        steerHarnessTurn({
+        steerSessionTurn({
           harness: current.harness,
           sessionId,
           cwd: initialWorkCwd,
@@ -2027,6 +2036,33 @@ export function submitSessionTurn(
     let buildSucceeded = false;
     try {
       const prepared = await prepareAttachments(attachments);
+      // A Claude, Antigravity or Vibe chat runs in the desktop's local engine
+      // when it is on. Turns that need this window's app access, a provider
+      // rewind or orchestration stay with the in-window adapters.
+      const engineTurn =
+        routesToLocalEngine(current) &&
+        !editedResend &&
+        !irgat &&
+        !irgatRotation &&
+        !operatorAccess &&
+        !computerAccess &&
+        !orchestrator.forSession(sessionId) &&
+        orchestrator.run(sessionId)?.status !== "active";
+      // A chat this window last ran in the engine goes back to its adapter
+      // bound to the conversation the engine moved on, so no context is lost.
+      if (!engineTurn && localEngineTransport().handBack(sessionId)) {
+        const moved =
+          sessionsRef.current.find((session) => session.id === sessionId)
+            ?.providerSessionId ?? current.providerSessionId;
+        if (moved)
+          bindHarnessSession(
+            current.harness,
+            sessionId,
+            moved,
+            workCwd,
+            providerAccountId,
+          );
+      }
       const prompt =
         intent === "build" && approvedPlan
           ? buildPlanPrompt(approvedPlan.text)
@@ -2108,29 +2144,66 @@ export function submitSessionTurn(
         }
       }
       const sendTurn = (text: string, turnAttachments = prepared) =>
-        sendHarnessTurn({
-          harness: current.harness,
-          sessionId,
-          cwd: workCwd,
-          model: current.model,
-          modelSettings: current.modelSettings,
-          providerAccountId,
-          runtimeMode: current.runtimeMode,
-          ephemeral: current.ephemeral === true,
-          codexStore: irgat ? "irgat" : undefined,
-          intent: intent === "orchestrate" ? "plan" : intent,
-          // A /operator user turn enables app access for this thread;
-          // orchestration leads retain their separate control access.
-          controlsAgents:
-            operatorAccess ||
-            computerAccess ||
-            orchestrator.run(sessionId)?.status === "active",
-          appAccess: operatorAccess || computerAccess,
-          text,
-          attachments: turnAttachments,
-          ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
-          onEvent: routeTurnEvent,
-        });
+        engineTurn
+          ? localEngineTransport()
+              .runTurn({
+                sessionId,
+                projectCwd: current.cwd,
+                cwd: workCwd,
+                harness: current.harness as LocalEngineHarness,
+                model: current.model,
+                modelSettings: current.modelSettings,
+                runtimeMode: current.runtimeMode,
+                providerAccountId,
+                providerSessionId:
+                  sessionsRef.current.find(
+                    (session) => session.id === sessionId,
+                  )?.providerSessionId ?? current.providerSessionId,
+                text,
+                attachments: turnAttachments,
+                intent: intent === "orchestrate" ? "plan" : intent,
+                onEvent: routeTurnEvent,
+                onUpdate: (update) => {
+                  if (turnGen.current.get(sessionId) !== gen) return;
+                  flushHarnessEvents();
+                  setSessions((prev) =>
+                    prev.map((session) =>
+                      session.id === sessionId
+                        ? mergeLocalEngineTurn(session, update)
+                        : session,
+                    ),
+                  );
+                },
+              })
+              .then(({ text: reply }) => {
+                // The reply arrives as blocks, not deltas: a delegating caller
+                // still gets its text.
+                if (options?.onSettled && reply)
+                  controlText = (controlText + reply + "\n").slice(-20_000);
+              })
+          : sendHarnessTurn({
+              harness: current.harness,
+              sessionId,
+              cwd: workCwd,
+              model: current.model,
+              modelSettings: current.modelSettings,
+              providerAccountId,
+              runtimeMode: current.runtimeMode,
+              ephemeral: current.ephemeral === true,
+              codexStore: irgat ? "irgat" : undefined,
+              intent: intent === "orchestrate" ? "plan" : intent,
+              // A /operator user turn enables app access for this thread;
+              // orchestration leads retain their separate control access.
+              controlsAgents:
+                operatorAccess ||
+                computerAccess ||
+                orchestrator.run(sessionId)?.status === "active",
+              appAccess: operatorAccess || computerAccess,
+              text,
+              attachments: turnAttachments,
+              ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
+              onEvent: routeTurnEvent,
+            });
       const handoffTranscript =
         wrap && !rawCommand
           ? await saveHandoffTranscript({
@@ -3625,7 +3698,7 @@ export function answerApproval(
         ? sessionsRef.current.find((s) => s.id === relay.runId)
         : undefined;
       if (relay && run)
-        respondHarnessApproval(run.harness, run.id, relay.requestId, decision);
+        respondSessionApproval(run.harness, run.id, relay.requestId, decision);
       decideIrgatBlockRef.current(
         sessionId,
         asked.id,
@@ -3638,7 +3711,7 @@ export function answerApproval(
     remoteSessionActions(sessionId)?.approve(requestId, decision);
     return;
   }
-  respondHarnessApproval(session.harness, sessionId, requestId, decision);
+  respondSessionApproval(session.harness, sessionId, requestId, decision);
 }
 
 export type RemoveSessionWorktreeContext = {
@@ -4566,6 +4639,9 @@ export function stopSessionTurn(
   const session = sessionsRef.current.find((s) => s.id === sessionId);
   turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
   flushHarnessEvents();
+  // A turn the local engine runs is stopped there; its in-window adapters
+  // are idle, so stopping them below changes nothing.
+  localEngineTransport().cancel(sessionId);
   const cancelling = Promise.all(
     (session ? sessionChildHarnesses(session) : []).map(async (id) => {
       try {
@@ -4677,6 +4753,87 @@ export async function takeOverKeptSessionTurn(
         const irgatReports = takeIrgatReport(sessionId);
         if (finished && !isHabitRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
+      }, 0);
+      notifyReviewChanged(sessionId);
+      notifyGitChanged(workCwd);
+      nudgeWorkspace(workCwd);
+      nudgeWatchedFiles();
+    }
+  }
+}
+
+/**
+ * Follow a turn the local engine kept running while this chat's window was
+ * closed: what it produced is shown again from the engine, then live, and the
+ * turn ends like any other. Resolves false when the engine has no running
+ * turn for the chat.
+ */
+export async function takeOverLocalEngineTurn(
+  ctx: TakeOverKeptSessionTurnContext,
+  sessionId: string,
+): Promise<boolean> {
+  const {
+    sessionsRef,
+    setSessions,
+    turnGen,
+    enqueueHarnessEvent,
+    flushHarnessEvents,
+    activeSessionIdRef,
+  } = ctx;
+  const session = sessionsRef.current.find((s) => s.id === sessionId);
+  if (!session || session.busy || !routesToLocalEngine(session)) return false;
+  const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
+  const workCwd = sessionWorkCwd(session);
+  let attached = false;
+  try {
+    return await localEngineTransport().resume(session, {
+      onAttached: () => {
+        attached = true;
+        turnGen.current.set(sessionId, gen);
+        sessionsRef.current = sessionsRef.current.map((s) =>
+          s.id === sessionId ? prepareLocalEngineResume(s) : s,
+        );
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? prepareLocalEngineResume(s) : s,
+          ),
+        );
+      },
+      onEvent: (event) => {
+        if (turnGen.current.get(sessionId) === gen)
+          enqueueHarnessEvent(sessionId, event);
+      },
+      onUpdate: (update) => {
+        if (turnGen.current.get(sessionId) !== gen) return;
+        flushHarnessEvents();
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? mergeLocalEngineTurn(s, update) : s,
+          ),
+        );
+      },
+    });
+  } catch (error) {
+    if (attached && turnGen.current.get(sessionId) === gen)
+      enqueueHarnessEvent(sessionId, {
+        type: "session.error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    return attached;
+  } finally {
+    if (attached && turnGen.current.get(sessionId) === gen) {
+      flushHarnessEvents();
+      await flushSessionCheckpoint(sessionId);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
+      );
+      window.setTimeout(() => {
+        const finished = sessionsRef.current.find((s) => s.id === sessionId);
+        if (finished && !isHabitRun(sessionId))
+          void announceSessionFinished(
+            finished,
+            sessionId === activeSessionIdRef.current,
+          );
       }, 0);
       notifyReviewChanged(sessionId);
       notifyGitChanged(workCwd);

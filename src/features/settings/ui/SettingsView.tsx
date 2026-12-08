@@ -43,6 +43,11 @@ import {
 } from "react";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
+  localEngineStatus,
+  setLocalEngineEnabled,
+  type LocalEngineStatus,
+} from "../../local-engine/model/localEngine";
+import {
   ColorPickerPopover,
   ColorSwatchRow,
 } from "../../../shared/ui/ColorPickerPopover";
@@ -419,6 +424,9 @@ import {
   loadNewChatWorktree,
   saveNewChatWorktree,
   subscribeNewChatWorktree,
+  loadLocalEngineMode,
+  saveLocalEngineMode,
+  subscribeLocalEngineMode,
   saveClaudeHooks,
   saveIdleAgentLimit,
   IDLE_AGENT_LIMITS,
@@ -716,6 +724,7 @@ export function SettingsView({
               ) : null}
               {section === "connections" ? (
                 <>
+                  <LocalEngineSettings />
                   <ConnectionsSettings />
                   <WebAccessSettings />
                   <PhoneLinkSettings />
@@ -5645,6 +5654,72 @@ function Group({
         {children}
       </div>
     </section>
+  );
+}
+
+function localEngineSummary(status: LocalEngineStatus | null, on: boolean) {
+  if (!on) return "Off: chats run in this window, as before.";
+  if (!status || status.state === "starting") return "Starting…";
+  if (status.state === "running")
+    return `Running on 127.0.0.1:${status.port}.`;
+  return status.error ?? "Stopped. It starts with the next chat turn.";
+}
+
+/** Runs local Claude, Antigravity and Vibe chats in the bundled host, which
+ * keeps them going while windows close. Off by default and reversible. */
+function LocalEngineSettings() {
+  const on = useSyncExternalStore(
+    subscribeLocalEngineMode,
+    loadLocalEngineMode,
+    () => false,
+  );
+  const [status, setStatus] = useState<LocalEngineStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let disposed = false;
+    const read = () =>
+      void localEngineStatus()
+        .then((next) => !disposed && setStatus(next))
+        .catch(() => undefined);
+    read();
+    const timer = window.setInterval(read, 3_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+  const change = (next: boolean) => {
+    saveLocalEngineMode(next);
+    setBusy(true);
+    void setLocalEngineEnabled(next)
+      .then(setStatus)
+      .catch((error: unknown) =>
+        setStatus({
+          enabled: next,
+          state: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Group title="Local engine">
+      <Row
+        id="local-engine"
+        label="Run local chats in the background engine"
+        description="Claude, Antigravity and Vibe chats in local projects run in Irgatos Host on this Mac, on a private loopback port, so a turn keeps going when its window closes and continues when you open it again. Chat history stays where it is. Turn it off to go back to running chats in the window."
+      >
+        <span className="text-[12px] text-content/45">
+          {localEngineSummary(status, on)}
+        </span>
+        <Toggle
+          label="Run local chats in the background engine"
+          on={on}
+          disabled={busy}
+          onChange={change}
+        />
+      </Row>
+    </Group>
   );
 }
 

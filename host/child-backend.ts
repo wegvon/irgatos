@@ -30,6 +30,9 @@ export type HostChildOptions = {
   app?: HostEndpointGrant;
   /** Git hooks directory every agent commit runs through (commit_guard). */
   commitGuardHooks?: string;
+  /** JSON file of the desktop's shared MCP bridge launches (Settings > MCP),
+   * kept current by the desktop that started this host. */
+  sharedMcpFile?: string;
 };
 
 /** Variables only the host process reads; children never inherit them. */
@@ -39,6 +42,7 @@ export const HOST_ONLY_ENV = [
   "IRGAT_HOST_APP_ENDPOINT",
   "IRGAT_HOST_APP_TOKEN",
   "IRGAT_HOST_COMMIT_GUARD_HOOKS",
+  "IRGAT_HOST_SHARED_MCP_FILE",
 ] as const;
 
 function grant(endpoint?: string, token?: string): HostEndpointGrant | undefined {
@@ -54,6 +58,9 @@ export function hostChildOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): H
     ...(app ? { app } : {}),
     ...(env.IRGAT_HOST_COMMIT_GUARD_HOOKS
       ? { commitGuardHooks: env.IRGAT_HOST_COMMIT_GUARD_HOOKS }
+      : {}),
+    ...(env.IRGAT_HOST_SHARED_MCP_FILE
+      ? { sharedMcpFile: env.IRGAT_HOST_SHARED_MCP_FILE }
       : {}),
   };
 }
@@ -313,6 +320,8 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_spawn":
         return (await this.start(id, args)) as T;
+      case "shared_mcp_specs":
+        return (await this.sharedMcp()) as T;
       case "harness_write": {
         const child = this.children.get(id);
         if (!child || child.stdin.destroyed)
@@ -338,6 +347,18 @@ export class HostChildBackend implements ChildBackend {
         return undefined as T;
       default:
         throw new Error(`Unsupported headless process operation: ${command}`);
+    }
+  }
+
+  /** A remote host has no desktop bridge, so it shares nothing; a local
+   * engine reads what its desktop shares. */
+  private async sharedMcp(): Promise<unknown[]> {
+    if (!this.options.sharedMcpFile) return [];
+    try {
+      const value: unknown = JSON.parse(await readFile(this.options.sharedMcpFile, "utf8"));
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
     }
   }
 

@@ -7,8 +7,20 @@ const MAX_BYTES = 20 * 1024 * 1024;
 // Keep each request well below the host's 4 MiB JSON limit.
 const CHUNK_CHARS = 4 * Math.floor((512 * 1024) / 3);
 
-export async function uploadRemoteAttachments(
+export function uploadRemoteAttachments(
   machineId: string,
+  attachments: Attachment[],
+): Promise<RemoteAttachment[]> {
+  return uploadHostAttachments(
+    (method, params) => remoteRequest(machineId, method, params),
+    attachments,
+  );
+}
+
+/** Uploads to any host reached through `request` (a remote machine, or the
+ * desktop's local engine). */
+export async function uploadHostAttachments(
+  request: <T>(method: "attachments.upload", params: unknown) => Promise<T>,
   attachments: Attachment[],
 ): Promise<RemoteAttachment[]> {
   if (attachments.length > 20) throw new Error("Too many attachments");
@@ -27,7 +39,7 @@ export async function uploadRemoteAttachments(
       throw new Error(`Cannot read ${file.name} for remote upload`);
     let offset = 0;
     if (data.length === 0) {
-      await remoteRequest(machineId, "attachments.upload", {
+      await request("attachments.upload", {
         id: file.id,
         offset: 0,
         size: file.size,
@@ -36,8 +48,7 @@ export async function uploadRemoteAttachments(
     }
     for (let index = 0; index < data.length; index += CHUNK_CHARS) {
       const chunk = data.slice(index, index + CHUNK_CHARS);
-      const reply = await remoteRequest<{ offset: number }>(
-        machineId,
+      const reply = await request<{ offset: number }>(
         "attachments.upload",
         {
           id: file.id,

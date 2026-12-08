@@ -151,3 +151,21 @@ it("forks a Claude transcript up to a kept turn, as the desktop does", async () 
   expect(await forkClaudeTranscript({ providerSessionId: "missing" })).toBeNull();
   await expect(forkClaudeTranscript({ providerSessionId: "../x" })).rejects.toThrow("Invalid");
 });
+
+it("shares the desktop's MCP servers only with a local engine", async () => {
+  const directory = temp("irgat-shared-mcp-");
+  const file = join(directory, "shared-mcp.json");
+  const launch = { name: "executor", command: "/app/irgatos", args: ["mcp-bridge", "1"], env: [["IRGAT_MCP_TOKEN", "t"]] };
+  writeFileSync(file, JSON.stringify([launch]));
+  const options = hostChildOptionsFromEnv({ IRGAT_HOST_SHARED_MCP_FILE: file });
+  expect(options).toEqual({ sharedMcpFile: file });
+  expect(await new HostChildBackend({}, options).invoke("shared_mcp_specs")).toEqual([launch]);
+  // A remote host has no desktop bridge.
+  expect(await new HostChildBackend().invoke("shared_mcp_specs")).toEqual([]);
+  writeFileSync(file, "not json");
+  expect(await new HostChildBackend({}, options).invoke("shared_mcp_specs")).toEqual([]);
+  // The file's path never reaches a provider process.
+  expect(providerChildEnv({ IRGAT_HOST_SHARED_MCP_FILE: file }, undefined)).not.toHaveProperty(
+    "IRGAT_HOST_SHARED_MCP_FILE",
+  );
+});

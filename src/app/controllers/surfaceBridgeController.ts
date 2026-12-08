@@ -5,6 +5,11 @@
  * the same live state, fed in through one place.
  */
 import {
+  respondSessionApproval,
+  respondSessionQuestion,
+  steerSessionTurn,
+} from "../../features/local-engine/model/localEngineRouting";
+import {
   useEffect,
   useRef,
   type Dispatch,
@@ -204,9 +209,6 @@ import {
   canSteerHarness,
   forgetHarnessSession,
   isLiveHarness,
-  respondHarnessApproval,
-  respondHarnessQuestion,
-  steerHarnessTurn,
   stopHarnessSession,
 } from "../../integrations/harness";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
@@ -1739,7 +1741,7 @@ export function bindOrchestrator(ctx: OrchestratorBindingContext): void {
       );
       sessionsRef.current = next;
       setSessions(next);
-      await steerHarnessTurn({
+      await steerSessionTurn({
         harness: session.harness,
         sessionId: id,
         cwd: sessionWorkCwd(session),
@@ -1751,12 +1753,12 @@ export function bindOrchestrator(ctx: OrchestratorBindingContext): void {
     respondApproval: (id, requestId, decision) => {
       const session = sessionsRef.current.find((entry) => entry.id === id);
       if (session)
-        respondHarnessApproval(session.harness, id, requestId, decision);
+        respondSessionApproval(session.harness, id, requestId, decision);
     },
     answerQuestion: (id, requestId, reply) => {
       const session = sessionsRef.current.find((entry) => entry.id === id);
       if (session)
-        respondHarnessQuestion(session.harness, id, requestId, reply);
+        respondSessionQuestion(session.harness, id, requestId, reply);
     },
     stop: async (id) => {
       const session = sessionsRef.current.find((entry) => entry.id === id);

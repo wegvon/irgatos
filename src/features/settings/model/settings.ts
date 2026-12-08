@@ -328,6 +328,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "lightpanda headless browser cdp habits background research scraping playwright",
   },
   {
+    id: "local-engine",
+    section: "connections",
+    label: "Local engine",
+    keywords:
+      "local engine host background loopback claude antigravity vibe keep running window closed",
+  },
+  {
     id: "new-chat-worktree",
     section: "worktrees",
     label: "Start new chats in a worktree",
@@ -1151,6 +1158,31 @@ export function subscribeNewChatWorktree(onStoreChange: () => void) {
   window.addEventListener(NEW_CHAT_WORKTREE_CHANGE_EVENT, onStoreChange);
   return () =>
     window.removeEventListener(NEW_CHAT_WORKTREE_CHANGE_EVENT, onStoreChange);
+}
+
+const LOCAL_ENGINE_MODE_KEY = "irgat.localEngineMode";
+
+/** Fired on `window` when the local engine is turned on or off. */
+export const LOCAL_ENGINE_MODE_CHANGE_EVENT = "irgat:local-engine-mode-change";
+
+/** Whether local Claude, Antigravity and Vibe chats run in the desktop's
+ * bundled host instead of this window. Off by default until it replaces the
+ * in-window adapters; turning it off falls straight back to them. */
+export function loadLocalEngineMode(): boolean {
+  return readFlag(LOCAL_ENGINE_MODE_KEY) ?? false;
+}
+
+export function saveLocalEngineMode(value: boolean) {
+  writeFlag(LOCAL_ENGINE_MODE_KEY, value);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(LOCAL_ENGINE_MODE_CHANGE_EVENT));
+}
+
+export function subscribeLocalEngineMode(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(LOCAL_ENGINE_MODE_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(LOCAL_ENGINE_MODE_CHANGE_EVENT, onStoreChange);
 }
 
 const IRGATS_ENABLED_KEY = "irgat.monosEnabled";
