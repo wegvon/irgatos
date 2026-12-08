@@ -23,7 +23,7 @@ const SSE_END_EVENT: &str = "harness-sse-end";
 
 const DEFAULT_PROVIDER_ACCOUNT_ID: &str = "default";
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessAccount {
     provider: String,
@@ -1021,7 +1021,16 @@ pub fn harness_spawn(
     #[cfg(unix)]
     let kept = match keep {
         Some(true) if binary_provider.as_deref() == Some("claude") => {
-            Some(crate::kept::prepare(&app, &session_id)?)
+            let files = crate::kept::prepare(&app, &session_id)?;
+            let meta = crate::kept::Meta {
+                cwd: workdir.clone(),
+                account: account.clone(),
+            };
+            if let Err(e) = files.save_meta(&meta) {
+                crate::kept::discard_dir(&files.dir);
+                return Err(format!("Could not prepare the kept chat: {e}"));
+            }
+            Some(files)
         }
         _ => None,
     };
@@ -1366,6 +1375,27 @@ pub struct KeptAttach {
     inputs: Vec<String>,
 }
 
+/// The agent as it was started, so the worktree it runs in stays guarded and
+/// ending its account ends it too.
+fn reattached_child(
+    resume: &crate::kept::Resume,
+    stdin: Box<dyn Write + Send>,
+    stop: Arc<AtomicBool>,
+) -> LiveChild {
+    let (cwd, account) = match &resume.meta {
+        Some(meta) => (meta.cwd.clone(), meta.account.clone()),
+        // Started by an app that did not record them.
+        None => (std::env::current_dir().unwrap_or_default(), None),
+    };
+    LiveChild {
+        cwd,
+        stdin: Mutex::new(stdin),
+        pid: resume.pid,
+        account,
+        kept: Some(stop),
+    }
+}
+
 /// Takes over a Claude chat a previous app left running: its output from the
 /// start of the current turn arrives as ordinary harness lines, then live.
 #[tauri::command]
@@ -1377,7 +1407,6 @@ pub fn harness_reattach(
     let resume = crate::kept::resume(&app, &session_id)?;
     let stdin = crate::kept::Input::open(&resume.files)
         .map_err(|e| format!("Could not reach the running chat: {e}"))?;
-    let cwd = std::env::current_dir().unwrap_or_default();
     let (epoch, kill_all, prev) = host.begin_spawn(&session_id);
     if let Some(prev) = prev {
         if prev.pid != resume.pid {
@@ -1388,13 +1417,7 @@ pub fn harness_reattach(
         }
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let live = Arc::new(LiveChild {
-        cwd,
-        stdin: Mutex::new(Box::new(stdin)),
-        pid: resume.pid,
-        account: None,
-        kept: Some(stop.clone()),
-    });
+    let live = Arc::new(reattached_child(&resume, Box::new(stdin), stop.clone()));
     if host.install_spawn(session_id.clone(), epoch, kill_all, live).is_some() {
         return Err(SPAWN_CANCELLED.to_string());
     }
@@ -3719,6 +3742,75 @@ mod tests {
     fn reap(mut child: std::process::Child) {
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn a_reattached_kept_chat_keeps_its_worktree_and_account() {
+        let root = std::env::temp_dir().join(format!("irgat-reattach-{}", uuid::Uuid::new_v4()));
+        let worktree = root.join("worktree");
+        let files = crate::kept::Files {
+            dir: root.join("kept"),
+        };
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&files.dir).unwrap();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test process");
+        let pid = child.id();
+        let stdin = child.stdin.take().unwrap();
+        let account = HarnessAccount {
+            provider: "claude".into(),
+            id: "work".into(),
+        };
+        // What `harness_spawn` records, read back by the next app.
+        files.save_pid(pid);
+        files
+            .save_meta(&crate::kept::Meta {
+                cwd: worktree.clone(),
+                account: Some(account.clone()),
+            })
+            .unwrap();
+        let resume = crate::kept::resume_files(files.clone()).unwrap();
+
+        let host = HarnessHost::new();
+        let (epoch, kill_all, _) = host.begin_spawn("kept");
+        let live = reattached_child(&resume, Box::new(stdin), Arc::new(AtomicBool::new(false)));
+        assert_eq!(live.account.as_ref(), Some(&account));
+        assert!(host
+            .install_spawn("kept".into(), epoch, kill_all, Arc::new(live))
+            .is_none());
+        assert!(host.has_working_dir(&worktree));
+        assert!(!host.has_working_dir(&root.join("other")));
+
+        host.kill_account("claude", "other");
+        assert!(host.has_child("kept"));
+        host.kill_account("claude", "work");
+        assert!(!host.has_child("kept"));
+        let _ = child.wait();
+        assert!(!process_alive(pid));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kept_chat_without_metadata_still_reattaches() {
+        let root = std::env::temp_dir().join(format!("irgat-reattach-{}", uuid::Uuid::new_v4()));
+        let files = crate::kept::Files { dir: root.clone() };
+        std::fs::create_dir_all(&root).unwrap();
+        files.save_pid(1);
+        let resume = crate::kept::resume_files(files).unwrap();
+        assert!(resume.meta.is_none());
+        let live = reattached_child(
+            &resume,
+            Box::new(std::io::sink()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(live.account.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
