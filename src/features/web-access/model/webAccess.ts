@@ -464,6 +464,13 @@ const UPLOAD_TTL = 60 * 60 * 1000;
 const MAX_UPLOAD_CHARS = Math.ceil(MAX_EMBED_BYTES / 3) * 4;
 
 async function receiveUpload(deps: WebAccessDeps, input: Input) {
+  if (input.release === true) {
+    const ids = Array.isArray(input.files)
+      ? input.files.filter((id): id is string => typeof id === "string")
+      : [];
+    for (const id of ids) uploads.delete(id);
+    return { released: ids.length };
+  }
   const now = Date.now();
   for (const [id, upload] of uploads)
     if (now - upload.at > UPLOAD_TTL) uploads.delete(id);

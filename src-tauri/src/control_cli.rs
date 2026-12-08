@@ -877,7 +877,7 @@ fn send(
     writeln!(
         stream,
         "{}",
-        json!({"token":token,"action":action,"input":input,"requestId":request_id,"namespace":if app_mode { "app" } else { "control" }})
+        json!({"token":token,"action":action,"input":input,"requestId":request_id,"namespace":if app_mode { "app" } else { "control" },"sessionId":std::env::var("IRGAT_SESSION_ID").ok()})
     )
     .map_err(|e| sent(e.to_string()))?;
     let mut line = String::new();
