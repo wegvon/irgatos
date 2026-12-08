@@ -13,8 +13,7 @@ import {
   outsideActionsIn,
   recordOutsideActions,
 } from "../features/irgats/model/outsideActions";
-import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
-import { appWindowTokens, hasAppWindowUserTurn } from "../features/sessions/model/appWindows";
+import { appWindowTokens } from "../features/sessions/model/appWindows";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
   browserPageContext,
@@ -39,7 +38,6 @@ import {
   setBrowserAgentHold,
   setBrowserAgentView,
 } from "../platform/tauri/browser";
-import { readIrgatConversation } from "../features/irgats/model/irgatConversation";
 import {
   resumeIrgatUsageLimit,
   switchIrgatUsageLimitAccount,
@@ -51,51 +49,21 @@ import {
   typedMessageWaits,
 } from "../features/irgats/model/irgatMessaging";
 import {
-  cancelIrgatReport,
-  dismissQueuedIrgatSessionCompletion,
   enqueueIrgatSessionCompletion,
-  expectIrgatReport,
   takeIrgatReport,
-  irgatSessionCompletionResult,
   IrgatSessionCompletionBatches,
 } from "../features/irgats/model/irgatSessionCompletion";
-import {
-  EXTERNAL_REPLY_TIMEOUT_SECS,
-  claimExternalClaudeRequest,
-  externalClaudeMarker,
-  externalClaudeName,
-  externalClaudePrompt,
-  releaseExternalClaudeRequest,
-  type ExternalClaudeSession,
-} from "../features/irgats/model/externalClaude";
 import { irgatMessagePrompt } from "../features/irgats/model/irgatDirectMessages";
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
-import { launchRemoteSession } from "../features/connections/model/remoteAgentLaunch";
 import {
-  createRemoteAgentWorktree,
-  draftRemoteAgentSession,
-  followRemoteAgentTurn,
-  listRemoteAgentSessions,
-  loadRemoteAgentSession,
-  noteRemoteAgentSession,
   remoteAgentSessionProject,
-  remoteAgentWorktrees,
-  removeRemoteAgentSession,
-  sendRemoteAgentSession,
-  stopRemoteAgentSession,
 } from "../features/connections/model/remoteAgentSessions";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { updateSessionState } from "./model/sessionState";
 import { workspaceChatTarget } from "./model/chatTarget";
-import {
-  handleAgentApp,
-  canAccessAgentAppProject,
-  canReadAgentAppSession,
-  type AppSessionListing,
-  type AppSessionPlacement,
-} from "../features/agent-app/model/agentApp";
+import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
   submitAfterProjectSync,
@@ -179,16 +147,15 @@ import {
   launchedSessionState,
   irgatLaunchesAcrossChats,
   irgatSpawnedSessions,
-  recordIrgatSpawnedSession,
   type LaunchedSessionState,
   type LaunchedSessionView,
 } from "../features/irgats/model/irgatSpawnedSessions";
-import { groupIrgatTurns } from "../features/sessions/model/transcriptActivity";
-import { approveProjectAccess, projectAccessBlock } from "../features/irgats/model/irgatProjectAccess";
+import {
+  approveProjectAccess,
+} from "../features/irgats/model/irgatProjectAccess";
 import {
   publishCardSessions,
   publishRemoteCardSessions,
-  recordIrgatCard,
 } from "../features/irgats/model/irgatCards";
 import {
   remoteLaunchedState,
@@ -196,7 +163,6 @@ import {
 } from "../features/connections/model/remoteAgentSessionStates";
 import {
   approveIrgatProposal,
-  irgatProposalBlock,
   irgatProposalOutcome,
   withLearnedRule,
 } from "../features/irgats/model/irgatProposal";
@@ -238,22 +204,7 @@ import {
 import { OPEN_BROWSER_URL_EVENT } from "../features/source-control/model/worktreeEnv";
 import {
   claimSecretsHint,
-  pendingSecretApproval,
-  pendingSecretRequest,
-  SECRET_ANSWERED_EVENT,
-  SECRET_APPROVAL_EVENT,
-  SECRET_APPROVED_EVENT,
-  SECRET_REQUEST_EVENT,
-  secretAnswerPrompt,
-  secretApprovalBlock,
-  secretApprovalPrompt,
-  settledSecretApprovals,
-  secretRequestBlock,
   secretsContext,
-  type SecretAnswer,
-  type SecretApprovalAnswer,
-  type SecretApprovalEvent,
-  type SecretRequestEvent,
 } from "../features/secrets/model/secrets";
 import { UsageFooter } from "./shell/UsageFooter";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
@@ -611,7 +562,6 @@ import {
   canReplaceSessionTitle,
   formatSessionTitle,
   sessionNeedsInput,
-  DEFAULT_RUNTIME_MODE,
   newDefaultSession,
   newSession,
   retargetSessionToProject,
@@ -629,7 +579,6 @@ import {
   type PlanBuildTarget,
   type QueuedMessage,
   type RuntimeMode,
-  type IrgatSpawnedSession,
   type Session,
   type UsageLimit,
   type WorkspaceMode,
@@ -714,7 +663,6 @@ import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { InboxResurfaceNotices } from "../features/inbox/ui/InboxResurfaceNotices";
 import {
   cancelCheckCommand,
-  completionGateStatus,
   createCompletionGateController,
   gateAppliesToTurn,
   loadProjectGate,
@@ -798,14 +746,12 @@ import {
   irgatForSession,
   irgatSessionIds as allIrgatSessionIds,
   irgatLook,
-  irgatKnownProjects,
   irgatsSnapshot,
   irgatState,
   removeIrgat,
   saveOpenIrgat,
   subscribeIrgats,
   type IrgatState,
-  irgatShowsStartedSessions,
 } from "../features/irgats/model/irgat";
 import {
   loadIrgatFiles,
@@ -813,9 +759,7 @@ import {
   planAgentContext,
   irgatContext,
   irgatTurn,
-  readAgentFile,
   recordAgentContext,
-  writeAgentFile,
 } from "../features/irgats/model/irgatFiles";
 import { useIrgatHabits } from "./hooks/useIrgatHabits";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
@@ -859,12 +803,9 @@ import {
   habitPostsContext,
   habitRunIrgat,
   isHabitRun,
-  isReadOnlyHabitRun,
   relayApproval,
   takeRelayedApproval,
-  loadHabits,
   unseenHabitPosts,
-  updateHabits,
 } from "../features/irgats/model/irgatHabits";
 import { setLiveHost } from "../features/voice/live/liveHost";
 import {
@@ -897,11 +838,9 @@ import {
 } from "../features/sessions/model/sessionFolders";
 import {
   ADD_NOTE_TO_CHAT_EVENT,
-  NOTES_CHANGED_EVENT,
   appendNoteReference,
   composeNoteMessage,
   loadNotes,
-  upsertNote,
   type AddNoteToChatRequest,
   type NoteComposerCard,
 } from "../features/notes";
@@ -910,10 +849,7 @@ import {
   openNoteChatTargets,
 } from "../features/notes/noteChatTargets";
 import {
-  getArtifact,
-  saveArtifact,
   artifactCards,
-  recordArtifactCard,
   removeArtifactCard,
   ARTIFACT_DELETED_EVENT,
 } from "../features/artifacts/artifacts";
@@ -1006,25 +942,6 @@ import {
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
 import { publishLiveSessions } from "../features/sessions/data/sessionReferenceDirectory";
-import { connectPhoneLink } from "../features/phone-link/model/phoneLink";
-import { appRemoteHost } from "../features/phone-link/model/remote";
-import { phoneRooms } from "../features/phone-link/model/rooms";
-import {
-  appHabitStore,
-  PhoneRoutines,
-} from "../features/phone-link/model/routines";
-import { askPhonePairing } from "../features/phone-link/ui/askPhonePairing";
-import {
-  connectWebAccess,
-  handleWebAccess,
-  noteWebSessions,
-  webAccessDefaults,
-  type WebAccessDeps,
-} from "../features/web-access/model/webAccess";
-import {
-  runAutomationNow,
-  webAgentsDefaults,
-} from "../features/web-access/model/webAccessAgents";
 import {
   connectSessionMessageTransport,
   startSessionMessageGuardTimer,
@@ -1036,10 +953,6 @@ import {
   OPEN_CONNECTIONS_EVENT,
   OPEN_REMOTE_PROJECT_EVENT,
   REMOTE_HISTORY_UPDATED,
-  loadRemoteSession,
-  refreshRemoteProjectSessions,
-  remoteMachineFor,
-  remoteRequest,
   rememberRemotePendingWorktree,
   rememberRemoteSession,
   remotePendingWorktree,
@@ -1051,7 +964,6 @@ import {
   remoteSessionActions,
   submitWhenRemoteReady,
 } from "../features/connections/model/remoteSessionActions";
-import { remoteSessionState } from "../features/connections/model/remoteSessionState";
 import {
   answerRemoteRunning,
   remoteBusyProjects,
@@ -1061,17 +973,10 @@ import {
 } from "../features/connections/model/remoteRunningSessions";
 import { findRemoteSessionTab } from "../features/connections/model/remoteSessionTabs";
 import {
-  parseRemotePath,
   remotePath,
   remoteProjectFor,
 } from "../features/connections/model/remoteProjects";
-import {
-  REMOTE_PROVIDERS,
-  requireHostDescriptor,
-  type HostDescriptor,
-  type HostModelCatalog,
-  type HostSession,
-} from "../features/connections/model/protocol";
+import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
@@ -1115,7 +1020,6 @@ import {
   loadCollapsedProjectRailMode,
   loadFileTabMode,
   loadLiveAgentsEnabled,
-  loadNewChatWorktree,
   loadNotesEnabled,
   loadIrgatsEnabled,
   subscribeIrgatsEnabled,
@@ -1237,6 +1141,12 @@ import {
   toTitleTab,
   dropOpenFiles,
 } from "./controllers/workspaceLayoutController";
+import { useSurfaceBridge } from "./controllers/surfaceBridgeController";
+import {
+  remoteSessionTab,
+  withClearedRemoteShell,
+  withRemoteSnapshot,
+} from "./controllers/remoteController";
 
 // Same name as `opened_files::OPENED_FILES_EVENT` in Rust.
 const OPENED_FILES_EVENT = "opened_files";
@@ -4279,11 +4189,7 @@ function Workspace({
 
   const onRemoteSessionDeleted = useCallback(
     (remoteSessionId: string) => {
-      const tab = tabsRef.current.find((entry) =>
-        leafIds(entry.layout).some(
-          (shellId) => remoteSessionFor(shellId) === remoteSessionId,
-        ),
-      );
+      const tab = remoteSessionTab(tabsRef.current, remoteSessionId);
       if (!tab) return;
       const closePlan = planWorkspaceTabClose({
         tabs: tabsRef.current,
@@ -12853,1108 +12759,52 @@ function Workspace({
   const removeSessionRef = useRef(onRemoveHistorySession);
   removeSessionRef.current = onRemoveHistorySession;
 
-  // Browser access: answers the page served to the user's other devices.
-  const webAccessDeps = useRef<WebAccessDeps | null>(null);
-  /** The machine and host session behind a remote tab or a tabless Fleet row. */
-  const webRemoteTarget = async (session: Session) => {
-    const stub = remoteRunningTarget(session.id);
-    const project = remoteProjectFor(stub?.project ?? session.cwd);
-    const hostId = stub?.sessionId ?? remoteSessionFor(session.id);
-    if (!project || !hostId) return undefined;
-    const machine = await remoteMachineFor(project.environmentId);
-    return machine ? { project, machine, hostId } : undefined;
-  };
-  webAccessDeps.current = {
-    ...webAccessDefaults,
-    sessions: () => sessionsRef.current,
-    fleetSessions: () => fleetSessionsRef.current,
-    remoteSession: async (session) => {
-      const target = await webRemoteTarget(session);
-      if (!target) return undefined;
-      const snapshot = await loadRemoteSession(target.machine.id, target.hostId);
-      return remoteSessionState(session, snapshot, target.project);
+  useSurfaceBridge({
+    webAccess: {
+      sessionsRef,
+      setSessions,
+      interruptedSessionIdsRef,
+      launchQuickSessionRef,
+      sessionDefaults,
+      onSubmit,
+      ensureOpenSession,
+      onModelChange,
+      onModelSettingsChange,
+      onRuntimeModeChange,
+      onApproval,
+      onQuestionReply,
+      onStop,
+      onRenameHistorySession,
+      onForkSession,
+      onRemoveHistorySession,
+      onRemoveWorktree,
+      launchAutomation,
+      onUsageLimitResume,
+      onResumeInterrupted,
     },
-    removeRemote: async (session) => {
-      const target = await webRemoteTarget(session);
-      if (!target) return false;
-      const { machine, project, hostId } = target;
-      let snapshot = await loadRemoteSession(machine.id, hostId);
-      if (snapshot.status === "running" && snapshot.runId) {
-        await remoteRequest(machine.id, "commands.dispatch", {
-          type: "cancel",
-          commandId: `stop:${hostId}:${snapshot.runId}`,
-          sessionId: hostId,
-          runId: snapshot.runId,
-        });
-        // The host refuses to delete a session until its run has ended.
-        for (let tries = 0; snapshot.status === "running" && tries < 40; tries++) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          snapshot = await loadRemoteSession(machine.id, hostId, snapshot);
-        }
-      }
-      await remoteRequest(machine.id, "sessions.delete", {
-        projectId: project.projectId,
-        sessionId: hostId,
-      });
-      return true;
+    sessions,
+    fleetSessions,
+    irgatGroups,
+    agentRequests: { sessionsRef, setSessions, persistSession, submitSessionRef },
+    control: {
+      sessionsRef,
+      setSessions,
+      persistSession,
+      submitSessionRef,
+      appReceipts,
+      ensureOpenSessionRef,
+      irgatCompletionBatches,
+      turnGen,
+      switchingWorktrees,
+      removingSessionIds,
+      sidebarCwdRef,
+      stopSessionRef,
+      saveDraftRef,
+      removeSessionRef,
+      launchQuickSessionRef,
+      flushHarnessEvents,
     },
-    remote: {
-      catalog: async (cwd) => {
-        const project = remoteProjectFor(cwd);
-        const machine =
-          project && (await remoteMachineFor(project.environmentId));
-        if (!project || !machine)
-          throw new Error("Connect this project's machine first.");
-        const [host, catalog] = await Promise.all([
-          remoteRequest<HostDescriptor>(machine.id, "environment.describe", {
-            supportedProviders: REMOTE_PROVIDERS,
-          }).then(requireHostDescriptor),
-          remoteRequest<HostModelCatalog>(machine.id, "models.list", {
-            projectId: project.projectId,
-          }),
-        ]);
-        return { harnesses: host.providers, models: catalog.models };
-      },
-      configure: async (session, config) => {
-        const target = await webRemoteTarget(session);
-        if (!target) throw new Error("Connect this chat's machine first.");
-        await remoteRequest(target.machine.id, "commands.dispatch", {
-          type: "configure",
-          commandId: crypto.randomUUID(),
-          sessionId: target.hostId,
-          ...config,
-        });
-      },
-      rename: async (session, title) => {
-        const target = await webRemoteTarget(session);
-        if (!target) throw new Error("Connect this chat's machine first.");
-        await remoteRequest(target.machine.id, "sessions.update", {
-          projectId: target.project.projectId,
-          sessionId: target.hostId,
-          title,
-        });
-        refreshRemoteProjectSessions();
-        // An open tab shows its own title; it follows the host's.
-        if (sessionsRef.current.some((entry) => entry.id === session.id))
-          await onRenameHistorySession(session.id, title);
-      },
-    },
-    newChatWorktree: loadNewChatWorktree,
-    worktrees: async (cwd) => {
-      const { worktrees } = await listWorktrees(cwd);
-      const remote = isRemoteProjectPath(cwd);
-      return worktrees.map((tree) => ({
-        path: tree.path,
-        branch: tree.branch,
-        isMain: tree.isMain,
-        missing: tree.missing,
-        ...(remote
-          ? {}
-          : {
-              locked: tree.locked,
-              dirty: tree.dirty,
-              unpushed: tree.unpushed,
-              sessionIds: worktreeSessionIds(tree, sessionsRef.current),
-            }),
-      }));
-    },
-    removeWorktree: async (cwd, path, force) => {
-      const project = remoteProjectFor(cwd);
-      if (!project) {
-        await onRemoveWorktree(cwd, path, force, false);
-        return;
-      }
-      const machine = await remoteMachineFor(project.environmentId);
-      if (!machine) throw new Error("Connect this project's machine first.");
-      const hostPath = parseRemotePath(path)?.hostPath ?? path;
-      try {
-        await remoteRequest(machine.id, "git.worktreeRemove", {
-          projectId: project.projectId,
-          path: hostPath,
-          force,
-        });
-      } catch (error) {
-        if (String(error).includes("Unsupported host method"))
-          throw new Error(
-            "Update this machine's Irgatos Host in Settings > Connections to delete its worktrees.",
-          );
-        throw error;
-      }
-      notifyGitChanged();
-    },
-    submit: (sessionId, text, attachments, options) =>
-      onSubmit(sessionId, text, attachments, options),
-    openStored: ensureOpenSession,
-    setModel: onModelChange,
-    setModelSettings: onModelSettingsChange,
-    setRuntimeMode: onRuntimeModeChange,
-    defaultMode: () => sessionDefaults?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-    approve: onApproval,
-    answer: onQuestionReply,
-    stop: (sessionId) => {
-      // A Fleet row for a run with no tab here stops on its machine.
-      const target = remoteRunningTarget(sessionId);
-      if (!target) return onStop(sessionId);
-      void (async () => {
-        const project = remoteProjectFor(target.project);
-        const machine =
-          project && (await remoteMachineFor(project.environmentId));
-        if (!machine) return;
-        const snapshot = await loadRemoteSession(machine.id, target.sessionId);
-        if (snapshot.status !== "running" || !snapshot.runId) return;
-        await remoteRequest(machine.id, "commands.dispatch", {
-          type: "cancel",
-          commandId: `stop:${target.sessionId}:${snapshot.runId}`,
-          sessionId: target.sessionId,
-          runId: snapshot.runId,
-        });
-      })().catch(console.error);
-    },
-    launch: (launch, sessionId) =>
-      launchQuickSessionRef.current(launch, sessionId),
-    irgatHost: {
-      home: homeDir,
-      load: ensureOpenSession,
-      create: (path) => newDefaultSession(path),
-      add: (created) => {
-        sessionsRef.current = [...sessionsRef.current, created];
-        setSessions(sessionsRef.current);
-      },
-    },
-    rename: onRenameHistorySession,
-    fork: async (sessionId, turn) =>
-      (await onForkSession(sessionId, turn, false))?.id,
-    remove: (sessionId) => onRemoveHistorySession(sessionId, "delete", true),
-    agents: {
-      ...webAgentsDefaults,
-      interruptedIds: () => interruptedSessionIdsRef.current,
-      automations: {
-        ...webAgentsDefaults.automations,
-        run: (automation) => runAutomationNow(automation, launchAutomation),
-      },
-      irgats: {
-        ...webAgentsDefaults.irgats,
-        setModel: onModelChange,
-        setMode: onRuntimeModeChange,
-      },
-    },
-    goals: {
-      runs: orchestrator.snapshot,
-      gateStatus: completionGateStatus,
-      resume: (sessionId, cause) =>
-        cause === "limit"
-          ? onUsageLimitResume(sessionId)
-          : onResumeInterrupted(sessionId),
-    },
-  };
-  useEffect(() => connectWebAccess(() => webAccessDeps.current!), []);
-  // Tells the browser page, the MCP server and the phone link what changed.
-  useEffect(
-    () => noteWebSessions([...sessions, ...fleetSessions]),
-    [sessions, fleetSessions],
-  );
-  // The iPhone app: answered from the same state as browser access.
-  useEffect(
-    () =>
-      connectPhoneLink(
-        () => ({
-          run: (action, input) =>
-            handleWebAccess(webAccessDeps.current!, action, input ?? {}),
-          rooms: phoneRooms(irgatGroups),
-          attach: (file) => webAccessDeps.current!.attach(file),
-          remote: appRemoteHost(),
-          routines: new PhoneRoutines(
-            appHabitStore(
-              (irgatId, habitId, command) =>
-                handleWebAccess(webAccessDeps.current!, "irgatHabit", {
-                  irgatId,
-                  habitId,
-                  command,
-                }),
-            ),
-          ),
-        }),
-        askPhonePairing,
-      ),
-    [],
-  );
-
-  // An agent's secrets.request: a masked card in its chat. The card saves
-  // the value to the vault itself; only its name and limits come back here.
-  useEffect(() => {
-    const replaceBlock = (sessionId: string, update: (session: Session) => Session) => {
-      const session = sessionsRef.current.find((item) => item.id === sessionId);
-      if (!session) return undefined;
-      const next = update(session);
-      if (next === session) return undefined;
-      sessionsRef.current = sessionsRef.current.map((item) => (item.id === sessionId ? next : item));
-      setSessions(sessionsRef.current);
-      persistSession(next);
-      return next;
-    };
-    const listening = listen<SecretRequestEvent>(SECRET_REQUEST_EVENT, ({ payload }) => {
-      const block = secretRequestBlock(payload);
-      if (!block) return;
-      replaceBlock(payload.sessionId, (session) =>
-        pendingSecretRequest(session.blocks, block.secretRequest!.name)
-          ? session
-          : { ...session, blocks: [...session.blocks, block] },
-      );
-    });
-    // The agent ended its turn waiting for the card; once the chat is idle
-    // it hears the answer and carries on.
-    const continueWith = (sessionId: string, prompt: string, attempt = 0) => {
-      const session = sessionsRef.current.find((item) => item.id === sessionId);
-      if (!session || session.worktreeRemoved) return;
-      if (session.busy && attempt < 200) {
-        window.setTimeout(() => continueWith(sessionId, prompt, attempt + 1), 3_000);
-        return;
-      }
-      void submitSessionRef.current(sessionId, prompt, [], { internal: true });
-    };
-    const onAnswered = (event: Event) => {
-      const { blockId, request } = (event as CustomEvent<SecretAnswer>).detail;
-      const updated = replaceBlock(request.sessionId, (session) => {
-        const current = session.blocks.find((block) => block.id === blockId);
-        if (current?.secretRequest?.state !== "pending") return session;
-        return {
-          ...session,
-          blocks: session.blocks.map((block) =>
-            block.id === blockId ? { ...block, secretRequest: request } : block,
-          ),
-        };
-      });
-      if (updated) continueWith(request.sessionId, secretAnswerPrompt(request));
-    };
-    window.addEventListener(SECRET_ANSWERED_EVENT, onAnswered);
-    // A vault value set to "ask": the user allows or denies it in the chat,
-    // then the agent hears the answer and retries or carries on without it.
-    const approvals = listen<SecretApprovalEvent>(SECRET_APPROVAL_EVENT, ({ payload }) => {
-      const block = secretApprovalBlock(payload);
-      if (!block) return;
-      replaceBlock(payload.sessionId, (session) =>
-        pendingSecretApproval(session.blocks, block.secretApproval!.secretId)
-          ? session
-          : { ...session, blocks: [...session.blocks, block] },
-      );
-    });
-    const onApproved = (event: Event) => {
-      const { blockId, approval } = (event as CustomEvent<SecretApprovalAnswer>).detail;
-      const updated = replaceBlock(approval.sessionId, (session) => {
-        const current = session.blocks.find((block) => block.id === blockId);
-        if (current?.secretApproval?.state !== "pending") return session;
-        return {
-          ...session,
-          blocks: session.blocks.map((block) =>
-            block.id === blockId ? { ...block, secretApproval: approval } : block,
-          ),
-        };
-      });
-      const settled = updated && settledSecretApprovals(updated.blocks, approval);
-      if (settled) continueWith(approval.sessionId, secretApprovalPrompt(settled));
-    };
-    window.addEventListener(SECRET_APPROVED_EVENT, onApproved);
-    return () => {
-      window.removeEventListener(SECRET_ANSWERED_EVENT, onAnswered);
-      window.removeEventListener(SECRET_APPROVED_EVENT, onApproved);
-      void listening.then((stop) => stop());
-      void approvals.then((stop) => stop());
-    };
-  }, [persistSession]);
-
-  useEffect(() => {
-    const listening = listen<{
-      id: string;
-      namespace: string;
-      sessionId: string;
-      requestId: string;
-      action: string;
-      input: Record<string, unknown>;
-    }>("irgat-control-request", ({ payload }) => {
-      const handle = async () => {
-        if (payload.namespace === "control") {
-          return orchestrator.handle(
-            payload.sessionId,
-            payload.requestId,
-            payload.action,
-            payload.input,
-          );
-        }
-        if (payload.namespace !== "app")
-          throw new Error("Unknown CLI namespace");
-        const source = sessionsRef.current.find(
-          (session) => session.id === payload.sessionId,
-        );
-        if (
-          !source ||
-          source.inboxAsk ||
-          source.orchestrationLeadId ||
-          orchestrator.run(source.id)
-        )
-          throw new Error("This session cannot use the Irgatos app CLI");
-        if (!isIrgatSession(source.id) && !operatorEnabledInThread(source.blocks) && hasAppWindowUserTurn(source.blocks)
-          && !["computer.read", "computer.act"].includes(payload.action))
-          throw new Error("Sharing an application only enables computer.read and computer.act. Use /operator for other app commands.");
-        const key = `${source.id}:${payload.requestId}`;
-        const signature = JSON.stringify([payload.action, payload.input]);
-        const previous = appReceipts.current.get(key);
-        if (previous) {
-          if (previous.signature !== signature)
-            throw new Error("Request ID was already used with different input");
-          return previous.promise;
-        }
-        const sourceIrgat =
-          irgatForSession(source.id) ?? findIrgat(habitRunIrgat(source.id) ?? "");
-        const canAccessProject = (cwd: string) =>
-          canAccessAgentAppProject(source, cwd, sourceIrgat?.projects);
-        const sourceTurn = turnGen.current.get(source.id) ?? 0;
-        const sourceTurns = isIrgatSession(source.id)
-          ? groupIrgatTurns(source.blocks)
-          : [];
-        const sourceTurnId = sourceTurns[sourceTurns.length - 1]?.[0]?.id;
-        const rememberSession = (entry: IrgatSpawnedSession) => {
-          if (!sourceTurnId) return;
-          const next = sessionsRef.current.map((session) =>
-            session.id === source.id
-              ? recordIrgatSpawnedSession(session, sourceTurnId, entry)
-              : session,
-          );
-          if (
-            next.every(
-              (session, index) => session === sessionsRef.current[index],
-            )
-          )
-            return;
-          sessionsRef.current = next;
-          setSessions(next);
-        };
-        const monitorCompletion = (
-          irgatId: string,
-          sessionId: string,
-          requestId: string,
-          project: string,
-          prompt: string,
-          irgat?: string,
-          external?: string,
-        ) => {
-          const settle = irgatCompletionBatches.current!.watch(
-            { irgatId, turn: sourceTurn },
-            requestId,
-            sessionId,
-            { awaitAcceptance: true },
-          );
-          // The Irgat reports this turn; its own banner would repeat it.
-          expectIrgatReport(sessionId);
-          return Object.assign(
-            (outcome: ControlOutcome) =>
-              settle(
-                irgatSessionCompletionResult({
-                  requestId,
-                  sessionId,
-                  project,
-                  prompt,
-                  outcome,
-                  session: sessionsRef.current.find(
-                    (session) => session.id === sessionId,
-                  ),
-                  ...(irgat ? { irgat } : {}),
-                  ...(external ? { external } : {}),
-                }),
-              ),
-            {
-              accept: settle.accept,
-              discard: () => {
-                cancelIrgatReport(sessionId);
-                settle.discard();
-              },
-            },
-          );
-        };
-        const dismissCompletion = (sessionId: string) => {
-          if (!isIrgatSession(source.id)) return;
-          irgatCompletionBatches.current!.dismissSession(source.id, sessionId);
-          flushSync(() =>
-            setSessions((previous) =>
-              previous.map((session) =>
-                session.id === source.id
-                  ? dismissQueuedIrgatSessionCompletion(session, sessionId)
-                  : session,
-              ),
-            ),
-          );
-        };
-        // A session on another machine lives there: every command for it
-        // goes to that machine. Its project is the one the CLI listed or
-        // started it in, or the one an Irgat chat recorded launching it in.
-        const remoteSessionProject = (id: string) => {
-          if (sessionsRef.current.some((session) => session.id === id))
-            return undefined;
-          const known = remoteAgentSessionProject(id);
-          if (known) return known;
-          const ownChats = sourceIrgat
-            ? allIrgatSessionIds(sourceIrgat)
-            : [source.id];
-          const launched = sessionsRef.current
-            .filter((session) => ownChats.includes(session.id))
-            .flatMap((session) => irgatSpawnedSessions(session.blocks))
-            .find(
-              (launch) =>
-                launch.sessionId === id && isRemoteProjectPath(launch.cwd),
-            )?.cwd;
-          if (launched) noteRemoteAgentSession(id, launched);
-          return launched;
-        };
-        const remoteAppSession = async (id: string) =>
-          remoteSessionProject(id)
-            ? loadRemoteAgentSession(id).catch(() => null)
-            : null;
-        const remoteSessionCwd = (id: string) => {
-          const cwd = remoteSessionProject(id);
-          if (cwd && !canAccessProject(cwd))
-            throw new Error("Session is unavailable in this project");
-          return cwd;
-        };
-        const followRemote = (
-          notifyIrgatId: string,
-          machineId: string,
-          sessionId: string,
-          requestId: string,
-          cwd: string,
-          prompt: string,
-        ) => {
-          const settle = monitorCompletion(
-            notifyIrgatId,
-            sessionId,
-            requestId,
-            cwd,
-            prompt,
-          );
-          settle.accept();
-          void followRemoteAgentTurn(machineId, sessionId).then(settle);
-        };
-        const promise = handleAgentApp(
-          source,
-          payload.requestId,
-          payload.action,
-          payload.input,
-          {
-            computer: (sessionId, tool, args) => invoke("computer_use_call", { sessionId, tool, args }),
-            start: async (launch, id, placement, notifyIrgatId) => {
-              // The machine that holds the project runs the session; it is
-              // listed in that project's Sessions sidebar.
-              if (isRemoteProjectPath(launch.cwd)) {
-                const remote = await launchRemoteSession(launch, id);
-                rememberSession({
-                  sessionId: remote.sessionId,
-                  cwd: launch.cwd,
-                  title: launch.prompt.trim().slice(0, 300),
-                  harness: launch.harness,
-                  model: resolveModel(launch.harness, launch.model).id,
-                });
-                noteRemoteAgentSession(remote.sessionId, launch.cwd);
-                // The host runs it, so its finish is read from the host and
-                // reported to the Irgat as a session here would be.
-                if (notifyIrgatId)
-                  followRemote(
-                    notifyIrgatId,
-                    remote.machineId,
-                    remote.sessionId,
-                    id,
-                    launch.cwd,
-                    launch.prompt,
-                  );
-                return remote.sessionId;
-              }
-              const rememberLaunch = () => {
-                const created =
-                  sessionsRef.current.find((session) => session.id === id) ??
-                  existing;
-                rememberSession({
-                  sessionId: id,
-                  cwd: created?.cwd ?? launch.cwd,
-                  title: created?.title ?? launch.prompt.trim().slice(0, 300),
-                  harness: created?.harness ?? launch.harness,
-                  model:
-                    created?.model ??
-                    resolveModel(launch.harness, launch.model).id,
-                });
-              };
-              const open = sessionsRef.current.find(
-                (session) => session.id === id,
-              );
-              const stored = open ? null : await getSession(id);
-              const existing = open ?? stored;
-              const previous = existing?.blocks.find(
-                (block) => block.appRequestId === id,
-              );
-              if (previous) {
-                if (
-                  previous.text !== launch.prompt ||
-                  (!launch.draft && !!previous.draft)
-                )
-                  throw new Error(
-                    "Request ID was already used for another session launch",
-                  );
-                rememberLaunch();
-                return;
-              }
-              if (
-                existing?.blocks.some(
-                  (block) => block.role === "user" && !block.draft,
-                )
-              ) {
-                rememberLaunch();
-                return;
-              }
-              if (existing && sessionDraftBlock(existing))
-                throw new Error("Session ID already has a different draft");
-              const onSettled = notifyIrgatId
-                ? monitorCompletion(
-                    notifyIrgatId,
-                    id,
-                    id,
-                    launch.cwd,
-                    launch.prompt,
-                  )
-                : undefined;
-              try {
-                // A Irgat's sessions open from its chat, not as workspace
-                // tabs, unless it places one beside an open pane.
-                await launchQuickSessionRef.current(
-                  launch,
-                  id,
-                  placement,
-                  onSettled,
-                  !isIrgatSession(source.id) || !!placement,
-                );
-                rememberLaunch();
-                onSettled?.accept();
-              } catch (error) {
-                onSettled?.discard();
-                throw error;
-              }
-            },
-            sessions: async (cwd): Promise<AppSessionListing[]> => {
-              // A project on another machine keeps its sessions there.
-              if (isRemoteProjectPath(cwd))
-                return listRemoteAgentSessions(cwd);
-              const stored = await listSessionsByProject(cwd);
-              const byId = new Map<string, AppSessionListing>();
-              for (const session of stored) {
-                if (session.orchestrationLeadId) continue;
-                byId.set(session.id, {
-                  id: session.id,
-                  title: session.title,
-                  harness: session.harness,
-                  model: session.model,
-                  busy: false,
-                  hasDraft: !!session.draft,
-                  archived: !!session.archived,
-                });
-              }
-              for (const session of sessionsRef.current) {
-                if (
-                  session.orchestrationLeadId ||
-                  isHabitRun(session.id) ||
-                  !sameProjectPath(session.cwd, cwd)
-                )
-                  continue;
-                byId.set(session.id, {
-                  id: session.id,
-                  title: session.title,
-                  harness: session.harness,
-                  model: session.model,
-                  busy: !!session.busy,
-                  hasDraft: !!sessionDraftBlock(session),
-                  archived: byId.get(session.id)?.archived ?? false,
-                });
-              }
-              return [...byId.values()];
-            },
-            session: async (id) => {
-              const target =
-                sessionsRef.current.find((session) => session.id === id) ??
-                (await getSession(id)) ??
-                (await remoteAppSession(id));
-              return target &&
-                !target.orchestrationLeadId &&
-                canReadAgentAppSession(
-                  source,
-                  target,
-                  sourceIrgat?.projects,
-                  sourceIrgat ? allIrgatSessionIds(sourceIrgat) : undefined,
-                )
-                ? target
-                : null;
-            },
-            readConversation: async (target, options) =>
-              isIrgatSession(target.id)
-                ? readIrgatConversation(target, options)
-                : sessionConversationPage(target, options),
-            send: async (id, prompt, requestId, notifyIrgatId) => {
-              const remoteCwd = remoteSessionCwd(id);
-              if (remoteCwd) {
-                const sent = await sendRemoteAgentSession(id, prompt, requestId);
-                const current = await remoteAppSession(id);
-                rememberSession({
-                  sessionId: id,
-                  cwd: remoteCwd,
-                  title: current?.title ?? prompt.trim().slice(0, 300),
-                  harness: current?.harness ?? "claude",
-                  model: current?.model ?? "",
-                });
-                if (notifyIrgatId && !sent.alreadySubmitted)
-                  followRemote(
-                    notifyIrgatId,
-                    sent.machineId,
-                    id,
-                    requestId,
-                    remoteCwd,
-                    prompt,
-                  );
-                return { alreadySubmitted: sent.alreadySubmitted };
-              }
-              const target = await ensureOpenSessionRef.current(id);
-              if (
-                !target ||
-                target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
-                orchestrator.run(id)
-              )
-                throw new Error("Session is unavailable in this project");
-              const rememberFollowUp = () => {
-                const current =
-                  sessionsRef.current.find((session) => session.id === id) ??
-                  target;
-                rememberSession({
-                  sessionId: id,
-                  cwd: current.cwd,
-                  title: current.title,
-                  harness: current.harness,
-                  model: current.model,
-                });
-              };
-              const previous = target.blocks.find(
-                (block) => block.appRequestId === requestId,
-              );
-              if (previous) {
-                if (previous.text !== prompt)
-                  throw new Error(
-                    "Request ID was already used with another prompt",
-                  );
-                if (previous.draft)
-                  throw new Error("Request ID belongs to an unsent draft");
-                rememberFollowUp();
-                return { alreadySubmitted: true };
-              }
-              if (target.busy)
-                throw new Error("Session is busy; try again when it finishes");
-              if (sessionDraftBlock(target))
-                throw new Error(
-                  "Session already has a draft; send or remove it first",
-                );
-              const onSettled = notifyIrgatId
-                ? monitorCompletion(
-                    notifyIrgatId,
-                    id,
-                    requestId,
-                    target.cwd,
-                    prompt,
-                  )
-                : undefined;
-              const accepted = onSettled
-                ? await submitWithSettlement({
-                    submit: (onSettled) =>
-                      submitSessionRef.current(id, prompt, [], {
-                        appRequestId: requestId,
-                        onSettled,
-                      }),
-                    onSettled,
-                    rejectionMessage:
-                      "The monitored follow-up could not start.",
-                  })
-                : await submitSessionRef.current(id, prompt, [], {
-                    appRequestId: requestId,
-                  });
-              if (!accepted) {
-                onSettled?.discard();
-                throw new Error("Session could not accept the follow-up");
-              }
-              rememberFollowUp();
-              onSettled?.accept();
-              return { alreadySubmitted: false };
-            },
-            draft: async (id, prompt, requestId) => {
-              if (remoteSessionCwd(id))
-                return draftRemoteAgentSession(id, prompt, requestId);
-              const target = await ensureOpenSessionRef.current(id);
-              if (
-                !target ||
-                target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
-                orchestrator.run(id)
-              )
-                throw new Error("Session is unavailable in this project");
-              const previous = target.blocks.find(
-                (block) => block.appRequestId === requestId,
-              );
-              if (previous) {
-                if (previous.text !== prompt)
-                  throw new Error(
-                    "Request ID was already used with another prompt",
-                  );
-                return { alreadySaved: true, draft: !!previous.draft };
-              }
-              if (target.busy)
-                throw new Error("Session is busy; try again when it finishes");
-              if (sessionDraftBlock(target))
-                throw new Error(
-                  "Session already has a draft; send or remove it first",
-                );
-              const saved = flushSync(() =>
-                saveDraftRef.current(id, prompt, [], requestId),
-              );
-              if (!saved) throw new Error("Session could not accept a draft");
-              return { alreadySaved: false, draft: true };
-            },
-            stop: async (id) => {
-              if (remoteSessionCwd(id)) {
-                await stopRemoteAgentSession(id);
-                dismissCompletion(id);
-                return;
-              }
-              if (
-                removingSessionIds.current.has(id) ||
-                switchingWorktrees.current.has(id)
-              )
-                throw new Error(
-                  "Session is being removed or changing worktrees",
-                );
-              const target = sessionsRef.current.find(
-                (session) => session.id === id,
-              );
-              if (!target) {
-                dismissCompletion(id);
-                return;
-              }
-              if (
-                target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
-                isIrgatSession(id) ||
-                isHabitRun(id)
-              )
-                throw new Error("Session is unavailable in this project");
-              await flushSync(() => stopSessionRef.current(id));
-              flushHarnessEvents();
-              dismissCompletion(id);
-            },
-            remove: async (id, mode) => {
-              if (remoteSessionCwd(id)) {
-                await removeRemoteAgentSession(id, mode);
-                dismissCompletion(id);
-                return;
-              }
-              const target = await ensureOpenSessionRef.current(id);
-              if (
-                !target ||
-                target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
-                isIrgatSession(id) ||
-                isHabitRun(id)
-              )
-                throw new Error("Session is unavailable in this project");
-              const removed = await removeSessionRef.current(
-                id,
-                mode,
-                true,
-                "cli",
-              );
-              if (!removed)
-                throw new Error(
-                  `Session could not be ${mode === "archive" ? "archived" : "deleted"}; another session operation is in progress`,
-                );
-              dismissCompletion(id);
-            },
-            worktrees: (cwd) =>
-              isRemoteProjectPath(cwd)
-                ? remoteAgentWorktrees(cwd)
-                : listWorktrees(cwd),
-            createWorktree: (cwd, branch, base, existing) =>
-              isRemoteProjectPath(cwd)
-                ? createRemoteAgentWorktree(cwd, branch, base, existing)
-                : createWorktree(cwd, branch, base, existing),
-            notes: () => invoke("notes_list"),
-            note: (id) => invoke("notes_get", { id }),
-            saveNote: async (note) => {
-              const saved = await upsertNote(note);
-              window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
-              return saved;
-            },
-            artifacts: () => invoke("artifacts_list"),
-            artifact: getArtifact,
-            saveArtifact,
-            postArtifact: async (sessionId, card) => {
-              const latest = sessionsRef.current.find(
-                (session) => session.id === sessionId,
-              );
-              const anchor =
-                sourceTurnId ??
-                latest?.blocks
-                  .slice()
-                  .reverse()
-                  .find((block) => block.role === "user")?.id;
-              if (
-                !latest ||
-                !anchor ||
-                !latest.blocks.some((block) => block.id === anchor)
-              )
-                throw new Error(
-                  "The artifact's conversation turn is no longer available",
-                );
-              const updated = recordArtifactCard(latest, anchor, card);
-              sessionsRef.current = sessionsRef.current.map((session) =>
-                session.id === sessionId ? updated : session,
-              );
-              setSessions(sessionsRef.current);
-              if (!isHabitRun(sessionId)) await upsertSession(updated);
-            },
-            postCard: (sessionId, card) => {
-              const latest = sessionsRef.current.find(
-                (session) => session.id === sessionId,
-              );
-              const anchor =
-                sourceTurnId ??
-                latest?.blocks
-                  .slice()
-                  .reverse()
-                  .find((block) => block.role === "user")?.id;
-              if (
-                !latest ||
-                !anchor ||
-                !latest.blocks.some((block) => block.id === anchor)
-              )
-                throw new Error("The card's conversation turn is no longer available");
-              const updated = recordIrgatCard(latest, anchor, card);
-              sessionsRef.current = sessionsRef.current.map((session) =>
-                session.id === sessionId ? updated : session,
-              );
-              setSessions(sessionsRef.current);
-              // A habit run's cards go out with its report; the run is not kept.
-              if (!isHabitRun(sessionId)) persistSession(updated);
-            },
-            isIrgat: (id) => isIrgatSession(id),
-            irgats: () =>
-              listIrgats().map((irgat) => ({
-                id: irgat.id,
-                name: irgatLook(irgat).name,
-                busy: !!sessionsRef.current.find(
-                  (session) => session.id === irgat.sessionId,
-                )?.busy,
-              })),
-            messageIrgat: async (irgatId, message, requestId, notifyIrgatId) => {
-              const irgat = findIrgat(irgatId);
-              if (!irgat || !sourceIrgat)
-                throw new Error("That Irgat is no longer available");
-              const name = irgatLook(irgat).name;
-              // Its main chat, created the way opening the Irgat would.
-              const target = await ensureIrgatSession(irgatId, {
-                home: homeDir,
-                load: (id) => ensureOpenSessionRef.current(id),
-                create: (path) => newDefaultSession(path),
-                add: (created) => {
-                  sessionsRef.current = [...sessionsRef.current, created];
-                  setSessions(sessionsRef.current);
-                },
-              });
-              if (!target) throw new Error("That Irgat is no longer available");
-              const current =
-                sessionsRef.current.find((session) => session.id === target.id) ??
-                target;
-              const previous = current.blocks.find(
-                (block) => block.appRequestId === requestId,
-              );
-              if (previous) {
-                if (previous.text !== message)
-                  throw new Error(
-                    "Request ID was already used with another message",
-                  );
-                return { alreadySubmitted: true };
-              }
-              if (current.busy || current.queuedMessages?.length)
-                throw new Error(
-                  `${name} is busy; try again when it finishes`,
-                );
-              const onSettled = monitorCompletion(
-                notifyIrgatId,
-                current.id,
-                requestId,
-                "",
-                message,
-                name,
-              );
-              const accepted = await submitWithSettlement({
-                submit: (onSettled) =>
-                  submitSessionRef.current(current.id, message, [], {
-                    appRequestId: requestId,
-                    onSettled,
-                    fromIrgat: {
-                      id: sourceIrgat.id,
-                      name: irgatLook(sourceIrgat).name,
-                      color: sourceIrgat.color,
-                    },
-                  }),
-                onSettled,
-                rejectionMessage: `${name} could not take the message.`,
-              });
-              if (!accepted) {
-                onSettled.discard();
-                throw new Error(`${name} could not take the message`);
-              }
-              onSettled.accept();
-              return { alreadySubmitted: false };
-            },
-            externalClaudeSessions: () =>
-              invoke<ExternalClaudeSession[]>("external_claude_sessions"),
-            messageExternalClaude: async (target, message, requestId, notifyIrgatId) => {
-              if (!sourceIrgat)
-                throw new Error("Only a Irgat's chat can message Claude Code sessions");
-              if (!claimExternalClaudeRequest(requestId)) return;
-              const name = externalClaudeName(target);
-              const marker = externalClaudeMarker(requestId);
-              const sent = await invoke<{ offset: number; sentAt: number }>(
-                "external_claude_send",
-                {
-                  sessionId: target.sessionId,
-                  text: externalClaudePrompt(
-                    {
-                      id: sourceIrgat.id,
-                      name: irgatLook(sourceIrgat).name,
-                      color: sourceIrgat.color,
-                    },
-                    message,
-                    marker,
-                  ),
-                },
-              ).catch((error) => {
-                releaseExternalClaudeRequest(requestId);
-                throw error;
-              });
-              // Its answer is read from its transcript and reported like a
-              // Irgat's reply to irgats.send.
-              const settle = monitorCompletion(
-                notifyIrgatId,
-                `claude-${target.sessionId}`,
-                requestId,
-                target.cwd,
-                message,
-                undefined,
-                name,
-              );
-              settle.accept();
-              void invoke<string>("external_claude_wait_reply", {
-                sessionId: target.sessionId,
-                marker,
-                offset: sent.offset,
-                sentAt: sent.sentAt,
-                timeoutSecs: EXTERNAL_REPLY_TIMEOUT_SECS,
-              }).then(
-                (text) => settle({ status: "completed", text }),
-                (error) =>
-                  settle({ status: "failed", text: "", error: String(error) }),
-              );
-            },
-            projects: () => {
-              const irgat = irgatForSession(source.id);
-              return irgat ? irgatLook({
-                ...irgat,
-                projects: irgatKnownProjects(irgat, sidebarCwdRef.current),
-              }).projects : [];
-            },
-            requestProjectAccess: (sessionId, irgatId, project) => {
-              const session = sessionsRef.current.find((item) => item.id === sessionId);
-              if (!session || irgatForSession(sessionId)?.id !== irgatId)
-                throw new Error("The Irgat chat is no longer available");
-              const block = projectAccessBlock(session, irgatId, project);
-              if (session.blocks.some((item) => item.id === block.id)) return;
-              const updated = { ...session, blocks: [...session.blocks, block] };
-              sessionsRef.current = sessionsRef.current.map((item) => item.id === sessionId ? updated : item);
-              setSessions(sessionsRef.current);
-              persistSession(updated);
-            },
-            proposeIrgat: (sessionId, irgatId, proposal) => {
-              const session = sessionsRef.current.find((item) => item.id === sessionId);
-              if (!session || irgatForSession(sessionId)?.id !== irgatId)
-                throw new Error("The Irgat chat is no longer available");
-              const block = irgatProposalBlock(session, irgatId, proposal);
-              if (session.blocks.some((item) => item.id === block.id)) return;
-              const updated = { ...session, blocks: [...session.blocks, block] };
-              sessionsRef.current = sessionsRef.current.map((item) => item.id === sessionId ? updated : item);
-              setSessions(sessionsRef.current);
-              persistSession(updated);
-            },
-            isHabitRun: (id) => isHabitRun(id),
-            isReadOnlyRun: (id) => isReadOnlyHabitRun(id),
-            irgatOf: (id) => {
-              const irgat =
-                irgatForSession(id) ?? findIrgat(habitRunIrgat(id) ?? "");
-              return (
-                irgat && {
-                  id: irgat.id,
-                  projects: irgat.projects,
-                  sessionIds: allIrgatSessionIds(irgat),
-                  showStartedSessionsInSidebar:
-                    irgatShowsStartedSessions(irgat),
-                  ...(irgat.useSidebarFolders
-                    ? {
-                        folder: {
-                          name: irgatLook(irgat).name,
-                          color: irgat.color,
-                        },
-                      }
-                    : {}),
-                }
-              );
-            },
-            habits: { load: loadHabits, update: updateHabits },
-            agentFiles: (irgatId) => loadIrgatFiles(irgatId),
-            readAgentFile: (irgatId, path) => readAgentFile(irgatId, path),
-            writeAgentFile: (irgatId, path, text, hash) =>
-              writeAgentFile(irgatId, path, text, hash),
-          },
-        );
-        appReceipts.current.set(key, { signature, promise });
-        void promise.catch(() => {
-          if (appReceipts.current.get(key)?.promise === promise)
-            appReceipts.current.delete(key);
-        });
-        if (appReceipts.current.size > 256) {
-          const first = appReceipts.current.keys().next().value;
-          if (first) appReceipts.current.delete(first);
-        }
-        return promise;
-      };
-      void handle()
-        .then(
-          (result) =>
-            invoke("control_reply", {
-              id: payload.id,
-              response: { ok: true, result },
-            }),
-          (error: unknown) =>
-            invoke("control_reply", {
-              id: payload.id,
-              response: {
-                ok: false,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            }),
-        )
-        .catch(console.error);
-    });
-    return () => {
-      void listening.then((unlisten) => unlisten());
-    };
-  }, []);
+  });
 
   const confirmingOrchestration = useRef(new Set<string>());
   const queueWorkerPanes = useCallback(
@@ -16278,33 +15128,12 @@ function Workspace({
     (shellId: string, snapshot?: HostSession) => {
       if (!snapshot) {
         lastRemoteSnapshot.current.delete(shellId);
-        setSessions((current) =>
-          current.map((entry) =>
-            entry.id === shellId
-              ? {
-                  ...entry,
-                  title: "New remote session",
-                  blocks: [],
-                  busy: false,
-                }
-              : entry,
-          ),
-        );
+        setSessions((current) => withClearedRemoteShell(current, shellId));
         return;
       }
       if (lastRemoteSnapshot.current.get(shellId) === snapshot) return;
       lastRemoteSnapshot.current.set(shellId, snapshot);
-      setSessions((current) => {
-        const shell = current.find((entry) => entry.id === shellId);
-        if (!shell) return current;
-        const project = remoteProjectFor(shell.cwd);
-        if (!project) return current;
-        return current.map((entry) =>
-          entry.id === shellId
-            ? remoteSessionState(entry, snapshot, project)
-            : entry,
-        );
-      });
+      setSessions((current) => withRemoteSnapshot(current, shellId, snapshot));
     },
     [],
   );
