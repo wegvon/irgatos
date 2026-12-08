@@ -1042,6 +1042,17 @@ describe("handleWebAccess", () => {
       }),
       "id-1",
     );
+    const mirrored = (await handleWebAccess(d, "upload", {
+      name: "engine.txt",
+      chunk: btoa("engine"),
+      last: true,
+    })) as { uploadId: string };
+    await expect(
+      handleWebAccess(d, "upload", { release: true, files: [mirrored.uploadId] }),
+    ).resolves.toEqual({ released: 1 });
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: "", text: "again", files: [mirrored.uploadId] }),
+    ).rejects.toThrow("Attach it again.");
   });
 
   it("starts a new chat in a project or as a free chat", async () => {

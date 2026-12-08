@@ -258,6 +258,7 @@ impl Projection {
 struct PhoneUpload {
     name: String,
     data: String,
+    at: u64,
 }
 
 #[derive(Default)]
@@ -295,6 +296,20 @@ where
     }
 }
 
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 struct LocalPhoneActions<'a> {
     app: &'a AppHandle,
 }
@@ -319,9 +334,15 @@ impl PhoneActions for LocalPhoneActions<'_> {
                 json!({"id":id,"data":base64::engine::general_purpose::STANDARD.encode(chunk),"offset":index * 384 * 1024,"size":bytes.len()}),
             )?;
         }
+        let mime = image_mime(&bytes).unwrap_or("application/octet-stream");
+        let kind = if image_mime(&bytes).is_some() {
+            "image"
+        } else {
+            "file"
+        };
         crate::web_access::store_native_attachment(
             self.app,
-            json!({"id":id,"name":name,"mimeType":"application/octet-stream","kind":"file","size":bytes.len()}),
+            json!({"id":id,"name":name,"mimeType":mime,"kind":kind,"size":bytes.len()}),
         );
         Ok(json!({"id":id,"name":name,"size":bytes.len()}))
     }
@@ -645,7 +666,14 @@ fn phone_upload(
     let done = body.get("done").and_then(Value::as_bool) == Some(true);
     {
         let mut state = lock(&host.engine.state);
+        let timestamp = now();
+        state
+            .uploads
+            .retain(|_, upload| timestamp.saturating_sub(upload.at) <= 3_600_000);
         if offset == 0 {
+            if !state.uploads.contains_key(id) && state.uploads.len() >= 50 {
+                return Err(ApiError::new(429, "Too many files at once."));
+            }
             state.uploads.insert(
                 id.to_string(),
                 PhoneUpload {
@@ -657,6 +685,7 @@ fn phone_upload(
                         .take(200)
                         .collect(),
                     data: String::new(),
+                    at: timestamp,
                 },
             );
         }
@@ -674,7 +703,13 @@ fn phone_upload(
                 "A piece of the file went missing. Attach it again.",
             ));
         }
+        let additional = data.len() / 4 * 3;
+        if current + additional > 20 * 1024 * 1024 {
+            state.uploads.remove(id);
+            return Err(ApiError::new(400, "Files up to 20 MB can be sent."));
+        }
         upload.data.push_str(data);
+        upload.at = timestamp;
     }
     if !done {
         return Ok(json!({}));
@@ -1858,6 +1893,50 @@ mod tests {
             );
         });
         assert!(pending_ids(&pending).is_empty());
+    }
+
+    #[test]
+    fn native_images_keep_their_mime_type() {
+        assert_eq!(image_mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(image_mime(&[0xff, 0xd8, 0xff, 0xdb]), Some("image/jpeg"));
+        assert_eq!(image_mime(b"GIF89a-rest"), Some("image/gif"));
+        assert_eq!(image_mime(b"RIFF1234WEBP-rest"), Some("image/webp"));
+        assert_eq!(image_mime(b"plain text"), None);
+    }
+
+    #[test]
+    fn unfinished_uploads_are_counted_and_expire() {
+        let host = PhoneLinkHost::default();
+        let mut actions = |_: &str, _: Value| unreachable!();
+        for index in 0..50 {
+            phone_upload(
+                &host,
+                &mut actions,
+                json!({"uploadId":format!("upload-{index}"),"offset":0,"data":"","done":false}),
+            )
+            .unwrap();
+        }
+        assert_eq!(lock(&host.engine.state).uploads.len(), 50);
+        assert_eq!(
+            phone_upload(
+                &host,
+                &mut actions,
+                json!({"uploadId":"overflow","offset":0,"data":"","done":false}),
+            )
+            .unwrap_err()
+            .status,
+            429
+        );
+        for upload in lock(&host.engine.state).uploads.values_mut() {
+            upload.at = 0;
+        }
+        phone_upload(
+            &host,
+            &mut actions,
+            json!({"uploadId":"fresh","offset":0,"data":"","done":false}),
+        )
+        .unwrap();
+        assert_eq!(lock(&host.engine.state).uploads.len(), 1);
     }
 
     #[test]

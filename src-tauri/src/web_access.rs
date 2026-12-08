@@ -1717,7 +1717,7 @@ pub(crate) fn engine_action(
 pub(crate) fn local_action(app: &AppHandle, action: &str, input: Value) -> Result<Value, String> {
     let result = engine_action(&mut LocalEngineRpc { app }, action, input.clone());
     if let Ok(value) = &result {
-        let session_id = if action == "newChat" {
+        let session_id = if matches!(action, "newChat" | "forkChat") {
             value.get("sessionId").and_then(Value::as_str)
         } else {
             input
@@ -1728,6 +1728,22 @@ pub(crate) fn local_action(app: &AppHandle, action: &str, input: Value) -> Resul
         if let Some(session_id) = session_id {
             crate::local_engine::mark_surface_session(app, session_id);
         }
+    }
+    if result.is_ok()
+        && matches!(action, "send" | "newChat")
+        && app.get_webview_window(WINDOW).is_some()
+        && input
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| !files.is_empty())
+    {
+        let host = app.state::<WebAccess>();
+        let _ = relay_window(
+            app,
+            &host.inner,
+            "upload".into(),
+            json!({"release":true,"files":input.get("files").cloned().unwrap_or_default()}),
+        );
     }
     result
 }
