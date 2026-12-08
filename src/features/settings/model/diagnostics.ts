@@ -25,7 +25,8 @@ export type AppDiagnostics = {
     enabled: boolean;
     running: boolean;
     listening: boolean;
-    devices: number;
+    /** Known only while the link runs. */
+    devices: number | null;
     relay: { registered: boolean; connected: boolean } | null;
     error: string | null;
   };

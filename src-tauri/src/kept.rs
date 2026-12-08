@@ -396,6 +396,26 @@ pub(crate) fn list(app: &AppHandle) -> Vec<KeptChat> {
     chats
 }
 
+/// Kept agents still running that no live harness in this app has claimed.
+/// Reads only; unlike [`list`] it never discards a directory.
+pub(crate) fn unclaimed_running(app: &AppHandle, claimed: impl Fn(&str) -> bool) -> usize {
+    let Some(entries) = root(app).and_then(|root| fs::read_dir(root).ok()) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+                return false;
+            };
+            let files = Files { dir: entry.path() };
+            valid_id(&id)
+                && !claimed(&id)
+                && files.saved_pid().is_some_and(|pid| !ended(&files, pid))
+        })
+        .count()
+}
+
 /// What a reattaching app needs: where to read from and what it already sent.
 pub(crate) struct Resume {
     pub files: Files,

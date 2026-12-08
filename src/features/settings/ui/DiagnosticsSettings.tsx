@@ -107,7 +107,10 @@ export function DiagnosticsSettings() {
             rows={[
               ["Agent processes", diagnostics.processes.harnessChildren],
               ["Terminals", diagnostics.processes.ptys],
-              ["Kept sessions", diagnostics.processes.keptSessions],
+              [
+                "Kept sessions awaiting takeover",
+                diagnostics.processes.keptSessions,
+              ],
             ]}
           />
           <Card
@@ -155,7 +158,10 @@ export function DiagnosticsSettings() {
               ["Enabled", yes(diagnostics.phoneLink.enabled)],
               ["Running", yes(diagnostics.phoneLink.running)],
               ["Phone listening", yes(diagnostics.phoneLink.listening)],
-              ["Paired phones", diagnostics.phoneLink.devices],
+              [
+                "Paired phones",
+                diagnostics.phoneLink.devices ?? "Unknown while off",
+              ],
               ["Relay", relayLabel(diagnostics.phoneLink.relay)],
               ...(diagnostics.phoneLink.error
                 ? ([["Error", diagnostics.phoneLink.error]] as [

@@ -18,7 +18,7 @@ pub struct Processes {
     /// Agent CLIs this window supervises.
     pub harness_children: usize,
     pub ptys: usize,
-    /// Agents kept running across a restart, waiting to be claimed.
+    /// Agents a previous app kept running that this one has not claimed.
     pub kept_sessions: usize,
 }
 
@@ -73,7 +73,8 @@ pub struct PhoneLink {
     pub running: bool,
     /// A phone has its event stream open.
     pub listening: bool,
-    pub devices: usize,
+    /// Paired phones, known only while the link runs.
+    pub devices: Option<usize>,
     /// Absent when no relay is set.
     pub relay: Option<Relay>,
     pub error: Option<String>,
@@ -155,10 +156,14 @@ fn phone_link(status: &Value, listening: bool) -> PhoneLink {
         enabled: flag(status, "enabled"),
         running: flag(status, "running"),
         listening,
-        devices: status
-            .get("devices")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len),
+        devices: flag(status, "running")
+            .then(|| {
+                status
+                    .get("devices")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+            })
+            .flatten(),
         relay: status
             .get("relay")
             .filter(|relay| relay.is_object())
@@ -172,14 +177,15 @@ fn phone_link(status: &Value, listening: bool) -> PhoneLink {
 
 /// Everything that is read without waiting on the async runtime.
 fn collect_blocking(app: &AppHandle) -> Diagnostics {
+    let harness = app.try_state::<crate::harness::HarnessHost>();
     let processes = Processes {
-        harness_children: app
-            .try_state::<crate::harness::HarnessHost>()
-            .map_or(0, |host| host.live_count()),
+        harness_children: harness.as_ref().map_or(0, |host| host.live_count()),
         ptys: app
             .try_state::<crate::pty::PtyHost>()
             .map_or(0, |host| host.live_count()),
-        kept_sessions: crate::kept::list(app).len(),
+        kept_sessions: crate::kept::unclaimed_running(app, |id| {
+            harness.as_ref().is_some_and(|host| host.owns(id))
+        }),
     };
     let local_engine = app
         .try_state::<crate::local_engine::LocalEngine>()
@@ -302,7 +308,10 @@ pub fn report(diagnostics: &Diagnostics) -> String {
         "Processes".into(),
         format!("  Agent processes: {}", processes.harness_children),
         format!("  Terminals: {}", processes.ptys),
-        format!("  Kept sessions: {}", processes.kept_sessions),
+        format!(
+            "  Kept sessions awaiting takeover: {}",
+            processes.kept_sessions
+        ),
         String::new(),
         "Local engine".into(),
         format!("  Enabled: {}", yes(local_engine.enabled)),
@@ -337,7 +346,12 @@ pub fn report(diagnostics: &Diagnostics) -> String {
         format!("  Enabled: {}", yes(phone_link.enabled)),
         format!("  Running: {}", yes(phone_link.running)),
         format!("  Phone listening: {}", yes(phone_link.listening)),
-        format!("  Paired phones: {}", phone_link.devices),
+        format!(
+            "  Paired phones: {}",
+            phone_link
+                .devices
+                .map_or_else(|| "unknown while off".into(), |count| count.to_string())
+        ),
         format!("  Relay: {relay}"),
     ]);
     if let Some(error) = &phone_link.error {
@@ -346,15 +360,50 @@ pub fn report(diagnostics: &Diagnostics) -> String {
     lines.join("\n") + "\n"
 }
 
-/// The diagnostics with their report, as the renderer receives them, after
-/// `scrub` has gone over every string.
-pub fn finish(diagnostics: &Diagnostics, scrub: impl FnOnce(&mut Value)) -> Value {
-    let mut value = as_json(diagnostics);
-    if let Value::Object(map) = &mut value {
-        map.insert("report".into(), Value::String(report(diagnostics)));
+/// `home` written as `~`, so a pasted report does not name the account.
+fn without_home(text: &str, home: Option<&str>) -> String {
+    match home.filter(|home| home.len() > 1) {
+        Some(home) => text.replace(home, "~"),
+        None => text.to_owned(),
     }
-    scrub(&mut value);
+}
+
+/// The diagnostics with their report, as the renderer receives them. Each
+/// free-form string, and the whole report, goes through `scrub` on its own,
+/// so a saved value can never rename a field the renderer reads. Errors
+/// lose the home folder first.
+pub fn finish(
+    diagnostics: &Diagnostics,
+    home: Option<&str>,
+    scrub: impl Fn(&str) -> String,
+) -> Value {
+    let mut clean = diagnostics.clone();
+    for text in [
+        &mut clean.version,
+        &mut clean.platform,
+        &mut clean.local_engine.state,
+    ] {
+        *text = scrub(text);
+    }
+    for error in [&mut clean.local_engine.error, &mut clean.phone_link.error]
+        .into_iter()
+        .flatten()
+    {
+        *error = scrub(&without_home(error, home));
+    }
+    let report = scrub(&report(&clean));
+    let mut value = as_json(&clean);
+    if let Value::Object(map) = &mut value {
+        map.insert("report".into(), Value::String(report));
+    }
     value
+}
+
+/// One string through `secrets::scrub_for_model`.
+fn scrub_text(app: &AppHandle, text: &str) -> String {
+    let mut value = Value::String(text.to_owned());
+    crate::secrets::scrub_for_model(app, &mut value);
+    value.as_str().unwrap_or_default().to_owned()
 }
 
 #[tauri::command(async)]
@@ -371,8 +420,9 @@ pub async fn app_diagnostics(app: AppHandle) -> Result<Value, String> {
             .unwrap_or(Value::Null);
         diagnostics.phone_link = phone_link(&status, listening);
     }
-    Ok(finish(&diagnostics, |value| {
-        crate::secrets::scrub_for_model(&app, value)
+    let home = crate::dirs_home();
+    Ok(finish(&diagnostics, home.as_deref(), |text| {
+        scrub_text(&app, text)
     }))
 }
 
@@ -421,12 +471,14 @@ mod tests {
                 enabled: true,
                 running: true,
                 listening: false,
-                devices: 1,
+                devices: Some(1),
                 relay: Some(Relay {
                     registered: true,
                     connected: false,
                 }),
-                error: Some(format!("relay refused GITHUB_TOKEN={GITHUB}")),
+                error: Some(format!(
+                    "relay refused GITHUB_TOKEN={GITHUB} reading /Users/fake-user/Library/devices.json"
+                )),
             },
         }
     }
@@ -439,7 +491,7 @@ mod tests {
             "Generated: 2025-12-06 05:46:40 UTC",
             "  Agent processes: 2",
             "  Terminals: 1",
-            "  Kept sessions: 3",
+            "  Kept sessions awaiting takeover: 3",
             "  State: failed",
             "  Port: 52100",
             "  PID: 4242",
@@ -459,11 +511,18 @@ mod tests {
         }
     }
 
+    /// What `scrub_text` does, with these saved values.
+    fn scrubbed(saved: &'static [&'static str]) -> impl Fn(&str) -> String {
+        move |text| {
+            let mut value = Value::String(text.to_owned());
+            crate::secrets::scrub_with(&mut value, saved);
+            value.as_str().unwrap().to_owned()
+        }
+    }
+
     #[test]
     fn nothing_secret_survives_the_scrub() {
-        let value = finish(&sample(), |value| {
-            crate::secrets::scrub_with(value, &[SAVED])
-        });
+        let value = finish(&sample(), None, scrubbed(&[SAVED]));
         let all = value.to_string();
         assert!(!all.contains(SAVED), "{all}");
         assert!(!all.contains(GITHUB), "{all}");
@@ -475,6 +534,34 @@ mod tests {
         assert!(report.contains("[REDACTED]"), "{report}");
         assert_eq!(value["processes"]["harnessChildren"], 2);
         assert_eq!(value["webAccess"]["streams"], 2);
+    }
+
+    #[test]
+    fn a_saved_value_never_renames_a_field() {
+        let value = finish(
+            &sample(),
+            None,
+            scrubbed(&["database", "processes", "phoneLink", "report"]),
+        );
+        for key in ["database", "processes", "phoneLink", "report"] {
+            assert!(value.get(key).is_some(), "{key} missing: {value}");
+        }
+        assert_eq!(value["database"]["snapshots"], 2);
+        assert!(!value["report"].as_str().unwrap().contains("database"));
+    }
+
+    #[test]
+    fn errors_do_not_name_the_home_folder() {
+        let value = finish(&sample(), Some("/Users/fake-user"), scrubbed(&[]));
+        let all = value.to_string();
+        assert!(!all.contains("fake-user"), "{all}");
+        assert!(
+            value["phoneLink"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("~/Library/devices.json"),
+            "{all}"
+        );
     }
 
     #[test]
@@ -498,7 +585,7 @@ mod tests {
             }),
             true,
         );
-        assert_eq!(link.devices, 2);
+        assert_eq!(link.devices, Some(2));
         assert_eq!(
             link.relay,
             Some(Relay {
@@ -513,6 +600,16 @@ mod tests {
         assert!(!report.contains("relay.example"), "{report}");
         assert!(!report.contains("c-1"), "{report}");
         assert_eq!(phone_link(&Value::Null, false), PhoneLink::default());
+        let off = phone_link(
+            &json!({"enabled": false, "running": false, "devices": []}),
+            false,
+        );
+        assert_eq!(off.devices, None);
+        assert!(super::report(&Diagnostics {
+            phone_link: off,
+            ..sample()
+        })
+        .contains("  Paired phones: unknown while off\n"));
     }
 
     #[test]
