@@ -254,8 +254,12 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+/** Below the desktop's 30-second RPC timeout, so a queued write never starts
+ * after its caller has given up on it. */
+const GIT_QUEUE_WAIT_MS = 10_000;
+
 export class HostEngine {
-  private switchingProjects = new Set<string>();
+  private switchingProjects = new Map<string, Promise<void>>();
   private running = new Map<
     string,
     { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean }
@@ -308,25 +312,63 @@ export class HostEngine {
     return this.store.addProject(cwd, basename(cwd));
   }
 
+  /** Runs `action` while no turn uses any of the projects, which together
+   * expose one checkout. Concurrent Git writes queue behind each other instead
+   * of failing, and new turns are refused until the queue drains. A write that
+   * waits longer than `waitMs` fails rather than starting after the desktop
+   * has stopped waiting for it. */
   async withIdleProject<T>(
-    projectId: string,
+    projectIds: string | readonly string[],
     action: () => Promise<T>,
+    waitMs = GIT_QUEUE_WAIT_MS,
   ): Promise<T> {
-    if (this.switchingProjects.has(projectId))
-      throw new Error("A branch switch is already in progress");
-    if (
-      this.store
-        .summaries(projectId)
-        .some((session) => session.status === "running")
-    )
-      throw new Error(
-        "Wait for running host sessions before switching branches",
-      );
-    this.switchingProjects.add(projectId);
+    const ids = [...new Set(typeof projectIds === "string" ? [projectIds] : projectIds)];
+    const idle = () => {
+      if (
+        ids.some((id) =>
+          this.store.summaries(id).some((session) => session.status === "running"),
+        )
+      )
+        throw new Error(
+          "Wait for running host sessions before changing this working copy",
+        );
+    };
+    idle();
+    const previous = ids.flatMap((id) => this.switchingProjects.get(id) ?? []);
+    let timedOut = false;
+    const run = (async () => {
+      if (previous.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          Promise.all(previous).then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), waitMs);
+          }),
+        ]);
+        clearTimeout(timer);
+        timedOut = !finished;
+        if (timedOut)
+          throw new Error(
+            "Another Git operation is still running on the host. Try again shortly.",
+          );
+        idle();
+      }
+      return action();
+    })();
+    // Later writes wait for earlier ones even when this one gave up early.
+    const tail = Promise.all([...previous, run.catch(() => {})]).then(() => {});
+    for (const id of ids) this.switchingProjects.set(id, tail);
+    const release = () => {
+      for (const id of ids)
+        if (this.switchingProjects.get(id) === tail)
+          this.switchingProjects.delete(id);
+    };
     try {
-      return await action();
+      return await run;
     } finally {
-      this.switchingProjects.delete(projectId);
+      // A write that gave up early holds its place until those before it end.
+      if (timedOut) void tail.then(release);
+      else release();
     }
   }
 
@@ -438,7 +480,7 @@ export class HostEngine {
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
-          throw new Error("Wait for the branch switch to finish");
+          throw new Error("Wait for the Git operation on the host to finish");
         this.provider(command.harness);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
@@ -469,7 +511,7 @@ export class HostEngine {
           (command.type === "send" || command.type === "compact") &&
           this.switchingProjects.has(value.projectId)
         )
-          throw new Error("Wait for the branch switch to finish");
+          throw new Error("Wait for the Git operation on the host to finish");
         const provider = this.provider(value.session.harness);
         if (command.type === "configure") {
           if (value.status === "running")

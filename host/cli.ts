@@ -23,11 +23,7 @@ import { HostStore } from "./store";
 import { acquireHostOwner } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
-import { createHostServer } from "./server";
-import {
-  REMOTE_PROVIDERS,
-  type RemoteProvider,
-} from "../src/features/connections/model/protocol";
+import { createHostServer, detectHostProviders } from "./server";
 import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
@@ -259,15 +255,9 @@ Connect another computer using an SSH forward to the loopback port.`);
   try {
     configureChildBackend(backend);
     const release = await acquireHarnessBridge();
-    const available: RemoteProvider[] = [];
-    for (const provider of REMOTE_PROVIDERS) {
-      try {
-        await backend.resolve(provider);
-        available.push(provider);
-      } catch {
-        /* report via descriptor */
-      }
-    }
+    const detect = () =>
+      detectHostProviders((provider) => backend.resolve(provider));
+    const available = await detect();
     const engine = new HostEngine(store, hostProviders);
     const secret = randomBytes(32).toString("base64url");
     let stopping = false;
@@ -295,13 +285,16 @@ Connect another computer using an SSH forward to the loopback port.`);
             response.writeHead(400).end();
             return;
           }
-          response.end("{}");
-          if (action === "stop") void stop();
+          // Stop only once the reply is flushed: closing connections first
+          // would reset the socket before the caller reads its answer.
+          response.end("{}", () => {
+            if (action === "stop") void stop();
+          });
         } catch {
           response.writeHead(400).end();
         }
       });
-    });
+    }, detect);
     stop = async () => {
       if (stopping) return;
       stopping = true;

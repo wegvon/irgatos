@@ -9,6 +9,7 @@ import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   HOST_PROTOCOL_VERSION,
+  REMOTE_PROVIDERS,
   type HostModelCatalog,
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
@@ -166,11 +167,44 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
   return binaries.join("\n");
 }
 
+/** The provider CLIs installed on this host right now. */
+export async function detectHostProviders(
+  resolve: (provider: RemoteProvider) => Promise<unknown> = (provider) =>
+    resolveBinary[provider](),
+): Promise<RemoteProvider[]> {
+  const found = await Promise.all(
+    REMOTE_PROVIDERS.map((provider) =>
+      resolve(provider).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return REMOTE_PROVIDERS.filter((_, index) => found[index]);
+}
+
 export function createHostServer(
   engine: HostEngine,
-  providers: RemoteProvider[],
+  initialProviders: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
+  detectProviders: () => Promise<RemoteProvider[]> = detectHostProviders,
 ) {
+  let providers = initialProviders;
+  let refreshing: Promise<RemoteProvider[]> | undefined;
+  // A CLI installed after the host started appears without a restart.
+  const refreshProviders = () =>
+    (refreshing ??= detectProviders()
+      .then((found) => (providers = found))
+      .finally(() => {
+        refreshing = undefined;
+      }));
+  // Older clients validate this list against Codex and Claude only.
+  const reported = (supported: unknown) =>
+    providers.filter((provider) =>
+      Array.isArray(supported)
+        ? supported.includes(provider)
+        : provider === "codex" || provider === "claude",
+    );
   const catalogs = new Map<
     string,
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
@@ -178,7 +212,7 @@ export function createHostServer(
   const transfers = new SyncTransfers();
   const workspace = new WorkspaceCommands(
     engine.store,
-    (projectId, action) => engine.withIdleProject(projectId, action),
+    (projectIds, action) => engine.withIdleProject(projectIds, action),
   );
   const models = async (projectId?: unknown) => {
     const cwd =
@@ -294,16 +328,12 @@ export function createHostServer(
               environmentId: engine.store.environmentId,
               name: hostname(),
               platform: process.platform,
-              // Older clients validate this list against Codex and Claude only.
-              providers: providers.filter((provider) =>
-                Array.isArray(params.supportedProviders)
-                  ? params.supportedProviders.includes(provider)
-                  : provider === "codex" || provider === "claude"
-              ),
+              providers: reported(params.supportedProviders),
               capabilities: [
                 "sessions",
                 "projects.browse",
                 "models.list",
+                "providers.refresh",
                 "approvals",
                 "questions",
                 // Answers keyed by full question text (Claude), up to 10,000 characters.
@@ -348,6 +378,10 @@ export function createHostServer(
             break;
           case "models.list":
             result = await models(params.projectId);
+            break;
+          case "providers.refresh":
+            await refreshProviders();
+            result = { providers: reported(params.supportedProviders) };
             break;
           case "sessions.list": {
             const projectId = String(params.projectId ?? "");
@@ -498,8 +532,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              switchHostBranch(cwd, params.branch, params.remote),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => switchHostBranch(cwd, params.branch, params.remote),
+              project.id,
             );
             break;
           }
@@ -508,8 +544,10 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostBranch(cwd, params.branch),
+            result = await workspace.withIdleCheckout(
+              cwd,
+              () => createHostBranch(cwd, params.branch),
+              project.id,
             );
             break;
           }
@@ -658,14 +696,17 @@ export function createHostServer(
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
             result =
-              (await engine.withIdleProject(project.id, () =>
-                hostGitAction(
-                  cwd,
-                  params.action,
-                  params.path,
-                  params.message,
-                  params.content,
-                ),
+              (await workspace.withIdleCheckout(
+                cwd,
+                () =>
+                  hostGitAction(
+                    cwd,
+                    params.action,
+                    params.path,
+                    params.message,
+                    params.content,
+                  ),
+                project.id,
               )) ?? null;
             break;
           }
