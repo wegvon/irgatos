@@ -963,6 +963,39 @@ it("applies effort changes directly and uses them on the next turn", async () =>
   );
 });
 
+it("sends a turned-down settings change once, until it changes or is retried", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  const attempts: HostCommand[] = [];
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: HostCommand } | undefined;
+    if (request?.method === "commands.dispatch" && request.params?.type === "configure") {
+      attempts.push(request.params);
+      throw new Error("Host rejected request: model is not available");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  await chooseEffort("Low");
+  // Host syncs re-render the tab every few seconds; none may resend it.
+  for (let i = 0; i < 4; i++) await render();
+  expect(attempts).toHaveLength(1);
+  expect(container.textContent).toContain("model is not available");
+
+  const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === "Retry")!;
+  expect(retry).toBeTruthy();
+  await act(async () => retry.click());
+  for (let i = 0; i < 4; i++) await render();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toMatchObject({ modelSettings: { reasoningEffort: "low" } });
+  expect(attempts[1].commandId).not.toBe(attempts[0].commandId);
+
+  await chooseEffort("Medium");
+  for (let i = 0; i < 4; i++) await settle();
+  expect(attempts).toHaveLength(3);
+  expect(attempts[2]).toMatchObject({ modelSettings: { reasoningEffort: "medium" } });
+});
+
 it("keeps a saved model's effort editable when the host catalog fails", async () => {
   await render();
   await send("First");
