@@ -20,9 +20,11 @@ import type { HostSession } from "../../connections/model/protocol";
 import { listRemoteAgentSessions } from "../../connections/model/remoteAgentSessions";
 import { remoteProjectsOn } from "../../connections/model/remoteProjects";
 import { newSession } from "../../sessions/model/session";
-import { appRemoteHost, remoteWebSession } from "./remote";
+import { appRemoteHost, remoteWebSession, transientRemoteError } from "./remote";
 
 const KEY = "remote://env-1/home/t/api";
+const UNREACHABLE = "Machine is unreachable. Check the host and SSH tunnel, then reconnect.";
+const TIMED_OUT = "The host request did not complete. Retry to confirm its result.";
 const machine = { id: "m1", name: "boss", endpoint: "", environmentId: "env-1" };
 
 function hostSession(id: string, revision: number): HostSession {
@@ -80,9 +82,9 @@ describe("remote chats", () => {
     const first = await host.chats();
     expect(first.map((chat) => chat.sessionId)).toEqual(["far"]);
 
-    vi.mocked(listRemoteAgentSessions).mockRejectedValueOnce(new Error("timed out"));
+    vi.mocked(listRemoteAgentSessions).mockRejectedValueOnce(new Error(UNREACHABLE));
     await expect(host.chats()).resolves.toEqual(first);
-    vi.mocked(loadRemoteSession).mockRejectedValueOnce(new Error("timed out"));
+    vi.mocked(loadRemoteSession).mockRejectedValueOnce(new Error(TIMED_OUT));
     await expect(host.chats()).resolves.toEqual(first);
     vi.mocked(invoke).mockRejectedValueOnce(new Error("offline"));
     await expect(host.chats()).rejects.toThrow("offline");
@@ -103,5 +105,26 @@ describe("remote chats", () => {
     await expect(host.chats()).resolves.toEqual([]);
     await host.chats();
     expect(vi.mocked(loadRemoteSession).mock.calls.at(-1)).toEqual(["m1", "far", undefined]);
+  });
+
+  it("drops kept chats when the host refuses, as after a revoked credential", async () => {
+    farMachine();
+    const host = appRemoteHost();
+    await host.chats();
+    vi.mocked(listRemoteAgentSessions).mockRejectedValueOnce(new Error("Host returned HTTP 401"));
+    await expect(host.chats()).resolves.toEqual([]);
+
+    await host.chats();
+    vi.mocked(loadRemoteSession).mockRejectedValueOnce(new Error("Host rejected request: Unauthorized"));
+    await expect(host.chats()).resolves.toEqual([]);
+    await host.chats();
+    expect(vi.mocked(loadRemoteSession).mock.calls.at(-1)).toEqual(["m1", "far", undefined]);
+  });
+
+  it("tells a failed trip from a host's answer", () => {
+    for (const message of [UNREACHABLE, TIMED_OUT, "Host returned HTTP 503", "Host returned HTTP 429", "Session transfer ended early"])
+      expect(transientRemoteError(new Error(message)), message).toBe(true);
+    for (const message of ["Host returned HTTP 401", "Host returned HTTP 403", "Host rejected request: Unauthorized", "Machine is no longer connected"])
+      expect(transientRemoteError(new Error(message)), message).toBe(false);
   });
 });

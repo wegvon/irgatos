@@ -84,8 +84,22 @@ async function running(sessionId: string) {
 }
 
 /**
- * The app's other machines, through its own connections. A read that fails keeps the last
- * good one: only a machine that answered, or one the user removed, drops its chats.
+ * A read that failed on the way (the machine unreachable, timed out or briefly failing), as
+ * opposed to an answer from the host: a refusal, such as a revoked credential, is final.
+ */
+export function transientRemoteError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.startsWith("Machine is unreachable") ||
+    message.startsWith("The host request did not complete") ||
+    message.startsWith("Session transfer ended early") ||
+    /^Host returned HTTP (5\d\d|408|429)\b/.test(message)
+  );
+}
+
+/**
+ * The app's other machines, through its own connections. A read that fails on the way keeps
+ * the last good one; a host's answer, its refusal, or the user removing the machine drops it.
  */
 export function appRemoteHost(): RemoteHost {
   /** The last chats shown per remote project. */
@@ -111,8 +125,8 @@ export function appRemoteHost(): RemoteHost {
           let listed;
           try {
             listed = await listRemoteAgentSessions(project.key);
-          } catch {
-            for (const chat of previous) keep(chat, chats);
+          } catch (error) {
+            if (transientRemoteError(error)) for (const chat of previous) keep(chat, chats);
             continue;
           }
           const shown = listed
@@ -126,10 +140,10 @@ export function appRemoteHost(): RemoteHost {
               nextKnown.set(chat.id, snapshot);
               const session = remoteAgentSession(project.key, snapshot);
               chats.push({ sessionId: chat.id, section, session: remoteWebSession(session, section) });
-            } catch {
-              // Still listed but unreadable now: shown as last read until it can be read.
+            } catch (error) {
+              // Still listed but unreachable now: shown as last read until it can be read.
               const last = previous.find((entry) => entry.sessionId === chat.id);
-              if (last) keep(last, chats);
+              if (last && transientRemoteError(error)) keep(last, chats);
             }
           }
         }
