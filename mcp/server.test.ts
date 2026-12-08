@@ -24,6 +24,7 @@ function fakeApp(answers: Record<string, unknown | ((body: unknown) => unknown)>
     if (answer === undefined)
       return new Response(JSON.stringify({ ok: false, error: 'nope' }), { status: 422 });
     const result = typeof answer === 'function' ? answer(body) : answer;
+    if (result instanceof Response) return result;
     return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
   }) as unknown as Fetch;
   let clock = 0;
@@ -145,6 +146,77 @@ describe('tools', () => {
     const busy = fakeApp({ session: session({ busy: true }) });
     const timedOut = await callTool(busy.ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 5 });
     expect(timedOut.data).toMatchObject({ state: 'running', timedOut: true });
+  });
+
+  it('wakes on the change stream instead of polling', async () => {
+    let busy = true;
+    let reads = 0;
+    let push: (text: string) => void = () => {};
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const action = new URL(url).pathname.replace('/api/', '');
+      seen.push({ url, headers: init.headers as Record<string, string> });
+      if (action === 'events') {
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            push = (text) => controller.enqueue(encoder.encode(text));
+            init.signal?.addEventListener('abort', () => controller.close());
+            push('retry: 3000\n: connected\n\n');
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      reads++;
+      return new Response(JSON.stringify({ ok: true, result: session({ busy }) }), { status: 200 });
+    }) as unknown as Fetch;
+    const ctx: Context = {
+      instances: () => [],
+      client: () => new IrgatosClient({ name: 'local', url: 'http://127.0.0.1:47620', token: 't0k' }, fetchImpl),
+      hostNames: () => ({}),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      now: () => Date.now(),
+    };
+    const started = Date.now();
+    const waiting = callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 30 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(reads).toBe(1);
+    // A note for another chat, and a keepalive, do not wake it.
+    push('data: {"type":"session","sessionId":"other"}\n\n: keepalive\n\n');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads).toBe(1);
+    busy = false;
+    push('data: {"type":"session",');
+    push('"sessionId":"s1"}\r\n\r\n');
+    const result = await waiting;
+    expect(result.data).toMatchObject({ state: 'idle', timedOut: false });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(reads).toBe(2);
+    expect(seen[0].url).toBe('http://127.0.0.1:47620/api/events');
+    expect(seen[0].headers.Authorization).toBe('Bearer t0k');
+  });
+
+  it('polls when the app has no change stream', async () => {
+    let reads = 0;
+    const slept: number[] = [];
+    const { ctx, calls } = fakeApp({
+      events: () => new Response(JSON.stringify({ ok: false, error: 'Not found' }), { status: 404 }),
+      session: () => session({ busy: ++reads < 3 }),
+    });
+    const sleep = ctx.sleep;
+    ctx.sleep = async (ms) => {
+      slept.push(ms);
+      await sleep(ms);
+    };
+    const result = await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 30 });
+    expect(result.data).toMatchObject({ state: 'idle', timedOut: false });
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      '/api/events',
+      '/api/session',
+      '/api/session',
+      '/api/session',
+    ]);
+    expect(slept).toEqual([1_500, 1_500]);
   });
 
   it('answers approvals in the app’s shape', async () => {

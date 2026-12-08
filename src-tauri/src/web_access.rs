@@ -10,9 +10,14 @@
 //! needs the access token, sent as a
 //! cookie set by `/?token=…` or as `Authorization: Bearer …`. Writes also
 //! need an `X-Irgatos-Web` header, which a cross-site form cannot send.
+//!
+//! `GET /api/events` is a Server-Sent Events stream of small change notes
+//! (`{"type":"session","sessionId":…}` or `{"type":"overview"}`) the main
+//! window hands over with `web_access_emit`, so the page and the MCP server
+//! learn of a change at once instead of polling for it.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -33,6 +38,15 @@ const COOKIE: &str = "irgatos_web";
 const WRITE_HEADER: &str = "X-Irgatos-Web";
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_IN_FLIGHT: usize = 16;
+/// Open event streams, counted apart from `MAX_IN_FLIGHT`: a stream lasts as
+/// long as its page, so it must never starve the calls the page makes.
+const MAX_STREAMS: usize = 16;
+const EVENTS_ACTION: &str = "events";
+/// A comment this often, so a proxy keeps the stream open and a gone client
+/// shows up as a failed write.
+const KEEPALIVE: Duration = Duration::from_secs(15);
+/// The longest `sessionId` a change note carries.
+const MAX_EVENT_ID: usize = 256;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// A new chat answers once its first turn is accepted; a chat on a connected
 /// machine first waits for its pane to reach the machine and load its models.
@@ -180,33 +194,39 @@ struct Running {
     /// Disconnects once the listener has dropped its server.
     stopped: mpsc::Receiver<()>,
     listener: Option<JoinHandle<()>>,
+    /// Event streams still open.
+    streams: Arc<AtomicUsize>,
 }
 
 impl Running {
-    /// Stops the listener and waits for it to drop its server, at most
-    /// `LISTENER_WAIT`, so a client stalling a reply cannot hold up the
-    /// lifecycle lock.
+    /// Stops the listener and waits for it to drop its server, and for the
+    /// event streams to see `stop` and close, at most `LISTENER_WAIT`, so a
+    /// client stalling a reply cannot hold up the lifecycle lock.
     fn stop(mut self) {
+        let deadline = Instant::now() + LISTENER_WAIT;
         self.stop.store(true, Ordering::SeqCst);
         if self.stopped.recv_timeout(LISTENER_WAIT) == Err(mpsc::RecvTimeoutError::Disconnected) {
             if let Some(listener) = self.listener.take() {
                 let _ = listener.join();
             }
         }
+        while self.streams.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
-/// One of the `MAX_IN_FLIGHT` request slots, given back when dropped, even
-/// if serving the request panics.
+/// One of `max` slots of a pool, given back when dropped, even if serving
+/// the request panics.
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
-    fn take(in_flight: &Arc<AtomicUsize>) -> Option<Self> {
-        if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
-            in_flight.fetch_sub(1, Ordering::SeqCst);
+    fn take(pool: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        if pool.fetch_add(1, Ordering::SeqCst) >= max {
+            pool.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(Self(Arc::clone(in_flight)))
+        Some(Self(Arc::clone(pool)))
     }
 }
 
@@ -224,11 +244,96 @@ struct Inner {
     pending: HashMap<String, mpsc::Sender<Value>>,
 }
 
+/// What changed, as the main window tells it: a chat, or the lists.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebEventKind {
+    Session,
+    Overview,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebEvent {
+    #[serde(rename = "type")]
+    kind: WebEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+impl WebEvent {
+    fn valid(&self) -> bool {
+        match (&self.kind, &self.session_id) {
+            (WebEventKind::Session, Some(id)) => !id.is_empty() && id.len() <= MAX_EVENT_ID,
+            (WebEventKind::Session, None) => false,
+            (WebEventKind::Overview, id) => id.as_ref().is_none_or(|id| id.len() <= MAX_EVENT_ID),
+        }
+    }
+}
+
+/// The open event streams, each fed by its own channel.
+#[derive(Default)]
+struct Events {
+    clients: Mutex<Vec<(u64, mpsc::Sender<Arc<str>>)>>,
+    next: AtomicUsize,
+}
+
+/// One stream's place among the clients, given up when it closes.
+struct Subscription<'a> {
+    events: &'a Events,
+    id: u64,
+    rx: mpsc::Receiver<Arc<str>>,
+}
+
+impl Drop for Subscription<'_> {
+    fn drop(&mut self) {
+        self.events.lock().retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl Events {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, mpsc::Sender<Arc<str>>)>> {
+        self.clients.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn subscribe(&self) -> Subscription<'_> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) as u64;
+        let (tx, rx) = mpsc::channel();
+        self.lock().push((id, tx));
+        Subscription {
+            events: self,
+            id,
+            rx,
+        }
+    }
+
+    fn listening(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
+    /// Sends `message` to every stream; false, and nothing done, when none is open.
+    fn broadcast(&self, message: &str) -> bool {
+        let mut clients = self.lock();
+        if clients.is_empty() {
+            return false;
+        }
+        let message: Arc<str> = message.into();
+        clients.retain(|(_, tx)| tx.send(Arc::clone(&message)).is_ok());
+        !clients.is_empty()
+    }
+
+    /// Ends every stream, e.g. once the token they signed in with is gone.
+    fn close_all(&self) {
+        self.lock().clear();
+    }
+}
+
 #[derive(Default)]
 pub struct WebAccess {
     inner: Arc<Mutex<Inner>>,
     /// Held across a whole start or stop, so two toggles cannot interleave.
     lifecycle: Mutex<()>,
+    events: Arc<Events>,
 }
 
 impl WebAccess {
@@ -405,7 +510,16 @@ enum Route {
         action: String,
         write: bool,
     },
+    /// The change stream, served here rather than relayed.
+    Events,
     Reject(u16, &'static str),
+}
+
+/// A request for the change stream, told apart before a slot is taken so
+/// streams draw on their own pool.
+fn is_event_stream(method: &str, url: &str) -> bool {
+    method.eq_ignore_ascii_case("GET")
+        && url.split('?').next() == Some(&format!("/api/{EVENTS_ACTION}")[..])
 }
 
 /// Hashed Vite bundles and the few public files; nothing else of the app.
@@ -450,6 +564,13 @@ fn route(
     };
     if !presented.is_some_and(|given| same_token(given, token)) {
         return Route::Reject(401, "Sign in with the access token from Irgatos Settings.");
+    }
+    if action == EVENTS_ACTION {
+        return if get {
+            Route::Events
+        } else {
+            Route::Reject(405, "Use GET")
+        };
     }
     if READ_ACTIONS.contains(&action)
         || WORKSPACE_READ_ACTIONS.contains(&action)
@@ -625,7 +746,63 @@ fn serve_asset(request: tiny_http::Request, app: &AppHandle, path: &str) {
     respond_bytes(request, 200, &mime, asset.bytes, headers);
 }
 
-fn serve(mut request: tiny_http::Request, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
+/// Streams change notes to one client until it goes, the server stops or
+/// its subscription is closed. The body is chunked so its end is a last
+/// empty chunk the client sees at once: tiny_http keeps the socket itself,
+/// so dropping the writer alone would leave the page waiting.
+fn stream_events(request: tiny_http::Request, events: &Events, stop: &AtomicBool) {
+    let subscription = events.subscribe();
+    let mut writer = request.into_writer();
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
+        Transfer-Encoding: chunked\r\nCache-Control: no-store\r\nConnection: close\r\n\
+        X-Content-Type-Options: nosniff\r\nX-Accel-Buffering: no\r\n\
+        Referrer-Policy: no-referrer\r\n\r\n";
+    let opened = writer.write_all(head.as_bytes()).is_ok()
+        && send_chunk(&mut writer, "retry: 3000\n: connected\n\n").is_ok();
+    if opened && pump(&mut writer, &subscription.rx, stop, KEEPALIVE) {
+        let _ = writer.write_all(b"0\r\n\r\n").and_then(|()| writer.flush());
+    }
+}
+
+fn send_chunk(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
+    write!(writer, "{:x}\r\n{text}\r\n", text.len())?;
+    writer.flush()
+}
+
+/// Writes each message as an SSE `data:` line, and a comment after
+/// `keepalive` of quiet. Returns when `stop` is set or the channel closes
+/// (true, the client is still there), or a write fails (false).
+fn pump(
+    writer: &mut impl Write,
+    rx: &mpsc::Receiver<Arc<str>>,
+    stop: &AtomicBool,
+    keepalive: Duration,
+) -> bool {
+    let mut last = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        let chunk = match rx.recv_timeout(RECV_POLL) {
+            Ok(message) => format!("data: {message}\n\n"),
+            Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() >= keepalive => {
+                ": keepalive\n\n".to_string()
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+        };
+        if send_chunk(writer, &chunk).is_err() {
+            return false;
+        }
+        last = Instant::now();
+    }
+    true
+}
+
+fn serve(
+    mut request: tiny_http::Request,
+    app: &AppHandle,
+    inner: &Arc<Mutex<Inner>>,
+    events: &Events,
+    stop: &AtomicBool,
+) {
     let token = match inner.lock() {
         Ok(state) => state.token.clone(),
         Err(_) => return respond_json(request, 500, json!({"ok": false, "error": "Unavailable"})),
@@ -648,6 +825,7 @@ fn serve(mut request: tiny_http::Request, app: &AppHandle, inner: &Arc<Mutex<Inn
         Route::Page => serve_asset(request, app, &format!("/{PAGE}")),
         Route::Static(path) => serve_asset(request, app, &path),
         Route::Login => login(request, &token),
+        Route::Events => stream_events(request, events, stop),
         Route::Reject(status, error) => {
             respond_json(request, status, json!({"ok": false, "error": error}))
         }
@@ -729,10 +907,12 @@ fn escape_html(text: &str) -> String {
 }
 
 /// Listens on `port` on every address and hands each request to `handle`
-/// on its own thread, at most `MAX_IN_FLIGHT` at once.
+/// on its own thread, at most `MAX_IN_FLIGHT` calls and `MAX_STREAMS`
+/// event streams at once. `handle` gets the stop flag, which a stream
+/// checks to end once the server stops.
 fn listen(
     port: u16,
-    handle: impl Fn(tiny_http::Request) + Send + Sync + 'static,
+    handle: impl Fn(tiny_http::Request, &AtomicBool) + Send + Sync + 'static,
 ) -> Result<Running, String> {
     let deadline = Instant::now() + LISTENER_WAIT;
     let server = loop {
@@ -747,6 +927,8 @@ fn listen(
     let stopping = stop.clone();
     let (stopped_tx, stopped) = mpsc::channel::<()>();
     let in_flight = Arc::new(AtomicUsize::new(0));
+    let streams = Arc::new(AtomicUsize::new(0));
+    let open_streams = streams.clone();
     let turning_away = Arc::new(AtomicUsize::new(0));
     let handle = Arc::new(handle);
     let listener = std::thread::Builder::new()
@@ -762,13 +944,18 @@ fn listen(
                     }
                 };
                 // Relayed calls wait on the window; run them beside the listener.
-                let Some(slot) = Slot::take(&in_flight) else {
+                let slot = if is_event_stream(request.method().as_str(), request.url()) {
+                    Slot::take(&open_streams, MAX_STREAMS)
+                } else {
+                    Slot::take(&in_flight, MAX_IN_FLIGHT)
+                };
+                let Some(slot) = slot else {
                     // Answering reads what is left of the request, which a
                     // client can stall, so it happens beside the listener too.
                     let busy = move |request| {
                         respond_json(request, 503, json!({"ok": false, "error": "Busy, try again"}))
                     };
-                    match Slot::take(&turning_away) {
+                    match Slot::take(&turning_away, MAX_IN_FLIGHT) {
                         Some(slot) => {
                             std::thread::spawn(move || {
                                 let _slot = slot;
@@ -779,10 +966,10 @@ fn listen(
                     }
                     continue;
                 };
-                let handle = Arc::clone(&handle);
+                let (handle, stopping) = (Arc::clone(&handle), Arc::clone(&stopping));
                 std::thread::spawn(move || {
                     let _slot = slot;
-                    handle(request);
+                    handle(request, &stopping);
                 });
             }
             drop(server);
@@ -793,14 +980,17 @@ fn listen(
         stop,
         stopped,
         listener: Some(listener),
+        streams,
     })
 }
 
-fn start(app: &AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<Running, String> {
+fn start(app: &AppHandle, host: &WebAccess) -> Result<Running, String> {
     // Every address, so Tailscale devices can reach it; `allowed_peer` keeps
     // everyone else out before the token is even looked at.
-    let (app, inner) = (app.clone(), inner.clone());
-    listen(PORT, move |request| serve(request, &app, &inner))
+    let (app, inner, events) = (app.clone(), host.inner.clone(), host.events.clone());
+    listen(PORT, move |request, stop| {
+        serve(request, &app, &inner, &events, stop)
+    })
 }
 
 /// Starts or stops the server to match the saved setting, read under the
@@ -808,7 +998,7 @@ fn start(app: &AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<Running, String> 
 fn apply(app: &AppHandle, host: &WebAccess) {
     host.transition(
         || data_dir(app).map(|dir| read_config(&dir).enabled).unwrap_or(false),
-        || start(app, &host.inner),
+        || start(app, host),
     );
 }
 
@@ -983,6 +1173,7 @@ pub fn web_access_rotate_token(
     if let Ok(mut state) = host.inner.lock() {
         state.token = token;
     }
+    host.events.close_all();
     status(&app, &host)
 }
 
@@ -1004,6 +1195,30 @@ pub fn web_access_reply(
         let _ = reply.send(response);
     }
     Ok(())
+}
+
+/// Hands the main window's change notes to every open event stream; true
+/// while one is open, so the caller knows someone is listening.
+#[tauri::command]
+pub fn web_access_emit(
+    window: WebviewWindow,
+    host: State<'_, WebAccess>,
+    events: Vec<WebEvent>,
+) -> bool {
+    window.label() == WINDOW && broadcast(&host.events, &events)
+}
+
+fn broadcast(hub: &Events, events: &[WebEvent]) -> bool {
+    let mut listening = hub.listening();
+    for event in events.iter().filter(|event| event.valid()) {
+        if !listening {
+            break;
+        }
+        if let Ok(message) = serde_json::to_string(event) {
+            listening = hub.broadcast(&message);
+        }
+    }
+    listening
 }
 
 #[cfg(test)]
@@ -1057,10 +1272,12 @@ mod tests {
     #[test]
     fn a_panicking_request_gives_its_slot_back() {
         let in_flight = Arc::new(AtomicUsize::new(0));
-        let slots: Vec<Slot> = (0..MAX_IN_FLIGHT).map(|_| Slot::take(&in_flight).unwrap()).collect();
-        assert!(Slot::take(&in_flight).is_none());
+        let slots: Vec<Slot> = (0..MAX_IN_FLIGHT)
+            .map(|_| Slot::take(&in_flight, MAX_IN_FLIGHT).unwrap())
+            .collect();
+        assert!(Slot::take(&in_flight, MAX_IN_FLIGHT).is_none());
         drop(slots);
-        let held = Slot::take(&in_flight).unwrap();
+        let held = Slot::take(&in_flight, MAX_IN_FLIGHT).unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _slot = held;
             panic!("serving failed");
@@ -1085,7 +1302,11 @@ mod tests {
     fn turning_access_off_and_on_quickly_reuses_the_port() {
         let host = WebAccess::default();
         let port = free_port();
-        let start = || listen(port, |request| respond(request, 204, "text/plain", String::new()));
+        let start = || {
+            listen(port, |request, _| {
+                respond(request, 204, "text/plain", String::new())
+            })
+        };
         for _ in 0..10 {
             host.transition(|| true, start);
             assert_eq!(host.inner.lock().unwrap().error, None);
@@ -1389,6 +1610,197 @@ mod tests {
         let ifconfig = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 192.168.1.20 netmask\nutun4: flags\n\tinet 100.88.7.6 --> 100.88.7.6 netmask 0xffffffff\n";
         assert_eq!(tailscale_ip_in(ifconfig), Some("100.88.7.6".into()));
         assert_eq!(tailscale_ip_in("en0:\n\tinet 10.0.0.1 netmask\n"), None);
+    }
+
+    #[test]
+    fn the_event_stream_needs_the_token_and_get() {
+        let peer = ip("100.80.1.2");
+        assert_eq!(
+            route("GET", "/api/events", peer, TOKEN, Some(TOKEN), false),
+            Route::Events
+        );
+        assert!(matches!(
+            route("GET", "/api/events", peer, TOKEN, None, false),
+            Route::Reject(401, _)
+        ));
+        assert!(matches!(
+            route("POST", "/api/events", peer, TOKEN, Some(TOKEN), true),
+            Route::Reject(405, _)
+        ));
+        assert!(matches!(
+            route(
+                "GET",
+                "/api/events",
+                ip("192.168.1.5"),
+                TOKEN,
+                Some(TOKEN),
+                false
+            ),
+            Route::Reject(403, _)
+        ));
+        assert!(is_event_stream("GET", "/api/events"));
+        assert!(is_event_stream("get", "/api/events?x=1"));
+        assert!(!is_event_stream("POST", "/api/events"));
+        assert!(!is_event_stream("GET", "/api/eventsx"));
+        assert!(!is_event_stream("GET", "/api/overview"));
+    }
+
+    #[test]
+    fn change_notes_reach_open_streams_only() {
+        let hub = Events::default();
+        let session = WebEvent {
+            kind: WebEventKind::Session,
+            session_id: Some("s1".into()),
+        };
+        assert!(!broadcast(&hub, std::slice::from_ref(&session)));
+        let subscription = hub.subscribe();
+        let bad = WebEvent {
+            kind: WebEventKind::Session,
+            session_id: None,
+        };
+        let overview = WebEvent {
+            kind: WebEventKind::Overview,
+            session_id: None,
+        };
+        assert!(broadcast(&hub, &[bad, session, overview]));
+        let got: Vec<String> = subscription.rx.try_iter().map(|m| m.to_string()).collect();
+        assert_eq!(
+            got,
+            [
+                r#"{"type":"session","sessionId":"s1"}"#,
+                r#"{"type":"overview"}"#
+            ]
+        );
+        drop(subscription);
+        assert!(!hub.listening());
+        let parsed: WebEvent =
+            serde_json::from_str(r#"{"type":"session","sessionId":"s2"}"#).unwrap();
+        assert!(parsed.valid());
+        assert!(serde_json::from_str::<WebEvent>(r#"{"type":"other"}"#).is_err());
+    }
+
+    #[test]
+    fn a_stream_sends_keepalives_and_ends_when_its_client_goes() {
+        struct Gone(usize);
+        impl Write for Gone {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                if self.0 > 1 {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (_tx, rx) = mpsc::channel();
+        let stop = AtomicBool::new(false);
+        let mut out = Vec::new();
+        let (tx2, rx2) = mpsc::channel::<Arc<str>>();
+        tx2.send("hi".into()).unwrap();
+        drop(tx2);
+        assert!(pump(&mut out, &rx2, &stop, Duration::from_secs(60)));
+        assert_eq!(String::from_utf8(out).unwrap(), "a\r\ndata: hi\n\n\r\n");
+        let started = Instant::now();
+        let mut gone = Gone(0);
+        assert!(!pump(&mut gone, &rx, &stop, Duration::ZERO));
+        assert_eq!(gone.0, 2, "one keepalive written, the next one failed");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn open_stream(port: u16) -> std::net::TcpStream {
+        use std::io::BufRead;
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n")
+            .unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 200"), "{line}");
+        stream
+    }
+
+    fn read_until(stream: &mut std::net::TcpStream, needle: &str) -> String {
+        let mut seen = String::new();
+        let mut buf = [0u8; 1024];
+        while !seen.contains(needle) {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "closed before {needle:?}: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        seen
+    }
+
+    #[test]
+    fn streams_have_their_own_slots_get_notes_and_close_on_stop() {
+        let port = free_port();
+        let hub = Arc::new(Events::default());
+        let events = hub.clone();
+        let running = listen(port, move |request, stop| {
+            if request.url() == "/api/events" {
+                stream_events(request, &events, stop)
+            } else {
+                respond(request, 204, "text/plain", String::new())
+            }
+        })
+        .unwrap();
+        let mut streams: Vec<_> = (0..MAX_STREAMS).map(|_| open_stream(port)).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hub.lock().len() < MAX_STREAMS && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(running.streams.load(Ordering::SeqCst), MAX_STREAMS);
+        // Every stream slot is taken, yet ordinary calls still get through.
+        assert_eq!(get(port), Some(204));
+        let refused = ureq::get(&format!("http://127.0.0.1:{port}/api/events"))
+            .timeout(Duration::from_secs(2))
+            .call();
+        assert!(matches!(refused, Err(ureq::Error::Status(503, _))));
+
+        let session = WebEvent {
+            kind: WebEventKind::Session,
+            session_id: Some("s1".into()),
+        };
+        assert!(broadcast(&hub, &[session]));
+        for stream in &mut streams {
+            read_until(stream, r#"data: {"type":"session","sessionId":"s1"}"#);
+        }
+
+        // A client that leaves gives its slot back.
+        drop(streams.pop());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running.streams.load(Ordering::SeqCst) == MAX_STREAMS && Instant::now() < deadline {
+            // The first write to a closed socket may still succeed.
+            broadcast(
+                &hub,
+                &[WebEvent {
+                    kind: WebEventKind::Overview,
+                    session_id: None,
+                }],
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(running.streams.load(Ordering::SeqCst), MAX_STREAMS - 1);
+
+        let counter = running.streams.clone();
+        let started = Instant::now();
+        running.stop();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        assert!(!hub.listening());
+        // Each stream ends with its last chunk rather than hanging.
+        for stream in &mut streams {
+            read_until(stream, "\r\n0\r\n\r\n");
+        }
     }
 
     #[test]

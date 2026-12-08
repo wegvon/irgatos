@@ -604,6 +604,7 @@ pub fn run() {
             web_access::web_access_set_enabled,
             web_access::web_access_rotate_token,
             web_access::web_access_reply,
+            web_access::web_access_emit,
             phone_link::phone_link_status,
             phone_link::phone_link_set_enabled,
             phone_link::phone_link_pairing,

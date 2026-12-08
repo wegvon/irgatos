@@ -4,8 +4,9 @@
  * the answers reuse browser access (`handleWebAccess`), so the phone does what the
  * browser page does, in Codync's model (`codync.ts`).
  *
- * While a phone listens, a snapshot is taken every `TICK_MS` and what changed goes out
- * as live events (`phone_link_emit`).
+ * While a phone listens, a snapshot is taken soon after the desktop notes a change
+ * (`webChanges`) and at least every `TICK_MS`, and what changed goes out as live
+ * events (`phone_link_emit`).
  */
 import { invoke } from "@tauri-apps/api/core";
 import { MAX_EMBED_BYTES } from "../../sessions/model/attachments";
@@ -38,6 +39,7 @@ import type { PhoneRooms } from "./rooms";
 import { schedulePreview, type PhoneRoutines } from "./routines";
 import { usageOf, type Usage } from "./usage";
 import { REMOTE_EVERY_MS, type RemoteChat, type RemoteHost } from "./remote";
+import { webChanges } from "../../web-access/model/changes";
 
 export { PhoneApiError };
 
@@ -93,7 +95,10 @@ export type PairQuestion = {
   checkCode: string;
 };
 
-export const TICK_MS = 1500;
+/** A snapshot this often even with no change noted, for what the notes miss. */
+export const TICK_MS = 10_000;
+/** A snapshot this soon after the notes of a change arrive, which come in batches. */
+export const CHANGE_TICK_MS = 0;
 /** Plan limits are read again this often while a phone listens. */
 export const USAGE_EVERY_MS = 60_000;
 /** Blocks of each chat a snapshot reads. */
@@ -815,6 +820,52 @@ export async function answer(server: PhoneLinkServer, request: LinkRequest): Pro
   }
 }
 
+/**
+ * Runs `tick` soon after each change `subscribe` reports, and every `heartbeat` ms
+ * regardless. One tick at a time; changes during a tick run one more after it.
+ */
+export function driveTicks(
+  tick: () => Promise<void>,
+  subscribe: (listener: () => void) => () => void,
+  heartbeat = TICK_MS,
+  settle = CHANGE_TICK_MS,
+): () => void {
+  let busy = false;
+  let again = false;
+  let stopped = false;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  const run = () => {
+    if (soon !== null) clearTimeout(soon);
+    soon = null;
+    if (stopped) return;
+    if (busy) {
+      again = true;
+      return;
+    }
+    busy = true;
+    void tick()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+        if (again && !stopped) {
+          again = false;
+          schedule();
+        }
+      });
+  };
+  const schedule = () => {
+    soon ??= setTimeout(run, settle);
+  };
+  const timer = setInterval(run, heartbeat);
+  const unsubscribe = subscribe(schedule);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    if (soon !== null) clearTimeout(soon);
+    unsubscribe();
+  };
+}
+
 /** Serves the phone link while this is the main window. */
 export function connectPhoneLink(
   deps: () => Omit<PhoneLinkDeps, "emit" | "listening" | "helloFields" | "askPairing">,
@@ -851,17 +902,12 @@ export function connectPhoneLink(
       const response = await answer(server, payload);
       void invoke("phone_link_reply", { id: payload.id, response }).catch(console.error);
     });
-    let busy = false;
-    const timer = setInterval(() => {
-      if (busy) return;
-      busy = true;
-      server
-        .tick()
-        .catch(() => {})
-        .finally(() => (busy = false));
-    }, TICK_MS);
+    const stopTicks = driveTicks(
+      () => server.tick(),
+      (listener) => webChanges.subscribe(listener),
+    );
     stop = () => {
-      clearInterval(timer);
+      stopTicks();
       void unlisten.then((off) => off());
     };
   });
