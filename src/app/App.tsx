@@ -1047,6 +1047,7 @@ import { askPhonePairing } from "../features/phone-link/ui/askPhonePairing";
 import {
   connectWebAccess,
   handleWebAccess,
+  noteWebSessions,
   webAccessDefaults,
   type WebAccessDeps,
 } from "../features/web-access/model/webAccess";
@@ -13261,6 +13262,11 @@ function Workspace({
     },
   };
   useEffect(() => connectWebAccess(() => webAccessDeps.current!), []);
+  // Tells the browser page, the MCP server and the phone link what changed.
+  useEffect(
+    () => noteWebSessions([...sessions, ...fleetSessions]),
+    [sessions, fleetSessions],
+  );
   // The iPhone app: answered from the same state as browser access.
   useEffect(
     () =>

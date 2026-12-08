@@ -50,6 +50,14 @@ const REQUEST_TIMEOUT_MS = 25_000;
 const LAUNCH_TIMEOUT_MS = 70_000;
 const WAIT_MAX_SECONDS = 50;
 const POLL_MS = 1_500;
+/** With the change stream up, a chat is read again at least this often anyway. */
+const STREAM_RECHECK_MS = 5_000;
+/** Notes for a streaming chat come many times a second; reads stay this far apart. */
+const STREAM_READ_GAP_MS = 250;
+/** A chat just delegated may not be busy yet; it counts as settled once idle this long. */
+const START_GRACE_MS = 6_000;
+/** How long the change stream may take to answer before the wait polls without it. */
+const STREAM_OPEN_MS = 3_000;
 const TEXT_LIMIT = 4_000;
 const TOOL_OUTPUT_LIMIT = 600;
 
@@ -141,6 +149,37 @@ export class IrgatosClient {
     return this.call<T>('POST', action, body);
   }
 
+  /**
+   * Opens the app's change stream (`GET /api/events`); null when the app has
+   * none (an older build answers 404) or it does not answer within
+   * `openMs`, so the caller polls instead. `signal` closes it.
+   */
+  async events(signal: AbortSignal, openMs = STREAM_OPEN_MS): Promise<ChangeStream | null> {
+    const opening = new AbortController();
+    const cancel = () => opening.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, openMs);
+    try {
+      if (signal.aborted) return null;
+      const response = await this.fetchImpl(`${this.instance.url}/api/events`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${this.token()}`, Accept: 'text/event-stream' },
+        signal: opening.signal,
+      });
+      clearTimeout(timer);
+      const type = response.headers.get('content-type') ?? '';
+      if (!response.ok || !type.startsWith('text/event-stream') || !response.body) {
+        await response.body?.cancel().catch(() => {});
+        return null;
+      }
+      return new ChangeStream(response.body, opening.signal);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.token()}` };
     if (method === 'POST') {
@@ -173,6 +212,84 @@ export class IrgatosClient {
     const payload = readWebApiEnvelope<T>(raw);
     if (!payload?.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`);
     return payload.result;
+  }
+}
+
+/** A change note from the app: a chat changed, or the lists did. */
+export type ChangeNote = { type: string; sessionId?: string };
+
+/**
+ * The app's change stream, read in the background. It remembers which chats
+ * changed since `clear`, so a note that lands between a read and the next
+ * `wait` still wakes it.
+ */
+export class ChangeStream {
+  closed = false;
+  private readonly changed = new Set<string>();
+  private wake: (() => void) | null = null;
+
+  constructor(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+    void this.pump(body, signal);
+  }
+
+  private async pump(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const onAbort = () => void reader.cancel().catch(() => {});
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, '\n');
+        let end: number;
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          this.take(buffer.slice(0, end));
+          buffer = buffer.slice(end + 2);
+        }
+      }
+    } catch {
+      // Aborted or dropped: `closed` sends the waiter back to polling.
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      this.closed = true;
+      this.wake?.();
+    }
+  }
+
+  /** One SSE event: its `data:` lines, skipping comments and named events. */
+  private take(event: string) {
+    const lines = event.split('\n');
+    if (lines.some((line) => line.startsWith('event:') && line.slice(6).trim() !== 'message')) return;
+    const data = lines
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (!data) return;
+    let note: ChangeNote;
+    try {
+      note = JSON.parse(data) as ChangeNote;
+    } catch {
+      return;
+    }
+    if (note?.type !== 'session' || typeof note.sessionId !== 'string') return;
+    this.changed.add(note.sessionId);
+    this.wake?.();
+  }
+
+  clear(sessionId: string) {
+    this.changed.delete(sessionId);
+  }
+
+  /** Resolves once `sessionId` has changed since `clear`, the stream ends, or `timeout` does. */
+  async wait(sessionId: string, timeout: Promise<unknown>): Promise<void> {
+    while (!this.closed && !this.changed.has(sessionId)) {
+      const woken = new Promise<'note'>((resolve) => (this.wake = () => resolve('note')));
+      const why = await Promise.race([woken, timeout.then(() => 'timeout' as const)]);
+      this.wake = null;
+      if (why === 'timeout') return;
+    }
   }
 }
 
@@ -834,17 +951,44 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) => {
       const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
       const deadline = ctx.now() + seconds * 1000;
+      const sessionId = str(args, 'sessionId');
+      // Woken by the app's change stream once it is open, polled until then
+      // and without it. The first read never waits for the stream.
+      const abort = new AbortController();
+      const live: { stream: ChangeStream | null } = { stream: null };
+      if (seconds > 0)
+        void ctx
+          .client(instanceArg(args))
+          .events(abort.signal)
+          .then((opened) => void (live.stream = opened));
       // A chat just delegated may not be busy yet; give it a moment to start.
       let seenRunning = false;
       const startedAt = ctx.now();
-      for (;;) {
-        const status = await readSession(ctx, args, 8);
-        if (status.state === 'running') seenRunning = true;
-        const settled =
-          status.state === 'needsInput' ||
-          (status.state === 'idle' && (seenRunning || ctx.now() - startedAt > 6_000));
-        if (settled || ctx.now() >= deadline) return { ...status, timedOut: !settled };
-        await ctx.sleep(Math.min(POLL_MS, Math.max(0, deadline - ctx.now())));
+      try {
+        for (;;) {
+          live.stream?.clear(sessionId);
+          const readAt = ctx.now();
+          const status = await readSession(ctx, args, 8);
+          if (status.state === 'running') seenRunning = true;
+          const settled =
+            status.state === 'needsInput' ||
+            (status.state === 'idle' && (seenRunning || ctx.now() - startedAt > START_GRACE_MS));
+          if (settled || ctx.now() >= deadline) return { ...status, timedOut: !settled };
+          const left = Math.max(0, deadline - ctx.now());
+          // A stream that opened during the read kept every note since.
+          const stream = live.stream;
+          if (!stream || stream.closed) {
+            await ctx.sleep(Math.min(POLL_MS, left));
+            continue;
+          }
+          // Still in its grace: look again when it ends, if no note comes first.
+          const grace = seenRunning ? Infinity : startedAt + START_GRACE_MS + 1 - ctx.now();
+          await stream.wait(sessionId, ctx.sleep(Math.max(0, Math.min(STREAM_RECHECK_MS, left, grace))));
+          const gap = readAt + STREAM_READ_GAP_MS - ctx.now();
+          if (gap > 0) await ctx.sleep(Math.min(gap, Math.max(0, deadline - ctx.now())));
+        }
+      } finally {
+        abort.abort();
       }
     },
   },

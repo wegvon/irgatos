@@ -173,6 +173,7 @@ import {
 import { settleSecretApproval, type SecretApproval } from "../../secrets/model/secrets";
 import { markReview, reviewMarks } from "../../fleet/model/reviewMarks";
 import { orchestrator } from "../../orchestration/model/orchestration";
+import { webChanges, type ChangeFeed, type WebChange } from "./changes";
 
 /**
  * Browser access: the Rust side serves a small page to the user's other
@@ -1698,10 +1699,28 @@ function stringLists(value: unknown): Record<string, string[]> {
   return out;
 }
 
+/**
+ * Hands each batch of change notes to the open event streams. With none
+ * open the Mac drops the batch at once, so this costs one cheap call.
+ */
+export function streamWebChanges(
+  feed: ChangeFeed = webChanges,
+  emit: (events: WebChange[]) => Promise<unknown> = (events) =>
+    invoke("web_access_emit", { events }),
+): () => void {
+  return feed.subscribe((events) => void emit(events).catch(() => {}));
+}
+
+/** Notes what changed in the desktop's chats; see `ChangeFeed.watch`. */
+export function noteWebSessions(sessions: readonly Session[]) {
+  webChanges.watch(sessions);
+}
+
 /** Answers the page's calls while this is the main window. */
 export function connectWebAccess(deps: () => WebAccessDeps): () => void {
   const window = getCurrentWebviewWindow();
   if (window.label !== "main") return () => {};
+  const unstream = streamWebChanges();
   const unlisten = window.listen<{
     id: string;
     action: string;
@@ -1719,7 +1738,10 @@ export function connectWebAccess(deps: () => WebAccessDeps): () => void {
       console.error,
     );
   });
-  return () => void unlisten.then((stop) => stop());
+  return () => {
+    unstream();
+    void unlisten.then((stop) => stop());
+  };
 }
 
 export const webAccessStatus = () =>
