@@ -1233,9 +1233,20 @@ mod tests {
             )
             .unwrap();
         assert!(removed);
-        // A failed removal reattaches with a newer revision still.
-        let restored = finish_removal(&conn, "/tmp/project-feature", &[]).unwrap();
-        assert!(restored.is_empty());
+        // A window that adopted the detached revision cannot attach the chat
+        // again while Git is still deleting the worktree.
+        window.base_revision = Some(opened + 1);
+        let refused = crate::session_store::upsert_session(&conn, &window)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("being removed"), "{refused}");
+        let mut elsewhere = window.clone();
+        elsewhere.worktree_cwd = None;
+        assert!(crate::session_store::upsert_session(&conn, &elsewhere).is_ok());
+        // Once Git is done the journal is gone and attaching works again.
+        finish_removal(&conn, "/tmp/project-feature", &[]).unwrap();
+        window.base_revision = None;
+        assert!(crate::session_store::upsert_session(&conn, &window).is_ok());
     }
 
     #[test]

@@ -1354,6 +1354,9 @@ fn write_session(
             return Err(stale_write(stored_revision));
         }
     }
+    if !session.worktree_removed {
+        refuse_pending_removal(conn, &git_root(session))?;
+    }
     let fingerprint = write_fingerprint(session, &blocks_json, &queued_messages_json);
     // Identical rewrites keep the revision, so a window that merely adopts
     // another window's save does not invalidate that window in turn.
@@ -1486,6 +1489,25 @@ fn write_session(
         automation_id: automation_id.map(str::to_owned),
         revision,
     })
+}
+
+/// A worktree is detached from its sessions before Git deletes it, and the
+/// store is not locked meanwhile. Attaching a session to it then would leave
+/// the session in a folder that is about to disappear.
+fn refuse_pending_removal(conn: &Connection, root: &Path) -> rusqlite::Result<()> {
+    let pending = conn
+        .prepare("SELECT path FROM worktree_removals")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if pending
+        .iter()
+        .any(|path| crate::worktrees::contains_working_dir(Path::new(path), root))
+    {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            "This worktree is being removed".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Error text prefix the frontend matches to tell a refused stale snapshot
