@@ -178,9 +178,7 @@ import {
   CONTINUE_PROMPT,
 } from "../../features/sessions/model/inFlight";
 import { VOICE_MODE_CONTEXT } from "../../features/voice/model/spokenReply";
-import {
-  followThroughNudge,
-} from "../../features/irgats/model/irgatFollowThrough";
+import { followThroughNudge } from "../../features/irgats/model/irgatFollowThrough";
 import {
   lastTurnMetrics,
   recordUsage,
@@ -206,12 +204,8 @@ import {
   typedMessageWaits,
   queueStatusAfterStop,
 } from "../../features/irgats/model/irgatMessaging";
-import {
-  takeIrgatReport,
-} from "../../features/irgats/model/irgatSessionCompletion";
-import {
-  irgatMessagePrompt,
-} from "../../features/irgats/model/irgatDirectMessages";
+import { takeIrgatReport } from "../../features/irgats/model/irgatSessionCompletion";
+import { irgatMessagePrompt } from "../../features/irgats/model/irgatDirectMessages";
 import { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
 import { HarnessEventQueue } from "../model/harnessFlush";
 import { invoke } from "@tauri-apps/api/core";
@@ -219,9 +213,7 @@ import {
   claimCodeSearchHint,
   codeSearchContext,
 } from "../../features/settings/model/semanticSearch";
-import {
-  discoverOrchestrationSettings,
-} from "../../features/orchestration/model/orchestrationCatalog";
+import { discoverOrchestrationSettings } from "../../features/orchestration/model/orchestrationCatalog";
 import { flushSync } from "react-dom";
 import {
   createWorktree,
@@ -242,15 +234,9 @@ import {
   displayAttachments,
   prepareAttachments,
 } from "../../features/sessions/model/attachments";
-import {
-  requestOutgoingHandoff,
-} from "../../features/sessions/model/handoffTurn";
-import {
-  saveHandoffTranscript,
-} from "../../features/sessions/data/handoffTranscriptFile";
-import {
-  sessionEditPaths,
-} from "../../features/sessions/model/checkpointEdits";
+import { requestOutgoingHandoff } from "../../features/sessions/model/handoffTurn";
+import { saveHandoffTranscript } from "../../features/sessions/data/handoffTranscriptFile";
+import { sessionEditPaths } from "../../features/sessions/model/checkpointEdits";
 import {
   createEditedResendAttempt,
   createEditedResendCoordinator,
@@ -261,22 +247,19 @@ import {
   planTurnKey,
   planTurnPrompt,
 } from "../../features/sessions/model/plan";
-import {
-  synchronizeProjectLocation,
-} from "../../features/projects/model/projectLocation";
+import { synchronizeProjectLocation } from "../../features/projects/model/projectLocation";
 import {
   looksLikeProject,
   type RecentProject,
   rememberProject,
   sameProjectPath,
+  normalizeProjectPath,
 } from "../../features/projects/model/recents";
 import {
   planGoalContext,
   recordGoalContext,
 } from "../../features/goals/model/goalContext";
-import {
-  shouldGenerateSessionTitle,
-} from "../../features/sessions/model/sessionTitle";
+import { shouldGenerateSessionTitle } from "../../features/sessions/model/sessionTitle";
 import {
   providerAccountExists,
   selectedProviderAccountId,
@@ -304,9 +287,7 @@ import {
   loadSessionGate,
   resolveCompletionGate,
 } from "../../features/sessions/model/completionGate";
-import {
-  announceSessionFinished,
-} from "../../features/notifications/model/notifications";
+import { announceSessionFinished } from "../../features/notifications/model/notifications";
 import { preparePrompt } from "../../features/sessions/model/promptPreparation";
 import {
   adhdEnabledFor,
@@ -380,9 +361,7 @@ import {
   remoteSessionActions,
   submitWhenRemoteReady,
 } from "../../features/connections/model/remoteSessionActions";
-import {
-  remoteProjectFor,
-} from "../../features/connections/model/remoteProjects";
+import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
 import {
   inboxAskPrompt,
   inboxAskKey,
@@ -391,30 +370,19 @@ import { claimMailHint, mailContext } from "../../features/mail/model/mail";
 import {
   resolveLinkedWorkItem,
   linkedWorkItemFromAutomationEvent,
+  linkedWorkItemFromInboxItem,
 } from "../../features/sessions/model/sessionWorkItem";
 import { isFreeChatSession } from "../../features/freechat/model/freeChat";
-import {
-  releaseOrchestrationWorker,
-} from "../../features/orchestration/model/orchestrationWorkspace";
-import type {
-  SessionDeleteChoice,
-} from "../../features/sessions/ui/DeleteSessionDialog";
-import {
-  confirmCloseTerminals,
-} from "../../features/terminal/model/terminalClose";
-import {
-  createSessionRemover,
-} from "../../features/sessions/model/sessionRemoval";
-import {
-  rememberLoadedSession,
-} from "../../features/sessions/data/sessionCache";
+import { releaseOrchestrationWorker } from "../../features/orchestration/model/orchestrationWorkspace";
+import type { SessionDeleteChoice } from "../../features/sessions/ui/DeleteSessionDialog";
+import { confirmCloseTerminals } from "../../features/terminal/model/terminalClose";
+import { createSessionRemover } from "../../features/sessions/model/sessionRemoval";
+import { rememberLoadedSession } from "../../features/sessions/data/sessionCache";
 import {
   mergeHistorySummary,
   summaryFromSession,
 } from "../../features/sessions/data/sessionHistory";
-import {
-  forgetConversations,
-} from "../../features/projects/model/lastConversation";
+import { forgetConversations } from "../../features/projects/model/lastConversation";
 import {
   applyBtwHarnessEvent,
   buildBtwPrompt,
@@ -435,18 +403,14 @@ import {
   type Automation,
   type AutomationRun,
 } from "../../features/automations/model/automations";
-import {
-  previousConversation,
-} from "../../features/automations/model/automationReuse";
+import { previousConversation } from "../../features/automations/model/automationReuse";
 import {
   type RemoteRunning,
   answerRemoteRunning,
   remoteRunningTarget,
 } from "../../features/connections/model/remoteRunningSessions";
 import { memoryDate } from "../../features/irgats/model/irgatMemory";
-import {
-  approveProjectAccess,
-} from "../../features/irgats/model/irgatProjectAccess";
+import { approveProjectAccess } from "../../features/irgats/model/irgatProjectAccess";
 import {
   approveIrgatProposal,
   irgatProposalOutcome,
@@ -454,12 +418,8 @@ import {
 } from "../../features/irgats/model/irgatProposal";
 import { bindResumedSessions } from "../model/appLifecycle";
 import { acceptQuickLaunch } from "../model/quickLaunchSession";
-import type {
-  AppSessionPlacement,
-} from "../../features/agent-app/model/agentApp";
-import type {
-  QuickLaunch,
-} from "../../features/quick-composer/model/quickComposer";
+import type { AppSessionPlacement } from "../../features/agent-app/model/agentApp";
+import type { QuickLaunch } from "../../features/quick-composer/model/quickComposer";
 import { updateSessionState } from "../model/sessionState";
 import {
   createIrgatChildSession,
@@ -475,12 +435,8 @@ import {
   pendingLinkedWorkItemUpdateCard,
   type LinkedWorkItemUpdateCard,
 } from "../../features/inbox/model/linkedWorkItemActivity";
-import type {
-  LinkedSessionUpdate,
-} from "../../features/inbox/model/linkedSessionUpdates";
-import {
-  inboxTrackerDescription,
-} from "../../features/inbox/model/inboxContext";
+import type { LinkedSessionUpdate } from "../../features/inbox/model/linkedSessionUpdates";
+import { inboxTrackerDescription } from "../../features/inbox/model/inboxContext";
 import {
   gitlabWorkItemDetails,
   peekGitlabWorkItemDetails,
@@ -490,17 +446,15 @@ import {
   peekAzureDevOpsWorkItemDetails,
 } from "../../features/inbox/model/azureDevOps";
 import { prepareTakeover } from "../../features/sessions/model/keptTurns";
-import {
-  resumeIrgatUsageLimit,
-} from "../../features/irgats/model/irgatUsageLimit";
-import {
-  resumeUsageLimitedSession,
-} from "../../features/sessions/model/usageLimit";
+import { resumeIrgatUsageLimit } from "../../features/irgats/model/irgatUsageLimit";
+import { resumeUsageLimitedSession } from "../../features/sessions/model/usageLimit";
 import {
   canForkSession,
   forkedSession,
   planFork,
 } from "../../features/sessions/model/forkSession";
+import type { WorktreeFocus } from "../../features/source-control/model/worktreeFocus";
+import { trackCiRepair } from "../../features/inbox/model/ciRepairTracking";
 
 export type SubmitOptions = ComposerTurnOptions & {
   ciRepair?: CiRepairRequest;
@@ -538,7 +492,6 @@ export type Submit = (
   attachments?: Attachment[],
   options?: SubmitOptions,
 ) => SubmissionAcceptance;
-
 
 export function sessionProviderHold(session: Session) {
   return usageLimitRegistry.get(
@@ -1194,9 +1147,7 @@ export function submitSessionTurn(
         )
       : undefined;
   const operatorAccess =
-    operatorCommand.matched ||
-    irgat ||
-    operatorEnabledInThread(current.blocks);
+    operatorCommand.matched || irgat || operatorEnabledInThread(current.blocks);
   const computerAccess = appWindowTokens(submittedText).length > 0;
   const irgatFirstTurn =
     irgat &&
@@ -1225,11 +1176,7 @@ export function submitSessionTurn(
 
   // A Irgat accepts consecutive messages before its provider is connected.
   // The pending head is delivered once ready; later messages cannot overtake it.
-  if (
-    irgat &&
-    !options?.queuedMessageId &&
-    typedMessageWaits(current)
-  ) {
+  if (irgat && !options?.queuedMessageId && typedMessageWaits(current)) {
     const next = sessionsRef.current.map((session) =>
       session.id === sessionId
         ? enqueueIrgatMessage(
@@ -1574,8 +1521,7 @@ export function submitSessionTurn(
   const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
   turnGen.current.set(sessionId, gen);
   if (!options?.completionGateBounce) completionGate.noteUserTurn(sessionId);
-  const proposalId =
-    intent === "orchestrate" ? crypto.randomUUID() : undefined;
+  const proposalId = intent === "orchestrate" ? crypto.randomUUID() : undefined;
   let proposalDraft: OrchestrationProposal | undefined = proposalId
     ? {
         version: 1,
@@ -1628,9 +1574,7 @@ export function submitSessionTurn(
     ...(intent === "plan" || intent === "orchestrate" ? { intent } : {}),
     ...(options?.appRequestId ? { appRequestId: options.appRequestId } : {}),
     // The orchestrator writes these turns, not the user; hide them.
-    ...(options?.managed ||
-    options?.internal ||
-    options?.irgatSessionCompletion
+    ...(options?.managed || options?.internal || options?.irgatSessionCompletion
       ? { internal: true }
       : {}),
     ...(options?.irgatSessionCompletion
@@ -1639,8 +1583,7 @@ export function submitSessionTurn(
     ...(options?.fromIrgat ? { fromIrgat: options.fromIrgat } : {}),
   };
   const live = isLiveHarness(current.harness);
-  const queuedHandoff =
-    live && !pendingSwitch ? pendingHandoff(current) : null;
+  const queuedHandoff = live && !pendingSwitch ? pendingHandoff(current) : null;
 
   if (pendingSwitch && current.busy) {
     void cancelHarnessTurn(pendingSwitch.from, sessionId);
@@ -1668,8 +1611,7 @@ export function submitSessionTurn(
           worktreePreparing: createDraftWorktree
             ? true
             : selected.worktreePreparing,
-          inboxCard:
-            rawCommand || options?.ciRepair ? s.inboxCard : undefined,
+          inboxCard: rawCommand || options?.ciRepair ? s.inboxCard : undefined,
           noteCard: rawCommand || options?.ciRepair ? s.noteCard : undefined,
           handoffCard:
             rawCommand || options?.ciRepair ? s.handoffCard : undefined,
@@ -1756,12 +1698,7 @@ export function submitSessionTurn(
                 cards,
               },
             )
-          : appendUser(
-              { ...next, title: titled },
-              visibleText,
-              visible,
-              cards,
-            );
+          : appendUser({ ...next, title: titled }, visibleText, visible, cards);
       }),
     );
   };
@@ -2024,8 +1961,7 @@ export function submitSessionTurn(
         controlText = (controlText + event.text).slice(-20_000);
       if (options?.onSettled && event.type === "message.completed")
         controlText += "\n";
-      if (event.type === "session.error")
-        controlOutcome.error = event.message;
+      if (event.type === "session.error") controlOutcome.error = event.message;
       if (
         wrap &&
         (event.type === "session.started" ||
@@ -2199,8 +2135,7 @@ export function submitSessionTurn(
         wrap && !rawCommand
           ? await saveHandoffTranscript({
               session:
-                sessionsRef.current.find((s) => s.id === sessionId) ??
-                current,
+                sessionsRef.current.find((s) => s.id === sessionId) ?? current,
               from: wrap.from,
               to: current.harness,
               cwd: workCwd,
@@ -2368,7 +2303,11 @@ export function submitSessionTurn(
         appContext.push(codeSearchContext(cli));
       }
       // Any chat can ask for a secret without seeing it; it hears how once.
-      if (!rawCommand && !orchestrator.forSession(sessionId) && claimSecretsHint(sessionId)) {
+      if (
+        !rawCommand &&
+        !orchestrator.forSession(sessionId) &&
+        claimSecretsHint(sessionId)
+      ) {
         const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
         appContext.push(secretsContext(cli));
       }
@@ -2391,7 +2330,11 @@ export function submitSessionTurn(
       }
       // Any chat can read with the user's own command-line tools; it
       // hears which are installed, once.
-      if (!rawCommand && !orchestrator.forSession(sessionId) && claimMacToolsHint(sessionId)) {
+      if (
+        !rawCommand &&
+        !orchestrator.forSession(sessionId) &&
+        claimMacToolsHint(sessionId)
+      ) {
         const tools = macToolsContext(
           `${shellPath(await invoke<string>("app_cli_path"))} app`,
           await installedMacTools(),
@@ -2410,8 +2353,7 @@ export function submitSessionTurn(
       // A Irgat reads who it is ahead of the message, so it never takes it
       // for something the user pasted. A command must stay first.
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
-      else if (appContext.length)
-        sendText += `\n\n${appContext.join("\n\n")}`;
+      else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
       await sendTurn(sendText);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
@@ -2680,7 +2622,11 @@ export function submitSessionTurn(
         recordUsage({
           at: Date.now(),
           harness: ended.harness,
-          accountId: holdAccountId(ended.harness, ended.providerAccountId, ended.cwd),
+          accountId: holdAccountId(
+            ended.harness,
+            ended.providerAccountId,
+            ended.cwd,
+          ),
           ...(owner ? { irgatId: owner.id } : {}),
           name: owner ? irgatLook(owner).name : ended.title || "Chats",
           weight: turnWeight(lastTurnMetrics(ended.blocks)),
@@ -2720,7 +2666,16 @@ export type RemoveHistorySessionContext = {
   deleteConfirmationPending: RefObject<boolean>;
   sessionsRef: RefObject<Session[]>;
   history: SessionSummary[];
-  setSessionDeleteDialog: Dispatch<SetStateAction<{ title: string; unusedWorktree?: string; resolve: (choice: SessionDeleteChoice) => void; } | undefined>>;
+  setSessionDeleteDialog: Dispatch<
+    SetStateAction<
+      | {
+          title: string;
+          unusedWorktree?: string;
+          resolve: (choice: SessionDeleteChoice) => void;
+        }
+      | undefined
+    >
+  >;
   invalidateLoadedSession: (sessionId: string) => void;
   persistence: RefObject<SessionPersistence>;
   tabCloseScope: "project";
@@ -2735,15 +2690,28 @@ export type RemoveHistorySessionContext = {
   setStoredLinkedSessions: Dispatch<SetStateAction<SessionSummary[]>>;
   setDirtyFiles: Dispatch<SetStateAction<Set<string>>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
-  activateTab: (id: string, paneId?: string, reason?: "session" | "workspace") => void;
+  activateTab: (
+    id: string,
+    paneId?: string,
+    reason?: "session" | "workspace",
+  ) => void;
   setComposerFocused: Dispatch<SetStateAction<boolean>>;
   refreshHistory: (cwd: string) => Promise<void>;
   stopSessionForRemoval: (sessionId: string) => Promise<Session | undefined>;
-  onRemoveWorktree: (cwd: string, path: string, force: boolean, keepSessions?: boolean) => Promise<void>;
+  onRemoveWorktree: (
+    cwd: string,
+    path: string,
+    force: boolean,
+    keepSessions?: boolean,
+  ) => Promise<void>;
 };
 
 export async function removeHistorySession(
-  ctx: RemoveHistorySessionContext, sessionId: string, mode: "archive" | "delete", skipDeleteConfirm = false, origin: "ui" | "cli" = "ui",
+  ctx: RemoveHistorySessionContext,
+  sessionId: string,
+  mode: "archive" | "delete",
+  skipDeleteConfirm = false,
+  origin: "ui" | "cli" = "ui",
 ): Promise<boolean> {
   const {
     removingSessionIds,
@@ -2778,9 +2746,7 @@ export async function removeHistorySession(
     deleteConfirmationPending.current
   )
     return false;
-  const open = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
+  const open = sessionsRef.current.find((session) => session.id === sessionId);
   const summary = history.find((entry) => entry.id === sessionId);
   const seed = open ?? summary;
   const label = seed
@@ -2860,9 +2826,7 @@ export async function removeHistorySession(
             sessionsRef.current = released;
             setSessions(released);
             for (const [id, cached] of loadedSessionCache.current) {
-              if (
-                releaseOrchestrationWorker(cached, change.leadId) !== cached
-              )
+              if (releaseOrchestrationWorker(cached, change.leadId) !== cached)
                 invalidateLoadedSession(id);
             }
             // Pending reads may still carry the deleted lead's ownership.
@@ -2880,9 +2844,7 @@ export async function removeHistorySession(
                 ? { ...entry, orchestrationLeadId: undefined }
                 : entry;
             setHistory((current) => current.map(releaseSummary));
-            setStoredLinkedSessions((current) =>
-              current.map(releaseSummary),
-            );
+            setStoredLinkedSessions((current) => current.map(releaseSummary));
             return;
           }
 
@@ -2912,10 +2874,7 @@ export async function removeHistorySession(
           );
           if (change.mode === "archive") {
             if (change.session && shouldPersistSession(change.session)) {
-              rememberLoadedSession(
-                loadedSessionCache.current,
-                change.session,
-              );
+              rememberLoadedSession(loadedSessionCache.current, change.session);
             }
             const archived =
               change.savedSummary ??
@@ -2941,8 +2900,7 @@ export async function removeHistorySession(
         if (origin === "cli") return true;
         const files = filesInWorkspaceTabs(closedTabs);
         const unsaved = files.some(
-          (file) =>
-            isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
+          (file) => isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
         );
         if (
           unsaved &&
@@ -2982,33 +2940,35 @@ export async function removeHistorySession(
   } finally {
     removingSessionIds.current.delete(sessionId);
   }
-
 }
 
 export type RunSideQuestionContext = {
-  updateBtwThread: (sessionId: string, userBlockId: string, threadId: string, update: (thread: BtwThread | undefined) => BtwThread | undefined) => Session | undefined;
-  btwRequestsRef: RefObject<Map<string, { sessionId: string; controller: AbortController; }>>;
+  updateBtwThread: (
+    sessionId: string,
+    userBlockId: string,
+    threadId: string,
+    update: (thread: BtwThread | undefined) => BtwThread | undefined,
+  ) => Session | undefined;
+  btwRequestsRef: RefObject<
+    Map<string, { sessionId: string; controller: AbortController }>
+  >;
 };
 
 export function runSideQuestion(
-  ctx: RunSideQuestionContext, input: {
-      sessionId: string;
-      userBlockId: string;
-      source: Session;
-      thread: BtwThread;
-      harness: HarnessId;
-    },
+  ctx: RunSideQuestionContext,
+  input: {
+    sessionId: string;
+    userBlockId: string;
+    source: Session;
+    thread: BtwThread;
+    harness: HarnessId;
+  },
 ) {
-  const {
-    updateBtwThread,
-    btwRequestsRef,
-  } = ctx;
+  const { updateBtwThread, btwRequestsRef } = ctx;
   const harness = input.harness;
   if (!supportsBtwHarness(harness)) return;
   const cwd = sessionWorkCwd(input.source);
-  const model = nativeModelId(
-    input.thread.model ?? input.source.model,
-  ).trim();
+  const model = nativeModelId(input.thread.model ?? input.source.model).trim();
   if (!cwd || cwd === "~") {
     updateBtwThread(
       input.sessionId,
@@ -3208,11 +3168,20 @@ export function runSideQuestion(
         btwRequestsRef.current.delete(key);
       }
     });
-
 }
 
 export type LaunchAutomationRunContext = {
-  heldAutomationRuns: RefObject<Map<string, { automation: Automation; run: AutomationRun; prompt: string; sourceWorkItem?: LinkedWorkItem; }>>;
+  heldAutomationRuns: RefObject<
+    Map<
+      string,
+      {
+        automation: Automation;
+        run: AutomationRun;
+        prompt: string;
+        sourceWorkItem?: LinkedWorkItem;
+      }
+    >
+  >;
   automationSessionReservations: RefObject<Set<string>>;
   ensureOpenSession: (sessionId: string) => Promise<Session | null>;
   sessionsRef: RefObject<Session[]>;
@@ -3229,11 +3198,22 @@ export type LaunchAutomationRunContext = {
   setKanbanViewOpen: Dispatch<SetStateAction<boolean>>;
   setFleetViewOpen: (open: boolean) => void;
   setSidebarTab: (tab: SidebarTabId, project?: string) => void;
-  submitSession: (sessionId: string, text: string, attachments?: Attachment[], options?: SubmitOptions) => SubmissionAcceptance;
+  submitSession: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[],
+    options?: SubmitOptions,
+  ) => SubmissionAcceptance;
 };
 
 export async function launchAutomationRun(
-  ctx: LaunchAutomationRunContext, automation: Automation, run: AutomationRun, reveal = false, prompt = run.prompt ?? automation.prompt, sourceWorkItem?: LinkedWorkItem, force = false,
+  ctx: LaunchAutomationRunContext,
+  automation: Automation,
+  run: AutomationRun,
+  reveal = false,
+  prompt = run.prompt ?? automation.prompt,
+  sourceWorkItem?: LinkedWorkItem,
+  force = false,
 ) {
   const {
     heldAutomationRuns,
@@ -3307,9 +3287,7 @@ export async function launchAutomationRun(
       automation.reuseSession &&
       automation.lastSessionId &&
       automation.workspaceMode !== "worktree"
-        ? await ensureOpenSession(automation.lastSessionId).catch(
-            () => null,
-          )
+        ? await ensureOpenSession(automation.lastSessionId).catch(() => null)
         : undefined;
     const continuing = previousConversation(
       automation,
@@ -3322,10 +3300,8 @@ export async function launchAutomationRun(
       });
       return;
     }
-    const startNote =
-      continuing.kind === "new" ? continuing.note : undefined;
-    let session =
-      continuing.kind === "reuse" ? continuing.session : undefined;
+    const startNote = continuing.kind === "new" ? continuing.note : undefined;
+    let session = continuing.kind === "reuse" ? continuing.session : undefined;
 
     if (!session) {
       session = {
@@ -3373,9 +3349,7 @@ export async function launchAutomationRun(
       setSessions(nextSessions);
       const reusedId = session.id;
       if (
-        !tabsRef.current.some((tab) =>
-          leafIds(tab.layout).includes(reusedId),
-        )
+        !tabsRef.current.some((tab) => leafIds(tab.layout).includes(reusedId))
       ) {
         const tab = newTab(reusedId);
         appendTab(tab, automation.cwd);
@@ -3423,8 +3397,7 @@ export async function launchAutomationRun(
           refreshTitle: eventRun,
           onSettled,
         }),
-      rejectionMessage:
-        "The selected agent session could not start this run.",
+      rejectionMessage: "The selected agent session could not start this run.",
       onSettled: (outcome) => {
         const status =
           outcome.status === "completed"
@@ -3449,19 +3422,41 @@ export async function launchAutomationRun(
   } finally {
     if (!releaseAfterSettle) releaseReservation();
   }
-
 }
 
 export type AnswerApprovalContext = {
   remoteRunningRef: RefObject<RemoteRunning>;
   sessionsRef: RefObject<Session[]>;
-  decideIrgatBlockRef: RefObject<(irgatId: string, blockId: string, decided: "allow" | "deny" | "cancelled") => void>;
-  appendLiveRef: RefObject<(irgatId: string, block: Block, then?: (irgat: Session) => void, attempt?: number) => void>;
-  submitSessionRef: RefObject<(sessionId: string, text: string, attachments?: Attachment[], options?: SubmitOptions) => SubmissionAcceptance>;
+  decideIrgatBlockRef: RefObject<
+    (
+      irgatId: string,
+      blockId: string,
+      decided: "allow" | "deny" | "cancelled",
+    ) => void
+  >;
+  appendLiveRef: RefObject<
+    (
+      irgatId: string,
+      block: Block,
+      then?: (irgat: Session) => void,
+      attempt?: number,
+    ) => void
+  >;
+  submitSessionRef: RefObject<
+    (
+      sessionId: string,
+      text: string,
+      attachments?: Attachment[],
+      options?: SubmitOptions,
+    ) => SubmissionAcceptance
+  >;
 };
 
 export function answerApproval(
-  ctx: AnswerApprovalContext, sessionId: string, requestId: number, decision: ApprovalDecision,
+  ctx: AnswerApprovalContext,
+  sessionId: string,
+  requestId: number,
+  decision: ApprovalDecision,
 ) {
   const {
     remoteRunningRef,
@@ -3536,7 +3531,11 @@ export function answerApproval(
       decideIrgatBlockRef.current(
         sessionId,
         proposalRequest.id,
-        decision === "allow" ? "allow" : decision === "deny" ? "deny" : "cancelled",
+        decision === "allow"
+          ? "allow"
+          : decision === "deny"
+            ? "deny"
+            : "cancelled",
       );
       const finish = (added: boolean, note: string) =>
         appendLiveRef.current(
@@ -3547,7 +3546,8 @@ export function answerApproval(
               latest.blocks
                 .slice()
                 .reverse()
-                .find((block) => block.role === "user")?.id !== request.userTurnId
+                .find((block) => block.role === "user")?.id !==
+              request.userTurnId
             )
               return;
             void submitSessionRef.current(
@@ -3566,7 +3566,11 @@ export function answerApproval(
         withLearnedRule(soul, request.instructions, memoryDate()),
       ).then(
         () => finish(true, `Kural ${request.name}'ın talimatlarına eklendi.`),
-        () => finish(false, `${request.name}'ın talimatları kaydedilemedi; kural eklenmedi.`),
+        () =>
+          finish(
+            false,
+            `${request.name}'ın talimatları kaydedilemedi; kural eklenmedi.`,
+          ),
       );
       return;
     }
@@ -3621,12 +3625,7 @@ export function answerApproval(
         ? sessionsRef.current.find((s) => s.id === relay.runId)
         : undefined;
       if (relay && run)
-        respondHarnessApproval(
-          run.harness,
-          run.id,
-          relay.requestId,
-          decision,
-        );
+        respondHarnessApproval(run.harness, run.id, relay.requestId, decision);
       decideIrgatBlockRef.current(
         sessionId,
         asked.id,
@@ -3640,13 +3639,16 @@ export function answerApproval(
     return;
   }
   respondHarnessApproval(session.harness, sessionId, requestId, decision);
-
 }
 
 export type RemoveSessionWorktreeContext = {
   removingWorktreePaths: RefObject<Set<string>>;
   switchingWorktrees: RefObject<Map<string, string>>;
-  onCheckWorktreeRemoval: (cwd: string, path: string, force: boolean) => Promise<void>;
+  onCheckWorktreeRemoval: (
+    cwd: string,
+    path: string,
+    force: boolean,
+  ) => Promise<void>;
   sessionsRef: RefObject<Session[]>;
   removingSessionIds: RefObject<Set<string>>;
   persistence: RefObject<SessionPersistence>;
@@ -3662,7 +3664,11 @@ export type RemoveSessionWorktreeContext = {
 };
 
 export async function removeSessionWorktree(
-  ctx: RemoveSessionWorktreeContext, cwd: string, path: string, force: boolean, keepSessions = false,
+  ctx: RemoveSessionWorktreeContext,
+  cwd: string,
+  path: string,
+  force: boolean,
+  keepSessions = false,
 ) {
   const {
     removingWorktreePaths,
@@ -3705,9 +3711,7 @@ export async function removeSessionWorktree(
     if (!tree) throw new Error("This worktree is no longer available.");
     const ids = worktreeSessionIds(tree, sessionsRef.current);
     if (!keepSessions && ids.length) {
-      throw new Error(
-        "Move or delete the sessions using this worktree first.",
-      );
+      throw new Error("Move or delete the sessions using this worktree first.");
     }
     if (
       ids.some(
@@ -3800,23 +3804,36 @@ export async function removeSessionWorktree(
     removingWorktreePaths.current.delete(path);
     for (const id of lockedIds) removingSessionIds.current.delete(id);
   }
-
 }
 
 export type SubmitSideQuestionContext = {
   sessionsRef: RefObject<Session[]>;
-  updateBtwThread: (sessionId: string, userBlockId: string, threadId: string, update: (thread: BtwThread | undefined) => BtwThread | undefined) => Session | undefined;
-  runBtwRequest: (input: { sessionId: string; userBlockId: string; source: Session; thread: BtwThread; harness: HarnessId; }) => void;
+  updateBtwThread: (
+    sessionId: string,
+    userBlockId: string,
+    threadId: string,
+    update: (thread: BtwThread | undefined) => BtwThread | undefined,
+  ) => Session | undefined;
+  runBtwRequest: (input: {
+    sessionId: string;
+    userBlockId: string;
+    source: Session;
+    thread: BtwThread;
+    harness: HarnessId;
+  }) => void;
 };
 
 export function submitSideQuestion(
-  ctx: SubmitSideQuestionContext, sessionId: string, turn: Block[], threadId: string, messageId: string, text: string, model?: string, modelSettings?: Record<string, string>,
+  ctx: SubmitSideQuestionContext,
+  sessionId: string,
+  turn: Block[],
+  threadId: string,
+  messageId: string,
+  text: string,
+  model?: string,
+  modelSettings?: Record<string, string>,
 ) {
-  const {
-    sessionsRef,
-    updateBtwThread,
-    runBtwRequest,
-  } = ctx;
+  const { sessionsRef, updateBtwThread, runBtwRequest } = ctx;
   const source = sessionsRef.current.find(
     (session) => session.id === sessionId,
   );
@@ -3825,8 +3842,7 @@ export function submitSideQuestion(
   const turnHarness = source
     ? harnessForTurn(source.blocks, turn, source.harness)
     : undefined;
-  const turnModel = turn.find((block) => block.role === "user")?.turnModel
-    ?.id;
+  const turnModel = turn.find((block) => block.role === "user")?.turnModel?.id;
   const sourceBlockEarly = source?.blocks.find(
     (block) => block.id === sourceUserId && block.role === "user",
   );
@@ -3910,7 +3926,6 @@ export function submitSideQuestion(
     harness: thread.harness ?? requestHarness!,
   });
   return true;
-
 }
 
 export type CompactSessionContextContext = {
@@ -3922,7 +3937,8 @@ export type CompactSessionContextContext = {
 };
 
 export function compactSessionContext(
-  ctx: CompactSessionContextContext, sessionId: string,
+  ctx: CompactSessionContextContext,
+  sessionId: string,
 ) {
   const {
     sessionsRef,
@@ -4017,7 +4033,6 @@ export function compactSessionContext(
     }
   })();
   return true;
-
 }
 
 export type LaunchQuickComposerSessionContext = {
@@ -4037,12 +4052,27 @@ export type LaunchQuickComposerSessionContext = {
   setKanbanViewOpen: Dispatch<SetStateAction<boolean>>;
   setFleetViewOpen: (open: boolean) => void;
   setSidebarTab: (tab: SidebarTabId, project?: string) => void;
-  submitSession: (sessionId: string, text: string, attachments?: Attachment[], options?: SubmitOptions) => SubmissionAcceptance;
-  onSaveDraft: (sessionId: string, text: string, attachments?: Attachment[], appRequestId?: string) => boolean;
+  submitSession: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[],
+    options?: SubmitOptions,
+  ) => SubmissionAcceptance;
+  onSaveDraft: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[],
+    appRequestId?: string,
+  ) => boolean;
 };
 
 export function launchQuickComposerSession(
-  ctx: LaunchQuickComposerSessionContext, launch: QuickLaunch, deliveryId: string, placement?: AppSessionPlacement, onSettled?: (outcome: ControlOutcome) => void, openTab?: boolean,
+  ctx: LaunchQuickComposerSessionContext,
+  launch: QuickLaunch,
+  deliveryId: string,
+  placement?: AppSessionPlacement,
+  onSettled?: (outcome: ControlOutcome) => void,
+  openTab?: boolean,
 ) {
   const {
     sessionsRef,
@@ -4065,76 +4095,76 @@ export function launchQuickComposerSession(
     onSaveDraft,
   } = ctx;
   return acceptQuickLaunch(
-        launch,
-        deliveryId,
-        {
-          getSessions: () => sessionsRef.current,
-          updateSessions: (update) => {
-            sessionsRef.current = update(sessionsRef.current);
-            // Compose with submission's queued transcript updates.
-            setSessions(update);
-          },
-          appendTab,
-          placeSession: (sessionId, target, cwd) => {
-            const anchor = sessionsRef.current.find(
-              (session) => session.id === target.besideSessionId,
-            );
-            const tab = tabsRef.current.find((entry) =>
-              leafIds(entry.layout).includes(target.besideSessionId),
-            );
-            if (!anchor || !sameProjectPath(anchor.cwd, cwd) || !tab)
-              throw new Error("The target session must be open in this project");
-            const nextTabs = tabsRef.current.map((entry) =>
-              entry.id === tab.id
-                ? {
-                    ...entry,
-                    layout: splitPane(
-                      entry.layout,
-                      target.besideSessionId,
-                      target.direction,
-                      sessionId,
-                    ),
-                    focusedId: launch.reveal ? sessionId : entry.focusedId,
-                    diffFocused: launch.reveal ? false : entry.diffFocused,
-                  }
-                : entry,
-            );
-            tabsRef.current = nextTabs;
-            setTabs(nextTabs);
-            return tab.id;
-          },
-          setProjectCwd,
-          setRecents,
-          revealTab: (id, cwd) => {
-            setActiveTabId(id);
-            setComposerFocused(false);
-            setSearchViewOpen(false);
-            setInboxViewOpen(false);
-            setNotesViewOpen(false);
-            setAutomationsViewOpen(false);
-            setKanbanViewOpen(false);
-            setFleetViewOpen(false);
-            setSidebarTab("sessions", cwd);
-          },
-          submit: (id, text, attachments, options) =>
-            onSettled
-              ? submitWithSettlement({
-                  submit: (settle) =>
-                    submitSession(id, text, attachments, {
-                      ...options,
-                      appRequestId: deliveryId,
-                      onSettled: settle,
-                    }),
-                  onSettled,
-                  rejectionMessage: "The monitored session could not start.",
-                })
-              : submitSession(id, text, attachments, options),
-          saveDraft: (id, prompt, attachments, requestId) =>
-            flushSync(() => onSaveDraft(id, prompt, attachments, requestId)),
-        },
-        placement,
-        openTab,
-      );
+    launch,
+    deliveryId,
+    {
+      getSessions: () => sessionsRef.current,
+      updateSessions: (update) => {
+        sessionsRef.current = update(sessionsRef.current);
+        // Compose with submission's queued transcript updates.
+        setSessions(update);
+      },
+      appendTab,
+      placeSession: (sessionId, target, cwd) => {
+        const anchor = sessionsRef.current.find(
+          (session) => session.id === target.besideSessionId,
+        );
+        const tab = tabsRef.current.find((entry) =>
+          leafIds(entry.layout).includes(target.besideSessionId),
+        );
+        if (!anchor || !sameProjectPath(anchor.cwd, cwd) || !tab)
+          throw new Error("The target session must be open in this project");
+        const nextTabs = tabsRef.current.map((entry) =>
+          entry.id === tab.id
+            ? {
+                ...entry,
+                layout: splitPane(
+                  entry.layout,
+                  target.besideSessionId,
+                  target.direction,
+                  sessionId,
+                ),
+                focusedId: launch.reveal ? sessionId : entry.focusedId,
+                diffFocused: launch.reveal ? false : entry.diffFocused,
+              }
+            : entry,
+        );
+        tabsRef.current = nextTabs;
+        setTabs(nextTabs);
+        return tab.id;
+      },
+      setProjectCwd,
+      setRecents,
+      revealTab: (id, cwd) => {
+        setActiveTabId(id);
+        setComposerFocused(false);
+        setSearchViewOpen(false);
+        setInboxViewOpen(false);
+        setNotesViewOpen(false);
+        setAutomationsViewOpen(false);
+        setKanbanViewOpen(false);
+        setFleetViewOpen(false);
+        setSidebarTab("sessions", cwd);
+      },
+      submit: (id, text, attachments, options) =>
+        onSettled
+          ? submitWithSettlement({
+              submit: (settle) =>
+                submitSession(id, text, attachments, {
+                  ...options,
+                  appRequestId: deliveryId,
+                  onSettled: settle,
+                }),
+              onSettled,
+              rejectionMessage: "The monitored session could not start.",
+            })
+          : submitSession(id, text, attachments, options),
+      saveDraft: (id, prompt, attachments, requestId) =>
+        flushSync(() => onSaveDraft(id, prompt, attachments, requestId)),
+    },
+    placement,
+    openTab,
+  );
 }
 
 export type SelectProviderAccountContext = {
@@ -4149,7 +4179,10 @@ export type SelectProviderAccountContext = {
 };
 
 export function selectProviderAccount(
-  ctx: SelectProviderAccountContext, provider: ProviderAccountProvider, accountId: string, sessionId?: string,
+  ctx: SelectProviderAccountContext,
+  provider: ProviderAccountProvider,
+  accountId: string,
+  sessionId?: string,
 ) {
   const {
     sessionsRef,
@@ -4232,18 +4265,24 @@ export function selectProviderAccount(
     setActiveTabId(tab.id);
   }
   setComposerFocused(true);
-
 }
 
 export type RevealLinkedUpdateContext = {
   sessionsRef: RefObject<Session[]>;
   linkedWorkItemActivityFetches: RefObject<Map<string, number>>;
-  setLinkedWorkItemUpdateCard: (sessionId: string, update: (card: LinkedWorkItemUpdateCard | undefined) => LinkedWorkItemUpdateCard | undefined) => void;
+  setLinkedWorkItemUpdateCard: (
+    sessionId: string,
+    update: (
+      card: LinkedWorkItemUpdateCard | undefined,
+    ) => LinkedWorkItemUpdateCard | undefined,
+  ) => void;
   linkedSessionUpdatesRef: RefObject<ReadonlyMap<string, LinkedSessionUpdate>>;
 };
 
 export function revealLinkedUpdate(
-  ctx: RevealLinkedUpdateContext, sessionId: string, update: LinkedSessionUpdate,
+  ctx: RevealLinkedUpdateContext,
+  sessionId: string,
+  update: LinkedSessionUpdate,
 ) {
   const {
     sessionsRef,
@@ -4251,9 +4290,7 @@ export function revealLinkedUpdate(
     setLinkedWorkItemUpdateCard,
     linkedSessionUpdatesRef,
   } = ctx;
-  const session = sessionsRef.current.find(
-    (entry) => entry.id === sessionId,
-  );
+  const session = sessionsRef.current.find((entry) => entry.id === sessionId);
   if (!session?.linkedWorkItem) return;
   if (
     session.linkedWorkItemUpdateCard?.updatedAt === update.updatedAt &&
@@ -4262,8 +4299,7 @@ export function revealLinkedUpdate(
     return;
   }
   if (
-    linkedWorkItemActivityFetches.current.get(sessionId) ===
-    update.updatedAt
+    linkedWorkItemActivityFetches.current.get(sessionId) === update.updatedAt
   ) {
     return;
   }
@@ -4322,7 +4358,6 @@ export function revealLinkedUpdate(
       );
     },
   );
-
 }
 
 export type ResetIrgatChatContext = {
@@ -4342,7 +4377,8 @@ export type ResetIrgatChatContext = {
 };
 
 export async function resetIrgatChat(
-  ctx: ResetIrgatChatContext, sessionId: string,
+  ctx: ResetIrgatChatContext,
+  sessionId: string,
 ): Promise<void> {
   const {
     sessionsRef,
@@ -4426,7 +4462,6 @@ export async function resetIrgatChat(
   } finally {
     removingSessionIds.current.delete(sessionId);
   }
-
 }
 
 export type AskAboutInboxItemContext = {
@@ -4437,14 +4472,10 @@ export type AskAboutInboxItemContext = {
 };
 
 export function askAboutInboxItem(
-  ctx: AskAboutInboxItemContext, item: InboxItem,
+  ctx: AskAboutInboxItemContext,
+  item: InboxItem,
 ): Promise<string> {
-  const {
-    openingInboxSessions,
-    sessionsRef,
-    sidebarCwd,
-    setSessions,
-  } = ctx;
+  const { openingInboxSessions, sessionsRef, sidebarCwd, setSessions } = ctx;
   const key = inboxAskKey(item);
   const pending = openingInboxSessions.current.get(key);
   if (pending) return pending;
@@ -4464,16 +4495,8 @@ export function askAboutInboxItem(
           : item.provider === "gitlab" &&
               (item.kind === "issue" || item.kind === "pr")
             ? (
-                peekGitlabWorkItemDetails(
-                  item.repo,
-                  item.kind,
-                  item.number,
-                ) ??
-                (await gitlabWorkItemDetails(
-                  item.repo,
-                  item.kind,
-                  item.number,
-                ))
+                peekGitlabWorkItemDetails(item.repo, item.kind, item.number) ??
+                (await gitlabWorkItemDetails(item.repo, item.kind, item.number))
               ).body
             : item.provider === "azuredevops" &&
                 (item.kind === "issue" || item.kind === "pr")
@@ -4512,7 +4535,6 @@ export function askAboutInboxItem(
     () => openingInboxSessions.current.delete(key),
   );
   return opening;
-
 }
 
 export type StopSessionTurnContext = {
@@ -4523,14 +4545,11 @@ export type StopSessionTurnContext = {
 };
 
 export function stopSessionTurn(
-  ctx: StopSessionTurnContext, sessionId: string, managed = false,
+  ctx: StopSessionTurnContext,
+  sessionId: string,
+  managed = false,
 ) {
-  const {
-    sessionsRef,
-    turnGen,
-    flushHarnessEvents,
-    setSessions,
-  } = ctx;
+  const { sessionsRef, turnGen, flushHarnessEvents, setSessions } = ctx;
   void invoke("computer_use_revoke", { sessionId }).catch(console.error);
   const remote = sessionsRef.current.find((s) => s.id === sessionId);
   if (remote && remoteProjectFor(remote.cwd)) {
@@ -4573,10 +4592,7 @@ export function stopSessionTurn(
       return ready.queuedMessages?.length
         ? {
             ...ready,
-            queueStatus: queueStatusAfterStop(
-              s,
-              !!irgatForSession(sessionId),
-            ),
+            queueStatus: queueStatusAfterStop(s, !!irgatForSession(sessionId)),
           }
         : ready;
     }),
@@ -4591,7 +4607,6 @@ export function stopSessionTurn(
     notifyReviewChanged(sessionId);
   }
   return Promise.all([cancelling, checkpointFinished]);
-
 }
 
 export type TakeOverKeptSessionTurnContext = {
@@ -4604,7 +4619,8 @@ export type TakeOverKeptSessionTurnContext = {
 };
 
 export async function takeOverKeptSessionTurn(
-  ctx: TakeOverKeptSessionTurnContext, sessionId: string,
+  ctx: TakeOverKeptSessionTurnContext,
+  sessionId: string,
 ) {
   const {
     sessionsRef,
@@ -4668,7 +4684,6 @@ export async function takeOverKeptSessionTurn(
       nudgeWatchedFiles();
     }
   }
-
 }
 
 export type SaveSessionDraftContext = {
@@ -4677,12 +4692,13 @@ export type SaveSessionDraftContext = {
 };
 
 export function saveSessionDraft(
-  ctx: SaveSessionDraftContext, sessionId: string, text: string, attachments: Attachment[] = [], appRequestId?: string,
+  ctx: SaveSessionDraftContext,
+  sessionId: string,
+  text: string,
+  attachments: Attachment[] = [],
+  appRequestId?: string,
 ) {
-  const {
-    sessionsRef,
-    setSessions,
-  } = ctx;
+  const { sessionsRef, setSessions } = ctx;
   const current = sessionsRef.current.find(
     (session) => session.id === sessionId,
   );
@@ -4728,23 +4744,32 @@ export function saveSessionDraft(
     ),
   );
   return true;
-
 }
 
 export type RetrySideQuestionContext = {
   sessionsRef: RefObject<Session[]>;
-  updateBtwThread: (sessionId: string, userBlockId: string, threadId: string, update: (thread: BtwThread | undefined) => BtwThread | undefined) => Session | undefined;
-  runBtwRequest: (input: { sessionId: string; userBlockId: string; source: Session; thread: BtwThread; harness: HarnessId; }) => void;
+  updateBtwThread: (
+    sessionId: string,
+    userBlockId: string,
+    threadId: string,
+    update: (thread: BtwThread | undefined) => BtwThread | undefined,
+  ) => Session | undefined;
+  runBtwRequest: (input: {
+    sessionId: string;
+    userBlockId: string;
+    source: Session;
+    thread: BtwThread;
+    harness: HarnessId;
+  }) => void;
 };
 
 export function retrySideQuestion(
-  ctx: RetrySideQuestionContext, sessionId: string, turn: Block[], threadId: string,
+  ctx: RetrySideQuestionContext,
+  sessionId: string,
+  turn: Block[],
+  threadId: string,
 ) {
-  const {
-    sessionsRef,
-    updateBtwThread,
-    runBtwRequest,
-  } = ctx;
+  const { sessionsRef, updateBtwThread, runBtwRequest } = ctx;
   const source = sessionsRef.current.find(
     (session) => session.id === sessionId,
   );
@@ -4793,23 +4818,24 @@ export function retrySideQuestion(
     thread,
     harness: thread.harness ?? threadHarness!,
   });
-
 }
 
 export type ResumeSessionQueueContext = {
   sessionsRef: RefObject<Session[]>;
   setSessions: Dispatch<SetStateAction<Session[]>>;
-  onSubmit: (sessionId: string, text: string, attachments?: Attachment[] | undefined, options?: SubmitOptions | undefined) => boolean;
+  onSubmit: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[] | undefined,
+    options?: SubmitOptions | undefined,
+  ) => boolean;
 };
 
 export function resumeSessionQueue(
-  ctx: ResumeSessionQueueContext, sessionId: string,
+  ctx: ResumeSessionQueueContext,
+  sessionId: string,
 ) {
-  const {
-    sessionsRef,
-    setSessions,
-    onSubmit,
-  } = ctx;
+  const { sessionsRef, setSessions, onSubmit } = ctx;
   const session = sessionsRef.current.find((entry) => entry.id === sessionId);
   if (
     !session ||
@@ -4857,7 +4883,6 @@ export function resumeSessionQueue(
   onSubmit(sessionId, CONTINUE_PROMPT, [], {
     followUpBehavior: "steer",
   });
-
 }
 
 export type ChangeSessionModelContext = {
@@ -4866,12 +4891,12 @@ export type ChangeSessionModelContext = {
 };
 
 export function changeSessionModel(
-  ctx: ChangeSessionModelContext, sessionId: string, harness: HarnessId, model: string,
+  ctx: ChangeSessionModelContext,
+  sessionId: string,
+  harness: HarnessId,
+  model: string,
 ) {
-  const {
-    sessionsRef,
-    setSessions,
-  } = ctx;
+  const { sessionsRef, setSessions } = ctx;
   const current = sessionsRef.current.find((s) => s.id === sessionId);
   if (!current) return;
   if (isPreparingHandoff(current)) return;
@@ -4880,10 +4905,7 @@ export function changeSessionModel(
   if (current.modelSettings) {
     saveLastModelSettings(current.modelSettings, "fill");
   }
-  const modelSettings = preferredModelSettings(
-    resolved,
-    current.modelSettings,
-  );
+  const modelSettings = preferredModelSettings(resolved, current.modelSettings);
   const plan = planComposerSwitch(current, harness);
   const recoverLimit =
     !current.busy &&
@@ -4919,7 +4941,6 @@ export function changeSessionModel(
         : next;
     }),
   );
-
 }
 
 export type ForkSessionAtContext = {
@@ -4934,7 +4955,10 @@ export type ForkSessionAtContext = {
 };
 
 export async function forkSessionAt(
-  ctx: ForkSessionAtContext, sourceId: string, turn?: Block[], reveal = true,
+  ctx: ForkSessionAtContext,
+  sourceId: string,
+  turn?: Block[],
+  reveal = true,
 ): Promise<Session | undefined> {
   const {
     sessionsRef,
@@ -4946,9 +4970,7 @@ export async function forkSessionAt(
     setActiveTabId,
     setComposerFocused,
   } = ctx;
-  const loaded = sessionsRef.current.find(
-    (session) => session.id === sourceId,
-  );
+  const loaded = sessionsRef.current.find((session) => session.id === sourceId);
   if (!loaded || !canForkSession(loaded)) return undefined;
   const source = loaded.irgatTranscript
     ? { ...loaded, blocks: await wholeSessionBlocks(loaded) }
@@ -5045,7 +5067,6 @@ export async function forkSessionAt(
   }
   setComposerFocused(true);
   return session;
-
 }
 
 export type LinkSessionWorkItemContext = {
@@ -5056,13 +5077,17 @@ export type LinkSessionWorkItemContext = {
   setSessions: Dispatch<SetStateAction<Session[]>>;
   setHistory: Dispatch<SetStateAction<SessionSummary[]>>;
   setStoredLinkedSessions: Dispatch<SetStateAction<SessionSummary[]>>;
-  setLinkedWorkItemPanels: Dispatch<SetStateAction<ReadonlyMap<string, LinkedWorkItemPanelState>>>;
+  setLinkedWorkItemPanels: Dispatch<
+    SetStateAction<ReadonlyMap<string, LinkedWorkItemPanelState>>
+  >;
   refreshHistory: (cwd: string) => Promise<void>;
   sidebarCwd: string;
 };
 
 export function linkSessionWorkItem(
-  ctx: LinkSessionWorkItemContext, sessionId: string, linkedWorkItem: LinkedWorkItem | undefined,
+  ctx: LinkSessionWorkItemContext,
+  sessionId: string,
+  linkedWorkItem: LinkedWorkItem | undefined,
 ) {
   const {
     sessionsRef,
@@ -5096,9 +5121,7 @@ export function linkSessionWorkItem(
   setStoredLinkedSessions((current) =>
     linkedWorkItem
       ? current.map((session) =>
-          session.id === sessionId
-            ? { ...session, linkedWorkItem }
-            : session,
+          session.id === sessionId ? { ...session, linkedWorkItem } : session,
         )
       : current.filter((session) => session.id !== sessionId),
   );
@@ -5109,44 +5132,39 @@ export function linkSessionWorkItem(
     return next;
   });
 
-  void setSessionLinkedWorkItem(sessionId, linkedWorkItem).catch(
-    (error) => {
-      const rolledBackSessions = sessionsRef.current.map((session) =>
-        session.id === sessionId &&
-        session.linkedWorkItem === linkedWorkItem
+  void setSessionLinkedWorkItem(sessionId, linkedWorkItem).catch((error) => {
+    const rolledBackSessions = sessionsRef.current.map((session) =>
+      session.id === sessionId && session.linkedWorkItem === linkedWorkItem
+        ? { ...session, linkedWorkItem: previousLinkedWorkItem }
+        : session,
+    );
+    sessionsRef.current = rolledBackSessions;
+    setSessions(rolledBackSessions);
+    setHistory((current) =>
+      current.map((session) =>
+        session.id === sessionId && session.linkedWorkItem === linkedWorkItem
           ? { ...session, linkedWorkItem: previousLinkedWorkItem }
           : session,
-      );
-      sessionsRef.current = rolledBackSessions;
-      setSessions(rolledBackSessions);
-      setHistory((current) =>
-        current.map((session) =>
-          session.id === sessionId &&
-          session.linkedWorkItem === linkedWorkItem
-            ? { ...session, linkedWorkItem: previousLinkedWorkItem }
-            : session,
-        ),
-      );
-      setStoredLinkedSessions((current) =>
-        previousLinkedWorkItem
-          ? current.map((session) =>
-              session.id === sessionId
-                ? {
-                    ...session,
-                    linkedWorkItem: previousLinkedWorkItem,
-                  }
-                : session,
-            )
-          : current.filter((session) => session.id !== sessionId),
-      );
-      void refreshHistory(sidebarCwd);
-      void message(
-        `Could not update this conversation's GitHub link.\n\n${String(error)}`,
-        { title: "Irgatos", kind: "error" },
-      );
-    },
-  );
-
+      ),
+    );
+    setStoredLinkedSessions((current) =>
+      previousLinkedWorkItem
+        ? current.map((session) =>
+            session.id === sessionId
+              ? {
+                  ...session,
+                  linkedWorkItem: previousLinkedWorkItem,
+                }
+              : session,
+          )
+        : current.filter((session) => session.id !== sessionId),
+    );
+    void refreshHistory(sidebarCwd);
+    void message(
+      `Could not update this conversation's GitHub link.\n\n${String(error)}`,
+      { title: "Irgatos", kind: "error" },
+    );
+  });
 }
 
 export type DispatchQueuedMessagesContext = {
@@ -5154,14 +5172,17 @@ export type DispatchQueuedMessagesContext = {
   setSessions: Dispatch<SetStateAction<Session[]>>;
   queueDispatchingRef: RefObject<Set<string>>;
   sessionsRef: RefObject<Session[]>;
-  submitSession: (sessionId: string, text: string, attachments?: Attachment[], options?: SubmitOptions) => SubmissionAcceptance;
+  submitSession: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[],
+    options?: SubmitOptions,
+  ) => SubmissionAcceptance;
   setQueueDispatchVersion: Dispatch<SetStateAction<number>>;
 };
 
 /** Sends each idle session's next queued message, or steers a running Irgat turn with it. */
-export function dispatchQueuedMessages(
-  ctx: DispatchQueuedMessagesContext,
-) {
+export function dispatchQueuedMessages(ctx: DispatchQueuedMessagesContext) {
   const {
     sessions,
     setSessions,
@@ -5329,5 +5350,297 @@ export function dispatchQueuedMessages(
     for (const timer of timers) window.clearTimeout(timer);
     for (const id of scheduled) queueDispatchingRef.current.delete(id);
   };
+}
 
+export type StopSideQuestionContext = {
+  btwRequestsRef: RefObject<
+    Map<string, { sessionId: string; controller: AbortController }>
+  >;
+  updateBtwThread: (
+    sessionId: string,
+    userBlockId: string,
+    threadId: string,
+    update: (thread: BtwThread | undefined) => BtwThread | undefined,
+  ) => Session | undefined;
+};
+
+export function stopSideQuestion(
+  ctx: StopSideQuestionContext,
+  sessionId: string,
+  turn: Block[],
+  threadId: string,
+) {
+  const { btwRequestsRef, updateBtwThread } = ctx;
+  const sourceUserId = turn.find((block) => block.role === "user")?.id;
+  if (!sourceUserId) return;
+  const key = `${sessionId}:${threadId}`;
+  btwRequestsRef.current.get(key)?.controller.abort();
+  btwRequestsRef.current.delete(key);
+  updateBtwThread(sessionId, sourceUserId, threadId, (thread) => {
+    if (!thread || thread.status !== "running") return thread;
+    const harness = thread.harness;
+    const userMessageId =
+      thread.messages[thread.messages.length - 1]?.id ?? thread.id;
+    const pending = thread.pendingBlocks ?? [];
+    const blocks =
+      pending.length > 0 && harness
+        ? sealBtwResponseBlocks(
+            pending,
+            harness,
+            thread.model ?? "",
+            userMessageId,
+          )
+        : [];
+    const text = blocks
+      .filter((block) => block.role === "assistant")
+      .map((block) => block.text)
+      .join("\n\n")
+      .trim();
+    const now = Date.now();
+    return {
+      ...thread,
+      status: "ready",
+      updatedAt: now,
+      pendingBlocks: undefined,
+      error: undefined,
+      messages: blocks.length
+        ? [
+            ...thread.messages,
+            {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              text,
+              createdAt: now,
+              blocks,
+            },
+          ]
+        : thread.messages,
+    };
+  });
+}
+
+export type ChangeSideQuestionModelContext = {
+  sessionsRef: RefObject<Session[]>;
+  updateBtwThread: (
+    sessionId: string,
+    userBlockId: string,
+    threadId: string,
+    update: (thread: BtwThread | undefined) => BtwThread | undefined,
+  ) => Session | undefined;
+};
+
+export function changeSideQuestionModel(
+  ctx: ChangeSideQuestionModelContext,
+  sessionId: string,
+  turn: Block[],
+  threadId: string,
+  model: string,
+  modelSettings: Record<string, string>,
+) {
+  const { sessionsRef, updateBtwThread } = ctx;
+  const source = sessionsRef.current.find(
+    (session) => session.id === sessionId,
+  );
+  const sourceUserId = turn.find((block) => block.role === "user")?.id;
+  const turnHarness = source
+    ? harnessForTurn(source.blocks, turn, source.harness)
+    : undefined;
+  const nextModel = model.trim();
+  const sourceBlock = source?.blocks.find(
+    (block) => block.id === sourceUserId && block.role === "user",
+  );
+  const threadHarness = source
+    ? (sourceBlock?.btwThreads?.find((thread) => thread.id === threadId)
+        ?.harness ??
+      btwTurnHarness(source.blocks, turn, source.harness) ??
+      turnHarness)
+    : undefined;
+  if (
+    !source ||
+    !supportsBtwHarness(threadHarness) ||
+    source.worktreeRemoved ||
+    !sourceUserId ||
+    !nextModel
+  ) {
+    return;
+  }
+  updateBtwThread(sessionId, sourceUserId, threadId, (thread) =>
+    thread
+      ? {
+          ...thread,
+          model: nextModel,
+          modelSettings,
+          updatedAt: Date.now(),
+        }
+      : undefined,
+  );
+}
+
+export type SelectHistorySessionContext = {
+  workspaceNavigation: {
+    selectWorkspace: (project: string, focus?: WorktreeFocus) => void;
+    selectProject: (project: string) => void;
+    cancel: () => void;
+    isSwitching: (sessionId: string) => boolean;
+    pending:
+      | ({ project: string; focus?: WorktreeFocus } & {
+          kind: "project" | "workspace";
+        })
+      | null;
+    error: { project: string; message: string } | null;
+    revision: number;
+  };
+  ensureOpenSession: (sessionId: string) => Promise<Session | null>;
+  onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
+  openFreeChat: (id?: string) => void;
+  setInspectedWorkerId: Dispatch<SetStateAction<string | null>>;
+  setProjectCwd: Dispatch<SetStateAction<string>>;
+  linkedSessionUpdatesRef: RefObject<ReadonlyMap<string, LinkedSessionUpdate>>;
+  focusOpenSession: (sessionId: string) => boolean;
+  revealLinkedSessionUpdate: (
+    sessionId: string,
+    update: LinkedSessionUpdate,
+  ) => void;
+  replaceBlankPaneWithSession: (session: Session) => boolean;
+  appendTab: (tab: WorkspaceTab, cwd?: string) => void;
+  setActiveTabId: (id: string) => void;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+};
+
+export async function selectHistorySession(
+  ctx: SelectHistorySessionContext,
+  sessionId: string,
+) {
+  const {
+    workspaceNavigation,
+    ensureOpenSession,
+    onOpenIrgat,
+    openFreeChat,
+    setInspectedWorkerId,
+    setProjectCwd,
+    linkedSessionUpdatesRef,
+    focusOpenSession,
+    revealLinkedSessionUpdate,
+    replaceBlankPaneWithSession,
+    appendTab,
+    setActiveTabId,
+    setComposerFocused,
+  } = ctx;
+  workspaceNavigation.cancel();
+  let session = await ensureOpenSession(sessionId);
+  if (!session || session.inboxAsk) return;
+  const irgat = irgatForSession(session.id);
+  if (irgat) {
+    await onOpenIrgat(irgat.id, session.id);
+    return;
+  }
+  if (isFreeChatSession(session)) {
+    openFreeChat(session.id);
+    return;
+  }
+  const parentId =
+    session.orchestrationLeadId ?? orchestrator.forSession(sessionId)?.leadId;
+  if (parentId && parentId !== sessionId) {
+    setInspectedWorkerId(sessionId);
+    session = await ensureOpenSession(parentId);
+    if (!session) return;
+  }
+  if (looksLikeProject(session.cwd))
+    setProjectCwd(normalizeProjectPath(session.cwd));
+  const linkedUpdate = linkedSessionUpdatesRef.current.get(session.id);
+  if (focusOpenSession(session.id)) {
+    if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
+    return;
+  }
+  if (replaceBlankPaneWithSession(session)) {
+    if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
+    return;
+  }
+  const tab = newTab(session.id);
+  appendTab(tab, session.cwd);
+  setActiveTabId(tab.id);
+  setComposerFocused(true);
+  if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
+}
+
+export type RepairSessionChecksContext = {
+  ensureOpenSession: (sessionId: string) => Promise<Session | null>;
+  sessionDefaults: Session;
+  sessionsRef: RefObject<Session[]>;
+  setSessions: Dispatch<SetStateAction<Session[]>>;
+  onSubmit: (
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[] | undefined,
+    options?: SubmitOptions | undefined,
+  ) => boolean;
+  setInboxViewOpen: Dispatch<SetStateAction<boolean>>;
+  setNotesViewOpen: Dispatch<SetStateAction<boolean>>;
+  setSearchViewOpen: Dispatch<SetStateAction<boolean>>;
+  setSidebarTab: (tab: SidebarTabId, project?: string) => void;
+  onSelectHistorySession: (sessionId: string) => Promise<void>;
+};
+
+export async function repairSessionChecks(
+  ctx: RepairSessionChecksContext,
+  item: InboxItem,
+  request: CiRepairRequest,
+  sessionId?: string,
+) {
+  const {
+    ensureOpenSession,
+    sessionDefaults,
+    sessionsRef,
+    setSessions,
+    onSubmit,
+    setInboxViewOpen,
+    setNotesViewOpen,
+    setSearchViewOpen,
+    setSidebarTab,
+    onSelectHistorySession,
+  } = ctx;
+  const cwd = item.projectPath;
+  if (!cwd) throw new Error("Choose a local project for this PR first.");
+  let session = sessionId ? await ensureOpenSession(sessionId) : undefined;
+  if (
+    sessionId &&
+    (!session ||
+      session.inboxAsk ||
+      session.orchestrationLeadId ||
+      !sameProjectPath(session.cwd, cwd))
+  ) {
+    throw new Error("Choose a chat from this project.");
+  }
+  if (
+    session &&
+    (session.busy || session.pendingSwitch || isPreparingHandoff(session))
+  ) {
+    throw new Error(
+      "This chat is busy. Choose another chat or start a new one.",
+    );
+  }
+  if (!session) {
+    session = {
+      ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+      title: `Fix CI #${item.number}: ${item.title}`,
+      linkedWorkItem: linkedWorkItemFromInboxItem(item) ?? undefined,
+    };
+    const next = [...sessionsRef.current, session];
+    sessionsRef.current = next;
+    setSessions(next);
+  }
+  const repairSessionId = session.id;
+  trackCiRepair(cwd, request, repairSessionId, (settle) =>
+    onSubmit(repairSessionId, request.text, [], {
+      ciRepair: request,
+      noteCard: undefined,
+      handoffCard: undefined,
+      onSettled: (outcome) => settle(outcome.status),
+    }),
+  );
+  setInboxViewOpen(false);
+  setNotesViewOpen(false);
+  setSearchViewOpen(false);
+  setSidebarTab("sessions", cwd);
+  await onSelectHistorySession(session.id);
 }

@@ -25,7 +25,10 @@ import type {
   WebRemoteConfig,
 } from "../../features/web-access/model/webAccess";
 import type { Session } from "../../features/sessions/model/session";
-import { leafIds, type WorkspaceTab } from "../../features/workspace/model/layout";
+import {
+  leafIds,
+  type WorkspaceTab,
+} from "../../features/workspace/model/layout";
 import { notifyGitChanged } from "../../platform/tauri/fs";
 
 /** The machine and host session behind a remote tab or a tabless Fleet row. */

@@ -38,7 +38,6 @@ import { submitWithSettlement } from "./model/managedSubmission";
 import type { SubmissionAcceptance } from "./model/submissionAcceptance";
 import type { CiRepairRequest } from "../features/inbox/model/ciRepair";
 import { ciRepairSessions } from "../features/inbox/model/ciRepairSessions";
-import { trackCiRepair } from "../features/inbox/model/ciRepairTracking";
 import { invoke } from "@tauri-apps/api/core";
 import {
   orchestrator,
@@ -187,7 +186,6 @@ import {
 } from "../features/files/model/fileIndex";
 import {
   findSurfacePane,
-  firstLeafId,
   focusedFileTab,
   isolateTerminalPanes,
   isFilesystemTab,
@@ -200,16 +198,12 @@ import {
   newPlanTab,
   newTab,
   newTerminalFile,
-  newTerminalWorkspaceTab,
-  nextTerminalTitle,
   openChangesTab,
   openCommitTab,
   newAgentTab,
   openEditorTab,
   pinEditorFile,
   openWorkspaceFile,
-  openTerminalTab,
-  replaceLeafId,
   setSplitRatio,
   splitPane,
   surfacePanes,
@@ -226,7 +220,6 @@ import {
   forgetSidePane,
   irgatSidePaneKey,
   loadSidePanes,
-  openBeside,
   saveSidePanes,
   shownSidePanes,
   type SidePaneKey,
@@ -300,14 +293,12 @@ import {
   buildDeterministicHandoff,
   buildHandoffComposerCard,
   HANDOFF_TITLE,
-  isPreparingHandoff,
   sessionChildHarnesses,
   sessionThroughTurn,
 } from "../features/sessions/model/handoff";
 import {
   btwTurnHarness,
   replaceBtwThread,
-  sealBtwResponseBlocks,
   supportsBtwHarness,
 } from "../features/sessions/model/btw";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
@@ -353,14 +344,11 @@ import {
 } from "../features/projects/model/recents";
 import {
   applyDetachPaneToTab,
-  applyPlaceTabOnPane,
   filterTabsForProject,
   findOpenSessionTab,
   planWorkspaceTabClose,
-  switchSessionInTab,
   workspaceTabCwd,
   workspaceTabWorktree,
-  focusedWorkspaceTabCwd,
 } from "../features/workspace/model/workspaceTabGroups";
 import { applyAddToChatRequest } from "../features/sessions/model/addChatToWorkspace";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
@@ -548,7 +536,6 @@ import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
 import { useLightpandaAutostart } from "./hooks/useLightpandaAutostart";
 import { useCuaDriverAutoUpdate } from "./hooks/useCuaDriverAutoUpdate";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
-import { useIsland } from "./hooks/useIsland";
 import {
   dropRelays,
   isHabitRun,
@@ -823,6 +810,10 @@ import {
   forkSessionAt,
   linkSessionWorkItem,
   dispatchQueuedMessages,
+  stopSideQuestion,
+  changeSideQuestionModel,
+  selectHistorySession,
+  repairSessionChecks,
 } from "./controllers/sessionController";
 import {
   openSessionIds,
@@ -855,6 +846,15 @@ import {
   type LinkedWorkItemPanelState,
   listenWorkspaceMenu,
   handleWorkspaceShortcuts,
+  activateWorkspaceTab,
+  focusWorkspacePane,
+  openBesideInWorkspace,
+  replaceBlankPane,
+  placeTabOnPane,
+  openTerminalInWorkspace,
+  railBack,
+  navigateSessionList,
+  useWorkspaceIsland,
 } from "./controllers/workspaceLayoutController";
 import {
   bindOrchestrator,
@@ -2674,52 +2674,24 @@ function Workspace({
   });
 
   const activateTab = useCallback(
-    (
-      id: string,
-      paneId?: string,
-      reason: "session" | "workspace" = "session",
-    ) => {
-      closeIrgatView();
-      const tab = tabsRef.current.find((entry) => entry.id === id);
-      const nextFocusedId =
-        tab &&
-        paneId &&
-        (leafIds(tab.layout).includes(paneId) ||
-          tab.editorPanes.some((entry) => entry.id === paneId) ||
-          (tab.terminalPanes ?? []).some((entry) => entry.id === paneId))
-          ? paneId
-          : tab?.focusedId;
-
-      if (reason === "workspace") setActiveTabIdState(id);
-      else setActiveTabId(id);
-      if (tab && nextFocusedId && nextFocusedId !== tab.focusedId) {
-        setTabs((prev) =>
-          prev.map((entry) =>
-            entry.id === id
-              ? { ...entry, focusedId: nextFocusedId, diffFocused: false }
-              : entry,
-          ),
-        );
-      }
-
-      if (tab) {
-        const focusedTab = nextFocusedId
-          ? { ...tab, focusedId: nextFocusedId }
-          : tab;
-        const cwd = focusedWorkspaceTabCwd(focusedTab, sessionsRef.current);
-        if (cwd && looksLikeProject(cwd)) {
-          const normalized = normalizeProjectPath(cwd);
-          if (!sameProjectPath(normalized, projectCwdRef.current)) {
-            setProjectCwd(normalized);
-            setRecents(rememberProject(normalized));
-          }
-        }
-      }
-      setComposerFocused(
-        !!nextFocusedId &&
-          sessionsRef.current.some((session) => session.id === nextFocusedId),
-      );
-    },
+    (id: string, paneId?: string, reason: "session" | "workspace" = "session") =>
+      activateWorkspaceTab(
+        {
+          closeIrgatView,
+          tabsRef,
+          setActiveTabIdState,
+          setActiveTabId,
+          setTabs,
+          sessionsRef,
+          projectCwdRef,
+          setProjectCwd,
+          setRecents,
+          setComposerFocused,
+        },
+        id,
+        paneId,
+        reason,
+      ),
     [],
   );
 
@@ -3056,55 +3028,27 @@ function Workspace({
   );
 
   const onOpenTerminal = useCallback(
-    (cwd: string, asWorkspaceTab = false, occupySessionId?: string) => {
-      const workdir = cwd || terminalCwd;
-      // A Irgat or chat on screen takes the terminal into its own dock.
-      if (viewDockRef.current.kind !== "project") {
-        if (!isRemoteProjectPath(workdir)) {
-          openProjectTerminal(cwd || viewDockRef.current.path);
-        }
-        return;
-      }
-      if (!isLocalProject(projectCwdRef.current) || !isLocalProject(workdir))
-        return;
-      if (openProjectTerminal(workdir)) return;
-
-      if (asWorkspaceTab || !activeTab) {
-        const file = newTerminalFile(workdir, undefined, sidebarCwd);
-        const tab = newTerminalWorkspaceTab(file);
-        appendTab(tab, sidebarCwd);
-        setActiveTabId(tab.id);
-        setComposerFocused(false);
-        return;
-      }
-
-      const occupying = sessionsRef.current.find(
-        (session) => session.id === (occupySessionId ?? activeTab.focusedId),
-      );
-      const occupyPaneId =
-        occupying && isBlankSession(occupying) ? occupying.id : undefined;
-      if (occupyPaneId && occupying) {
-        persistence.current.lastPersisted.delete(occupyPaneId);
-        void forgetHarnessSession(occupying.harness, occupyPaneId);
-        setSessions((prev) =>
-          prev.filter((session) => session.id !== occupyPaneId),
-        );
-      }
-
-      const file = newTerminalFile(
-        workdir,
-        nextTerminalTitle(activeTab, workdir),
-        sidebarCwd,
-      );
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.id === activeTab.id
-            ? openTerminalTab(tab, file, occupyPaneId)
-            : tab,
-        ),
-      );
-      setComposerFocused(false);
-    },
+    (cwd: string, asWorkspaceTab = false, occupySessionId?: string) =>
+      openTerminalInWorkspace(
+        {
+          terminalCwd,
+          viewDockRef,
+          openProjectTerminal,
+          projectCwdRef,
+          activeTab,
+          sidebarCwd,
+          appendTab,
+          setActiveTabId,
+          setComposerFocused,
+          sessionsRef,
+          persistence,
+          setSessions,
+          setTabs,
+        },
+        cwd,
+        asWorkspaceTab,
+        occupySessionId,
+      ),
     [terminalCwd, activeTab, appendTab, openProjectTerminal, sidebarCwd],
   );
 
@@ -3647,49 +3591,25 @@ function Workspace({
   );
 
   const onFocusPane = useCallback(
-    (paneId: string) => {
-      if (paneId === irgatViewIdRef.current) {
-        setIrgatShownSessionFocused(false);
-        setProjectTerminalFocused(false);
-        setComposerFocused(true);
-        return;
-      }
-      if (paneId === shownIrgatSessionIdRef.current) {
-        setIrgatShownSessionFocused(true);
-        setProjectTerminalFocused(false);
-        setComposerFocused(true);
-        return;
-      }
-      // Over the Irgat, only its sidebar holds panes outside the workspace: a
-      // launched session sliding away as another opens. Its late focus must
-      // not close the Irgat and send that session to its project.
-      if (
-        irgatViewIdRef.current &&
-        !tabsRef.current.some((tab) => leafIds(tab.layout).includes(paneId))
-      )
-        return;
-      closeIrgatView();
-      if (
-        tabsRef.current.find((tab) => tab.id === activeTabIdRef.current)
-          ?.focusedId !== paneId
-      )
-        workspaceNavigation.cancel();
-      setProjectTerminalFocused(false);
-      if (inboxAskPortal?.sessionId === paneId) {
-        setComposerFocused(true);
-        return;
-      }
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? { ...t, focusedId: paneId, diffFocused: false }
-            : t,
-        ),
-      );
-      setComposerFocused(
-        sessionsRef.current.some((session) => session.id === paneId),
-      );
-    },
+    (paneId: string) =>
+      focusWorkspacePane(
+        {
+          irgatViewIdRef,
+          setIrgatShownSessionFocused,
+          setProjectTerminalFocused,
+          setComposerFocused,
+          shownIrgatSessionIdRef,
+          tabsRef,
+          closeIrgatView,
+          activeTabIdRef,
+          workspaceNavigation,
+          inboxAskPortal,
+          setTabs,
+          activeTabId,
+          sessionsRef,
+        },
+        paneId,
+      ),
     [activeTabId, inboxAskPortal, closeIrgatView],
   );
 
@@ -3952,47 +3872,20 @@ function Workspace({
     return () => window.removeEventListener(ADD_NOTE_TO_CHAT_EVENT, onAdd);
   }, [addNoteToOpenChat, onAddNoteToChat]);
 
-  const replaceBlankPaneWithSession = useCallback((session: Session) => {
-    const tab =
-      tabsRef.current.find((entry) => entry.id === activeTabIdRef.current) ??
-      tabsRef.current[0];
-    if (!tab) return false;
-
-    const paneId = isBlankSession(
-      sessionsRef.current.find((entry) => entry.id === tab.focusedId),
-    )
-      ? tab.focusedId
-      : leafIds(tab.layout).find((id) =>
-          isBlankSession(sessionsRef.current.find((entry) => entry.id === id)),
-        );
-    if (!paneId || paneId === session.id) return false;
-
-    persistence.current.lastPersisted.delete(paneId);
-    {
-      const blank = sessionsRef.current.find((entry) => entry.id === paneId);
-      if (blank) void forgetHarnessSession(blank.harness, paneId);
-    }
-    setSessions((prev) => {
-      const next = prev.filter((entry) => entry.id !== paneId);
-      return next.some((entry) => entry.id === session.id)
-        ? next
-        : [...next, session];
-    });
-    setTabs((prev) =>
-      prev.map((entry) =>
-        entry.id === tab.id
-          ? {
-              ...entry,
-              layout: replaceLeafId(entry.layout, paneId, session.id),
-              focusedId: session.id,
-            }
-          : entry,
-      ),
-    );
-    setActiveTabId(tab.id);
-    setComposerFocused(true);
-    return true;
-  }, []);
+  const replaceBlankPaneWithSession = useCallback((session: Session) =>
+                                                    replaceBlankPane(
+                                                      {
+                                                        tabsRef,
+                                                        activeTabIdRef,
+                                                        sessionsRef,
+                                                        persistence,
+                                                        setSessions,
+                                                        setTabs,
+                                                        setActiveTabId,
+                                                        setComposerFocused,
+                                                      },
+                                                      session,
+                                                    ), []);
 
   const invalidateLoadedSession = useCallback((sessionId: string) => {
     openingSessionIds.current.delete(sessionId);
@@ -4374,44 +4267,25 @@ function Workspace({
   );
 
   const onSelectHistorySession = useCallback(
-    async (sessionId: string) => {
-      workspaceNavigation.cancel();
-      let session = await ensureOpenSession(sessionId);
-      if (!session || session.inboxAsk) return;
-      const irgat = irgatForSession(session.id);
-      if (irgat) {
-        await onOpenIrgat(irgat.id, session.id);
-        return;
-      }
-      if (isFreeChatSession(session)) {
-        openFreeChat(session.id);
-        return;
-      }
-      const parentId =
-        session.orchestrationLeadId ??
-        orchestrator.forSession(sessionId)?.leadId;
-      if (parentId && parentId !== sessionId) {
-        setInspectedWorkerId(sessionId);
-        session = await ensureOpenSession(parentId);
-        if (!session) return;
-      }
-      if (looksLikeProject(session.cwd))
-        setProjectCwd(normalizeProjectPath(session.cwd));
-      const linkedUpdate = linkedSessionUpdatesRef.current.get(session.id);
-      if (focusOpenSession(session.id)) {
-        if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
-        return;
-      }
-      if (replaceBlankPaneWithSession(session)) {
-        if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
-        return;
-      }
-      const tab = newTab(session.id);
-      appendTab(tab, session.cwd);
-      setActiveTabId(tab.id);
-      setComposerFocused(true);
-      if (linkedUpdate) revealLinkedSessionUpdate(session.id, linkedUpdate);
-    },
+    (sessionId: string) =>
+      selectHistorySession(
+        {
+          workspaceNavigation,
+          ensureOpenSession,
+          onOpenIrgat,
+          openFreeChat,
+          setInspectedWorkerId,
+          setProjectCwd,
+          linkedSessionUpdatesRef,
+          focusOpenSession,
+          revealLinkedSessionUpdate,
+          replaceBlankPaneWithSession,
+          appendTab,
+          setActiveTabId,
+          setComposerFocused,
+        },
+        sessionId,
+      ),
     [
       appendTab,
       ensureOpenSession,
@@ -4645,48 +4519,26 @@ function Workspace({
    * page's chat, or as a split right of the focused pane in a project.
    */
   const onOpenBeside = useCallback(
-    async (sessionId: string) => {
-      const key = sidePaneKeyRef.current;
-      if (key) {
-        const session = await ensureOpenSession(sessionId).catch(() => null);
-        if (!session || sidePaneKeyRef.current !== key) return;
-        const mainId =
-          key === "chats"
-            ? freeChatIdRef.current
-            : (irgatViewIdRef.current ?? undefined);
-        // With no chat open yet, the chat simply opens.
-        if (!mainId) {
-          openFreeChat(sessionId);
-          return;
-        }
-        setSidePanes((map) => ({
-          ...map,
-          [key]: openBeside(map[key], mainId, sessionId),
-        }));
-        setSidePaneFocusId(sessionId === mainId ? null : sessionId);
-        setProjectTerminalFocused(false);
-        setComposerFocused(true);
-        setComposerFocusToken((token) => token + 1);
-        return;
-      }
-      const tab =
-        tabsRef.current.find((entry) => entry.id === activeTabIdRef.current) ??
-        tabsRef.current[0];
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      // Irgat chats and free chats have their own pages, not project panes.
-      if (
-        !tab ||
-        isIrgatSession(sessionId) ||
-        (session && isFreeChatSession(session))
-      ) {
-        return;
-      }
-      const target = tab.focusedId || firstLeafId(tab.layout);
-      if (!target || target === sessionId) return;
-      await onPlaceSessionOnPane(sessionId, target, "right");
-    },
+    (sessionId: string) =>
+      openBesideInWorkspace(
+        {
+          sidePaneKeyRef,
+          ensureOpenSession,
+          freeChatIdRef,
+          irgatViewIdRef,
+          openFreeChat,
+          setSidePanes,
+          setSidePaneFocusId,
+          setProjectTerminalFocused,
+          setComposerFocused,
+          setComposerFocusToken,
+          tabsRef,
+          activeTabIdRef,
+          sessionsRef,
+          onPlaceSessionOnPane,
+        },
+        sessionId,
+      ),
     [ensureOpenSession, onPlaceSessionOnPane, openFreeChat],
   );
   const onCloseSidePane = useCallback((sessionId: string) => {
@@ -4703,39 +4555,22 @@ function Workspace({
   }, []);
 
   const onPlaceTabOnPane = useCallback(
-    (sourceTabId: string, targetId: string, edge: PaneEdge) => {
-      const targetTab = tabsRef.current.find((tab) =>
-        leafIds(tab.layout).includes(targetId),
-      );
-      if (!targetTab || targetTab.id === sourceTabId) return;
-
-      const blankTarget = sessionsRef.current.find(
-        (session) => session.id === targetId && isBlankSession(session),
-      );
-      const result = applyPlaceTabOnPane({
-        tabs: tabsRef.current,
-        sessions: sessionsRef.current,
+    (sourceTabId: string, targetId: string, edge: PaneEdge) =>
+      placeTabOnPane(
+        {
+          tabsRef,
+          sessionsRef,
+          persistence,
+          setSessions,
+          setTabs,
+          setActiveTabId,
+          setProjectTerminalFocused,
+          setComposerFocused,
+        },
         sourceTabId,
         targetId,
         edge,
-        replaceTarget: blankTarget != null,
-      });
-      if (!result) return;
-
-      if (blankTarget) {
-        persistence.current.lastPersisted.delete(blankTarget.id);
-        void forgetHarnessSession(blankTarget.harness, blankTarget.id);
-      }
-      sessionsRef.current = result.sessions;
-      tabsRef.current = result.tabs;
-      setSessions(result.sessions);
-      setTabs(result.tabs);
-      setActiveTabId(result.activeTabId);
-      setProjectTerminalFocused(false);
-      setComposerFocused(
-        result.sessions.some((session) => session.id === result.focusedId),
-      );
-    },
+      ),
     [],
   );
 
@@ -7043,50 +6878,18 @@ function Workspace({
   );
 
   const onBtwModelChange = useCallback(
-    (
-      sessionId: string,
-      turn: Block[],
-      threadId: string,
-      model: string,
-      modelSettings: Record<string, string>,
-    ) => {
-      const source = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      const sourceUserId = turn.find((block) => block.role === "user")?.id;
-      const turnHarness = source
-        ? harnessForTurn(source.blocks, turn, source.harness)
-        : undefined;
-      const nextModel = model.trim();
-      const sourceBlock = source?.blocks.find(
-        (block) => block.id === sourceUserId && block.role === "user",
-      );
-      const threadHarness = source
-        ? (sourceBlock?.btwThreads?.find((thread) => thread.id === threadId)
-            ?.harness ??
-          btwTurnHarness(source.blocks, turn, source.harness) ??
-          turnHarness)
-        : undefined;
-      if (
-        !source ||
-        !supportsBtwHarness(threadHarness) ||
-        source.worktreeRemoved ||
-        !sourceUserId ||
-        !nextModel
-      ) {
-        return;
-      }
-      updateBtwThread(sessionId, sourceUserId, threadId, (thread) =>
-        thread
-          ? {
-              ...thread,
-              model: nextModel,
-              modelSettings,
-              updatedAt: Date.now(),
-            }
-          : undefined,
-      );
-    },
+    (sessionId: string, turn: Block[], threadId: string, model: string, modelSettings: Record<string, string>) =>
+      changeSideQuestionModel(
+        {
+          sessionsRef,
+          updateBtwThread,
+        },
+        sessionId,
+        turn,
+        threadId,
+        model,
+        modelSettings,
+      ),
     [updateBtwThread],
   );
 
@@ -7127,54 +6930,16 @@ function Workspace({
   // Stopping keeps whatever the side answer had streamed, like stopping a
   // main turn, and leaves the thread ready for the next question.
   const onBtwStop = useCallback(
-    (sessionId: string, turn: Block[], threadId: string) => {
-      const sourceUserId = turn.find((block) => block.role === "user")?.id;
-      if (!sourceUserId) return;
-      const key = `${sessionId}:${threadId}`;
-      btwRequestsRef.current.get(key)?.controller.abort();
-      btwRequestsRef.current.delete(key);
-      updateBtwThread(sessionId, sourceUserId, threadId, (thread) => {
-        if (!thread || thread.status !== "running") return thread;
-        const harness = thread.harness;
-        const userMessageId =
-          thread.messages[thread.messages.length - 1]?.id ?? thread.id;
-        const pending = thread.pendingBlocks ?? [];
-        const blocks =
-          pending.length > 0 && harness
-            ? sealBtwResponseBlocks(
-                pending,
-                harness,
-                thread.model ?? "",
-                userMessageId,
-              )
-            : [];
-        const text = blocks
-          .filter((block) => block.role === "assistant")
-          .map((block) => block.text)
-          .join("\n\n")
-          .trim();
-        const now = Date.now();
-        return {
-          ...thread,
-          status: "ready",
-          updatedAt: now,
-          pendingBlocks: undefined,
-          error: undefined,
-          messages: blocks.length
-            ? [
-                ...thread.messages,
-                {
-                  id: crypto.randomUUID(),
-                  role: "assistant",
-                  text,
-                  createdAt: now,
-                  blocks,
-                },
-              ]
-            : thread.messages,
-        };
-      });
-    },
+    (sessionId: string, turn: Block[], threadId: string) =>
+      stopSideQuestion(
+        {
+          btwRequestsRef,
+          updateBtwThread,
+        },
+        sessionId,
+        turn,
+        threadId,
+      ),
     [updateBtwThread],
   );
 
@@ -8087,52 +7852,24 @@ function Workspace({
   );
 
   const onRepairChecks = useCallback(
-    async (item: InboxItem, request: CiRepairRequest, sessionId?: string) => {
-      const cwd = item.projectPath;
-      if (!cwd) throw new Error("Choose a local project for this PR first.");
-      let session = sessionId ? await ensureOpenSession(sessionId) : undefined;
-      if (
-        sessionId &&
-        (!session ||
-          session.inboxAsk ||
-          session.orchestrationLeadId ||
-          !sameProjectPath(session.cwd, cwd))
-      ) {
-        throw new Error("Choose a chat from this project.");
-      }
-      if (
-        session &&
-        (session.busy || session.pendingSwitch || isPreparingHandoff(session))
-      ) {
-        throw new Error(
-          "This chat is busy. Choose another chat or start a new one.",
-        );
-      }
-      if (!session) {
-        session = {
-          ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
-          title: `Fix CI #${item.number}: ${item.title}`,
-          linkedWorkItem: linkedWorkItemFromInboxItem(item) ?? undefined,
-        };
-        const next = [...sessionsRef.current, session];
-        sessionsRef.current = next;
-        setSessions(next);
-      }
-      const repairSessionId = session.id;
-      trackCiRepair(cwd, request, repairSessionId, (settle) =>
-        onSubmit(repairSessionId, request.text, [], {
-          ciRepair: request,
-          noteCard: undefined,
-          handoffCard: undefined,
-          onSettled: (outcome) => settle(outcome.status),
-        }),
-      );
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setSearchViewOpen(false);
-      setSidebarTab("sessions", cwd);
-      await onSelectHistorySession(session.id);
-    },
+    (item: InboxItem, request: CiRepairRequest, sessionId?: string) =>
+      repairSessionChecks(
+        {
+          ensureOpenSession,
+          sessionDefaults,
+          sessionsRef,
+          setSessions,
+          onSubmit,
+          setInboxViewOpen,
+          setNotesViewOpen,
+          setSearchViewOpen,
+          setSidebarTab,
+          onSelectHistorySession,
+        },
+        item,
+        request,
+        sessionId,
+      ),
     [
       ensureOpenSession,
       onSubmit,
@@ -9193,58 +8930,37 @@ function Workspace({
     [onSelectHistorySession],
   );
 
-  const onRailBack = useCallback(() => {
-    if (settingsOpen) {
-      onCloseSettings();
-      return;
-    }
-    if (searchViewOpen) {
-      setSearchViewOpen(false);
-      return;
-    }
-    if (inboxViewOpen) {
-      setInboxViewOpen(false);
-      return;
-    }
-    if (notesViewOpen) {
-      setNotesViewOpen(false);
-      return;
-    }
-    if (automationsViewOpen) {
-      setAutomationsViewOpen(false);
-      return;
-    }
-    if (kanbanViewOpen) {
-      setKanbanViewOpen(false);
-      return;
-    }
-    if (fleetViewOpen) {
-      setFleetViewOpen(false);
-      return;
-    }
-    if (chatViewOpen) {
-      setChatViewOpen(false);
-      return;
-    }
-    if (mailViewOpen) {
-      setMailViewOpen(false);
-      return;
-    }
-    if (ideasViewOpen) {
-      setIdeasViewOpen(false);
-      return;
-    }
-    if (feedViewOpen) {
-      setFeedViewOpen(false);
-      return;
-    }
-    if (irgatViewIdRef.current) {
-      closeIrgatView();
-      setComposerFocused(true);
-      return;
-    }
-    onVisitBack();
-  }, [
+  const onRailBack = useCallback(() =>
+                                   railBack(
+                                     {
+                                       settingsOpen,
+                                       onCloseSettings,
+                                       searchViewOpen,
+                                       setSearchViewOpen,
+                                       inboxViewOpen,
+                                       setInboxViewOpen,
+                                       notesViewOpen,
+                                       setNotesViewOpen,
+                                       automationsViewOpen,
+                                       setAutomationsViewOpen,
+                                       kanbanViewOpen,
+                                       setKanbanViewOpen,
+                                       fleetViewOpen,
+                                       setFleetViewOpen,
+                                       chatViewOpen,
+                                       setChatViewOpen,
+                                       mailViewOpen,
+                                       setMailViewOpen,
+                                       ideasViewOpen,
+                                       setIdeasViewOpen,
+                                       feedViewOpen,
+                                       setFeedViewOpen,
+                                       irgatViewIdRef,
+                                       closeIrgatView,
+                                       setComposerFocused,
+                                       onVisitBack,
+                                     },
+                                   ), [
     onCloseSettings,
     onVisitBack,
     closeIrgatView,
@@ -9306,69 +9022,25 @@ function Workspace({
   }, []);
 
   const onNavigateSessionList = useCallback(
-    (delta: number, inCurrentTab = false) => {
-      const activeWorkspace = tabsRef.current.find(
-        (entry) => entry.id === activeTabIdRef.current,
-      );
-      if (!activeWorkspace || activeWorkspace.diffFocused) return;
-      const current = sessionsRef.current.find(
-        (session) => session.id === activeWorkspace.focusedId,
-      );
-      if (!current) return;
-      const remoteProject = isRemoteProjectPath(current.cwd);
-      const navigationId = remoteProject
-        ? remoteSessionFor(current.id)
-        : current.id;
-      if (!navigationId) return;
-
-      const next = adjacentItemId(
-        sessionNavigationIdsRef.current,
-        navigationId,
+    (delta: number, inCurrentTab = false) =>
+      navigateSessionList(
+        {
+          tabsRef,
+          activeTabIdRef,
+          sessionsRef,
+          sessionNavigationIdsRef,
+          setComposerFocused,
+          onSelectRemoteSession,
+          onPrefetchHistorySession,
+          onSelectHistorySession,
+          ensureOpenSession,
+          setTabs,
+          linkedSessionUpdatesRef,
+          revealLinkedSessionUpdate,
+        },
         delta,
-      );
-      if (!next || next === navigationId) return;
-      if (remoteProject) {
-        if (inCurrentTab) {
-          rememberRemoteSession(current.id, next);
-          setComposerFocused(true);
-        } else {
-          onSelectRemoteSession(current.cwd, next);
-        }
-        return;
-      }
-      // Stepping gives no hover to warm the transcript, so load the one a
-      // further step away once this switch has its own session.
-      const prefetchAhead = () => {
-        const ahead = adjacentItemId(
-          sessionNavigationIdsRef.current,
-          next,
-          delta,
-        );
-        if (ahead && ahead !== current.id) onPrefetchHistorySession(ahead);
-      };
-      if (!inCurrentTab) {
-        void onSelectHistorySession(next).then(prefetchAhead);
-        return;
-      }
-      const activeTabId = activeWorkspace.id;
-      const focusedId = current.id;
-      void ensureOpenSession(next).then((session) => {
-        prefetchAhead();
-        if (!session || session.inboxAsk) return;
-        if (activeTabIdRef.current !== activeTabId) return;
-        const currentTab = tabsRef.current.find(
-          (tab) => tab.id === activeTabId,
-        );
-        if (currentTab?.focusedId !== focusedId) return;
-        setTabs(
-          (prev) =>
-            switchSessionInTab(prev, activeTabId, focusedId, next) ?? prev,
-        );
-        setComposerFocused(true);
-        const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
-        if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);
-      });
-    },
+        inCurrentTab,
+      ),
     [
       ensureOpenSession,
       onPrefetchHistorySession,
@@ -9632,15 +9304,11 @@ function Workspace({
     create: () => createIrgat().id,
   });
 
-  const islandFleet = useMemo(
-    () => ({
-      unseenFinishedIds,
-      interruptedIds: interruptedSessionIds,
-      deferrals: decisionDeferrals,
-    }),
-    [unseenFinishedIds, interruptedSessionIds, decisionDeferrals],
-  );
-  useIsland(fleetSessions, islandFleet, {
+  useWorkspaceIsland({
+    fleetSessions,
+    unseenFinishedIds,
+    interruptedIds: interruptedSessionIds,
+    deferrals: decisionDeferrals,
     open: onOpenFleetSession,
     approval: onApproval,
     question: onQuestionReply,

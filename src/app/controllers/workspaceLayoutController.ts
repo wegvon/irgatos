@@ -1,3 +1,5 @@
+import { useIsland } from "../hooks/useIsland";
+import type { FleetOptions } from "../../features/fleet/model/fleet";
 import {
   type LinkedWorkItem,
   sessionNeedsInput,
@@ -11,6 +13,7 @@ import {
 } from "../../features/sessions/model/session";
 import {
   useEffect,
+  useMemo,
   useRef,
   type RefObject,
   type Dispatch,
@@ -20,6 +23,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import type { Tab as TitleTab } from "../shell/TitleBar";
 import {
   worktreeFocus,
+  type WorktreeFocus,
 } from "../../features/source-control/model/worktreeFocus";
 import {
   basename,
@@ -54,8 +58,17 @@ import {
   openSessionChangesTab,
   type FocusDir,
   type SplitDir,
+  replaceLeafId,
+  newTerminalFile,
+  newTerminalWorkspaceTab,
+  nextTerminalTitle,
+  openTerminalTab,
 } from "../../features/workspace/model/layout";
-import type { SidePanes } from "../../features/workspace/model/sidePanes";
+import {
+  type SidePanes,
+  openBeside,
+  type SidePaneKey,
+} from "../../features/workspace/model/sidePanes";
 import { releaseNotesTitle } from "../model/releaseNotes";
 import { terminalTabLabel } from "../../features/terminal/model/terminalTab";
 import {
@@ -74,10 +87,9 @@ import {
   normalizeProjectPath,
   rememberProject,
   replaceProjectPath,
+  isLocalProject,
 } from "../../features/projects/model/recents";
-import type {
-  RateLimitProvider,
-} from "../../features/providers/model/rateLimits";
+import type { RateLimitProvider } from "../../features/providers/model/rateLimits";
 import {
   cachedRemoteSessionSummary,
   remotePendingWorktree,
@@ -96,6 +108,7 @@ import {
   mapProjectTerminal,
   selectDockTerminal,
   withDockOpen,
+  type ViewDock,
 } from "../../features/projects/model/projectTerminal";
 import {
   saveWorkspaceSnapshot,
@@ -116,6 +129,9 @@ import {
   planWorkspaceTabClose,
   applyPlaceSessionOnPane,
   filterTabsForProject,
+  focusedWorkspaceTabCwd,
+  applyPlaceTabOnPane,
+  switchSessionInTab,
 } from "../../features/workspace/model/workspaceTabGroups";
 import {
   forgetHarnessSession,
@@ -123,20 +139,14 @@ import {
 } from "../../integrations/harness";
 import { SessionPersistence } from "./sessionController";
 import type { SidebarTabId } from "../../features/settings/model/appearance";
-import {
-  loadProjectSidebarTab,
-} from "../../features/settings/model/projectSidebarTab";
+import { loadProjectSidebarTab } from "../../features/settings/model/projectSidebarTab";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import {
   removeProjectData,
   rebaseProjectData,
 } from "../../features/projects/model/projectData";
-import {
-  forgetProjectLocation,
-} from "../../features/projects/model/projectLocation";
-import {
-  rememberLoadedSession,
-} from "../../features/sessions/data/sessionCache";
+import { forgetProjectLocation } from "../../features/projects/model/projectLocation";
+import { rememberLoadedSession } from "../../features/sessions/data/sessionCache";
 import { orchestrator } from "../../features/orchestration/model/orchestration";
 import {
   listWorktrees,
@@ -182,28 +192,29 @@ import {
   zoomOutUiScale,
 } from "../../features/settings/model/uiScale";
 import { runUpdateFlow } from "../model/updater";
+import { NOTIFICATION_CLICK_EVENT } from "../../features/notifications/model/notifications";
+import { terminalIdFromTarget } from "../../features/terminal/model/agentDetection/terminalAgentStore";
 import {
-  NOTIFICATION_CLICK_EVENT,
-} from "../../features/notifications/model/notifications";
-import {
-  terminalIdFromTarget,
-} from "../../features/terminal/model/agentDetection/terminalAgentStore";
-import { irgatForSession } from "../../features/irgats/model/irgat";
+  irgatForSession,
+  isIrgatSession,
+} from "../../features/irgats/model/irgat";
 import type { SettingsAnchor } from "../../features/settings/ui/SettingsView";
 import {
   openFindInActiveEditor,
   handleEditorFindKey,
 } from "../../features/files/editor/editorSearch";
-import {
-  resolveZoomKeybinding,
-} from "../../features/settings/model/zoomKeybinding";
+import { resolveZoomKeybinding } from "../../features/settings/model/zoomKeybinding";
 import { resolveAppShortcut } from "../../features/settings/model/appShortcuts";
 import {
   shouldHandleListNavigation,
   tabCommand,
   tabCommandForKeybinding,
   tabCommandKeybinding,
+  adjacentItemId,
 } from "../../features/workspace/model/tabKeys";
+import type { InboxSessionPortal } from "../../features/inbox/ui/InboxDiscussionPanel";
+import { isFreeChatSession } from "../../features/freechat/model/freeChat";
+import type { LinkedSessionUpdate } from "../../features/inbox/model/linkedSessionUpdates";
 
 /** A linked work item open in the side panel, with the chat it came from. */
 export type LinkedWorkItemPanelState = {
@@ -220,7 +231,9 @@ export function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   return ids;
 }
 
-export function filesInWorkspaceTabs(tabs: readonly WorkspaceTab[]): FilePaneTab[] {
+export function filesInWorkspaceTabs(
+  tabs: readonly WorkspaceTab[],
+): FilePaneTab[] {
   return tabs.flatMap((tab) => [
     ...tab.editorPanes.flatMap((pane) => pane.files),
     ...(tab.terminalPanes ?? []).flatMap((pane) => pane.files),
@@ -292,7 +305,9 @@ export function selectedChangePath(
   return displayPath(file.path, gitCwd || file.cwd);
 }
 
-export function selectedChangeKind(tab: WorkspaceTab): GitFileDiffKind | undefined {
+export function selectedChangeKind(
+  tab: WorkspaceTab,
+): GitFileDiffKind | undefined {
   const file = focusedFileTab(tab);
   return file?.review ? file.changeKind : undefined;
 }
@@ -306,7 +321,10 @@ export function selectedCommitSha(tab: WorkspaceTab): string | undefined {
   }
 }
 
-export function isBlankWorkspaceTab(tab: WorkspaceTab, sessions: Session[]): boolean {
+export function isBlankWorkspaceTab(
+  tab: WorkspaceTab,
+  sessions: Session[],
+): boolean {
   if (tab.editorPanes.some((pane) => pane.files.length > 0)) return false;
   if ((tab.terminalPanes ?? []).some((pane) => pane.files.length > 0))
     return false;
@@ -552,14 +570,20 @@ export type CloseWorkspaceTabContext = {
   setDirtyFiles: Dispatch<SetStateAction<Set<string>>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   activeTabIdRef: RefObject<string>;
-  activateTab: (id: string, paneId?: string, reason?: "session" | "workspace") => void;
+  activateTab: (
+    id: string,
+    paneId?: string,
+    reason?: "session" | "workspace",
+  ) => void;
   refreshHistory: (cwd: string) => Promise<void>;
   sidebarCwd: string;
 };
 
 /** Closes a workspace tab once its unsaved files and running terminals are confirmed. */
 export function closeWorkspaceTab(
-  ctx: CloseWorkspaceTabContext, id: string, opts?: { confirmedTerminalIds?: string[] },
+  ctx: CloseWorkspaceTabContext,
+  id: string,
+  opts?: { confirmedTerminalIds?: string[] },
 ) {
   const {
     tabsRef,
@@ -637,7 +661,6 @@ export function closeWorkspaceTab(
     }
     finishClose();
   })();
-
 }
 
 export type CloseWorkspaceTabsContext = {
@@ -648,14 +671,21 @@ export type CloseWorkspaceTabsContext = {
   setDirtyFiles: Dispatch<SetStateAction<Set<string>>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   activeTabIdRef: RefObject<string>;
-  activateTab: (id: string, paneId?: string, reason?: "session" | "workspace") => void;
+  activateTab: (
+    id: string,
+    paneId?: string,
+    reason?: "session" | "workspace",
+  ) => void;
   refreshHistory: (cwd: string) => Promise<void>;
   sidebarCwd: string;
 };
 
-/** Closes several tabs at once, then shows the fallback tab. */
+/** Closes several tabs at once; the fallback tab takes over if the active one closes. */
 export function closeWorkspaceTabs(
-  ctx: CloseWorkspaceTabsContext, ids: string[], fallbackId: string, opts?: { confirmed?: boolean },
+  ctx: CloseWorkspaceTabsContext,
+  ids: string[],
+  fallbackId: string,
+  opts?: { confirmed?: boolean },
 ) {
   const {
     tabsRef,
@@ -730,7 +760,6 @@ export function closeWorkspaceTabs(
     }
     finishClose();
   })();
-
 }
 
 export type ClearTabSessionContext = {
@@ -747,10 +776,8 @@ export type ClearTabSessionContext = {
   sidebarCwd: string;
 };
 
-/** Swaps a tab's session for a blank one, keeping the tab. */
-export function clearTabSession(
-  ctx: ClearTabSessionContext, id: string,
-) {
+/** Replaces a tab's chat with a blank one, keeping the tab open. */
+export function clearTabSession(ctx: ClearTabSessionContext, id: string) {
   const {
     tabs,
     sessionsRef,
@@ -850,7 +877,6 @@ export function clearTabSession(
   void confirmDiscardUnsaved(
     "Close this conversation with unsaved files?",
   ).then((ok) => ok && finishClear());
-
 }
 
 export type CloseAllWorkspaceTabsContext = {
@@ -860,21 +886,23 @@ export type CloseAllWorkspaceTabsContext = {
   sessionsRef: RefObject<Session[]>;
   tabCloseScope: "project";
   tabWorktreeOf: (tab: WorkspaceTab) => string | null;
-  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[]; }) => void;
+  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[] }) => void;
   dirtyFilesRef: RefObject<Set<string>>;
   projectCwd: string;
   setSessions: Dispatch<SetStateAction<Session[]>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   setDirtyFiles: Dispatch<SetStateAction<Set<string>>>;
   setComposerFocused: Dispatch<SetStateAction<boolean>>;
-  onCloseTabs: (ids: string[], fallbackId: string, opts?: { confirmed?: boolean; }) => void;
+  onCloseTabs: (
+    ids: string[],
+    fallbackId: string,
+    opts?: { confirmed?: boolean },
+  ) => void;
   onClearTabSession: (id: string) => void;
 };
 
-/** Closes every tab, leaving one blank chat in the project. */
-export function closeAllWorkspaceTabs(
-  ctx: CloseAllWorkspaceTabsContext,
-) {
+/** Closes the active tab's open files first; with none open, every workspace tab. */
+export function closeAllWorkspaceTabs(ctx: CloseAllWorkspaceTabsContext) {
   const {
     closeIrgatView,
     tabsRef,
@@ -975,9 +1003,7 @@ export function closeAllWorkspaceTabs(
   const otherIds = tabsRef.current
     .filter((entry) => entry.id !== tab.id)
     .map((entry) => entry.id);
-  const terminalFiles = (tab.terminalPanes ?? []).flatMap(
-    (pane) => pane.files,
-  );
+  const terminalFiles = (tab.terminalPanes ?? []).flatMap((pane) => pane.files);
   const closingFiles = [
     ...tabsRef.current
       .filter((entry) => otherIds.includes(entry.id))
@@ -1024,7 +1050,6 @@ export function closeAllWorkspaceTabs(
     );
     setComposerFocused(true);
   })();
-
 }
 
 export type CloseWorkspacePaneContext = {
@@ -1038,16 +1063,17 @@ export type CloseWorkspacePaneContext = {
   tabCloseScope: "project";
   tabWorktreeOf: (tab: WorkspaceTab) => string | null;
   onClearTabSession: (id: string) => void;
-  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[]; }) => void;
+  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[] }) => void;
   persistSession: (session: Session | undefined) => void;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   refreshHistory: (cwd: string) => Promise<void>;
   sidebarCwd: string;
 };
 
-/** Closes one pane of a split, or its tab when it is the last one. */
+/** Closes a session pane of the active tab, or the tab itself when it is the last one. */
 export function closeWorkspacePane(
-  ctx: CloseWorkspacePaneContext, sessionId?: string,
+  ctx: CloseWorkspacePaneContext,
+  sessionId?: string,
 ) {
   const {
     irgatViewIdRef,
@@ -1110,13 +1136,10 @@ export function closeWorkspacePane(
   if (closingId === activeTab.focusedId) {
     setComposerFocused(
       nextTab &&
-        sessionsRef.current.some(
-          (session) => session.id === nextTab.focusedId,
-        ),
+        sessionsRef.current.some((session) => session.id === nextTab.focusedId),
     );
   }
   void refreshHistory(sidebarCwd);
-
 }
 
 export type PlaceSessionOnPaneContext = {
@@ -1133,9 +1156,12 @@ export type PlaceSessionOnPaneContext = {
   setComposerFocused: Dispatch<SetStateAction<boolean>>;
 };
 
-/** Moves a session onto a pane, as a drop onto the split does. */
+/** Drops a session on an edge of a pane: it splits beside it, or takes a blank one's place. */
 export async function placeSessionOnPane(
-  ctx: PlaceSessionOnPaneContext, sessionId: string, targetId: string, edge: PaneEdge,
+  ctx: PlaceSessionOnPaneContext,
+  sessionId: string,
+  targetId: string,
+  edge: PaneEdge,
 ) {
   const {
     tabsRef,
@@ -1167,15 +1193,11 @@ export async function placeSessionOnPane(
 
   const replaceTarget =
     !leafIds(tab.layout).includes(sessionId) &&
-    isBlankSession(
-      sessionsRef.current.find((entry) => entry.id === targetId),
-    );
+    isBlankSession(sessionsRef.current.find((entry) => entry.id === targetId));
 
   if (replaceTarget) {
     persistence.current.lastPersisted.delete(targetId);
-    const blank = sessionsRef.current.find(
-      (entry) => entry.id === targetId,
-    );
+    const blank = sessionsRef.current.find((entry) => entry.id === targetId);
     if (blank) void forgetHarnessSession(blank.harness, targetId);
   }
 
@@ -1188,10 +1210,7 @@ export async function placeSessionOnPane(
     replaceTarget,
     scope: tabCloseScope,
     createReplacement: (seed) =>
-      newDefaultSession(
-        seed?.cwd ?? projectCwdRef.current,
-        seed?.runtimeMode,
-      ),
+      newDefaultSession(seed?.cwd ?? projectCwdRef.current, seed?.runtimeMode),
   });
   if (!result) return;
 
@@ -1202,7 +1221,6 @@ export async function placeSessionOnPane(
   setActiveTabId(result.activeTabId);
   setProjectTerminalFocused(false);
   setComposerFocused(true);
-
 }
 
 export type CloseWorkspaceFileContext = {
@@ -1212,7 +1230,7 @@ export type CloseWorkspaceFileContext = {
   sessionsRef: RefObject<Session[]>;
   tabCloseScope: "project";
   tabWorktreeOf: (tab: WorkspaceTab) => string | null;
-  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[]; }) => void;
+  onCloseTab: (id: string, opts?: { confirmedTerminalIds?: string[] }) => void;
   projectCwd: string;
   setSessions: Dispatch<SetStateAction<Session[]>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
@@ -1221,7 +1239,9 @@ export type CloseWorkspaceFileContext = {
 };
 
 export function closeWorkspaceFile(
-  ctx: CloseWorkspaceFileContext, paneId: string, fileId: string,
+  ctx: CloseWorkspaceFileContext,
+  paneId: string,
+  fileId: string,
 ) {
   const {
     tabsRef,
@@ -1237,9 +1257,7 @@ export function closeWorkspaceFile(
     setComposerFocused,
     activeTabId,
   } = ctx;
-  const tab = tabsRef.current.find((entry) =>
-    findSurfacePane(entry, paneId),
-  );
+  const tab = tabsRef.current.find((entry) => findSurfacePane(entry, paneId));
   if (!tab) return;
   const found = findSurfacePane(tab, paneId);
   if (!found) return;
@@ -1362,7 +1380,6 @@ export function closeWorkspaceFile(
     }
     finishClose();
   })();
-
 }
 
 export type CloseOtherWorkspaceFilesContext = {
@@ -1373,14 +1390,11 @@ export type CloseOtherWorkspaceFilesContext = {
 };
 
 export function closeOtherWorkspaceFiles(
-  ctx: CloseOtherWorkspaceFilesContext, paneId: string, fileId: string,
+  ctx: CloseOtherWorkspaceFilesContext,
+  paneId: string,
+  fileId: string,
 ) {
-  const {
-    tabsRef,
-    dirtyFilesRef,
-    setTabs,
-    setDirtyFiles,
-  } = ctx;
+  const { tabsRef, dirtyFilesRef, setTabs, setDirtyFiles } = ctx;
   const tab = tabsRef.current.find((entry) => findSurfacePane(entry, paneId));
   if (!tab) return;
   const found = findSurfacePane(tab, paneId);
@@ -1408,9 +1422,7 @@ export function closeOtherWorkspaceFiles(
             pane.id === paneId
               ? {
                   ...pane,
-                  files: pane.files.filter(
-                    (file) => !closingIds.has(file.id),
-                  ),
+                  files: pane.files.filter((file) => !closingIds.has(file.id)),
                   activeFileId: fileId,
                 }
               : pane,
@@ -1438,12 +1450,13 @@ export function closeOtherWorkspaceFiles(
     }
     finishClose();
   })();
-
 }
 
 export type RemoveProjectContext = {
   projectCwdRef: RefObject<string>;
-  setSidebarTabSelection: Dispatch<SetStateAction<{ project: string; tab: SidebarTabId; }>>;
+  setSidebarTabSelection: Dispatch<
+    SetStateAction<{ project: string; tab: SidebarTabId }>
+  >;
   setRecents: Dispatch<SetStateAction<RecentProject[]>>;
   tabsRef: RefObject<WorkspaceTab[]>;
   sessionsRef: RefObject<Session[]>;
@@ -1466,7 +1479,9 @@ export type RemoveProjectContext = {
 };
 
 export function removeProject(
-  ctx: RemoveProjectContext, path: string, options: { purgeData: boolean },
+  ctx: RemoveProjectContext,
+  path: string,
+  options: { purgeData: boolean },
 ) {
   const {
     projectCwdRef,
@@ -1608,7 +1623,6 @@ export function removeProject(
       setComposerFocused(true);
     }
   }
-
 }
 
 export type ChangeSessionWorktreeContext = {
@@ -1627,7 +1641,11 @@ export type ChangeSessionWorktreeContext = {
 };
 
 export async function changeSessionWorktree(
-  ctx: ChangeSessionWorktreeContext, sessionId: string, tree: Worktree, fromComposer = false, isCurrent: () => boolean = () => true,
+  ctx: ChangeSessionWorktreeContext,
+  sessionId: string,
+  tree: Worktree,
+  fromComposer = false,
+  isCurrent: () => boolean = () => true,
 ) {
   const {
     sessionsRef,
@@ -1753,7 +1771,6 @@ export async function changeSessionWorktree(
   } finally {
     switchingWorktrees.current.delete(sessionId);
   }
-
 }
 
 export type ChangeSessionCwdContext = {
@@ -1769,7 +1786,9 @@ export type ChangeSessionCwdContext = {
 };
 
 export function changeSessionCwd(
-  ctx: ChangeSessionCwdContext, sessionId: string, cwd: string,
+  ctx: ChangeSessionCwdContext,
+  sessionId: string,
+  cwd: string,
 ) {
   const {
     sessionsRef,
@@ -1816,11 +1835,7 @@ export function changeSessionCwd(
     if (remotePendingWorktree(sessionId))
       rememberRemotePendingWorktree(sessionId);
   }
-  if (
-    previous &&
-    !sameProjectPath(previous, normalized) &&
-    previous !== "~"
-  ) {
+  if (previous && !sameProjectPath(previous, normalized) && previous !== "~") {
     void keepSessionChanges(sessionId, previous).catch(() => undefined);
   }
   setProjectCwd(normalized);
@@ -1863,7 +1878,6 @@ export function changeSessionCwd(
     return prev;
   });
   notifyReviewChanged(sessionId);
-
 }
 
 export type OpenProjectsInWorkspaceContext = {
@@ -1880,16 +1894,26 @@ export type OpenProjectsInWorkspaceContext = {
   onCwdChange: (sessionId: string, cwd: string) => void;
   setSessions: Dispatch<SetStateAction<Session[]>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
-  insertBeside: (prev: WorkspaceTab[], tab: WorkspaceTab, anchorId: string | undefined, cwd?: string) => WorkspaceTab[];
+  insertBeside: (
+    prev: WorkspaceTab[],
+    tab: WorkspaceTab,
+    anchorId: string | undefined,
+    cwd?: string,
+  ) => WorkspaceTab[];
   setProjectCwd: Dispatch<SetStateAction<string>>;
   setActiveTabId: (id: string) => void;
   setComposerFocused: Dispatch<SetStateAction<boolean>>;
-  activateTab: (id: string, paneId?: string, reason?: "session" | "workspace") => void;
+  activateTab: (
+    id: string,
+    paneId?: string,
+    reason?: "session" | "workspace",
+  ) => void;
   setRecents: Dispatch<SetStateAction<RecentProject[]>>;
 };
 
 export function openProjectsInWorkspace(
-  ctx: OpenProjectsInWorkspaceContext, paths: readonly string[],
+  ctx: OpenProjectsInWorkspaceContext,
+  paths: readonly string[],
 ) {
   const {
     readProjectReturnMemory,
@@ -1979,7 +2003,6 @@ export function openProjectsInWorkspace(
   }
   // Every project opened is remembered, the one chosen last most recently.
   for (const step of steps) setRecents(rememberProject(step.path));
-
 }
 
 export type MoveProjectLocationContext = {
@@ -1994,13 +2017,17 @@ export type MoveProjectLocationContext = {
   setProjectCwd: Dispatch<SetStateAction<string>>;
   projectTerminalsRef: RefObject<ProjectTerminal[]>;
   setProjectTerminals: Dispatch<SetStateAction<ProjectTerminal[]>>;
-  setSidebarTabSelection: Dispatch<SetStateAction<{ project: string; tab: SidebarTabId; }>>;
+  setSidebarTabSelection: Dispatch<
+    SetStateAction<{ project: string; tab: SidebarTabId }>
+  >;
   setRecents: Dispatch<SetStateAction<RecentProject[]>>;
   onFileMoved: (from: string, to: string) => void;
 };
 
 export async function moveProjectLocation(
-  ctx: MoveProjectLocationContext, from: string, to: string,
+  ctx: MoveProjectLocationContext,
+  from: string,
+  to: string,
 ) {
   const {
     sessionsRef,
@@ -2073,7 +2100,6 @@ export async function moveProjectLocation(
   setRecents(replaceProjectPath(from, to));
   onFileMoved(from, to);
   notifyDirsChanged();
-
 }
 
 export type RevealTerminalTabContext = {
@@ -2089,7 +2115,9 @@ export type RevealTerminalTabContext = {
 };
 
 export function revealTerminalTab(
-  ctx: RevealTerminalTabContext, fileId: string, toggle: boolean,
+  ctx: RevealTerminalTabContext,
+  fileId: string,
+  toggle: boolean,
 ) {
   const {
     projectTerminalsRef,
@@ -2143,9 +2171,7 @@ export function revealTerminalTab(
             { ...entry, focusedId: pane.id },
             "terminal",
             (entry.terminalPanes ?? []).map((item) =>
-              item.id === pane.id
-                ? { ...item, activeFileId: fileId }
-                : item,
+              item.id === pane.id ? { ...item, activeFileId: fileId } : item,
             ),
           );
         }),
@@ -2155,7 +2181,6 @@ export function revealTerminalTab(
       return;
     }
   }
-
 }
 
 export type OpenDiffInWorkspaceContext = {
@@ -2169,7 +2194,12 @@ export type OpenDiffInWorkspaceContext = {
 };
 
 export function openDiffInWorkspace(
-  ctx: OpenDiffInWorkspaceContext, path?: string, session?: { sessionId: string; cwd: string }, changeKind?: GitFileDiffKind, pin = false, options?: { exact?: boolean },
+  ctx: OpenDiffInWorkspaceContext,
+  path?: string,
+  session?: { sessionId: string; cwd: string },
+  changeKind?: GitFileDiffKind,
+  pin = false,
+  options?: { exact?: boolean },
 ) {
   const {
     gitCwdRef,
@@ -2183,8 +2213,7 @@ export function openDiffInWorkspace(
   void (async () => {
     const diffCwd = session?.cwd ?? gitCwdRef.current;
     const diffProjectCwd = session
-      ? sessionsRef.current.find((entry) => entry.id === session.sessionId)
-          ?.cwd
+      ? sessionsRef.current.find((entry) => entry.id === session.sessionId)?.cwd
       : sidebarCwdRef.current;
     const resolved = path
       ? options?.exact
@@ -2225,28 +2254,56 @@ export function openDiffInWorkspace(
     setSidebarTab("changes", diffProjectCwd);
     setComposerFocused(false);
   })();
-
 }
 
 export type ListenWorkspaceMenuContext = {
   run: (name: string, fn: () => void) => void;
-  actions: RefObject<{ onNewFocused: () => void; onArchiveFocusedSession: (event: KeyboardEvent) => void; onCloseOtherTabs: () => void; onCloseAllTabs: () => void; onCloseFocused: () => void; onNext: () => void; onPrev: () => void; onVisitBack: () => void; onVisitForward: () => void; onActivate: (slot: number) => void; onSplit: (dir: SplitDir) => void; onFocusDir: (dir: FocusDir) => void; onToggleSidebar: () => void; onToggleSessionSidebar: () => void; onToggleIrgat: () => void; onGoToFile: () => void; onOpenCommandPalette: () => void; onReload: () => void; onFindInProject: () => void; onOpenSearch: () => void; onOpenInbox: () => void; onOpenNotes: () => void; pickProject: () => Promise<void>; onNewTerminal: () => void; onNewTerminalTab: () => void; onToggleProjectTerminal: () => void; onNavigateSessionList: (delta: number, inCurrentTab?: boolean) => void; onNavigateProjectList: (delta: number) => void; openSettings: (section?: SettingsSectionId, anchor?: SettingsAnchor) => void; onOpenApprovalSession: (sessionId: string) => void; onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>; onShowTerminal: (fileId: string) => void; onNewChat: (beside?: boolean) => Promise<void>; }>;
+  actions: RefObject<{
+    onNewFocused: () => void;
+    onArchiveFocusedSession: (event: KeyboardEvent) => void;
+    onCloseOtherTabs: () => void;
+    onCloseAllTabs: () => void;
+    onCloseFocused: () => void;
+    onNext: () => void;
+    onPrev: () => void;
+    onVisitBack: () => void;
+    onVisitForward: () => void;
+    onActivate: (slot: number) => void;
+    onSplit: (dir: SplitDir) => void;
+    onFocusDir: (dir: FocusDir) => void;
+    onToggleSidebar: () => void;
+    onToggleSessionSidebar: () => void;
+    onToggleIrgat: () => void;
+    onGoToFile: () => void;
+    onOpenCommandPalette: () => void;
+    onReload: () => void;
+    onFindInProject: () => void;
+    onOpenSearch: () => void;
+    onOpenInbox: () => void;
+    onOpenNotes: () => void;
+    pickProject: () => Promise<void>;
+    onNewTerminal: () => void;
+    onNewTerminalTab: () => void;
+    onToggleProjectTerminal: () => void;
+    onNavigateSessionList: (delta: number, inCurrentTab?: boolean) => void;
+    onNavigateProjectList: (delta: number) => void;
+    openSettings: (
+      section?: SettingsSectionId,
+      anchor?: SettingsAnchor,
+    ) => void;
+    onOpenApprovalSession: (sessionId: string) => void;
+    onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
+    onShowTerminal: (fileId: string) => void;
+    onNewChat: (beside?: boolean) => Promise<void>;
+  }>;
   projectTerminalsRef: RefObject<ProjectTerminal[]>;
   tabsRef: RefObject<WorkspaceTab[]>;
   sessionsRef: RefObject<Session[]>;
 };
 
 /** The native menu's tab, pane and view commands, run through the shortcut runner. */
-export function listenWorkspaceMenu(
-  ctx: ListenWorkspaceMenuContext,
-) {
-  const {
-    run,
-    actions,
-    projectTerminalsRef,
-    tabsRef,
-    sessionsRef,
-  } = ctx;
+export function listenWorkspaceMenu(ctx: ListenWorkspaceMenuContext) {
+  const { run, actions, projectTerminalsRef, tabsRef, sessionsRef } = ctx;
   const unlisten: Array<Promise<() => void>> = [
     listen("new_tab", () => run("new", actions.current.onNewFocused)),
     listen("close_other_tabs", () =>
@@ -2265,9 +2322,7 @@ export function listenWorkspaceMenu(
     listen("next_tab", () => run("next", actions.current.onNext)),
     listen("prev_tab", () => run("prev", actions.current.onPrev)),
     listen("back_tab", () => run("back", actions.current.onVisitBack)),
-    listen("forward_tab", () =>
-      run("forward", actions.current.onVisitForward),
-    ),
+    listen("forward_tab", () => run("forward", actions.current.onVisitForward)),
     listen("split_right", () =>
       run("split-right", () => actions.current.onSplit("right")),
     ),
@@ -2369,11 +2424,47 @@ export function listenWorkspaceMenu(
   return () => {
     void Promise.all(unlisten).then((fns) => fns.forEach((fn) => fn()));
   };
-
 }
 
 export type HandleWorkspaceShortcutsContext = {
-  actions: RefObject<{ onNewFocused: () => void; onArchiveFocusedSession: (event: KeyboardEvent) => void; onCloseOtherTabs: () => void; onCloseAllTabs: () => void; onCloseFocused: () => void; onNext: () => void; onPrev: () => void; onVisitBack: () => void; onVisitForward: () => void; onActivate: (slot: number) => void; onSplit: (dir: SplitDir) => void; onFocusDir: (dir: FocusDir) => void; onToggleSidebar: () => void; onToggleSessionSidebar: () => void; onToggleIrgat: () => void; onGoToFile: () => void; onOpenCommandPalette: () => void; onReload: () => void; onFindInProject: () => void; onOpenSearch: () => void; onOpenInbox: () => void; onOpenNotes: () => void; pickProject: () => Promise<void>; onNewTerminal: () => void; onNewTerminalTab: () => void; onToggleProjectTerminal: () => void; onNavigateSessionList: (delta: number, inCurrentTab?: boolean) => void; onNavigateProjectList: (delta: number) => void; openSettings: (section?: SettingsSectionId, anchor?: SettingsAnchor) => void; onOpenApprovalSession: (sessionId: string) => void; onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>; onShowTerminal: (fileId: string) => void; onNewChat: (beside?: boolean) => Promise<void>; }>;
+  actions: RefObject<{
+    onNewFocused: () => void;
+    onArchiveFocusedSession: (event: KeyboardEvent) => void;
+    onCloseOtherTabs: () => void;
+    onCloseAllTabs: () => void;
+    onCloseFocused: () => void;
+    onNext: () => void;
+    onPrev: () => void;
+    onVisitBack: () => void;
+    onVisitForward: () => void;
+    onActivate: (slot: number) => void;
+    onSplit: (dir: SplitDir) => void;
+    onFocusDir: (dir: FocusDir) => void;
+    onToggleSidebar: () => void;
+    onToggleSessionSidebar: () => void;
+    onToggleIrgat: () => void;
+    onGoToFile: () => void;
+    onOpenCommandPalette: () => void;
+    onReload: () => void;
+    onFindInProject: () => void;
+    onOpenSearch: () => void;
+    onOpenInbox: () => void;
+    onOpenNotes: () => void;
+    pickProject: () => Promise<void>;
+    onNewTerminal: () => void;
+    onNewTerminalTab: () => void;
+    onToggleProjectTerminal: () => void;
+    onNavigateSessionList: (delta: number, inCurrentTab?: boolean) => void;
+    onNavigateProjectList: (delta: number) => void;
+    openSettings: (
+      section?: SettingsSectionId,
+      anchor?: SettingsAnchor,
+    ) => void;
+    onOpenApprovalSession: (sessionId: string) => void;
+    onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
+    onShowTerminal: (fileId: string) => void;
+    onNewChat: (beside?: boolean) => Promise<void>;
+  }>;
   searchViewOpenRef: RefObject<boolean>;
   inboxViewOpenRef: RefObject<boolean>;
   notesViewOpenRef: RefObject<boolean>;
@@ -2390,9 +2481,7 @@ export type HandleWorkspaceShortcutsContext = {
   run: (name: string, fn: () => void) => void;
 };
 
-export function handleWorkspaceShortcuts(
-  ctx: HandleWorkspaceShortcutsContext,
-) {
+export function handleWorkspaceShortcuts(ctx: HandleWorkspaceShortcutsContext) {
   const {
     actions,
     searchViewOpenRef,
@@ -2521,8 +2610,7 @@ export function handleWorkspaceShortcuts(
       e.stopPropagation();
       const a = actions.current;
       if (cmd === "new") run("new", a.onNewFocused);
-      else if (cmd === "close-others")
-        run("close-others", a.onCloseOtherTabs);
+      else if (cmd === "close-others") run("close-others", a.onCloseOtherTabs);
       else if (cmd === "close-all") run("close-all", a.onCloseAllTabs);
       else if (cmd === "close") run("close", a.onCloseFocused);
       else if (cmd === "next") run("next", a.onNext);
@@ -2533,8 +2621,7 @@ export function handleWorkspaceShortcuts(
       else if (cmd === "forward") run("forward", a.onVisitForward);
       else if (cmd === "split-right")
         run("split-right", () => a.onSplit("right"));
-      else if (cmd === "split-down")
-        run("split-down", () => a.onSplit("down"));
+      else if (cmd === "split-down") run("split-down", () => a.onSplit("down"));
       else if (cmd === "new-terminal") run("new-terminal", a.onNewTerminal);
       else if (cmd === "new-terminal-tab")
         run("new-terminal-tab", a.onNewTerminalTab);
@@ -2602,8 +2689,7 @@ export function handleWorkspaceShortcuts(
         run("toggle_session_sidebar", a.onToggleSessionSidebar);
       else if (shortcut === "App: Toggle Irgat")
         run("toggle_irgat", a.onToggleIrgat);
-      else if (shortcut === "App: Go to File")
-        run("go_to_file", a.onGoToFile);
+      else if (shortcut === "App: Go to File") run("go_to_file", a.onGoToFile);
       else if (shortcut === "App: Command Palette")
         run("open_command_palette", a.onOpenCommandPalette);
       else if (shortcut === "View: Reload") run("reload", a.onReload);
@@ -2619,5 +2705,688 @@ export function handleWorkspaceShortcuts(
   };
   window.addEventListener("keydown", onKey, true);
   return () => window.removeEventListener("keydown", onKey, true);
+}
 
+export type ActivateWorkspaceTabContext = {
+  closeIrgatView: () => void;
+  tabsRef: RefObject<WorkspaceTab[]>;
+  setActiveTabIdState: Dispatch<SetStateAction<string>>;
+  setActiveTabId: (id: string) => void;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+  sessionsRef: RefObject<Session[]>;
+  projectCwdRef: RefObject<string>;
+  setProjectCwd: Dispatch<SetStateAction<string>>;
+  setRecents: Dispatch<SetStateAction<RecentProject[]>>;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+};
+
+export function activateWorkspaceTab(
+  ctx: ActivateWorkspaceTabContext,
+  id: string,
+  paneId?: string,
+  reason: "session" | "workspace" = "session",
+) {
+  const {
+    closeIrgatView,
+    tabsRef,
+    setActiveTabIdState,
+    setActiveTabId,
+    setTabs,
+    sessionsRef,
+    projectCwdRef,
+    setProjectCwd,
+    setRecents,
+    setComposerFocused,
+  } = ctx;
+  closeIrgatView();
+  const tab = tabsRef.current.find((entry) => entry.id === id);
+  const nextFocusedId =
+    tab &&
+    paneId &&
+    (leafIds(tab.layout).includes(paneId) ||
+      tab.editorPanes.some((entry) => entry.id === paneId) ||
+      (tab.terminalPanes ?? []).some((entry) => entry.id === paneId))
+      ? paneId
+      : tab?.focusedId;
+
+  if (reason === "workspace") setActiveTabIdState(id);
+  else setActiveTabId(id);
+  if (tab && nextFocusedId && nextFocusedId !== tab.focusedId) {
+    setTabs((prev) =>
+      prev.map((entry) =>
+        entry.id === id
+          ? { ...entry, focusedId: nextFocusedId, diffFocused: false }
+          : entry,
+      ),
+    );
+  }
+
+  if (tab) {
+    const focusedTab = nextFocusedId
+      ? { ...tab, focusedId: nextFocusedId }
+      : tab;
+    const cwd = focusedWorkspaceTabCwd(focusedTab, sessionsRef.current);
+    if (cwd && looksLikeProject(cwd)) {
+      const normalized = normalizeProjectPath(cwd);
+      if (!sameProjectPath(normalized, projectCwdRef.current)) {
+        setProjectCwd(normalized);
+        setRecents(rememberProject(normalized));
+      }
+    }
+  }
+  setComposerFocused(
+    !!nextFocusedId &&
+      sessionsRef.current.some((session) => session.id === nextFocusedId),
+  );
+}
+
+export type FocusWorkspacePaneContext = {
+  irgatViewIdRef: RefObject<string | null>;
+  setIrgatShownSessionFocused: Dispatch<SetStateAction<boolean>>;
+  setProjectTerminalFocused: Dispatch<SetStateAction<boolean>>;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+  shownIrgatSessionIdRef: RefObject<string | undefined>;
+  tabsRef: RefObject<WorkspaceTab[]>;
+  closeIrgatView: () => void;
+  activeTabIdRef: RefObject<string>;
+  workspaceNavigation: {
+    selectWorkspace: (project: string, focus?: WorktreeFocus) => void;
+    selectProject: (project: string) => void;
+    cancel: () => void;
+    isSwitching: (sessionId: string) => boolean;
+    pending:
+      | ({ project: string; focus?: WorktreeFocus } & {
+          kind: "project" | "workspace";
+        })
+      | null;
+    error: { project: string; message: string } | null;
+    revision: number;
+  };
+  inboxAskPortal: InboxSessionPortal | null;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+  activeTabId: string;
+  sessionsRef: RefObject<Session[]>;
+};
+
+export function focusWorkspacePane(
+  ctx: FocusWorkspacePaneContext,
+  paneId: string,
+) {
+  const {
+    irgatViewIdRef,
+    setIrgatShownSessionFocused,
+    setProjectTerminalFocused,
+    setComposerFocused,
+    shownIrgatSessionIdRef,
+    tabsRef,
+    closeIrgatView,
+    activeTabIdRef,
+    workspaceNavigation,
+    inboxAskPortal,
+    setTabs,
+    activeTabId,
+    sessionsRef,
+  } = ctx;
+  if (paneId === irgatViewIdRef.current) {
+    setIrgatShownSessionFocused(false);
+    setProjectTerminalFocused(false);
+    setComposerFocused(true);
+    return;
+  }
+  if (paneId === shownIrgatSessionIdRef.current) {
+    setIrgatShownSessionFocused(true);
+    setProjectTerminalFocused(false);
+    setComposerFocused(true);
+    return;
+  }
+  // Over the Irgat, only its sidebar holds panes outside the workspace: a
+  // launched session sliding away as another opens. Its late focus must
+  // not close the Irgat and send that session to its project.
+  if (
+    irgatViewIdRef.current &&
+    !tabsRef.current.some((tab) => leafIds(tab.layout).includes(paneId))
+  )
+    return;
+  closeIrgatView();
+  if (
+    tabsRef.current.find((tab) => tab.id === activeTabIdRef.current)
+      ?.focusedId !== paneId
+  )
+    workspaceNavigation.cancel();
+  setProjectTerminalFocused(false);
+  if (inboxAskPortal?.sessionId === paneId) {
+    setComposerFocused(true);
+    return;
+  }
+  setTabs((prev) =>
+    prev.map((t) =>
+      t.id === activeTabId
+        ? { ...t, focusedId: paneId, diffFocused: false }
+        : t,
+    ),
+  );
+  setComposerFocused(
+    sessionsRef.current.some((session) => session.id === paneId),
+  );
+}
+
+export type OpenBesideInWorkspaceContext = {
+  sidePaneKeyRef: RefObject<SidePaneKey | null>;
+  ensureOpenSession: (sessionId: string) => Promise<Session | null>;
+  freeChatIdRef: RefObject<string | undefined>;
+  irgatViewIdRef: RefObject<string | null>;
+  openFreeChat: (id?: string) => void;
+  setSidePanes: Dispatch<
+    SetStateAction<Partial<Record<SidePaneKey, SidePanes>>>
+  >;
+  setSidePaneFocusId: Dispatch<SetStateAction<string | null>>;
+  setProjectTerminalFocused: Dispatch<SetStateAction<boolean>>;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+  setComposerFocusToken: Dispatch<SetStateAction<number>>;
+  tabsRef: RefObject<WorkspaceTab[]>;
+  activeTabIdRef: RefObject<string>;
+  sessionsRef: RefObject<Session[]>;
+  onPlaceSessionOnPane: (
+    sessionId: string,
+    targetId: string,
+    edge: PaneEdge,
+  ) => Promise<void>;
+};
+
+export async function openBesideInWorkspace(
+  ctx: OpenBesideInWorkspaceContext,
+  sessionId: string,
+) {
+  const {
+    sidePaneKeyRef,
+    ensureOpenSession,
+    freeChatIdRef,
+    irgatViewIdRef,
+    openFreeChat,
+    setSidePanes,
+    setSidePaneFocusId,
+    setProjectTerminalFocused,
+    setComposerFocused,
+    setComposerFocusToken,
+    tabsRef,
+    activeTabIdRef,
+    sessionsRef,
+    onPlaceSessionOnPane,
+  } = ctx;
+  const key = sidePaneKeyRef.current;
+  if (key) {
+    const session = await ensureOpenSession(sessionId).catch(() => null);
+    if (!session || sidePaneKeyRef.current !== key) return;
+    const mainId =
+      key === "chats"
+        ? freeChatIdRef.current
+        : (irgatViewIdRef.current ?? undefined);
+    // With no chat open yet, the chat simply opens.
+    if (!mainId) {
+      openFreeChat(sessionId);
+      return;
+    }
+    setSidePanes((map) => ({
+      ...map,
+      [key]: openBeside(map[key], mainId, sessionId),
+    }));
+    setSidePaneFocusId(sessionId === mainId ? null : sessionId);
+    setProjectTerminalFocused(false);
+    setComposerFocused(true);
+    setComposerFocusToken((token) => token + 1);
+    return;
+  }
+  const tab =
+    tabsRef.current.find((entry) => entry.id === activeTabIdRef.current) ??
+    tabsRef.current[0];
+  const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+  // Irgat chats and free chats have their own pages, not project panes.
+  if (
+    !tab ||
+    isIrgatSession(sessionId) ||
+    (session && isFreeChatSession(session))
+  ) {
+    return;
+  }
+  const target = tab.focusedId || firstLeafId(tab.layout);
+  if (!target || target === sessionId) return;
+  await onPlaceSessionOnPane(sessionId, target, "right");
+}
+
+export type ReplaceBlankPaneContext = {
+  tabsRef: RefObject<WorkspaceTab[]>;
+  activeTabIdRef: RefObject<string>;
+  sessionsRef: RefObject<Session[]>;
+  persistence: RefObject<SessionPersistence>;
+  setSessions: Dispatch<SetStateAction<Session[]>>;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+  setActiveTabId: (id: string) => void;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+};
+
+export function replaceBlankPane(
+  ctx: ReplaceBlankPaneContext,
+  session: Session,
+) {
+  const {
+    tabsRef,
+    activeTabIdRef,
+    sessionsRef,
+    persistence,
+    setSessions,
+    setTabs,
+    setActiveTabId,
+    setComposerFocused,
+  } = ctx;
+  const tab =
+    tabsRef.current.find((entry) => entry.id === activeTabIdRef.current) ??
+    tabsRef.current[0];
+  if (!tab) return false;
+
+  const paneId = isBlankSession(
+    sessionsRef.current.find((entry) => entry.id === tab.focusedId),
+  )
+    ? tab.focusedId
+    : leafIds(tab.layout).find((id) =>
+        isBlankSession(sessionsRef.current.find((entry) => entry.id === id)),
+      );
+  if (!paneId || paneId === session.id) return false;
+
+  persistence.current.lastPersisted.delete(paneId);
+  {
+    const blank = sessionsRef.current.find((entry) => entry.id === paneId);
+    if (blank) void forgetHarnessSession(blank.harness, paneId);
+  }
+  setSessions((prev) => {
+    const next = prev.filter((entry) => entry.id !== paneId);
+    return next.some((entry) => entry.id === session.id)
+      ? next
+      : [...next, session];
+  });
+  setTabs((prev) =>
+    prev.map((entry) =>
+      entry.id === tab.id
+        ? {
+            ...entry,
+            layout: replaceLeafId(entry.layout, paneId, session.id),
+            focusedId: session.id,
+          }
+        : entry,
+    ),
+  );
+  setActiveTabId(tab.id);
+  setComposerFocused(true);
+  return true;
+}
+
+export type PlaceTabOnPaneContext = {
+  tabsRef: RefObject<WorkspaceTab[]>;
+  sessionsRef: RefObject<Session[]>;
+  persistence: RefObject<SessionPersistence>;
+  setSessions: Dispatch<SetStateAction<Session[]>>;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+  setActiveTabId: (id: string) => void;
+  setProjectTerminalFocused: Dispatch<SetStateAction<boolean>>;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+};
+
+export function placeTabOnPane(
+  ctx: PlaceTabOnPaneContext,
+  sourceTabId: string,
+  targetId: string,
+  edge: PaneEdge,
+) {
+  const {
+    tabsRef,
+    sessionsRef,
+    persistence,
+    setSessions,
+    setTabs,
+    setActiveTabId,
+    setProjectTerminalFocused,
+    setComposerFocused,
+  } = ctx;
+  const targetTab = tabsRef.current.find((tab) =>
+    leafIds(tab.layout).includes(targetId),
+  );
+  if (!targetTab || targetTab.id === sourceTabId) return;
+
+  const blankTarget = sessionsRef.current.find(
+    (session) => session.id === targetId && isBlankSession(session),
+  );
+  const result = applyPlaceTabOnPane({
+    tabs: tabsRef.current,
+    sessions: sessionsRef.current,
+    sourceTabId,
+    targetId,
+    edge,
+    replaceTarget: blankTarget != null,
+  });
+  if (!result) return;
+
+  if (blankTarget) {
+    persistence.current.lastPersisted.delete(blankTarget.id);
+    void forgetHarnessSession(blankTarget.harness, blankTarget.id);
+  }
+  sessionsRef.current = result.sessions;
+  tabsRef.current = result.tabs;
+  setSessions(result.sessions);
+  setTabs(result.tabs);
+  setActiveTabId(result.activeTabId);
+  setProjectTerminalFocused(false);
+  setComposerFocused(
+    result.sessions.some((session) => session.id === result.focusedId),
+  );
+}
+
+export type OpenTerminalInWorkspaceContext = {
+  terminalCwd: string;
+  viewDockRef: RefObject<ViewDock>;
+  openProjectTerminal: (cwd: string) => boolean;
+  projectCwdRef: RefObject<string>;
+  activeTab: WorkspaceTab;
+  sidebarCwd: string;
+  appendTab: (tab: WorkspaceTab, cwd?: string) => void;
+  setActiveTabId: (id: string) => void;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+  sessionsRef: RefObject<Session[]>;
+  persistence: RefObject<SessionPersistence>;
+  setSessions: Dispatch<SetStateAction<Session[]>>;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+};
+
+export function openTerminalInWorkspace(
+  ctx: OpenTerminalInWorkspaceContext,
+  cwd: string,
+  asWorkspaceTab = false,
+  occupySessionId?: string,
+) {
+  const {
+    terminalCwd,
+    viewDockRef,
+    openProjectTerminal,
+    projectCwdRef,
+    activeTab,
+    sidebarCwd,
+    appendTab,
+    setActiveTabId,
+    setComposerFocused,
+    sessionsRef,
+    persistence,
+    setSessions,
+    setTabs,
+  } = ctx;
+  const workdir = cwd || terminalCwd;
+  // A Irgat or chat on screen takes the terminal into its own dock.
+  if (viewDockRef.current.kind !== "project") {
+    if (!isRemoteProjectPath(workdir)) {
+      openProjectTerminal(cwd || viewDockRef.current.path);
+    }
+    return;
+  }
+  if (!isLocalProject(projectCwdRef.current) || !isLocalProject(workdir))
+    return;
+  if (openProjectTerminal(workdir)) return;
+
+  if (asWorkspaceTab || !activeTab) {
+    const file = newTerminalFile(workdir, undefined, sidebarCwd);
+    const tab = newTerminalWorkspaceTab(file);
+    appendTab(tab, sidebarCwd);
+    setActiveTabId(tab.id);
+    setComposerFocused(false);
+    return;
+  }
+
+  const occupying = sessionsRef.current.find(
+    (session) => session.id === (occupySessionId ?? activeTab.focusedId),
+  );
+  const occupyPaneId =
+    occupying && isBlankSession(occupying) ? occupying.id : undefined;
+  if (occupyPaneId && occupying) {
+    persistence.current.lastPersisted.delete(occupyPaneId);
+    void forgetHarnessSession(occupying.harness, occupyPaneId);
+    setSessions((prev) =>
+      prev.filter((session) => session.id !== occupyPaneId),
+    );
+  }
+
+  const file = newTerminalFile(
+    workdir,
+    nextTerminalTitle(activeTab, workdir),
+    sidebarCwd,
+  );
+  setTabs((prev) =>
+    prev.map((tab) =>
+      tab.id === activeTab.id ? openTerminalTab(tab, file, occupyPaneId) : tab,
+    ),
+  );
+  setComposerFocused(false);
+}
+
+export type RailBackContext = {
+  settingsOpen: boolean;
+  onCloseSettings: () => void;
+  searchViewOpen: boolean;
+  setSearchViewOpen: Dispatch<SetStateAction<boolean>>;
+  inboxViewOpen: boolean;
+  setInboxViewOpen: Dispatch<SetStateAction<boolean>>;
+  notesViewOpen: boolean;
+  setNotesViewOpen: Dispatch<SetStateAction<boolean>>;
+  automationsViewOpen: boolean;
+  setAutomationsViewOpen: Dispatch<SetStateAction<boolean>>;
+  kanbanViewOpen: boolean;
+  setKanbanViewOpen: Dispatch<SetStateAction<boolean>>;
+  fleetViewOpen: boolean;
+  setFleetViewOpen: (open: boolean) => void;
+  chatViewOpen: boolean;
+  setChatViewOpen: Dispatch<SetStateAction<boolean>>;
+  mailViewOpen: boolean;
+  setMailViewOpen: Dispatch<SetStateAction<boolean>>;
+  ideasViewOpen: boolean;
+  setIdeasViewOpen: Dispatch<SetStateAction<boolean>>;
+  feedViewOpen: boolean;
+  setFeedViewOpen: Dispatch<SetStateAction<boolean>>;
+  irgatViewIdRef: RefObject<string | null>;
+  closeIrgatView: () => void;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+  onVisitBack: () => void;
+};
+
+export function railBack(ctx: RailBackContext) {
+  const {
+    settingsOpen,
+    onCloseSettings,
+    searchViewOpen,
+    setSearchViewOpen,
+    inboxViewOpen,
+    setInboxViewOpen,
+    notesViewOpen,
+    setNotesViewOpen,
+    automationsViewOpen,
+    setAutomationsViewOpen,
+    kanbanViewOpen,
+    setKanbanViewOpen,
+    fleetViewOpen,
+    setFleetViewOpen,
+    chatViewOpen,
+    setChatViewOpen,
+    mailViewOpen,
+    setMailViewOpen,
+    ideasViewOpen,
+    setIdeasViewOpen,
+    feedViewOpen,
+    setFeedViewOpen,
+    irgatViewIdRef,
+    closeIrgatView,
+    setComposerFocused,
+    onVisitBack,
+  } = ctx;
+  if (settingsOpen) {
+    onCloseSettings();
+    return;
+  }
+  if (searchViewOpen) {
+    setSearchViewOpen(false);
+    return;
+  }
+  if (inboxViewOpen) {
+    setInboxViewOpen(false);
+    return;
+  }
+  if (notesViewOpen) {
+    setNotesViewOpen(false);
+    return;
+  }
+  if (automationsViewOpen) {
+    setAutomationsViewOpen(false);
+    return;
+  }
+  if (kanbanViewOpen) {
+    setKanbanViewOpen(false);
+    return;
+  }
+  if (fleetViewOpen) {
+    setFleetViewOpen(false);
+    return;
+  }
+  if (chatViewOpen) {
+    setChatViewOpen(false);
+    return;
+  }
+  if (mailViewOpen) {
+    setMailViewOpen(false);
+    return;
+  }
+  if (ideasViewOpen) {
+    setIdeasViewOpen(false);
+    return;
+  }
+  if (feedViewOpen) {
+    setFeedViewOpen(false);
+    return;
+  }
+  if (irgatViewIdRef.current) {
+    closeIrgatView();
+    setComposerFocused(true);
+    return;
+  }
+  onVisitBack();
+}
+
+export type NavigateSessionListContext = {
+  tabsRef: RefObject<WorkspaceTab[]>;
+  activeTabIdRef: RefObject<string>;
+  sessionsRef: RefObject<Session[]>;
+  sessionNavigationIdsRef: RefObject<readonly string[]>;
+  setComposerFocused: Dispatch<SetStateAction<boolean>>;
+  onSelectRemoteSession: (project: string, remoteSessionId: string) => void;
+  onPrefetchHistorySession: (sessionId: string) => void;
+  onSelectHistorySession: (sessionId: string) => Promise<void>;
+  ensureOpenSession: (sessionId: string) => Promise<Session | null>;
+  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
+  linkedSessionUpdatesRef: RefObject<ReadonlyMap<string, LinkedSessionUpdate>>;
+  revealLinkedSessionUpdate: (
+    sessionId: string,
+    update: LinkedSessionUpdate,
+  ) => void;
+};
+
+export function navigateSessionList(
+  ctx: NavigateSessionListContext,
+  delta: number,
+  inCurrentTab = false,
+) {
+  const {
+    tabsRef,
+    activeTabIdRef,
+    sessionsRef,
+    sessionNavigationIdsRef,
+    setComposerFocused,
+    onSelectRemoteSession,
+    onPrefetchHistorySession,
+    onSelectHistorySession,
+    ensureOpenSession,
+    setTabs,
+    linkedSessionUpdatesRef,
+    revealLinkedSessionUpdate,
+  } = ctx;
+  const activeWorkspace = tabsRef.current.find(
+    (entry) => entry.id === activeTabIdRef.current,
+  );
+  if (!activeWorkspace || activeWorkspace.diffFocused) return;
+  const current = sessionsRef.current.find(
+    (session) => session.id === activeWorkspace.focusedId,
+  );
+  if (!current) return;
+  const remoteProject = isRemoteProjectPath(current.cwd);
+  const navigationId = remoteProject
+    ? remoteSessionFor(current.id)
+    : current.id;
+  if (!navigationId) return;
+
+  const next = adjacentItemId(
+    sessionNavigationIdsRef.current,
+    navigationId,
+    delta,
+  );
+  if (!next || next === navigationId) return;
+  if (remoteProject) {
+    if (inCurrentTab) {
+      rememberRemoteSession(current.id, next);
+      setComposerFocused(true);
+    } else {
+      onSelectRemoteSession(current.cwd, next);
+    }
+    return;
+  }
+  // Stepping gives no hover to warm the transcript, so load the one a
+  // further step away once this switch has its own session.
+  const prefetchAhead = () => {
+    const ahead = adjacentItemId(sessionNavigationIdsRef.current, next, delta);
+    if (ahead && ahead !== current.id) onPrefetchHistorySession(ahead);
+  };
+  if (!inCurrentTab) {
+    void onSelectHistorySession(next).then(prefetchAhead);
+    return;
+  }
+  const activeTabId = activeWorkspace.id;
+  const focusedId = current.id;
+  void ensureOpenSession(next).then((session) => {
+    prefetchAhead();
+    if (!session || session.inboxAsk) return;
+    if (activeTabIdRef.current !== activeTabId) return;
+    const currentTab = tabsRef.current.find((tab) => tab.id === activeTabId);
+    if (currentTab?.focusedId !== focusedId) return;
+    setTabs(
+      (prev) => switchSessionInTab(prev, activeTabId, focusedId, next) ?? prev,
+    );
+    setComposerFocused(true);
+    const linkedUpdate = linkedSessionUpdatesRef.current.get(next);
+    if (linkedUpdate) revealLinkedSessionUpdate(next, linkedUpdate);
+  });
+}
+
+export type WorkspaceIsland = Pick<
+  FleetOptions,
+  "unseenFinishedIds" | "interruptedIds" | "deferrals"
+> &
+  Parameters<typeof useIsland>[2] & {
+    fleetSessions: readonly Session[];
+  };
+
+/** Keeps the island showing what the Fleet lists, and answers from it. */
+export function useWorkspaceIsland({
+  fleetSessions,
+  unseenFinishedIds,
+  interruptedIds,
+  deferrals,
+  open,
+  approval,
+  question,
+}: WorkspaceIsland): void {
+  const fleet = useMemo(
+    () => ({ unseenFinishedIds, interruptedIds, deferrals }),
+    [unseenFinishedIds, interruptedIds, deferrals],
+  );
+  useIsland(fleetSessions, fleet, { open, approval, question });
 }
