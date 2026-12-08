@@ -39,7 +39,10 @@ import {
   deleteIrgatChildSession,
   ensureIrgatSession,
 } from "../../irgats/model/irgatWorkspace";
-import { findRemoteModel } from "../../connections/model/remoteModels";
+import {
+  carryModelSettings,
+  findRemoteModel,
+} from "../../connections/model/remoteModels";
 import { hiddenTextNotice } from "../../mail/model/hiddenText";
 import {
   MAIL_FOLDERS,
@@ -992,7 +995,12 @@ export async function handleWebAccess(
           `No effort "${effort}". Use one of: ${setting.options.map((option) => option.value).join(", ")}.`,
         );
       if (remote) {
-        const modelSettings = preferredModelSettings(picked, session.modelSettings);
+        // The chat's own values carry over where the new model takes them;
+        // what the Mac used last has no say on another machine.
+        const saved = session.modelSettings ?? {};
+        const modelSettings = listed
+          ? carryModelSettings(listed.settings ?? [], saved)
+          : saved;
         await configureRemote(deps, session, {
           model,
           modelSettings: setting
@@ -1243,17 +1251,22 @@ export async function handleWebAccess(
         throw new Error(
           `No provider "${askedHarness}"${remote ? " on this project's machine" : ""}. Use one of: ${harnesses.join(", ")}.`,
         );
-      const harness = (askedHarness as HarnessId) || fallback.harness;
-      if (remote && !harnesses.includes(harness))
-        throw new Error(
-          `This project's machine has no ${harness}. Pick a provider: ${harnesses.join(", ")}.`,
-        );
+      // Left unasked, the project's default provider stays where its host
+      // has it; otherwise the host's own first provider takes the chat.
+      const harness =
+        (askedHarness as HarnessId) ||
+        (harnesses.includes(fallback.harness) || !harnesses.length
+          ? fallback.harness
+          : (harnesses.find((entry) => catalog?.models[entry]?.length) ??
+            harnesses[0]));
       const picked = typeof input.model === "string" ? input.model.trim() : "";
       const known = catalog ? (catalog.models[harness] ?? []) : deps.models(harness);
       const find = (id: string) =>
         remote
           ? findRemoteModel(known, id)
           : known.find((entry) => entry.id === id);
+      const preferred =
+        harness === fallback.harness ? fallback.model : resolveModel(harness).id;
       // A model asked for by name must exist: falling back quietly would
       // run the work on a model nobody chose.
       if (picked && known.length && !find(picked))
@@ -1262,9 +1275,9 @@ export async function handleWebAccess(
         );
       const model = picked
         ? (find(picked)?.id ?? picked)
-        : harness === fallback.harness
-          ? fallback.model
-          : resolveModel(harness).id;
+        : remote && known.length && !find(preferred)
+          ? known[0].id
+          : (find(preferred)?.id ?? preferred);
       const askedEffort =
         typeof input.effort === "string" ? input.effort.trim() : "";
       let modelSettings: Record<string, string> | undefined;

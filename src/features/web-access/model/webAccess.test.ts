@@ -6,6 +6,7 @@ import {
   type Session,
 } from "../../sessions/model/session";
 import type { UserQuestionPrompt } from "../../sessions/model/userQuestion";
+import { saveLastModelSettings } from "../../sessions/model/models";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type {
   WebBranches,
@@ -1334,6 +1335,7 @@ describe("chats and projects on another machine", () => {
       vibe: [
         { id: "devstral", harness: "vibe", name: "Devstral" },
         { id: "mistral-large", harness: "vibe", name: "Large", settings: [effort] },
+        { id: "mistral-medium", harness: "vibe", name: "Medium", settings: [effort] },
       ],
       antigravity: [{ id: "gemini-pro", harness: "antigravity", name: "Gemini Pro" }],
     },
@@ -1494,18 +1496,57 @@ describe("chats and projects on another machine", () => {
     await expect(
       handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "d", harness: "vibe", model: "devstral", effort: "high" }),
     ).rejects.toThrow("no effort levels");
-    // The Mac's default provider for the project (claude) is not on the host.
-    await expect(
-      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "e" }),
-    ).rejects.toThrow("This project's machine has no claude");
     expect(d.launch).toHaveBeenCalledTimes(1);
+    // The Mac's default provider for the project (claude) is not on the
+    // host: an unasked launch takes the host's own provider and model.
+    await handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "e" });
+    expect(d.launch.mock.calls.at(-1)?.[0]).toMatchObject({
+      cwd: remoteCwd,
+      harness: "vibe",
+      model: "devstral",
+    });
+  });
+
+  it("keeps the project's default where the host has its provider", async () => {
+    const { d } = remoteSetup();
+    d.choice = () => ({ harness: "vibe", model: "mistral-large" });
+    await handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "a" });
+    expect(d.launch.mock.calls.at(-1)?.[0]).toMatchObject({
+      harness: "vibe",
+      model: "mistral-large",
+    });
+    // A default model the host does not list gives way to the host's first.
+    d.choice = () => ({ harness: "vibe", model: "opus" });
+    await handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "b" });
+    expect(d.launch.mock.calls.at(-1)?.[0]).toMatchObject({
+      harness: "vibe",
+      model: "devstral",
+    });
+  });
+
+  it("carries the remote chat's own effort to a new model, not the Mac's last", async () => {
+    saveLastModelSettings({ effort: "medium" });
+    const { d, remote } = remoteSetup({
+      model: "mistral-large",
+      modelSettings: { effort: "high", stale: "x" },
+    });
+    await handleWebAccess(d, "setModel", {
+      sessionId: "r",
+      harness: "vibe",
+      model: "mistral-medium",
+    });
+    expect(remote.configure).toHaveBeenLastCalledWith(expect.anything(), {
+      model: "mistral-medium",
+      modelSettings: { effort: "high" },
+      runtimeMode: "supervised",
+    });
   });
 
   it("lists a remote project's catalog when the models read names it", async () => {
     const { d } = remoteSetup();
     const result = (await handleWebAccess(d, "models", { cwd: remoteCwd })) as WebModels;
     expect(result.harnesses.map(({ harness, models }) => ({ harness, ids: models.map((m) => m.id) }))).toEqual([
-      { harness: "vibe", ids: ["devstral", "mistral-large"] },
+      { harness: "vibe", ids: ["devstral", "mistral-large", "mistral-medium"] },
       { harness: "antigravity", ids: ["gemini-pro"] },
     ]);
     const local = (await handleWebAccess(d, "models", {})) as WebModels;
