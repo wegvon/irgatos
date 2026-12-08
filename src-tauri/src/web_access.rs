@@ -41,6 +41,10 @@ const RECV_POLL: Duration = Duration::from_millis(250);
 /// How long a look at the Tailscale interface and CLI is reused, so neither
 /// runs per request or per status poll.
 const TAILSCALE_TTL: Duration = Duration::from_secs(5);
+/// How long a stop waits for the listener, and a start for the port to come
+/// free: tiny_http's accept thread lets go of the socket a moment after the
+/// server is dropped.
+const LISTENER_WAIT: Duration = Duration::from_secs(2);
 /// The page is the app's own `web.html` build, served from its bundled assets.
 const PAGE: &str = "web.html";
 /// Files the page loads besides its hashed `/assets/…` bundles; `sw.js` is
@@ -173,16 +177,21 @@ struct Config {
 
 struct Running {
     stop: Arc<AtomicBool>,
+    /// Disconnects once the listener has dropped its server.
+    stopped: mpsc::Receiver<()>,
     listener: Option<JoinHandle<()>>,
 }
 
 impl Running {
-    /// Stops the listener and waits for it, so the port is free again when
-    /// this returns.
+    /// Stops the listener and waits for it to drop its server, at most
+    /// `LISTENER_WAIT`, so a client stalling a reply cannot hold up the
+    /// lifecycle lock.
     fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(listener) = self.listener.take() {
-            let _ = listener.join();
+        if self.stopped.recv_timeout(LISTENER_WAIT) == Err(mpsc::RecvTimeoutError::Disconnected) {
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
         }
     }
 }
@@ -725,11 +734,20 @@ fn listen(
     port: u16,
     handle: impl Fn(tiny_http::Request) + Send + Sync + 'static,
 ) -> Result<Running, String> {
-    let server = tiny_http::Server::http(("0.0.0.0", port))
-        .map_err(|error| format!("Port {port} is not free: {error}"))?;
+    let deadline = Instant::now() + LISTENER_WAIT;
+    let server = loop {
+        match tiny_http::Server::http(("0.0.0.0", port)) {
+            Ok(server) => break server,
+            // The previous server's accept thread may still be letting go.
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(format!("Port {port} is not free: {error}")),
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
+    let (stopped_tx, stopped) = mpsc::channel::<()>();
     let in_flight = Arc::new(AtomicUsize::new(0));
+    let turning_away = Arc::new(AtomicUsize::new(0));
     let handle = Arc::new(handle);
     let listener = std::thread::Builder::new()
         .name("web-access".into())
@@ -745,11 +763,20 @@ fn listen(
                 };
                 // Relayed calls wait on the window; run them beside the listener.
                 let Some(slot) = Slot::take(&in_flight) else {
-                    respond_json(
-                        request,
-                        503,
-                        json!({"ok": false, "error": "Busy, try again"}),
-                    );
+                    // Answering reads what is left of the request, which a
+                    // client can stall, so it happens beside the listener too.
+                    let busy = move |request| {
+                        respond_json(request, 503, json!({"ok": false, "error": "Busy, try again"}))
+                    };
+                    match Slot::take(&turning_away) {
+                        Some(slot) => {
+                            std::thread::spawn(move || {
+                                let _slot = slot;
+                                busy(request);
+                            });
+                        }
+                        None => busy(request),
+                    }
                     continue;
                 };
                 let handle = Arc::clone(&handle);
@@ -758,10 +785,13 @@ fn listen(
                     handle(request);
                 });
             }
+            drop(server);
+            drop(stopped_tx);
         })
         .map_err(|error| error.to_string())?;
     Ok(Running {
         stop,
+        stopped,
         listener: Some(listener),
     })
 }
@@ -1056,7 +1086,7 @@ mod tests {
         let host = WebAccess::default();
         let port = free_port();
         let start = || listen(port, |request| respond(request, 204, "text/plain", String::new()));
-        for _ in 0..5 {
+        for _ in 0..10 {
             host.transition(|| true, start);
             assert_eq!(host.inner.lock().unwrap().error, None);
             assert_eq!(get(port), Some(204));
