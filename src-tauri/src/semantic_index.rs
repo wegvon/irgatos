@@ -18,7 +18,7 @@ mod store;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,10 @@ pub fn semantic_index_save_settings(
     endpoint: String,
     key: Option<String>,
 ) -> Result<Settings, String> {
+    // The key and the endpoint live in two files; one save writes both
+    // before the next starts, so they always pair up.
+    static SAVES: Mutex<()> = Mutex::new(());
+    let _save = SAVES.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = data_dir(&app)?;
     let endpoint = endpoint.trim().to_string();
     if !endpoint.is_empty() {

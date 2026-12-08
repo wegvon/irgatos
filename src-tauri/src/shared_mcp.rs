@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -197,8 +197,12 @@ pub fn shared_mcp_list(app: AppHandle) -> Result<Vec<Server>, String> {
     Ok(load(&data_dir(&app)?).servers)
 }
 
+/// Serializes edits: each one reads, changes and rewrites the whole list.
+static EDITS: Mutex<()> = Mutex::new(());
+
 #[tauri::command(async)]
 pub fn shared_mcp_save(app: AppHandle, server: Server) -> Result<Server, String> {
+    let _edit = EDITS.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = data_dir(&app)?;
     let mut config = load(&dir);
     let saved = upsert(&mut config, server)?;
@@ -208,6 +212,7 @@ pub fn shared_mcp_save(app: AppHandle, server: Server) -> Result<Server, String>
 
 #[tauri::command(async)]
 pub fn shared_mcp_remove(app: AppHandle, id: String) -> Result<(), String> {
+    let _edit = EDITS.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = data_dir(&app)?;
     let mut config = load(&dir);
     config.servers.retain(|server| server.id != id);

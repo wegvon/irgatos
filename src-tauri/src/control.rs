@@ -123,6 +123,17 @@ pub struct ControlHost {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// Checked under `inner`'s lock. Tauri forgets a window before
+/// `window_closed` sweeps its grants, so a command that finishes after the
+/// window closed cannot leave a claim nothing will clear.
+fn ensure_window_open(window: &WebviewWindow) -> Result<(), String> {
+    window
+        .app_handle()
+        .get_webview_window(window.label())
+        .map(|_| ())
+        .ok_or_else(|| "This window has closed".into())
+}
+
 fn paths_overlap(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
@@ -419,6 +430,7 @@ pub fn control_enable(
         .inner
         .lock()
         .map_err(|_| "Control service unavailable")?;
+    ensure_window_open(&window)?;
     if let Some((id, _)) = inner
         .active
         .iter()
@@ -539,6 +551,7 @@ pub fn control_authorize_turn(
         .inner
         .lock()
         .map_err(|_| "Control service unavailable")?;
+    ensure_window_open(&window)?;
     if let Some(lead) = inner
         .grants
         .values()
