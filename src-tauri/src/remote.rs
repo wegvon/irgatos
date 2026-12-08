@@ -45,6 +45,10 @@ impl RemoteConnections {
         }
         self.tunnels.clear();
     }
+    /// SSH tunnels with a live `ssh` process.
+    pub(crate) fn active_tunnels(&self) -> usize {
+        self.tunnels.active()
+    }
     fn job(&self, id: &str) -> Result<Arc<Job>, String> {
         self.jobs
             .lock()

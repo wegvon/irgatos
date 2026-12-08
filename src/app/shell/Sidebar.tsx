@@ -46,6 +46,7 @@ import {
   StickyNote,
   Zap,
 } from "../../shared/ui/icons";
+import { useStableValue } from "../../shared/hooks/useStableValue";
 import {
   memo,
   useEffect,
@@ -218,6 +219,7 @@ import {
   IRGAT_STATUS_LABEL,
   irgatLook,
   irgatsSnapshot,
+  irgatsView,
   subscribeIrgats,
   type IrgatStatus,
 } from "../../features/irgats/model/irgat";
@@ -830,14 +832,13 @@ function SidebarComponent({
     pinnedSessionsCollapsed,
     reminderGroup,
   );
-  const sessionNavigationIds = sessionListNavigationIds(
-    fullSessionListEntries,
-    searchNarrowed,
+  // Keeps its identity while the order is unchanged.
+  const sessionNavigationIds = useStableValue(
+    sessionListNavigationIds(fullSessionListEntries, searchNarrowed),
   );
-  const sessionNavigationKey = sessionNavigationIds.join("\0");
   useEffect(() => {
     onSessionNavigationOrder?.(sessionNavigationIds);
-  }, [onSessionNavigationOrder, sessionNavigationKey]);
+  }, [onSessionNavigationOrder, sessionNavigationIds]);
   useEffect(() => {
     if (tab !== "sessions") {
       selectionAnchorRef.current = null;
@@ -854,7 +855,7 @@ function SidebarComponent({
     setSelectedSessionIds((current) =>
       pruneSessionSelection(current, available),
     );
-  }, [cwd, tab, sessionNavigationKey]);
+  }, [cwd, tab, sessionNavigationIds]);
   const hasMoreSessions = shownUngroupedCount < ungroupedVisible.length;
   const sessionListKey = `${cwd}\0${sessionFilters.showArchived}\0${sessionFilters.time}\0${sessionFilters.hiddenHarnesses.join(",")}\0${sessionFilters.status.working}\0${sessionFilters.status.needsApproval}\0${sessionFilters.status.done}\0${searchQuery}`;
   const sessionHarnesses = harnessesInSessions(projectSessions);
@@ -2908,7 +2909,7 @@ function CompactProjectRail({
   /** A Irgat fills the main area: no workspace tab is the current one. */
   irgatViewActive?: boolean;
 }) {
-  const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
+  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const [compactIrgatMenu, setCompactIrgatMenu] = useState<{
     id: string;
     anchor: { x: number; y: number };
@@ -2916,15 +2917,14 @@ function CompactProjectRail({
   const irgatsPinned = useRailIrgatsPinned();
   const irgatItems = useMemo(() => {
     if (!irgats) return [];
-    return listIrgats().map((irgat) => ({
+    return roster.map((irgat) => ({
       id: irgat.id,
       ...irgatLook(irgat),
       status: irgats.states.get(irgat.id)?.status ?? "idle",
       // Chats waiting on you or unread, never reply totals.
       unseen: railAlertTotal(irgats.alerts?.get(irgat.id)),
     }));
-    // The roster is read through its snapshot.
-  }, [irgats, irgatsSnap]);
+  }, [irgats, roster]);
   const pickerIrgats = useMemo((): PickerIrgats | undefined => {
     if (!irgats) return undefined;
     return {
@@ -3646,7 +3646,7 @@ function SessionListItem({
       duration: 220,
       easing: "ease-out",
     });
-  }, []);
+  }, [cwd, motion, session.createdAt, session.id]);
   return <li ref={ref}>{children}</li>;
 }
 

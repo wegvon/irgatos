@@ -753,12 +753,20 @@ export function CodeMirrorEditor({
     useState<DiffCommentComposerTarget | null>(null);
   const [selectionTarget, setSelectionTarget] =
     useState<EditorSelectionTarget | null>(null);
-  const gitOptions = {
-    onStage: canStage
-      ? (contents: string) => onStageGitRef.current?.(contents)
-      : undefined,
-    onComment: setCommentTarget,
-  };
+  const gitOptions = useMemo(
+    () => ({
+      onStage: canStage
+        ? (contents: string) => onStageGitRef.current?.(contents)
+        : undefined,
+      onComment: setCommentTarget,
+    }),
+    [canStage],
+  );
+  // The editor reads these when it is built; later changes reach it below.
+  const gitOptionsRef = useRef(gitOptions);
+  gitOptionsRef.current = gitOptions;
+  const commentPathRef = useRef(commentPath);
+  commentPathRef.current = commentPath;
   activeRef.current = active;
   onDirtyChangeRef.current = onDirtyChange;
   onErrorCountChangeRef.current = onErrorCountChange;
@@ -841,6 +849,8 @@ export function CodeMirrorEditor({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const initialGitOptions = gitOptionsRef.current;
+    const selectionPath = commentPathRef.current;
 
     const language = new Compartment();
     let disposed = false;
@@ -925,7 +935,7 @@ export function CodeMirrorEditor({
       parent: host,
       extensions: [
         minimalSetup,
-        showDiff ? editorGitConfig.of(editorGit(gitOptions)) : [],
+        showDiff ? editorGitConfig.of(editorGit(initialGitOptions)) : [],
         // Diff tabs put the fold arrows first so each line number sits right
         // beside its +/- glyph.
         showDiff
@@ -975,7 +985,7 @@ export function CodeMirrorEditor({
             pendingNavigationRef.current = null;
           }
           if (update.selectionSet) {
-            setSelectionTarget(editorSelectionTarget(update.view, commentPath));
+            setSelectionTarget(editorSelectionTarget(update.view, selectionPath));
           } else if (update.docChanged) {
             setSelectionTarget(null);
           }
@@ -1059,7 +1069,7 @@ export function CodeMirrorEditor({
     view.dispatch({
       effects: editorGitConfig.reconfigure(editorGit(gitOptions)),
     });
-  }, [canStage, showDiff]);
+  }, [gitOptions, showDiff]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -1483,9 +1493,11 @@ function SaveConflictBar({
   onReload: () => void;
   onOverwrite: () => void;
 }) {
+  const mineRef = useRef(mine);
+  mineRef.current = mine;
   const file = useMemo(() => {
     if (!comparing) return null;
-    const diff = buildUnifiedFile(disk, mine());
+    const diff = buildUnifiedFile(disk, mineRef.current());
     return {
       id: path,
       path,

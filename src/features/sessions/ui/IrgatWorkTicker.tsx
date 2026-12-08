@@ -28,13 +28,16 @@ export function IrgatWorkTicker({
     sequence: 0,
   }));
   const lastTick = useRef(performance.now());
+  const statusRef = useRef(status);
+  statusRef.current = status;
   useEffect(() => {
+    const latest = statusRef.current;
     const current = frame.current;
     if (
-      current.key === status.key &&
-      current.label === status.label &&
-      current.kind === status.kind &&
-      current.active === status.active
+      current.key === latest.key &&
+      current.label === latest.label &&
+      current.kind === latest.kind &&
+      current.active === latest.active
     )
       return;
     const reduced = window.matchMedia?.(
@@ -46,13 +49,13 @@ export function IrgatWorkTicker({
       ? 0
       : Math.max(
           0,
-          Math.max(frame.previous ? TICK_MS : 0, status.active ? HOLD_MS : 0) -
+          Math.max(frame.previous ? TICK_MS : 0, latest.active ? HOLD_MS : 0) -
             elapsed,
         );
     const tick = () => {
       lastTick.current = performance.now();
       setFrame((previous) => ({
-        current: status,
+        current: latest,
         previous: reduced ? null : previous.current,
         sequence: previous.sequence + 1,
       }));

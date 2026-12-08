@@ -21,10 +21,7 @@ import {
 } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import type { Tab as TitleTab } from "../shell/TitleBar";
-import {
-  worktreeFocus,
-  type WorktreeFocus,
-} from "../../features/source-control/model/worktreeFocus";
+import { worktreeFocus } from "../../features/source-control/model/worktreeFocus";
 import {
   basename,
   type GitFileDiffKind,
@@ -2789,19 +2786,7 @@ export type FocusWorkspacePaneContext = {
   tabsRef: RefObject<WorkspaceTab[]>;
   closeIrgatView: () => void;
   activeTabIdRef: RefObject<string>;
-  workspaceNavigation: {
-    selectWorkspace: (project: string, focus?: WorktreeFocus) => void;
-    selectProject: (project: string) => void;
-    cancel: () => void;
-    isSwitching: (sessionId: string) => boolean;
-    pending:
-      | ({ project: string; focus?: WorktreeFocus } & {
-          kind: "project" | "workspace";
-        })
-      | null;
-    error: { project: string; message: string } | null;
-    revision: number;
-  };
+  workspaceNavigation: { cancel: () => void };
   inboxAskPortal: InboxSessionPortal | null;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   activeTabId: string;

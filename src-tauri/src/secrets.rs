@@ -398,7 +398,12 @@ fn scrub_values(app: &AppHandle) -> Vec<Zeroizing<String>> {
 pub fn scrub_for_model(app: &AppHandle, value: &mut Value) {
     let values = scrub_values(app);
     let plain: Vec<&str> = values.iter().map(|v| v.as_str()).collect();
-    redact::json(value, &|text| redact::all(text, &plain));
+    scrub_with(value, &plain);
+}
+
+/// What [`scrub_for_model`] does, given the saved values.
+pub(crate) fn scrub_with(value: &mut Value, saved: &[&str]) {
+    redact::json(value, &|text| redact::all(text, saved));
 }
 
 /// Scrubs a chat before it is saved: the values the user saved, in case one

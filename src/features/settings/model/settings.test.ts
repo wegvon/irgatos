@@ -606,6 +606,7 @@ describe("settings navigation", () => {
       "connections",
       "appearance",
       "keybindings",
+      "diagnostics",
       "chat",
       "voice",
       "adhd",

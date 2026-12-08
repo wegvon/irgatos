@@ -57,6 +57,7 @@ import FolderAddIcon from "@hugeicons/core-free-icons/FolderAddIcon";
 import FolderOpenIcon from "@hugeicons/core-free-icons/FolderOpenIcon";
 import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
 import GaugeIcon from "@hugeicons/core-free-icons/GaugeIcon";
+import Activity01Icon from "@hugeicons/core-free-icons/Activity01Icon";
 import GitBranchIcon from "@hugeicons/core-free-icons/GitBranchIcon";
 import GitCompareIcon from "@hugeicons/core-free-icons/GitCompareIcon";
 import GitForkIcon from "@hugeicons/core-free-icons/GitForkIcon";
@@ -241,6 +242,7 @@ export const Eye = wrap(ViewIcon, "Eye");
 export const FolderPlus = wrap(FolderAddIcon, "FolderPlus");
 export const FolderTree = wrap(FolderTreeIcon, "FolderTree");
 export const Gauge = wrap(GaugeIcon, "Gauge");
+export const Activity = wrap(Activity01Icon, "Activity");
 export const ChartBreakoutSquare = wrap(
   ChartBreakoutSquareIcon,
   "ChartBreakoutSquare",

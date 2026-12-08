@@ -210,7 +210,6 @@ export function MenuBar({
     },
     [
       closeMenu,
-      autosave,
       onCloseCurrentTab,
       onCloseOtherTabs,
       onCloseAllTabs,

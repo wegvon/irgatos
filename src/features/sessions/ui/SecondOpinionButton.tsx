@@ -216,10 +216,11 @@ export function SecondOpinionButton({
     void refreshHarnessCatalogs([activeHarness]);
   }, [open, activeHarness]);
 
+  const targetsKey = targets.join(",");
   useEffect(() => {
     setActive(0);
     setMenuLevel("providers");
-  }, [open, targets.join(",")]);
+  }, [open, targetsKey]);
 
   useEffect(() => {
     if (!activeHarness) {

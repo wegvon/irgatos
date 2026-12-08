@@ -33,7 +33,7 @@ export function useAppWindows(
         .catch(() => {});
     return () => {
       cancelled = true;
-      revision.current++;
+      revision.current += 1;
     };
   }, [enabled, sessionId]);
   useEffect(() => {

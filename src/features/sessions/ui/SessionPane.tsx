@@ -699,17 +699,18 @@ const LocalSessionPane = memo(function LocalSessionPane({
     },
     [],
   );
+  const { reveal: revealIrgatTranscript } = irgatTranscript;
   const navigateBlock = useCallback(
     async (blockId: string | null, query?: string) => {
       if (navigateBlockRef.current?.(blockId, query)) return true;
       if (!blockId) return false;
-      if (!(await irgatTranscript.reveal(blockId))) return false;
+      if (!(await revealIrgatTranscript(blockId))) return false;
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => resolve()),
       );
       return navigateBlockRef.current?.(blockId, query) ?? false;
     },
-    [irgatTranscript.reveal],
+    [revealIrgatTranscript],
   );
   const jumpRequest = useSyncExternalStore(
     subscribeTranscriptJump,

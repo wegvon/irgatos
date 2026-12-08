@@ -100,6 +100,7 @@ import {
 import { AgentBrowserSettings } from "./AgentBrowserSettings";
 import { MacToolsSettings } from "./MacToolsSettings";
 import { LightpandaSettings } from "./LightpandaSettings";
+import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { AgentQuotaSettings } from "./AgentQuotaSettings";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
 import { RemoveProjectDialog } from "../../projects/ui/RemoveProjectDialog";
@@ -385,10 +386,9 @@ import { ProjectMascot } from "../../projects/ui/ProjectMascot";
 import { PixelMascot } from "../../projects/ui/PixelMascot";
 import {
   defaultIrgatName,
-  listIrgats,
   irgatLook,
   irgatProjectsPhrase,
-  irgatsSnapshot,
+  irgatsView,
   subscribeIrgats,
   updateIrgat,
   type Irgat,
@@ -737,6 +737,7 @@ export function SettingsView({
               {section === "voice" ? <VoicePage /> : null}
               {section === "adhd" ? <AdhdPage /> : null}
               {section === "keybindings" ? <KeybindingsPage /> : null}
+              {section === "diagnostics" ? <DiagnosticsSettings /> : null}
               {section === "irgats" ? <IrgatsPage /> : null}
               {section === "mcp" ? (
                 <McpSettings cwd={cwd} recents={recents} />
@@ -3839,7 +3840,7 @@ function KeybindingsPage() {
     [],
   );
   const rows = useMemo(
-    () => filterKeybindings(currentKeybindings(), query),
+    () => filterKeybindings(currentKeybindings(overrides), query),
     [query, overrides],
   );
 
@@ -5437,8 +5438,7 @@ function IrgatsPage() {
     () => true,
   );
   const railPinned = useRailIrgatsPinned();
-  const snapshot = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
-  const irgats = useMemo(() => listIrgats(), [snapshot]);
+  const irgats = useSyncExternalStore(subscribeIrgats, irgatsView);
 
   return (
     <>

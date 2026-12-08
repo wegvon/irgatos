@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Popover, type PopoverAnchor } from "../../../shared/ui/Popover";
 import { Shimmer } from "../../../shared/ui/Shimmer";
 import { MoreHorizontal, Trash2 } from "../../../shared/ui/icons";
-import { irgatLook, listIrgats, irgatsSnapshot, subscribeIrgats } from "../model/irgat";
+import { irgatLook, irgatsView, subscribeIrgats } from "../model/irgat";
 import {
   groupMembers,
   irgatGroupName,
-  irgatGroupsSnapshot,
+  irgatGroupsView,
   listIrgatGroups,
   renameIrgatGroup,
   subscribeIrgatGroups,
@@ -51,11 +51,10 @@ export function GroupMascots({
 
 /** The user's group rooms, under their Irgats on the rail. */
 export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupRailProps) {
-  const groupsSnap = useSyncExternalStore(subscribeIrgatGroups, irgatGroupsSnapshot);
-  const rosterSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
+  const groups = useSyncExternalStore(subscribeIrgatGroups, irgatGroupsView);
+  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const rows = useMemo(() => {
-    const roster = listIrgats();
-    return listIrgatGroups().map((group) => ({
+    return groups.map((group) => ({
       group,
       name: irgatGroupName(group, roster),
       members: groupMembers(group, roster).map((irgat) => ({
@@ -63,7 +62,7 @@ export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupR
         ...irgatLook(irgat),
       })),
     }));
-  }, [groupsSnap, rosterSnap]);
+  }, [groups, roster]);
   const [menu, setMenu] = useState<{ id: string; anchor: PopoverAnchor }>();
   if (!rows.length) return null;
   return (

@@ -22,6 +22,7 @@ export type SettingsSectionId =
   | "connections"
   | "appearance"
   | "keybindings"
+  | "diagnostics"
   | "chat"
   | "voice"
   | "adhd"
@@ -85,6 +86,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "Every shortcut the workspace handles, from the app menu and the key handler.",
     keywords: "shortcut hotkey keyboard binding",
+  },
+  {
+    id: "diagnostics",
+    group: "app",
+    label: "Diagnostics",
+    description:
+      "What Irgatos is running and storing right now, and a report to share when something goes wrong. It never includes a token, password or key.",
+    keywords:
+      "health status debug report processes terminal pty engine database sqlite wal snapshot ssh tunnel phone relay browser access",
   },
   {
     id: "chat",
@@ -1844,8 +1854,9 @@ export function subscribeKeybindings(onStoreChange: () => void) {
   };
 }
 
-export function currentKeybindings(): KeybindingRow[] {
-  const overrides = loadKeybindingOverrides();
+export function currentKeybindings(
+  overrides: KeybindingOverrides = loadKeybindingOverrides(),
+): KeybindingRow[] {
   return KEYBINDINGS.map((row) => {
     if (row.command === "App: Quick Composer") {
       return {

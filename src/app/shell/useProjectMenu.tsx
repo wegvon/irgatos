@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
   Archive,
@@ -314,17 +314,17 @@ export function useProjectMenu({
     setGroupMenu({ x, y, id: group.id });
   };
 
-  const close = () => {
+  const close = useCallback(() => {
     setProjectMenu(null);
     setGroupMenu(null);
     setNotificationMenu(null);
-  };
+  }, []);
 
-  const dismiss = () => {
+  const dismiss = useCallback(() => {
     close();
     setRemoving(null);
     setBackgroundProject(null);
-  };
+  }, [close]);
 
   const groupLabels = projectMenu ? loadTabGroupLabels() : {};
 

@@ -693,6 +693,20 @@ impl Tunnels {
         let old = std::mem::take(&mut *self.slots());
         drop(old);
     }
+    /// Tunnels whose `ssh` is still running. A slot busy reconnecting is
+    /// skipped rather than waited for.
+    pub fn active(&self) -> usize {
+        let slots: Vec<_> = self.slots().values().cloned().collect();
+        slots
+            .iter()
+            .filter(|slot| {
+                slot.try_lock()
+                    .ok()
+                    .and_then(|mut slot| slot.tunnel.as_mut().map(Tunnel::alive))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
 }
 
 /// How this desktop appears in the host's device list.

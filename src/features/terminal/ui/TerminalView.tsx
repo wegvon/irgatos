@@ -197,11 +197,15 @@ export function TerminalView({
   activeRef.current = active;
   const agentContextRef = useRef({ cwd, tabLabel: label ?? defaultTerminalTitle(cwd) });
   agentContextRef.current = { cwd, tabLabel: label ?? defaultTerminalTitle(cwd) };
+  // The shell starts where the terminal was when it opened.
+  const spawnCwdRef = useRef(cwd);
+  spawnCwdRef.current = cwd;
 
   useEffect(() => {
     const outer = outerRef.current;
     const host = hostRef.current;
     if (!outer || !host) return;
+    const spawnCwd = spawnCwdRef.current;
 
     const term = new Terminal({
       cursorBlink: true,
@@ -324,7 +328,7 @@ export function TerminalView({
         },
       );
       didStart = true;
-      return spawnPty(id, cwd, term.cols, term.rows);
+      return spawnPty(id, spawnCwd, term.cols, term.rows);
     };
 
     const starting = (stoppingPtys.get(id) ?? Promise.resolve())

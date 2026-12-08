@@ -1211,6 +1211,14 @@ fn broadcast(hub: &Events, events: &[WebEvent]) -> bool {
     listening
 }
 
+impl WebAccess {
+    /// Whether it serves, its port and the open event streams, for Diagnostics.
+    pub(crate) fn diagnostics(&self) -> (bool, u16, usize) {
+        let running = self.inner.lock().is_ok_and(|state| state.running.is_some());
+        (running, PORT, self.events.lock().len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,10 @@
 import { persistableAttachment } from "../../sessions/model/attachments";
 import type { Attachment, HarnessId } from "../../sessions/model/session";
 import { readStoredJson, writeStoredJson } from "../../../shared/lib/safeStorage";
+import {
+  keyedSnapshotView,
+  snapshotView,
+} from "../../../shared/lib/snapshotView";
 import { findIrgat, irgatLook, listIrgats, type Irgat } from "./irgat";
 
 /**
@@ -341,6 +345,20 @@ export function irgatGroupTranscriptSnapshot(groupId: string): string {
     return "";
   }
 }
+
+/** The rooms as of {@link irgatGroupsSnapshot}; never mutate them. */
+export const irgatGroupsView: () => readonly IrgatGroup[] = snapshotView(
+  irgatGroupsSnapshot,
+  listIrgatGroups,
+);
+
+/** One room's messages as of its transcript snapshot; never mutate them. */
+export const irgatGroupMessagesView: (
+  groupId: string,
+) => readonly IrgatGroupMessage[] = keyedSnapshotView(
+  irgatGroupTranscriptSnapshot,
+  loadIrgatGroupMessages,
+);
 
 export function irgatGroupViewKey(groupId: string): string {
   return VIEW_PREFIX + groupId;

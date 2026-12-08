@@ -114,11 +114,14 @@ export function UnifiedDiffView({
       focusId ??
       files.find((file) => file.path === focusPath || file.id === focusPath)
         ?.id,
-    [fileKey, files, focusId, focusPath],
+    [files, focusId, focusPath],
   );
 
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  // A new list of the same files keeps what the reader opened.
   useEffect(() => {
-    setOpen(initiallyOpenFiles(files, initialExpansion));
+    setOpen(initiallyOpenFiles(filesRef.current, initialExpansion));
     setReveals({});
   }, [fileKey, initialExpansion]);
 
@@ -568,7 +571,7 @@ function VirtualRows({
         (foldId) => reveals[foldId],
         !!canStageHunk && !!onStageHunk,
       ),
-    [blocks, canStageHunk, fileId, onStageHunk, reveals],
+    [blocks, canStageHunk, onStageHunk, reveals],
   );
   const rowLayout = useMemo(() => layoutRows(rows), [rows]);
   const totalHeight = rowLayout.totalHeight;

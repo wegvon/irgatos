@@ -48,6 +48,10 @@ export function WorkingTreeDiff({ cwd, focusPath, focusKind }: Props) {
   const diffsRef = useRef(diffs);
   diffsRef.current = diffs;
 
+  // Loads start from the file in focus when the list loads; moving the
+  // focus later only scrolls.
+  const focusPathRef = useRef(focusPath);
+  focusPathRef.current = focusPath;
   useEffect(() => {
     if (!cwd || cwd === "~") {
       setFiles([]);
@@ -55,6 +59,7 @@ export function WorkingTreeDiff({ cwd, focusPath, focusKind }: Props) {
       return;
     }
 
+    const loadFirst = focusPathRef.current;
     let disposed = false;
     let generation = 0;
     setFiles(null);
@@ -71,7 +76,7 @@ export function WorkingTreeDiff({ cwd, focusPath, focusKind }: Props) {
           const entries = workingTreeDiffEntries(index.files, focusKind);
           const loadOrder = prioritizeWorkingTreeDiffEntries(
             entries,
-            focusPath,
+            loadFirst,
             focusKind,
           );
           await forEachConcurrent(

@@ -572,10 +572,11 @@ export function Composer({
     executionCwd,
     draftWorkspace && enabled && !busy,
   );
+  const draftCurrentBranch = draftBranches?.current;
   const resolvedWorktreeBase =
     worktreeBase && worktreeBase !== "HEAD"
       ? worktreeBase
-      : branch || draftBranches?.current || worktreeBase || undefined;
+      : branch || draftCurrentBranch || worktreeBase || undefined;
   const newChatWorktree = useSyncExternalStore(
     subscribeNewChatWorktree,
     loadNewChatWorktree,
@@ -589,11 +590,11 @@ export function Composer({
       newChatWorktree &&
       draftWorkspace &&
       workspaceMode === undefined &&
-      draftBranches?.current
+      draftCurrentBranch
     )
-      onWorkspaceModeChange?.("worktree", draftBranches.current);
+      onWorkspaceModeChange?.("worktree", draftCurrentBranch);
   }, [
-    draftBranches?.current,
+    draftCurrentBranch,
     draftWorkspace,
     newChatWorktree,
     onWorkspaceModeChange,
@@ -604,12 +605,12 @@ export function Composer({
       draftWorkspace &&
       workspaceMode === "worktree" &&
       worktreeBase === "HEAD" &&
-      draftBranches?.current
+      draftCurrentBranch
     ) {
-      onWorktreeBaseChange?.(draftBranches.current);
+      onWorktreeBaseChange?.(draftCurrentBranch);
     }
   }, [
-    draftBranches?.current,
+    draftCurrentBranch,
     draftWorkspace,
     onWorktreeBaseChange,
     workspaceMode,
@@ -1089,7 +1090,8 @@ export function Composer({
     [syncHasValue],
   );
   useEffect(() => {
-    const lifecycle = ++attachmentLifecycleRef.current;
+    attachmentLifecycleRef.current += 1;
+    const lifecycle = attachmentLifecycleRef.current;
     return () => {
       queueMicrotask(() => {
         if (attachmentLifecycleRef.current !== lifecycle) return;

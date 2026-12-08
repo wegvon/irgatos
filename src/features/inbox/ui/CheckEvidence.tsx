@@ -6,7 +6,12 @@ import { gitCommitFileDiff } from "../../../platform/tauri/fs";
 import type { GithubCheckDetails } from "../model/githubPrChecks";
 
 type Annotation = GithubCheckDetails["annotations"][number];
-type SourceCache = Map<string, Promise<string | null>>;
+/** File reads at one commit of one checkout. */
+type SourceCache = {
+  cwd: string;
+  headOid: string;
+  reads: Map<string, Promise<string | null>>;
+};
 
 /** Source previews share reads within a job and always use its checked commit. */
 export function CheckEvidence({
@@ -21,7 +26,10 @@ export function CheckEvidence({
   headOid: string;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const sources = useMemo<SourceCache>(() => new Map(), [cwd, headOid]);
+  const sources = useMemo<SourceCache>(
+    () => ({ cwd, headOid, reads: new Map() }),
+    [cwd, headOid],
+  );
   return (
     <div className="min-w-0 space-y-3">
       {(showAll ? annotations : annotations.slice(0, 5)).map(
@@ -79,7 +87,7 @@ function CheckAnnotation({
   useEffect(() => {
     if (!canRead) return;
     let active = true;
-    let request = sources.get(relative);
+    let request = sources.reads.get(relative);
     if (!request) {
       request = gitCommitFileDiff(cwd, headOid, relative)
         .then((file) =>
@@ -91,7 +99,7 @@ function CheckAnnotation({
             : null,
         )
         .catch(() => null);
-      sources.set(relative, request);
+      sources.reads.set(relative, request);
     }
     void request.then((text) => {
       if (active) setSource({ key: sourceKey, text });

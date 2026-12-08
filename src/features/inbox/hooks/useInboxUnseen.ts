@@ -108,8 +108,14 @@ export function useInboxActivity(
   const [workItems, setWorkItems] = useState<
     ReadonlyMap<string, GithubWorkItem>
   >(() => new Map());
-  const [linkedSeenRevision, setLinkedSeenRevision] = useState(0);
-  const [notificationRevision, setNotificationRevision] = useState(0);
+  // Readers of stored state, rewrapped on each change so the lists below
+  // read the store again.
+  const [linkedSeen, setLinkedSeen] = useState(() => ({
+    at: linkedSessionSeenAt,
+  }));
+  const [notificationPreferences, setNotificationPreferences] = useState(
+    () => ({ load: loadNotificationPreferences }),
+  );
   const entriesRef = useRef<ProjectSeenEntry[]>([]);
   const notifications = useRef(new InboxNotificationTracker());
   const sessionsRef = useRef(sessions);
@@ -140,7 +146,7 @@ export function useInboxActivity(
     const stopSeen = subscribeInboxSeen(applyUnseen);
     const stopPreferences = subscribeNotificationPreferences(() => {
       applyUnseen();
-      setNotificationRevision((revision) => revision + 1);
+      setNotificationPreferences({ load: loadNotificationPreferences });
     });
     return () => {
       stopSeen();
@@ -151,7 +157,7 @@ export function useInboxActivity(
   useEffect(
     () =>
       subscribeLinkedSessionSeen(() =>
-        setLinkedSeenRevision((revision) => revision + 1),
+        setLinkedSeen({ at: linkedSessionSeenAt }),
       ),
     [],
   );
@@ -317,11 +323,11 @@ export function useInboxActivity(
   }, [applyUnseen, cwd, recents]);
 
   const updates = useMemo(
-    () => linkedSessionUpdates(sessions, workItems, linkedSessionSeenAt),
-    [sessions, workItems, linkedSeenRevision],
+    () => linkedSessionUpdates(sessions, workItems, linkedSeen.at),
+    [sessions, workItems, linkedSeen],
   );
   const linkedIndicators = useMemo(() => {
-    const preferences = loadNotificationPreferences();
+    const preferences = notificationPreferences.load();
     return new Set(
       [...updates]
         .filter(([, update]) =>
@@ -332,7 +338,7 @@ export function useInboxActivity(
         )
         .map(([id]) => id),
     );
-  }, [updates, notificationRevision]);
+  }, [updates, notificationPreferences]);
   return {
     unseen,
     linkedSessionUpdates: updates,
