@@ -822,6 +822,7 @@ export function connectPhoneLink(
 ): () => void {
   // Imported lazily so tests of the model never load the window API.
   let stop = () => {};
+  let remote: RemoteHost | undefined;
   void import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => {
     const window = getCurrentWebviewWindow();
     if (window.label !== "main") return;
@@ -837,8 +838,9 @@ export function connectPhoneLink(
       get attach() {
         return deps().attach;
       },
+      // One host for the connection: it keeps the last good read and each chat's snapshot.
       get remote() {
-        return deps().remote;
+        return (remote ??= deps().remote);
       },
       emit: (events) => invoke("phone_link_emit", { events }),
       listening: () => invoke<boolean>("phone_link_listening"),
