@@ -93,8 +93,7 @@ struct Binding {
 
 const NONCE_HEX: usize = 8;
 const DIGEST_HEX: usize = 24;
-const STALE_CARD: &str =
-    "This approval card is out of date. Nothing was allowed; the agent asks again when it retries.";
+const STALE_CARD: &str = "card from an earlier version; nothing allowed";
 
 fn launch_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
@@ -126,8 +125,9 @@ impl Binding {
         }
     }
 
-    /// A request: its method, host, path and where each value goes; for the
-    /// chat, its method and host.
+    /// A request: all of it as written (method, host, URL with its query,
+    /// headers and body, placeholders unfilled) and where each value goes;
+    /// for the chat, its method and host.
     fn http(template: &http::Template) -> Self {
         let host = http::target_label(&template.target);
         let places: Vec<Value> = template
@@ -136,19 +136,27 @@ impl Binding {
             .map(|(name, places)| json!([name, places]))
             .collect();
         Self::new(
-            json!(["secrets.http", template.method, host, http::path(&template.url), places]),
+            json!([
+                "secrets.http",
+                template.method,
+                host,
+                template.url.trim(),
+                template.headers,
+                template.body,
+                template.body_is_json,
+                places
+            ]),
             json!(["secrets.http", template.method, host]),
         )
     }
 
-    /// A run: the resolved program, its exact arguments, the variables set
-    /// and whether stdin carries a value; for the chat, the program and its
-    /// arguments.
+    /// A run: the resolved program, its exact arguments, which value goes
+    /// into which variable and which one to stdin; for the chat, the
+    /// program and its arguments.
     fn run(program: &Path, template: &run::Template) -> Self {
         let program = program.to_string_lossy();
-        let vars: Vec<&str> = template.env.iter().map(|(var, _)| var.as_str()).collect();
         Self::new(
-            json!(["secrets.run", program, template.args, vars, template.stdin.is_some()]),
+            json!(["secrets.run", program, template.args, template.env, template.stdin]),
             json!(["secrets.run", program, template.args]),
         )
     }
@@ -1645,6 +1653,18 @@ fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String>
         .vault
         .get(&input.secret_id)?
         .ok_or("The secret is no longer in the vault")?;
+    // A card saved before approvals named their action allows nothing, but
+    // is settled rather than refused, so the agent's retry can put a fresh
+    // card in its place.
+    if ["once", "chat", "always"].contains(&input.answer.as_str())
+        && Binding::from_request_id(&input.request_id).is_none()
+    {
+        let target = input.program.as_deref().unwrap_or_default();
+        let mut entry = audit(&meta, "expired", "", "", target, STALE_CARD);
+        entry.session_id = Some(input.session_id);
+        let _ = loaded.vault.audit(&entry);
+        return Ok(());
+    }
     if let Some(program) = &input.program {
         return approve_program(
             loaded,
@@ -2421,22 +2441,74 @@ mod tests {
         assert!(waits(prepare(&mut loaded, &request("DELETE", "https://api.example.com/a"))));
         assert!(waits(prepare(&mut loaded, &request("GET", "https://other.example.com/a"))));
 
-        // A card from another launch, or an id that names nothing, allows nothing.
+        // A card saved by an earlier version, or an id that names nothing,
+        // settles without allowing anything, so a fresh card can follow.
         for stale in ["0123456789abcdef0123456789abcdef".to_string(), "zz".repeat(28)] {
-            let error = approve_core(
-                &mut loaded,
-                ApprovalInput {
-                    secret_id: meta.id.clone(),
-                    session_id: "chat-2".into(),
-                    answer: "once".into(),
-                    request_id: stale,
-                    program: None,
-                },
-            )
-            .unwrap_err();
-            assert!(error.contains("out of date"), "{error}");
+            for answer in ["once", "chat"] {
+                approve_core(
+                    &mut loaded,
+                    ApprovalInput {
+                        secret_id: meta.id.clone(),
+                        session_id: "chat-2".into(),
+                        answer: answer.into(),
+                        request_id: stale.clone(),
+                        program: None,
+                    },
+                )
+                .unwrap();
+            }
         }
         assert!(loaded.grants.iter().all(|(_, chat, _)| chat != "chat-2"));
+        assert!(waits(http_prepare(&mut loaded, "chat-2", &get_a, 2_000).unwrap()));
+        assert!(loaded.vault.audit_list(50).unwrap().iter().any(|e| e.outcome == "expired"));
+    }
+
+    #[test]
+    fn a_once_yes_covers_the_whole_request_as_written() {
+        let mut loaded = loaded();
+        let meta = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "API_TOKEN", "hosts": ["api.example.com"],
+                   "allowIn": ["header", "url", "body"], "policy": "ask", "value": "saved-FAKE-token"}),
+        );
+        let approved = json!({"method": "POST", "url": "https://api.example.com/items?dry_run=1",
+            "headers": {"Authorization": "Bearer {{secret:API_TOKEN}}"}, "json": {"name": "a"}});
+        let request_id = http_card(&mut loaded, "chat-1", &approved);
+        approve(&mut loaded, &meta, request_id, "once", None);
+        for changed in [
+            json!({"method": "POST", "url": "https://api.example.com/items?dry_run=0",
+                "headers": {"Authorization": "Bearer {{secret:API_TOKEN}}"}, "json": {"name": "a"}}),
+            json!({"method": "POST", "url": "https://api.example.com/items?dry_run=1",
+                "headers": {"Authorization": "Bearer {{secret:API_TOKEN}}", "X-Force": "1"}, "json": {"name": "a"}}),
+            json!({"method": "POST", "url": "https://api.example.com/items?dry_run=1",
+                "headers": {"Authorization": "Bearer {{secret:API_TOKEN}}"}, "json": {"name": "a", "admin": true}}),
+        ] {
+            assert!(waits(http_prepare(&mut loaded, "chat-1", &changed, 2_000).unwrap()), "{changed}");
+        }
+        assert!(matches!(http_prepare(&mut loaded, "chat-1", &approved, 2_000).unwrap(), Checked::Ready(_)));
+    }
+
+    #[test]
+    fn a_once_yes_for_a_run_fixes_which_value_goes_where() {
+        let mut loaded = loaded();
+        let a = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "KEY_A", "commands": ["tool"], "policy": "ask", "value": "FAKE-value-a"}),
+        );
+        let b = save(
+            &mut loaded,
+            json!({"persistent": true, "name": "KEY_B", "commands": ["tool"], "policy": "ask", "value": "FAKE-value-b"}),
+        );
+        let tool = |env: Value| {
+            run::template(serde_json::from_value(json!({"command": ["tool", "sync"], "env": env})).unwrap()).unwrap()
+        };
+        let approved = || tool(json!({"PUBLIC_ID": "{{secret:KEY_A}}", "PRIVATE_KEY": "{{secret:KEY_B}}"}));
+        let request_id = card(prepare_run(&mut loaded, "chat-1", approved()));
+        approve(&mut loaded, &a, request_id.clone(), "once", None);
+        approve(&mut loaded, &b, request_id, "once", None);
+        let swapped = tool(json!({"PUBLIC_ID": "{{secret:KEY_B}}", "PRIVATE_KEY": "{{secret:KEY_A}}"}));
+        assert!(waits(prepare_run(&mut loaded, "chat-1", swapped)));
+        assert!(matches!(prepare_run(&mut loaded, "chat-1", approved()), Checked::Ready(_)));
     }
 
     #[test]
