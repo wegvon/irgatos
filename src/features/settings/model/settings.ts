@@ -230,6 +230,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "ssh remote connect host server environment",
   },
   {
+    id: "memory-bear",
+    section: "connections",
+    label: "MemoryBear",
+    keywords: "memory long-term recall remember bellek hafıza irgat vps tailscale",
+  },
+  {
     id: "browser-access",
     section: "connections",
     label: "Browser access",

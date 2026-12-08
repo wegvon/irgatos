@@ -91,14 +91,16 @@ it("briefs the fresh session with recent turns word for word and earlier ones as
       "Done, it is in docs/release.md",
       T0,
     ),
-    ...turn("what is CI doing", "Two jobs are red on main", T0 + HOUR),
-    ...turn("fix the lint job", "Fixed and pushed in #712", T0 + 2 * HOUR),
+    ...turn("rename the repo", "Renamed it to irgatos", T0 + HOUR),
+    ...turn("bump node", "Node 22 is in", T0 + 2 * HOUR),
+    ...turn("what is CI doing", "Two jobs are red on main", T0 + 3 * HOUR),
+    ...turn("fix the lint job", "Fixed and pushed in #712", T0 + 4 * HOUR),
   ];
   const { rotation, brief } = planRotation(
     blocks,
     undefined,
     "context",
-    T0 + 3 * HOUR,
+    T0 + 5 * HOUR,
   );
   const text = brief("irgat-1");
   expect(text).toContain("<previous_conversation>");
@@ -109,9 +111,12 @@ it("briefs the fresh session with recent turns word for word and earlier ones as
   expect(text).toContain("Most recent, word for word:");
   expect(text).toContain("what is CI doing\n\nYou:\nTwo jobs are red on main");
   expect(text).toContain("fix the lint job\n\nYou:\nFixed and pushed in #712");
+  // The four most recent exchanges are carried word for word.
+  expect(text).toContain("rename the repo\n\nYou:\nRenamed it to irgatos");
+  expect(text).not.toContain("set up the release checklist\n\nYou:");
   expect(text).not.toContain("Read");
   expect(rotation.afterBlockId).toBe(blocks[blocks.length - 1].id);
-  expect(rotation.earlier).toHaveLength(3);
+  expect(rotation.earlier).toHaveLength(5);
 });
 
 it("remembers a completion report without overwriting the answer to the user's chat", () => {

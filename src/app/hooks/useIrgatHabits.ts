@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { ingestHabitReport } from "../../features/irgats/model/memoryBear";
 import { getCachedRateLimits } from "../../features/providers/model/rateLimitsCache";
 import type { RateLimitProvider } from "../../features/providers/model/rateLimits";
 import { nearLimitResetAt } from "../../features/quotas/model/usageReserve";
@@ -462,8 +463,16 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
 
       const report =
         outcome.status === "completed" ? habitReport(reply) : undefined;
-      if (report)
+      if (report) {
         host.post(irgatSessionId, habit, report, look.name, artifacts, cards);
+        void ingestHabitReport({
+          irgatId,
+          irgatName: look.name,
+          sessionId: irgatSessionId,
+          habitName: habit.name,
+          report,
+        });
+      }
       // Stopped by the user: not a failure, just a run that did not go on.
       const stoppedByUser =
         outcome.status === "cancelled" &&

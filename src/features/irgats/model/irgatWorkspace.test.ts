@@ -227,12 +227,13 @@ it("deletes the Irgat's chat before replacing it with an empty provider session"
   expect(loadIrgatRotation(current.id)).toBeUndefined();
   expect(
     planAgentContext(current.id, current.providerSessionId, files),
-  ).toEqual({ soul: true, memory: true });
+  ).toEqual({ soul: true, memory: true, state: true });
   expect(sessionOf(otherId)).toBe("other-irgat");
   expect(loadIrgatRotation("other-irgat")).toEqual(rotation);
   expect(planAgentContext("other-irgat", "other-provider", files)).toEqual({
     soul: false,
     memory: false,
+    state: false,
   });
 });
 

@@ -15,8 +15,12 @@ import {
   planAgentContext,
   irgatContext,
   irgatTurn,
+  liveStateBlocks,
+  patchMarkdownSection,
   recordAgentContext,
   resetIrgatDefaults,
+  STATE_MAX_BYTES,
+  STATE_REFRESH_TURNS,
 } from "./irgatFiles";
 
 beforeEach(() => {
@@ -44,17 +48,20 @@ it("hands a new native session everything, then nothing it already has", () => {
   expect(planAgentContext("chat", undefined, files())).toEqual({
     soul: true,
     memory: true,
+    state: true,
   });
   // The first turn is recorded before its reply names the provider session.
   recordAgentContext("chat", undefined, files());
   expect(planAgentContext("chat", "native-1", files())).toEqual({
     soul: false,
     memory: false,
+    state: false,
   });
   recordAgentContext("chat", "native-1", files());
   expect(planAgentContext("chat", "native-1", files())).toEqual({
     soul: false,
     memory: false,
+    state: false,
   });
 });
 
@@ -63,15 +70,18 @@ it("resends memory when it changed, and everything for a new session", () => {
   expect(planAgentContext("chat", "native-1", files("s1", "m2"))).toEqual({
     soul: false,
     memory: true,
+    state: false,
   });
   expect(planAgentContext("chat", "native-1", files("s2", "m1"))).toEqual({
     soul: true,
     memory: true,
+    state: true,
   });
   // A model switch or a rotated session starts a different native session.
   expect(planAgentContext("chat", "native-2", files())).toEqual({
     soul: true,
     memory: true,
+    state: true,
   });
 });
 
@@ -85,11 +95,13 @@ it("refreshes standing rules in an existing conversation after a context upgrade
   expect(planAgentContext("chat", "native-1", files())).toEqual({
     soul: true,
     memory: true,
+    state: true,
   });
   recordAgentContext("chat", "native-1", files());
   expect(planAgentContext("chat", "native-1", files())).toEqual({
     soul: false,
     memory: false,
+    state: false,
   });
 });
 
@@ -252,4 +264,91 @@ it("puts what the app adds ahead of the user's message, marked as its own", () =
     turn.indexOf("what is this"),
   );
   expect(turn.endsWith("</irgat_context>\n\nwhat is this")).toBe(true);
+});
+
+it("patches one STATE.md section and leaves the others alone", () => {
+  const doc = "# State\n\n## Servers\n- web-1: up\n\n### Old\n- note\n\n## Deploys\n- v1\n";
+  expect(patchMarkdownSection(doc, "Servers", "- web-1: down\n- web-2: up")).toBe(
+    "# State\n\n## Servers\n\n- web-1: down\n- web-2: up\n\n## Deploys\n- v1\n",
+  );
+  expect(patchMarkdownSection(doc, "## deploys", "- v2")).toBe(
+    "# State\n\n## Servers\n- web-1: up\n\n### Old\n- note\n\n## Deploys\n\n- v2\n",
+  );
+  expect(patchMarkdownSection(doc, "Incidents", "- none")).toBe(`${doc}\n## Incidents\n\n- none\n`);
+  expect(patchMarkdownSection("", "Servers", "- a")).toBe("## Servers\n\n- a\n");
+  expect(patchMarkdownSection(doc, "Servers", "")).toBe("# State\n\n## Deploys\n- v1\n");
+  // A heading inside a code block is not a section.
+  const fenced = "## Notes\n```\n## Servers\n```\n";
+  expect(patchMarkdownSection(fenced, "Servers", "- a")).toBe(`${fenced}\n## Servers\n\n- a\n`);
+  expect(patchMarkdownSection("", "Keys", "password: hunter2")).not.toContain("hunter2");
+  expect(() => patchMarkdownSection(doc, "  ", "x")).toThrow("section");
+});
+
+it("hands STATE.md and PLAYBOOK.md when they change and again every so many turns", () => {
+  const live = (stateHash = "st1", playbookHash = "pb1") => ({
+    ...files(),
+    stateHash,
+    playbookHash,
+  });
+  recordAgentContext("chat", "native-1", live());
+  const quiet = planAgentContext("chat", "native-1", live());
+  expect(quiet).toEqual({ soul: false, memory: false, state: false });
+  expect(planAgentContext("chat", "native-1", live("st2"))).toMatchObject({
+    state: true,
+  });
+  expect(planAgentContext("chat", "native-1", live("st1", "pb2"))).toMatchObject({
+    state: true,
+  });
+  expect(
+    planAgentContext("chat", "native-1", live(), { refreshLiveState: true }),
+  ).toMatchObject({ state: true });
+  for (let turn = 1; turn < STATE_REFRESH_TURNS; turn++) {
+    recordAgentContext("chat", "native-1", live(), quiet);
+    const plan = planAgentContext("chat", "native-1", live(), {
+      contextRatio: 0.2,
+    });
+    expect(plan.state).toBe(turn >= STATE_REFRESH_TURNS);
+    // Half full: handed again sooner.
+    expect(
+      planAgentContext("chat", "native-1", live(), { contextRatio: 0.6 })
+        .state,
+    ).toBe(turn >= 4);
+  }
+  recordAgentContext("chat", "native-1", live(), quiet);
+  const due = planAgentContext("chat", "native-1", live());
+  expect(due.state).toBe(true);
+  recordAgentContext("chat", "native-1", live(), due);
+  expect(planAgentContext("chat", "native-1", live()).state).toBe(false);
+});
+
+it("carries STATE.md and PLAYBOOK.md as their own blocks when they have text", () => {
+  const look = { name: "Ops", mascot: "skull", color: "#fff", projects: [] };
+  const withLive = {
+    ...files(),
+    state: "## Servers\n- web-1: up",
+    stateHash: "st",
+    playbook: "## Deploy\n1. Check CI first",
+    playbookHash: "pb",
+  };
+  const full = irgatContext(look, withLive, { soul: true, memory: true, state: true });
+  expect(full).toContain("<state_rules>");
+  expect(full).toContain("app state.patch");
+  expect(full).toContain("app playbook.update");
+  expect(full).toContain("only when the user asks for or approves the change");
+  expect(full).toContain("<live_state>\n");
+  expect(full).toContain("- web-1: up");
+  expect(full).toContain("<playbook>\n");
+  expect(full).toContain("1. Check CI first");
+  const stateOnly = irgatContext(look, withLive, { soul: false, memory: false, state: true });
+  expect(stateOnly).not.toContain("<memory>");
+  expect(stateOnly).toContain("<live_state>");
+  expect(irgatContext(look, { ...files(), state: " ", playbook: "" }, {
+    soul: false,
+    memory: false,
+    state: true,
+  })).toBe("");
+  const long = "- line\n".repeat(5_000);
+  const cut = liveStateBlocks({ state: long, playbook: "" })[0];
+  expect(new TextEncoder().encode(cut).length).toBeLessThan(STATE_MAX_BYTES + 400);
+  expect(cut).toContain("longer than what loads");
 });

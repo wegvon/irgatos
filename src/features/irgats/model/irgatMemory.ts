@@ -200,21 +200,56 @@ export type MemoryHit = { file: string; line: string; date?: string };
 
 /** Words too common to say anything about which note a question is after. */
 const STOPWORDS = new Set(
-  "the and for are was were with that this what when where which who how why did does have has had you your our not but can will from into about there their them then than just any all its it's".split(
+  "the and for are was were with that this what when where which who how why did does have has had you your our not but can will from into about there their them then than just any all its it's bir icin ile gibi daha olan var yok nasil neden nerede hangi kadar sonra once ama veya her cok sey".split(
     " ",
   ),
 );
 
+/**
+ * Lowercase without diacritics, Turkish letters folded to ASCII (ğ→g, ş→s,
+ * ı/İ→i, ö→o, ü→u, ç→c), so a query typed either way finds the note.
+ */
+export function foldText(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/ı/g, "i")
+    .toLowerCase();
+}
+
 function queryWords(query: string): string[] {
   return [
     ...new Set(
-      query
-        .toLowerCase()
+      foldText(query)
         .split(/[^\p{L}\p{N}_.-]+/u)
         .map((word) => word.replace(/^[.-]+|[.-]+$/g, ""))
         .filter((word) => word.length >= 3 && !STOPWORDS.has(word)),
     ),
   ];
+}
+
+/** Shortest word that matches by its stem rather than in full. */
+const STEM_MIN = 4;
+/** Letters a suffix may change at the end of a shared stem (kitap, kitabı). */
+const STEM_SLACK = 2;
+
+/**
+ * Two words share a stem when they agree on at least four letters and
+ * differ only past the shorter one's last couple: sunucu ↔ sunucumuz,
+ * kurulum ↔ kurulumu, deploy ↔ deployed.
+ */
+export function sameStem(a: string, b: string): boolean {
+  if (a.length < STEM_MIN || b.length < STEM_MIN) return false;
+  let shared = 0;
+  const max = Math.min(a.length, b.length);
+  while (shared < max && a[shared] === b[shared]) shared++;
+  return shared >= STEM_MIN && shared >= max - STEM_SLACK;
+}
+
+/** 1 for the word in the line, a little less for a word sharing its stem. */
+function wordScore(word: string, folded: string, tokens: string[]): number {
+  if (folded.includes(word)) return 1;
+  return tokens.some((token) => sameStem(word, token)) ? 0.8 : 0;
 }
 
 /** `2026-10-01`, or a span back from `today`: `7d`, `24h`, `2w`. */
@@ -234,8 +269,9 @@ export function sinceDate(value: string, today: Date): string {
 
 /**
  * Lines across the agent's memory that share words with `query`, best first.
- * A long query needs two of its words on a line, so common words alone do
- * not drag in half the file. Newer entries win ties.
+ * Turkish letters fold and words match by stem, so "sunucu kurulumu" finds
+ * "Sunucumuzun kurulumu". A long query needs two of its words on a line, so
+ * common words alone do not drag in half the file. Newer entries win ties.
  */
 export function searchMemory(
   files: { file: string; text: string }[],
@@ -252,9 +288,12 @@ export function searchMemory(
       if (!line.trim() || line.startsWith("# ")) continue;
       const date = line.match(DATED)?.[1];
       if (options.since && (!date || date < options.since)) continue;
-      const lower = line.toLowerCase();
-      const score = words.filter((word) => lower.includes(word)).length;
-      if (score < needed) continue;
+      const folded = foldText(line);
+      const tokens = folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      const scores = words.map((word) => wordScore(word, folded, tokens));
+      const matched = scores.filter((score) => score > 0).length;
+      if (matched < needed) continue;
+      const score = scores.reduce((sum, value) => sum + value, 0);
       hits.push({ file, line, ...(date ? { date } : {}), score });
     }
   }

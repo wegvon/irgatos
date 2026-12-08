@@ -95,7 +95,10 @@ import {
 } from "../../irgats/model/habitGuards";
 import {
   memoryWithinBudget,
+  patchMarkdownSection,
   IrgatFileConflict,
+  PLAYBOOK_MAX_BYTES,
+  STATE_MAX_BYTES,
   type AgentFilePath,
   type IrgatFiles,
 } from "../../irgats/model/irgatFiles";
@@ -105,6 +108,7 @@ import {
   fitMemoryBudget,
   memoryDate,
   memoryEntry,
+  redactSecrets,
   removeMemoryEntry,
   searchMemory,
   sinceDate,
@@ -248,6 +252,19 @@ export type AgentAppHost = {
     ): Promise<T>;
   };
   agentFiles(irgatId: string): Promise<IrgatFiles>;
+  /**
+   * What MemoryBear recalls for memory.search: null while it is off, an
+   * error when it cannot be reached.
+   */
+  memoryBear?(
+    irgatId: string,
+    query: string,
+    deep: boolean,
+  ): Promise<
+    | { answer: string | null; teamAnswer: string | null; items: unknown[] }
+    | { error: string }
+    | null
+  >;
   readAgentFile(
     irgatId: string,
     path: AgentFilePath,
@@ -334,10 +351,15 @@ const FIELDS = new Map<string, readonly string[]>([
   ["soul.read", []],
   ["soul.update", ["text", "expectedHash"]],
   ["memory.read", ["topic", "team"]],
-  ["memory.search", ["query", "since", "team"]],
+  ["memory.search", ["query", "since", "team", "deep"]],
   ["memory.add", ["fact", "topic", "until", "team"]],
   ["memory.replace", ["find", "fact", "topic", "until", "team"]],
   ["memory.remove", ["find", "topic", "team"]],
+  ["state.read", []],
+  ["state.update", ["text", "expectedHash"]],
+  ["state.patch", ["section", "body"]],
+  ["playbook.read", []],
+  ["playbook.update", ["text", "expectedHash"]],
   ["habits.list", []],
   [
     "habits.add",
@@ -722,7 +744,7 @@ async function editAgentFile<T>(
   for (let attempt = 0; ; attempt++) {
     const current = await host.readAgentFile(irgatId, path);
     const fallback =
-      current.text == null && path !== "MEMORY.md"
+      current.text == null && path.startsWith("memory/")
         ? `# ${path.slice("memory/".length, -".md".length)}\n\n`
         : "";
     const next = edit(current.text ?? fallback);
@@ -803,24 +825,58 @@ async function handleMemory(
               host.now?.() ?? new Date(),
             );
       const files = await host.agentFiles(irgatId);
+      const loaded: Partial<Record<AgentFilePath, string>> = {
+        "MEMORY.md": files.memory,
+        "STATE.md": files.state ?? "",
+        "PLAYBOOK.md": files.playbook ?? "",
+      };
       const paths: AgentFilePath[] = [
         "MEMORY.md",
+        "STATE.md",
+        "PLAYBOOK.md",
         ...files.topics.map((topic) => `memory/${topic}.md` as const),
         "memory/archive.md",
       ];
+      // MemoryBear runs alongside the local search and never fails it.
+      const bear =
+        query.trim() && host.memoryBear
+          ? host
+              .memoryBear(irgatId, query, input.deep === true)
+              .catch((error: unknown) => ({
+                error: error instanceof Error ? error.message : String(error),
+              }))
+          : Promise.resolve(null);
       const texts = await Promise.all(
         paths.map(async (file) => ({
           file,
           text:
-            file === "MEMORY.md"
-              ? files.memory
-              : ((await host.readAgentFile(irgatId, file)).text ?? ""),
+            loaded[file] ??
+            ((await host.readAgentFile(irgatId, file)).text ?? ""),
         })),
       );
       const hits = searchMemory(texts, query, { since });
-      return hits.length
-        ? { hits }
-        : { hits, note: "Nothing in memory matches. It may never have been saved." };
+      const memoryBear = await bear;
+      const recalled =
+        !!memoryBear &&
+        !("error" in memoryBear) &&
+        !!(memoryBear.answer || memoryBear.teamAnswer || memoryBear.items.length);
+      return {
+        hits,
+        ...(memoryBear
+          ? {
+              memoryBear:
+                "error" in memoryBear
+                  ? {
+                      error: memoryBear.error,
+                      note: "MemoryBear could not be reached; these are local results only.",
+                    }
+                  : memoryBear,
+            }
+          : {}),
+        ...(hits.length || recalled
+          ? {}
+          : { note: "Nothing in memory matches. It may never have been saved." }),
+      };
     }
     case "memory.read": {
       if (path !== "MEMORY.md") {
@@ -864,6 +920,77 @@ async function handleMemory(
         return { text: next.text, result: next.removed };
       });
       return { file: path, removed };
+    }
+  }
+  throw new Error(`Unknown app action: ${action}`);
+}
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * STATE.md (live inventory and status) and PLAYBOOK.md (procedures and
+ * safety rules). Both are the Irgat's own; a playbook changes only from its
+ * own conversation, where the user can ask for or approve the change.
+ */
+async function handleLiveFile(
+  source: Session,
+  action: string,
+  input: Record<string, unknown>,
+  host: AgentAppHost,
+): Promise<unknown> {
+  const kind = action.startsWith("state.") ? "state" : "playbook";
+  const path: AgentFilePath = kind === "state" ? "STATE.md" : "PLAYBOOK.md";
+  const max = kind === "state" ? STATE_MAX_BYTES : PLAYBOOK_MAX_BYTES;
+  const irgatId = host.irgatOf?.(source.id)?.id;
+  if (!irgatId) throw new Error(`${path} belongs to the Irgat's conversation`);
+  const fit = (text: string) => {
+    if (utf8Bytes(text) > max)
+      throw new Error(
+        `${path} must stay under ${max / 1024} KB so it loads in full; move older detail into memory topics.`,
+      );
+    return text;
+  };
+  switch (action) {
+    case "state.read":
+    case "playbook.read": {
+      const file = await host.readAgentFile(irgatId, path);
+      return { file: path, text: file.text ?? "", hash: file.hash };
+    }
+    case "state.update":
+    case "playbook.update": {
+      if (kind === "playbook" && !host.isIrgat(source.id))
+        throw new Error(
+          "Only a Irgat's own conversation can change its playbook, and only when the user asks for or approves the change",
+        );
+      if (typeof input.text !== "string")
+        throw new Error("text must be the complete Markdown");
+      const expectedHash = requiredString(input.expectedHash, "expectedHash", 128);
+      const text = fit(redactSecrets(input.text));
+      try {
+        const hash = await host.writeAgentFile(irgatId, path, text, expectedHash);
+        return { file: path, updated: true, hash };
+      } catch (error) {
+        if (error instanceof IrgatFileConflict)
+          throw new Error(
+            `${path} changed since you read it. Run ${kind}.read and reapply your change to the current text before calling ${kind}.update again.`,
+          );
+        throw error;
+      }
+    }
+    case "state.patch": {
+      const section = requiredString(input.section, "section", 120);
+      if (typeof input.body !== "string")
+        throw new Error("body must be the section's Markdown (empty removes it)");
+      const body = input.body;
+      fit(body);
+      const removed = !body.trim();
+      await editAgentFile(host, irgatId, path, (text) => ({
+        text: fit(patchMarkdownSection(text, section, body)),
+        result: undefined,
+      }));
+      return { file: path, section, ...(removed ? { removed: true } : { patched: true }) };
     }
   }
   throw new Error(`Unknown app action: ${action}`);
@@ -1497,6 +1624,8 @@ export async function handleAgentApp(
     return handleSoul(source, action, input, host);
   if (action.startsWith("memory."))
     return handleMemory(source, action, input, host);
+  if (action.startsWith("state.") || action.startsWith("playbook."))
+    return handleLiveFile(source, action, input, host);
   if (action.startsWith("habits."))
     return handleHabits(source, action, input, host);
   if (action === "chat.card") {

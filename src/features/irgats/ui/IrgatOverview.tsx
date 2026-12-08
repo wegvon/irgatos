@@ -9,7 +9,9 @@ import {
 import { useDeveloperMode } from "../../settings/model/displayPrefs";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
+  Activity,
   Artifacts,
+  CheckList,
   Clock,
   DashboardSquare,
   File,
@@ -23,7 +25,10 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
+  StickyNote,
 } from "../../../shared/ui/icons";
+import type { IrgatFiles } from "../model/irgatFiles";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import type { ArtifactCard } from "../../artifacts/artifacts";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
@@ -42,7 +47,13 @@ import {
 } from "../model/overviewSections";
 import { HabitPage } from "./HabitPage";
 import { NewHabitPage } from "./NewHabitPage";
-import { MemoryPage, SoulPage, useIrgatFiles } from "./IrgatFilePages";
+import {
+  MemoryPage,
+  PlaybookPage,
+  SoulPage,
+  StatePage,
+  useIrgatFiles,
+} from "./IrgatFilePages";
 import { IrgatSettings, type IrgatSettingsControls } from "./IrgatSettings";
 import {
   confirmHabitRemoval,
@@ -119,7 +130,9 @@ type Route =
   | { kind: "new-habit" }
   | { kind: "habit"; id: string }
   | { kind: "soul" }
-  | { kind: "memory" };
+  | { kind: "memory" }
+  | { kind: "state" }
+  | { kind: "playbook" };
 
 function sameRoute(a: Route | undefined, b: Route): boolean {
   if (!a || a.kind !== b.kind) return false;
@@ -272,6 +285,24 @@ export function IrgatOverview({
         {
           key: "memory",
           node: <MemoryPage irgatId={irgatId} files={files} onBack={back} />,
+        },
+      ];
+    if (route.kind === "state")
+      return [
+        {
+          key: "state",
+          node: (
+            <StatePage irgatId={irgatId} agent={agent} files={files} onBack={back} />
+          ),
+        },
+      ];
+    if (route.kind === "playbook")
+      return [
+        {
+          key: "playbook",
+          node: (
+            <PlaybookPage irgatId={irgatId} agent={agent} files={files} onBack={back} />
+          ),
         },
       ];
     if (route.kind === "new-habit")
@@ -604,19 +635,24 @@ export function IrgatOverview({
                 </EmptyState>
               }
             />
-          ) : tab !== "documents" ? null : documents.length ? (
-            <ul className="flex flex-col gap-px">
-              {[...documents].reverse().map((card) => (
-                <li key={card.id}>
-                  <DocumentRow card={card} onOpen={onOpenDocument} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState icon={File}>
-              Ask {agent.name} to write something up, like a plan or a summary,
-              and it shows up here.
-            </EmptyState>
+          ) : tab !== "documents" ? null : (
+            <>
+              <IrgatFileRows files={files} onOpen={(kind) => push({ kind })} />
+              {documents.length ? (
+                <ul className="flex flex-col gap-px">
+                  {[...documents].reverse().map((card) => (
+                    <li key={card.id}>
+                      <DocumentRow card={card} onOpen={onOpenDocument} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState icon={File}>
+                  Ask {agent.name} to write something up, like a plan or a
+                  summary, and it shows up here.
+                </EmptyState>
+              )}
+            </>
           )}
         </div>
       </PanelStack>
@@ -865,5 +901,58 @@ function IrgatAgentTree({
       onOpenSession={onOpenSession}
       onRetry={onRetry}
     />
+  );
+}
+
+const IRGAT_FILE_ROWS = [
+  { kind: "soul", label: "Soul", file: "SOUL.md", icon: Sparkles },
+  { kind: "memory", label: "Memory", file: "MEMORY.md", icon: StickyNote },
+  { kind: "state", label: "State", file: "STATE.md", icon: Activity },
+  { kind: "playbook", label: "Playbook", file: "PLAYBOOK.md", icon: CheckList },
+] as const;
+
+/** The Irgat's own files, above the documents it wrote. */
+function IrgatFileRows({
+  files,
+  onOpen,
+}: {
+  files: IrgatFiles | undefined;
+  onOpen: (kind: (typeof IRGAT_FILE_ROWS)[number]["kind"]) => void;
+}) {
+  const summary = (kind: (typeof IRGAT_FILE_ROWS)[number]["kind"]) => {
+    if (!files) return "Loading…";
+    const text = (files[kind] ?? "").trim();
+    if (!text) return kind === "state" || kind === "playbook" ? "Empty" : "";
+    const lines = text.split("\n").filter((line) => line.trim()).length;
+    return lines === 1 ? "1 line" : `${lines} lines`;
+  };
+  return (
+    <ul className="mb-2 flex flex-col gap-px border-b border-stroke pb-2" data-irgat-files>
+      {IRGAT_FILE_ROWS.map(({ kind, label, file, icon: Icon }) => (
+        <li key={kind}>
+          <button
+            type="button"
+            aria-label={`Open ${label}`}
+            onClick={() => onOpen(kind)}
+            className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-content/5"
+          >
+            <span
+              aria-hidden
+              className="grid size-7 shrink-0 place-items-center rounded-md bg-content/6 text-content/60"
+            >
+              <Icon className="size-3.5" strokeWidth={1.75} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[12px] leading-5 text-content/85">
+                {label}
+              </span>
+              <span className="truncate text-[11px] leading-4 text-content/40">
+                {[file, summary(kind)].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
