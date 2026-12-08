@@ -1,4 +1,5 @@
 import {
+  attachClaudeTurn,
   bindClaudeSession,
   cancelClaudeTurn,
   compactClaudeContext,
@@ -29,6 +30,7 @@ export const claudeAdapter: HarnessAdapter = {
   id: "claude",
   live: true,
   sendTurn: sendClaudeTurn,
+  attachTurn: attachClaudeTurn,
   compactContext: compactClaudeContext,
   forkSession: forkClaudeSession,
   steerTurn: steerClaudeTurn,

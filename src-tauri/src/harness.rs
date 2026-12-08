@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
@@ -154,9 +154,12 @@ fn antigravity_args() -> Vec<String> {
 
 struct LiveChild {
     cwd: PathBuf,
-    stdin: Mutex<ChildStdin>,
+    stdin: Mutex<Box<dyn Write + Send>>,
     pid: u32,
     account: Option<HarnessAccount>,
+    /// Set for a kept agent (see `kept`): stops this app's readers without
+    /// ending the agent, which a later app may take over.
+    kept: Option<Arc<AtomicBool>>,
 }
 
 struct LiveSse {
@@ -299,12 +302,35 @@ impl HarnessHost {
     }
 
     pub(crate) fn kill_all(&self) {
-        let kids: Vec<Arc<LiveChild>> = {
+        self.kill_all_but(&HashSet::new(), None);
+    }
+
+    /// Ends every agent except kept ones in `keep`, which go on working for
+    /// the next app to take over. Kept agents that are not spared are ended
+    /// and forgotten, so nothing waits for them.
+    pub(crate) fn kill_all_but(&self, keep: &HashSet<String>, app: Option<&AppHandle>) {
+        let all: Vec<(String, Arc<LiveChild>)> = {
             let mut inner = self.lock_inner();
             self.kill_all_gen.fetch_add(1, Ordering::SeqCst);
-            inner.children.drain().map(|(_, child)| child).collect()
+            inner.children.drain().collect()
         };
         self.stop_all_sse();
+        let mut kids = Vec::new();
+        for (session_id, live) in all {
+            match &live.kept {
+                Some(stop) if keep.contains(&session_id) => {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Some(stop) => {
+                    stop.store(true, Ordering::SeqCst);
+                    if let Some(dir) = app.and_then(|app| crate::kept::dir(app, &session_id)) {
+                        crate::kept::discard_dir(&dir);
+                    }
+                    kids.push(live);
+                }
+                None => kids.push(live),
+            }
+        }
         let pids: Vec<u32> = kids.iter().map(|live| live.pid).collect();
         // Drop stdin before signaling so ACP CLIs that watch the pipe can exit.
         drop(kids);
@@ -962,6 +988,7 @@ pub fn harness_spawn(
     binary_path: Option<String>,
     codex_store: Option<String>,
     devin_ask_edits: Option<bool>,
+    keep: Option<bool>,
 ) -> Result<u32, String> {
     let workdir = expand_home(&cwd);
     if !workdir.is_dir() {
@@ -989,14 +1016,46 @@ pub fn harness_spawn(
         terminate(prev.pid);
     }
 
-    let mut cmd = Command::new(&command);
-    cmd.args(&devin_config)
-        .args(&args)
-        .current_dir(&workdir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    // Only Claude Code chats are kept running across restarts: the app knows
+    // how to take a Claude turn over again (see `kept`).
+    #[cfg(unix)]
+    let kept = match keep {
+        Some(true) if binary_provider.as_deref() == Some("claude") => {
+            Some(crate::kept::prepare(&app, &session_id)?)
+        }
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let kept: Option<crate::kept::Files> = {
+        let _ = keep;
+        None
+    };
+    let mut cmd = match &kept {
+        Some(files) => crate::kept::command(files, &command),
+        None => Command::new(&command),
+    };
+    cmd.args(&devin_config).args(&args).current_dir(&workdir);
+    if kept.is_some() {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    } else {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
     prepare_child(&mut cmd, &command);
+    if let Some(files) = &kept {
+        // Launchd owns a kept agent once this app is gone; the next app must
+        // not reap it as an orphan of this one.
+        cmd.env(HARNESS_PARENT_ENV, "1")
+            .env(KEPT_ENV, "1")
+            .env(
+                crate::control::ENDPOINT_FILE_ENV,
+                crate::control::endpoint_file(&app).unwrap_or_default(),
+            );
+        let _ = files;
+    }
     for (key, value) in crate::worktree_lifecycle::session_env(&workdir) {
         cmd.env(key, value);
     }
@@ -1024,6 +1083,11 @@ pub fn harness_spawn(
     };
 
     crate::control::configure_child(&app, &session_id, &mut cmd);
+    if let Some(files) = &kept {
+        if let Some(token) = crate::control::app_token(&app, &session_id) {
+            files.save_token(&token);
+        }
+    }
     crate::lightpanda::configure_child(&app, &mut cmd);
     crate::commit_guard::configure_child(&app, &mut cmd);
     crate::send_guard::configure_child(&mut cmd);
@@ -1040,6 +1104,41 @@ pub fn harness_spawn(
         spawn_managed(&mut cmd).map_err(|e| format!("Failed to start {command}: {e}"))?;
     let pid = child.id();
 
+    if let Some(files) = kept {
+        files.save_pid(pid);
+        let stdin = match crate::kept::Input::open(&files) {
+            Ok(input) => input,
+            Err(e) => {
+                terminate(pid);
+                crate::kept::discard_dir(&files.dir);
+                return Err(format!("Failed to open harness stdin: {e}"));
+            }
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(LiveChild {
+            cwd: workdir.clone(),
+            stdin: Mutex::new(Box::new(stdin)),
+            pid,
+            account,
+            kept: Some(stop.clone()),
+        });
+        if let Some(rejected) = host.install_spawn(session_id.clone(), epoch, kill_all, live) {
+            terminate(rejected.pid);
+            crate::kept::discard_dir(&files.dir);
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Err(SPAWN_CANCELLED.to_string());
+        }
+        // While this app lives the shell is its child: reap it. The exit is
+        // reported from the output reader, which also serves a later app.
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        follow_kept(app, session_id, pid, files, 0, 0, stop);
+        return Ok(pid);
+    }
+
     let stdin = child
         .stdin
         .take()
@@ -1055,9 +1154,10 @@ pub fn harness_spawn(
 
     let live = Arc::new(LiveChild {
         cwd: workdir.clone(),
-        stdin: Mutex::new(stdin),
+        stdin: Mutex::new(Box::new(stdin)),
         pid,
         account,
+        kept: None,
     });
     if let Some(rejected) = host.install_spawn(session_id.clone(), epoch, kill_all, live) {
         // A kill, or a newer spawn, won the race while this one was forking.
@@ -1142,6 +1242,184 @@ pub fn harness_spawn(
     });
 
     Ok(pid)
+}
+
+const KEPT_ENV: &str = "IRGAT_KEPT";
+
+/// Reads a kept agent's output and stderr for this app, and reports its exit
+/// once it ends. `stop` hands the agent on to a later app instead.
+fn follow_kept(
+    app: AppHandle,
+    session_id: String,
+    pid: u32,
+    files: crate::kept::Files,
+    out_from: u64,
+    err_from: u64,
+    stop: Arc<AtomicBool>,
+) {
+    let stdout_app = app.clone();
+    let stdout_id = session_id.clone();
+    let (stdout_tx, stdout_drained) = spawn_output_batcher(move |lines| {
+        let _ = stdout_app.emit(
+            STDOUT_EVENT,
+            HarnessLines {
+                session_id: stdout_id.clone(),
+                lines,
+            },
+        );
+    });
+
+    let stderr_app = app.clone();
+    let stderr_id = session_id.clone();
+    let stderr_files = files.clone();
+    let stderr_stop = stop.clone();
+    thread::spawn(move || {
+        let check = stderr_files.clone();
+        crate::kept::follow(
+            stderr_files.err(),
+            err_from,
+            stderr_stop,
+            move || crate::kept::ended(&check, pid),
+            |line| {
+                let _ = stderr_app.emit(
+                    STDERR_EVENT,
+                    HarnessLine {
+                        session_id: stderr_id.clone(),
+                        line,
+                    },
+                );
+                true
+            },
+        );
+    });
+
+    thread::spawn(move || {
+        let check = files.clone();
+        crate::kept::follow(
+            files.out(),
+            out_from,
+            stop.clone(),
+            move || crate::kept::ended(&check, pid),
+            crate::kept::sender(stdout_tx),
+        );
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = stdout_drained.recv_timeout(OUTPUT_DRAIN_WAIT);
+        let code = files.exit_code().flatten();
+        if let Some(host) = app.try_state::<HarnessHost>() {
+            if host.remove_if_pid(&session_id, pid).is_some() {
+                host.stop_sse(&session_id);
+            }
+        }
+        // A newer agent for this chat may already own the folder.
+        if files.saved_pid() == Some(pid) {
+            crate::kept::discard_dir(&files.dir);
+        }
+        let _ = app.emit(
+            EXIT_EVENT,
+            HarnessExit {
+                session_id,
+                code,
+                pid,
+            },
+        );
+    });
+}
+
+impl HarnessHost {
+    fn has_child(&self, session_id: &str) -> bool {
+        self.lock_inner().children.contains_key(session_id)
+    }
+}
+
+/// After launch, end the kept chats no window took over (see `kept`).
+pub(crate) fn sweep_unclaimed_kept(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(crate::kept::UNCLAIMED_AFTER);
+        let Some(host) = app.try_state::<HarnessHost>() else {
+            return;
+        };
+        crate::kept::sweep_unclaimed(&app, |id| host.has_child(id));
+    });
+}
+
+pub(crate) fn pid_alive(pid: u32) -> bool {
+    process_alive(pid)
+}
+
+pub(crate) fn terminate_kept(pid: u32) {
+    terminate(pid);
+}
+
+#[tauri::command]
+pub fn harness_kept_list(app: AppHandle) -> Vec<crate::kept::KeptChat> {
+    crate::kept::list(&app)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptAttach {
+    pid: u32,
+    /// What the previous app wrote to the agent during this turn.
+    inputs: Vec<String>,
+}
+
+/// Takes over a Claude chat a previous app left running: its output from the
+/// start of the current turn arrives as ordinary harness lines, then live.
+#[tauri::command]
+pub fn harness_reattach(
+    app: AppHandle,
+    host: State<'_, HarnessHost>,
+    session_id: String,
+) -> Result<KeptAttach, String> {
+    let resume = crate::kept::resume(&app, &session_id)?;
+    let stdin = crate::kept::Input::open(&resume.files)
+        .map_err(|e| format!("Could not reach the running chat: {e}"))?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (epoch, kill_all, prev) = host.begin_spawn(&session_id);
+    if let Some(prev) = prev {
+        if prev.pid != resume.pid {
+            terminate(prev.pid);
+        } else if let Some(stop) = &prev.kept {
+            // The window reloaded under a running app: its readers hand over.
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let live = Arc::new(LiveChild {
+        cwd,
+        stdin: Mutex::new(Box::new(stdin)),
+        pid: resume.pid,
+        account: None,
+        kept: Some(stop.clone()),
+    });
+    if host.install_spawn(session_id.clone(), epoch, kill_all, live).is_some() {
+        return Err(SPAWN_CANCELLED.to_string());
+    }
+    let err_from = std::fs::metadata(resume.files.err())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    follow_kept(
+        app,
+        session_id,
+        resume.pid,
+        resume.files,
+        resume.out_from,
+        err_from,
+        stop,
+    );
+    Ok(KeptAttach {
+        pid: resume.pid,
+        inputs: resume.inputs,
+    })
+}
+
+/// Ends a kept chat nothing will take over.
+#[tauri::command(async)]
+pub fn harness_kept_discard(app: AppHandle, session_id: String) {
+    crate::kept::discard(&app, &session_id);
 }
 
 pub(crate) fn provider_account_dir(
@@ -3390,9 +3668,10 @@ mod tests {
         (
             Arc::new(LiveChild {
                 cwd: PathBuf::from("/test"),
-                stdin: Mutex::new(stdin),
+                stdin: Mutex::new(Box::new(stdin)),
                 pid,
                 account: None,
+                kept: None,
             }),
             child,
         )
@@ -3608,9 +3887,10 @@ mod tests {
         (
             Arc::new(LiveChild {
                 cwd: PathBuf::from("/test"),
-                stdin: Mutex::new(stdin),
+                stdin: Mutex::new(Box::new(stdin)),
                 pid,
                 account: None,
+                kept: None,
             }),
             child,
         )

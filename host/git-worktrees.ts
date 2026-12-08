@@ -240,3 +240,68 @@ export async function renameHostWorktreeBranch(
     throw new Error("Branch renamed, but its worktree could not be found");
   return renamed;
 }
+
+function inside(path: string, root: string): boolean {
+  return path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
+}
+
+/** Deletes a linked worktree of the project, as the desktop's own delete
+ * does: never the main copy, a locked or detached one, or one a chat still
+ * works in; uncommitted changes need `force`. The branch is kept. */
+export async function removeHostWorktree(
+  projectCwd: string,
+  requested: unknown,
+  force: unknown,
+  sessionCwds: readonly string[],
+): Promise<{ path: string; branch: string | null }> {
+  if (
+    typeof requested !== "string" ||
+    !requested ||
+    requested.includes("\0") ||
+    requested.length > 4096
+  )
+    throw new Error("Choose a worktree to delete");
+  if (typeof force !== "boolean") throw new Error("Invalid force flag");
+  const actual = available(requested) ? realpathSync.native(requested) : requested;
+  const { stdout } = await exec(
+    "git",
+    ["worktree", "list", "--porcelain", "-z"],
+    options(projectCwd),
+  );
+  const locked = new Set<string>();
+  let current = "";
+  for (const field of stdout.split("\0")) {
+    if (field.startsWith("worktree ")) current = field.slice(9);
+    else if (field === "locked" || field.startsWith("locked ")) locked.add(current);
+  }
+  const raw = parse(stdout).find(
+    (tree) =>
+      tree.path === requested ||
+      tree.path === actual ||
+      (available(tree.path) && realpathSync.native(tree.path) === actual),
+  );
+  if (!raw) throw new Error("This path is not a registered worktree of this repository");
+  if (raw.isMain) throw new Error("The main working copy cannot be deleted");
+  if (locked.has(raw.path))
+    throw new Error("This worktree is locked. Unlock it in Git before deleting it.");
+  if (!raw.branch)
+    throw new Error("Create a branch for this detached worktree before deleting it.");
+  const path = available(raw.path) ? realpathSync.native(raw.path) : raw.path;
+  if (sessionCwds.some((cwd) => inside(cwd, path) || inside(cwd, raw.path)))
+    throw new Error("Delete the chats using this worktree first.");
+  if (!force && available(path)) {
+    const status = await exec(
+      "git",
+      ["status", "--porcelain", "--untracked-files=normal"],
+      options(path),
+    );
+    if (status.stdout.trim())
+      throw new Error("This worktree has uncommitted or untracked changes.");
+  }
+  await exec(
+    "git",
+    ["worktree", "remove", ...(force ? ["--force"] : []), "--", raw.path],
+    { ...options(projectCwd), timeout: 60_000 },
+  );
+  return { path, branch: raw.branch };
+}

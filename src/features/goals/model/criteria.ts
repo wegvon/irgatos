@@ -274,6 +274,8 @@ const CHECK_FORMAT = `<criteria_check>
 - [unverified] <criterion> — <why it could not be checked>
 </criteria_check>
 
+Never mark something unverified or list it as a limitation because a website, console or account seems out of reach without trying it first: this Mac is signed in to the user's services, and the Irgatos browser keeps those sign-ins (open the page with browser.open and read it). Say it could not be reached only after that try failed, and say what you saw. The same goes for an app or command-line tool on this Mac that reports it is not signed in (Xcode, a cloud CLI): such errors are often a stale token, so rerun it, and if it fails again open the app so it refreshes its account and rerun once more, before asking the user to sign in. A note or memory saying something is not signed in may be out of date: check it rather than repeat it.
+
 If anything is left out, only partly done, or works with a caveat, list it after the check, one line each, in words the user understands:
 
 <known_limitations>

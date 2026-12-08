@@ -51,7 +51,7 @@ const PUBLIC_FILES: [&str; 5] = [
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://generativelanguage.googleapis.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Reads relayed with GET; everything else changes state and needs POST.
-const READ_ACTIONS: [&str; 24] = [
+const READ_ACTIONS: [&str; 25] = [
     "overview",
     "session",
     "projects",
@@ -76,10 +76,11 @@ const READ_ACTIONS: [&str; 24] = [
     "history",
     "models",
     "branches",
+    "worktrees",
     // The desktop's Goals: each request with its progress and result.
     "goals",
 ];
-const WRITE_ACTIONS: [&str; 40] = [
+const WRITE_ACTIONS: [&str; 41] = [
     "upload",
     "send",
     "approval",
@@ -88,6 +89,7 @@ const WRITE_ACTIONS: [&str; 40] = [
     "renameChat",
     "forkChat",
     "deleteChat",
+    "removeWorktree",
     "newChat",
     "irgatOpen",
     "irgatNewChat",

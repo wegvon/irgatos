@@ -219,7 +219,7 @@ export function parseCommand(input: unknown): HostCommand {
         entries.length > 50 ||
         entries.some(
           ([key, value]) =>
-            key.length > 200 ||
+            key.length > 10_000 ||
             !Array.isArray(value) ||
             value.length > 50 ||
             value.some((x) => typeof x !== "string" || x.length > 10_000),

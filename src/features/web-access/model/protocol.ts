@@ -122,7 +122,12 @@ export type WebModels = {
   harnesses: {
     harness: HarnessId;
     title: string;
-    models: { id: string; name: string }[];
+    models: {
+      id: string;
+      name: string;
+      /** Thinking levels the model takes, with the one it starts at. */
+      effort?: { default: string; options: string[] };
+    }[];
   }[];
 };
 

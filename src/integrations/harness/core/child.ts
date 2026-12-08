@@ -341,6 +341,8 @@ export async function spawnChild(
   codexStore?: "irgat",
   /** `devin acp` only: start with an approval rule for every edit. */
   devinAskEdits?: boolean,
+  /** Claude Code only: keep working when the app restarts (see kept.rs). */
+  keep?: boolean,
 ): Promise<void> {
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);
@@ -358,6 +360,7 @@ export async function spawnChild(
     binaryPath,
     ...(codexStore ? { codexStore } : {}),
     ...(devinAskEdits ? { devinAskEdits } : {}),
+    ...(keep ? { keep } : {}),
   });
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
@@ -367,6 +370,45 @@ export async function spawnChild(
   if (!exited) return;
   livePid.delete(sessionId);
   exitHandlers.get(sessionId)?.(exited.code);
+}
+
+/** A chat a previous app left running, or that ended while it was away. */
+export type KeptChat = { sessionId: string; running: boolean };
+
+export function keptChats(): Promise<KeptChat[]> {
+  return invoke<KeptChat[]>("harness_kept_list");
+}
+
+/** End a kept chat nothing will take over. */
+export function discardKeptChat(sessionId: string): Promise<void> {
+  return invoke("harness_kept_discard", { sessionId });
+}
+
+/**
+ * Take over a kept chat's process: its output since the current turn began
+ * arrives as ordinary lines, then live. Watch the session before calling.
+ * Resolves with what the previous app wrote to it during this turn.
+ */
+export async function reattachChild(
+  sessionId: string,
+): Promise<{ pid: number; inputs: string[] }> {
+  livePid.delete(sessionId);
+  pendingExit.delete(sessionId);
+  ownedChildren.add(sessionId);
+  const attached = await invoke<{ pid: number; inputs: string[] }>(
+    "harness_reattach",
+    { sessionId },
+  );
+  livePid.set(sessionId, attached.pid);
+  const exited = pendingExit.get(sessionId)?.find(
+    (event) => event.pid === attached.pid,
+  );
+  pendingExit.delete(sessionId);
+  if (exited) {
+    livePid.delete(sessionId);
+    exitHandlers.get(sessionId)?.(exited.code);
+  }
+  return attached;
 }
 
 export function writeChild(sessionId: string, line: string): Promise<void> {

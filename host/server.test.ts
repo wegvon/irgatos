@@ -284,6 +284,32 @@ describe("remote host API", () => {
       (await s.call("git.diff", { projectId: s.project.id, cwd: tree.path }))
         .value.result,
     ).toContain("changed");
+
+    // A chat at work does not hold up a new working copy beside it, though
+    // it does keep its own checkout from being switched.
+    expect(
+      (
+        await s.call("commands.dispatch", {
+          type: "send",
+          commandId: "busy",
+          sessionId: opened.value.result.sessionId,
+          text: "Work",
+        })
+      ).status,
+    ).toBe(200);
+    expect(s.store.session(opened.value.result.sessionId).status).toBe("running");
+    const beside = await s.call("git.worktreeCreate", {
+      projectId: s.project.id,
+      branch: "parallel",
+      base: "HEAD",
+      existing: false,
+    });
+    expect(beside.value.error).toBeUndefined();
+    expect(beside.value.result.branch).toBe("parallel");
+    expect(
+      (await s.call("git.switch", { projectId: s.project.id, branch: "feature" }))
+        .value.error,
+    ).toContain("Wait for running host sessions");
   });
   it("retries model discovery after a provider becomes available", async () => {
     const s = await setup();

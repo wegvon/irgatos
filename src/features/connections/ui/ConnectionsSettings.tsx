@@ -146,13 +146,30 @@ export function ConnectionsSettings() {
               const filesOutdated =
                 !host.capabilities?.includes("workspace.run") ||
                 !host.capabilities?.includes("git.worktreeCreate");
+              const usageOutdated =
+                !host.capabilities?.includes("usage.claude") ||
+                !host.capabilities?.includes("usage.claudeCode");
+              const questionsOutdated =
+                !host.capabilities?.includes("questions.longIds");
               const update =
-                filesOutdated || !host.capabilities?.includes("usage.claude");
+                filesOutdated ||
+                questionsOutdated ||
+                usageOutdated ||
+                !host.capabilities?.includes("git.worktreeCreate.busy") ||
+                !host.capabilities?.includes("git.worktreeRemove");
               if (filesOutdated)
                 label =
                   "Connected · host update needed for Explorer and Changes";
-              else if (update)
+              else if (usageOutdated)
                 label = "Connected · host update needed for Claude usage";
+              else if (!host.capabilities?.includes("git.worktreeCreate.busy"))
+                label =
+                  "Connected · host update needed to start a worktree while a chat runs";
+              else if (questionsOutdated)
+                label =
+                  "Connected · host update needed to answer long questions";
+              else if (update)
+                label = "Connected · host update needed to delete worktrees";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,

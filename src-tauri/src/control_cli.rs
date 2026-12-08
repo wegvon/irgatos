@@ -22,7 +22,10 @@ Actions, with the JSON object each one takes:
             directory covers its descendants and ["."] reserves the whole
             checkout. "dependsOn" holds taskIds that must be reviewed first.
   get       {"taskId":"..."}
-            One task, including its latest result.
+            One task, including its latest result. While it runs, "progress"
+            holds how long it has run, its recent steps and what it last
+            wrote; list and wait carry the latest step as "doing". Check
+            these between waits and steer or cancel an agent that drifts.
   wait      {"timeoutSeconds":20}
             Block until a task changes state, or until the timeout (0-25).
             Returns at once when paused, stopped, or nothing is running or queued.
@@ -703,7 +706,7 @@ fn run_mode(args: Vec<String>, app_mode: bool) -> i32 {
         }
         Parsed::Call(action, input, request_id) => (action, input, request_id),
     };
-    match send(&action, &input, &request_id, app_mode) {
+    match send_waiting(&action, &input, &request_id, app_mode) {
         Ok(mut value) => {
             if value.get("ok").and_then(Value::as_bool) == Some(true) {
                 println!("{value}");
@@ -762,7 +765,77 @@ fn sent(error: impl Into<String>) -> Failure {
     }
 }
 
-fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result<Value, Failure> {
+/// How long an agent that outlives the app (see `kept`) waits for it to come
+/// back, an update's restart included, before reporting the failure. Under
+/// the two minutes an agent's shell command is usually given.
+const KEPT_WAIT: Duration = Duration::from_secs(90);
+
+/// While the app restarts, a kept agent's call finds nobody listening, and
+/// then a turn not yet taken over. Neither was delivered, so both are safe to
+/// try again; anything else is answered at once.
+fn retry_while_restarting(failure: &Failure) -> bool {
+    !failure.sent
+        || failure.error.contains("Connection revoked or unauthorized")
+        || failure.error.contains("app access is inactive")
+        || failure.error.contains("works only while an agent turn is running")
+}
+
+fn send_waiting(
+    action: &str,
+    input: &Value,
+    request_id: &str,
+    app_mode: bool,
+) -> Result<Value, Failure> {
+    let kept = app_mode && std::env::var_os("IRGAT_KEPT").is_some();
+    let started = std::time::Instant::now();
+    loop {
+        let result = send(action, input, request_id, app_mode, kept);
+        let refused = match &result {
+            Err(failure) => retry_while_restarting(failure),
+            Ok(value) => value
+                .get("ok")
+                .and_then(Value::as_bool)
+                .is_some_and(|ok| !ok)
+                && value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|error| {
+                        retry_while_restarting(&Failure {
+                            error: error.to_string(),
+                            sent: true,
+                        })
+                    }),
+        };
+        if !kept || !refused || started.elapsed() >= KEPT_WAIT {
+            return result;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// The app's address: the one this agent was started with, or for an agent
+/// that outlived that app, the one the current app wrote down.
+fn endpoint(endpoint_key: &str, kept: bool) -> Option<String> {
+    let started_with = std::env::var(endpoint_key).ok();
+    if !kept {
+        return started_with;
+    }
+    std::env::var("IRGAT_APP_ENDPOINT_FILE")
+        .ok()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .or(started_with)
+}
+
+fn send(
+    action: &str,
+    input: &Value,
+    request_id: &str,
+    app_mode: bool,
+    kept: bool,
+) -> Result<Value, Failure> {
     let endpoint_key = if app_mode {
         "IRGAT_APP_ENDPOINT"
     } else {
@@ -773,7 +846,7 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
     } else {
         "IRGAT_CONTROL_TOKEN"
     };
-    let endpoint = std::env::var(endpoint_key).map_err(|_| {
+    let endpoint = endpoint(endpoint_key, kept).ok_or_else(|| {
         unsent(if app_mode {
             "No Irgatos app connection. Start this agent turn in Irgatos."
         } else {

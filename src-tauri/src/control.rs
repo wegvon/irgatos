@@ -1,6 +1,6 @@
 //! Authenticated loopback transport. App windows own execution; callers never
 //! receive arbitrary Tauri command access or direct database write access.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
@@ -207,13 +207,76 @@ fn turn_scope(host: &Inner, token: &str, action: &str) -> Result<(String, String
         .ok_or_else(|| format!("{action} works only while an agent turn is running in Irgatos."))
 }
 
+/// Kept agents (see `kept`) read the app's current address here when the
+/// one they were started with no longer answers.
+pub const ENDPOINT_FILE_ENV: &str = "IRGAT_APP_ENDPOINT_FILE";
+
+pub fn endpoint_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("control-endpoint"))
+}
+
+/// The address the previous app listened on, so agents it left running keep
+/// reaching this one without even rereading it. Any free port otherwise.
+fn bind_listener(app: &AppHandle) -> Result<TcpListener, String> {
+    let previous = endpoint_file(app)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.trim().parse::<std::net::SocketAddr>().ok())
+        .filter(|address| address.ip().is_loopback());
+    if let Some(address) = previous {
+        if let Ok(listener) = TcpListener::bind(address) {
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())
+}
+
+/// The app-access token a chat's agent is started with, if it has one.
+pub fn app_token(app: &AppHandle, session_id: &str) -> Option<String> {
+    let host = app.try_state::<ControlHost>()?;
+    let inner = host.inner.lock().ok()?;
+    inner
+        .app_grants
+        .get(owning_session(session_id))
+        .map(|grant| grant.token.clone())
+}
+
+/// Chats with a turn running right now.
+pub fn active_sessions(app: &AppHandle) -> HashSet<String> {
+    app.try_state::<ControlHost>()
+        .and_then(|host| host.inner.lock().ok().map(|inner| inner.active.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
 pub fn init(app: &AppHandle) -> Result<(), String> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let listener = bind_listener(app)?;
     let endpoint = listener
         .local_addr()
         .map_err(|e| e.to_string())?
         .to_string();
-    let inner = Arc::new(Mutex::new(Inner::default()));
+    if let Some(path) = endpoint_file(app) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, &endpoint);
+    }
+    let mut restored = Inner::default();
+    // Agents a previous app left running hold these tokens; they become
+    // usable again once their chat's turn is taken over in this app.
+    for (session, token) in crate::kept::saved_tokens(app) {
+        restored.app_grants.insert(
+            session.clone(),
+            Grant {
+                window: String::new(),
+                session,
+                cwd: String::new(),
+                token,
+            },
+        );
+    }
+    let inner = Arc::new(Mutex::new(restored));
     app.manage(ControlHost {
         endpoint,
         inner: inner.clone(),
@@ -468,6 +531,7 @@ pub fn control_authorize_turn(
     session_id: String,
     cwd: String,
     app_access: bool,
+    reattach: Option<bool>,
 ) -> Result<(), String> {
     let cwd = std::fs::canonicalize(crate::fs::expand_home(&cwd)).map_err(|e| e.to_string())?;
     let cwd = comparison_path(&cwd);
@@ -487,7 +551,18 @@ pub fn control_authorize_turn(
         }
     }
     let eligible = inner.prepare_app_grant(&session_id, window.label(), &cwd);
-    let app_allowed = app_access && eligible;
+    let reattach = reattach == Some(true);
+    // A taken-over turn keeps where it began and the access it was given;
+    // a new one starts here.
+    let app_allowed = eligible
+        && if reattach {
+            crate::kept::turn_had_access(window.app_handle(), &session_id)
+        } else {
+            app_access
+        };
+    if !reattach {
+        crate::kept::mark_turn(window.app_handle(), &session_id, app_allowed);
+    }
     inner.active.insert(
         session_id,
         ActiveTurn {
@@ -508,11 +583,18 @@ pub fn control_turn_finished(host: State<'_, ControlHost>, session_id: String) {
 
 pub fn window_closed(app: &AppHandle, label: &str) {
     let host = app.state::<ControlHost>();
-    let ids = {
+    let (ids, active) = {
         let Ok(inner) = host.inner.lock() else { return };
-        inner.window_sessions(label)
+        (
+            inner.window_sessions(label),
+            inner.active.keys().cloned().collect::<HashSet<_>>(),
+        )
     };
     for id in &ids {
+        // A quit leaves kept chats mid-turn to the next app (see `kept`).
+        if crate::window::allow_exit() && active.contains(id) {
+            continue;
+        }
         let _ = crate::harness::harness_kill(app.state(), id.clone());
     }
     if let Ok(mut inner) = host.inner.lock() {

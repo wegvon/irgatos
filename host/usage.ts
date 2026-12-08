@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { providerLaunch, resolveProvider } from "./process";
 
 const run = promisify(execFile);
 
@@ -20,7 +21,12 @@ export type ClaudeUsageFetch = {
   error?: string | null;
 };
 
-type Credentials = { accessToken: string; expiresAt?: number };
+type Credentials = {
+  accessToken: string;
+  expiresAt?: number;
+  /** A `claude setup-token` token from the environment: inference only. */
+  setupToken?: boolean;
+};
 
 export function credentialsFromBlob(raw: string): Credentials | undefined {
   let blob: unknown;
@@ -86,7 +92,7 @@ async function readCredentials(
   // A long-lived token from `claude setup-token` has no usage scope, but it
   // still tells the app this machine is signed in.
   const token = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
-  return token ? { accessToken: token } : undefined;
+  return token ? { accessToken: token, setupToken: true } : undefined;
 }
 
 export function usageError(status: number): ClaudeUsageFetch {
@@ -113,17 +119,33 @@ export async function readClaudeUsage(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
   now = Date.now(),
+  probe: () => Promise<string> = runClaudeProbe,
 ): Promise<ClaudeUsageFetch> {
   const creds = await readCredentials(env);
-  if (!creds)
+  const expired =
+    creds?.expiresAt != null && now >= creds.expiresAt;
+  // No usable stored login (none, ended, or only a setup-token, which
+  // Anthropic refuses usage to): ask Claude Code itself, which reports the
+  // plan's windows on any sign-in, setup-token included.
+  if (!creds || expired || creds.setupToken) {
+    const fromClaude = await usageFromClaudeCode(probe, now);
+    if (fromClaude) return fromClaude;
+    if (!creds)
+      return {
+        status: "unavailable",
+        httpStatus: null,
+        body: null,
+        error: "Claude is not signed in on this machine",
+      };
+    if (expired) return usageError(401);
     return {
       status: "unavailable",
       httpStatus: null,
       body: null,
-      error: "Claude is not signed in on this machine",
+      error:
+        "This machine runs Claude on a setup-token, which can’t read plan usage. Run `claude` there and sign in with /login to see it.",
     };
-  if (creds.expiresAt != null && now >= creds.expiresAt)
-    return usageError(401);
+  }
   try {
     const response = await fetchImpl(OAUTH_USAGE_URL, {
       headers: {
@@ -146,4 +168,113 @@ export async function readClaudeUsage(
       }`,
     };
   }
+}
+
+/**
+ * Each read through Claude Code is a one-word Haiku turn, which spends a
+ * little of the plan it reports on: reuse an answer for a while, and never run
+ * two at once.
+ */
+const CLAUDE_CODE_USAGE_TTL_MS = 5 * 60_000;
+const CLAUDE_CODE_TIMEOUT_MS = 90_000;
+let claudeCodeUsage: { at: number; result: ClaudeUsageFetch | undefined } | undefined;
+let claudeCodeInflight: Promise<ClaudeUsageFetch | undefined> | undefined;
+
+/** Test hook: forget the reused answer. */
+export function resetClaudeCodeUsageCache(): void {
+  claudeCodeUsage = undefined;
+  claudeCodeInflight = undefined;
+}
+
+async function usageFromClaudeCode(
+  probe: () => Promise<string>,
+  now: number,
+): Promise<ClaudeUsageFetch | undefined> {
+  if (claudeCodeUsage && now - claudeCodeUsage.at < CLAUDE_CODE_USAGE_TTL_MS)
+    return claudeCodeUsage.result;
+  claudeCodeInflight ??= probe()
+    .then(usageBodyFromStream, () => undefined)
+    .then((body) => {
+      const result: ClaudeUsageFetch | undefined = body
+        ? { status: "ok", httpStatus: 200, body, error: null }
+        : undefined;
+      claudeCodeUsage = { at: now, result };
+      return result;
+    })
+    .finally(() => {
+      claudeCodeInflight = undefined;
+    });
+  return claudeCodeInflight;
+}
+
+/**
+ * The plan's windows from Claude Code's `rate_limit_event`, in the shape of
+ * the OAuth usage response the app already reads. The event gives
+ * utilization as a fraction and reset times in epoch seconds.
+ */
+export function usageBodyFromStream(stdout: string): string | undefined {
+  let windows: Record<string, unknown> | undefined;
+  for (const line of stdout.split("\n")) {
+    if (!line.includes("rate_limit_event")) continue;
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>;
+      const info = event.rate_limit_info as Record<string, unknown> | undefined;
+      const unified = info?.unifiedWindows;
+      if (event.type === "rate_limit_event" && unified && typeof unified === "object")
+        windows = unified as Record<string, unknown>;
+    } catch {
+      // Not a whole JSON line.
+    }
+  }
+  if (!windows) return undefined;
+  const body: Record<string, unknown> = {};
+  for (const key of ["five_hour", "seven_day"]) {
+    const window = windows[key] as Record<string, unknown> | undefined;
+    if (!window || typeof window.utilization !== "number") continue;
+    body[key] = {
+      utilization: Math.round(window.utilization * 10_000) / 100,
+      resets_at:
+        typeof window.resetsAt === "number"
+          ? new Date(window.resetsAt * 1000).toISOString()
+          : null,
+    };
+  }
+  return Object.keys(body).length ? JSON.stringify(body) : undefined;
+}
+
+/** A one-word Haiku turn with no tools, nothing saved, run off any project. */
+async function runClaudeProbe(): Promise<string> {
+  const binary = await resolveProvider("claude");
+  const launch = await providerLaunch(binary, [
+    "-p",
+    "Reply with OK only.",
+    "--model",
+    "haiku",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--tools",
+    "",
+  ]);
+  return new Promise((resolve, reject) => {
+    const child = spawn(launch.command, launch.args, {
+      cwd: tmpdir(),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let stdout = "";
+    const timer = setTimeout(() => child.kill("SIGTERM"), CLAUDE_CODE_TIMEOUT_MS);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      if (stdout.length < 1_000_000) stdout += chunk;
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      resolve(stdout);
+    });
+  });
 }

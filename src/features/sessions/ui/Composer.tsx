@@ -175,8 +175,10 @@ import {
   COMPOSER_RUNNER_CHANGE_EVENT,
   loadComposerRunner,
   loadModelControls,
+  loadNewChatWorktree,
   loadNotesEnabled,
   subscribeModelControls,
+  subscribeNewChatWorktree,
   subscribeNotesEnabled,
 } from "../../settings/model/settings";
 import {
@@ -574,6 +576,29 @@ export function Composer({
     worktreeBase && worktreeBase !== "HEAD"
       ? worktreeBase
       : branch || draftBranches?.current || worktreeBase || undefined;
+  const newChatWorktree = useSyncExternalStore(
+    subscribeNewChatWorktree,
+    loadNewChatWorktree,
+    () => false,
+  );
+  // A new chat starts in its own worktree when Settings says so. Waiting for
+  // the project's branches keeps it to git projects; once a mode is chosen,
+  // here or by the user, it is left alone.
+  useEffect(() => {
+    if (
+      newChatWorktree &&
+      draftWorkspace &&
+      workspaceMode === undefined &&
+      draftBranches?.current
+    )
+      onWorkspaceModeChange?.("worktree", draftBranches.current);
+  }, [
+    draftBranches?.current,
+    draftWorkspace,
+    newChatWorktree,
+    onWorkspaceModeChange,
+    workspaceMode,
+  ]);
   useEffect(() => {
     if (
       draftWorkspace &&

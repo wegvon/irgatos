@@ -328,6 +328,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "lightpanda headless browser cdp habits background research scraping playwright",
   },
   {
+    id: "new-chat-worktree",
+    section: "worktrees",
+    label: "Start new chats in a worktree",
+    keywords: "default isolate parallel checkout new session branch",
+  },
+  {
     id: "project-worktrees",
     section: "worktrees",
     label: "Project worktrees",
@@ -1121,6 +1127,30 @@ export function subscribeNotesEnabled(onStoreChange: () => void) {
   window.addEventListener(NOTES_ENABLED_CHANGE_EVENT, onStoreChange);
   return () =>
     window.removeEventListener(NOTES_ENABLED_CHANGE_EVENT, onStoreChange);
+}
+
+const NEW_CHAT_WORKTREE_KEY = "irgat.newChatWorktree";
+
+/** Fired on `window` when new chats change where they start. */
+export const NEW_CHAT_WORKTREE_CHANGE_EVENT = "irgat:new-chat-worktree-change";
+
+/** Whether a new chat in a git project starts in its own worktree rather
+ * than the project's current checkout. Off by default. */
+export function loadNewChatWorktree(): boolean {
+  return readFlag(NEW_CHAT_WORKTREE_KEY) ?? false;
+}
+
+export function saveNewChatWorktree(value: boolean) {
+  writeFlag(NEW_CHAT_WORKTREE_KEY, value);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(NEW_CHAT_WORKTREE_CHANGE_EVENT));
+}
+
+export function subscribeNewChatWorktree(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(NEW_CHAT_WORKTREE_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(NEW_CHAT_WORKTREE_CHANGE_EVENT, onStoreChange);
 }
 
 const IRGATS_ENABLED_KEY = "irgat.monosEnabled";

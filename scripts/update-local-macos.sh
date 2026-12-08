@@ -87,14 +87,17 @@ if [[ ! -w /Applications ]]; then
   exit 1
 fi
 # Never terminate active agent sessions or terminals automatically.
-if pgrep -f '/Irgatos[.]app/Contents/MacOS/' >/dev/null; then
+# Only the app itself, started without arguments. Agents that keep working
+# through the restart run its command-line tool (`irgat app …`) meanwhile.
+APP_RUNNING='/Irgatos[.]app/Contents/MacOS/irgat$'
+if pgrep -f "$APP_RUNNING" >/dev/null; then
   echo "Derleme hazır. Çalışmalarını kaydet ve Irgatos'u Cmd+Q ile kapat."
   if [[ ! -t 0 ]]; then
     echo "Kapattıktan sonra komutu Terminal'de yeniden çalıştır." >&2
     exit 1
   fi
   read -r -p "Kapattıktan sonra Enter'a bas: "
-  if pgrep -f '/Irgatos[.]app/Contents/MacOS/' >/dev/null; then
+  if pgrep -f "$APP_RUNNING" >/dev/null; then
     echo "Irgatos hâlâ açık. Kurulu uygulamaya dokunulmadı." >&2
     exit 1
   fi

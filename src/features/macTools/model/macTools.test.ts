@@ -26,3 +26,11 @@ it("tells each session once", () => {
   expect(claimMacToolsHint("s1")).toBe(false);
   expect(claimMacToolsHint("s2")).toBe(true);
 });
+
+it("tells agents how to use the Supabase CLI against hosted projects", () => {
+  const text = macToolsContext("irgatos app", new Set(["supabase"]));
+  expect(text).toContain("--remote");
+  expect(text).toContain("--read-only");
+  expect(text).toContain("--yes");
+  expect(macToolsContext("irgatos app", new Set(["gh"]))).not.toContain("Supabase");
+});

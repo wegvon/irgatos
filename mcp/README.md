@@ -40,8 +40,8 @@ The same block works for Claude Desktop, Cursor and others.
 | Tool | What it does |
 | --- | --- |
 | `irgatos_instances` | Irgatos apps it can reach and how many chats each has, by state |
-| `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses and models |
-| `irgatos_delegate` | Start an agent chat in a project (local or remote host) → `sessionId` |
+| `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses, models and their effort levels |
+| `irgatos_delegate` | Start an agent chat in a project (local or remote host), optionally on a `model` (id, short or display name) and `effort` → `sessionId` |
 | `irgatos_wait` | Block up to 50 s until the chat finishes or needs input |
 | `irgatos_status` | State, current step, pending approvals/questions, last reply, transcript |
 | `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count); filter by host |
@@ -49,7 +49,10 @@ The same block works for Claude Desktop, Cursor and others.
 | `irgatos_respond` | Allow / deny / allowAll an approval |
 | `irgatos_answer` | Answer an agent's question |
 | `irgatos_stop` | Stop a running chat |
+| `irgatos_set_model` | Change a chat's model and/or effort for its next message |
 | `irgatos_delete` | Delete a chat, on its remote host too |
+| `irgatos_worktrees` | List a project's git worktrees, local or remote |
+| `irgatos_remove_worktree` | Delete a linked worktree (branch kept; `force` discards changes) |
 
 Usual loop: `irgatos_projects` → `irgatos_delegate` → `irgatos_wait` until
 `state` is `idle` or `needsInput` → `irgatos_respond` / `irgatos_answer` /

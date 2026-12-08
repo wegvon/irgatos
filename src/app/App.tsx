@@ -457,6 +457,10 @@ import {
   keepHarnessQuestionOpen,
   runHarnessTextPrompt,
   sendHarnessTurn,
+  attachHarnessTurn,
+  acquireHarnessBridge,
+  discardKeptChat,
+  keptChats,
   steerHarnessTurn,
   startHarnessBridge,
   stopHarnessSession,
@@ -1086,6 +1090,7 @@ import {
 } from "../features/connections/model/remoteRunningSessions";
 import { findRemoteSessionTab } from "../features/connections/model/remoteSessionTabs";
 import {
+  parseRemotePath,
   remotePath,
   remoteProjectFor,
 } from "../features/connections/model/remoteProjects";
@@ -1133,6 +1138,7 @@ import {
   loadCollapsedProjectRailMode,
   loadFileTabMode,
   loadLiveAgentsEnabled,
+  loadNewChatWorktree,
   loadNotesEnabled,
   loadIrgatsEnabled,
   subscribeIrgatsEnabled,
@@ -1169,7 +1175,13 @@ import {
   inFlightRefs,
   inFlightSnapshotKey,
   shouldWriteInFlightSnapshot,
+  wasTurnInterrupted,
 } from "../features/sessions/model/inFlight";
+import {
+  prepareTakeover,
+  setOrchestratedCheck,
+  survivesRestart,
+} from "../features/sessions/model/keptTurns";
 import {
   isBlankSession,
   reconcileProjectReturn,
@@ -8157,6 +8169,110 @@ function Workspace({
     [invalidateLoadedSession],
   );
 
+  /**
+   * Take over a Claude turn that kept running while the app restarted (see
+   * keptTurns): its output since the turn began is read again into the
+   * transcript, then followed live, and the turn ends like any other.
+   */
+  const takeOverKeptTurn = useCallback(
+    async (sessionId: string) => {
+      const before = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!before) return;
+      const prepared = prepareTakeover(before);
+      sessionsRef.current = sessionsRef.current.map((s) =>
+        s.id === sessionId ? prepared : s,
+      );
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? prepareTakeover(s) : s)),
+      );
+      const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
+      turnGen.current.set(sessionId, gen);
+      const workCwd = sessionWorkCwd(prepared);
+      try {
+        await attachHarnessTurn({
+          harness: prepared.harness,
+          sessionId,
+          cwd: workCwd,
+          model: prepared.model,
+          modelSettings: prepared.modelSettings,
+          providerAccountId: prepared.providerAccountId,
+          runtimeMode: prepared.runtimeMode,
+          onEvent: (event) => {
+            if (turnGen.current.get(sessionId) !== gen) return;
+            nudgeOpenEditors(event, workCwd);
+            trackSessionEdits(sessionId, workCwd, event);
+            enqueueHarnessEvent(sessionId, event);
+          },
+        });
+      } catch (error) {
+        if (turnGen.current.get(sessionId) === gen)
+          enqueueHarnessEvent(sessionId, {
+            type: "session.error",
+            message: error instanceof Error ? error.message : String(error),
+          });
+      } finally {
+        if (turnGen.current.get(sessionId) === gen) {
+          flushHarnessEvents();
+          await flushSessionCheckpoint(sessionId);
+          setSessions((prev) =>
+            prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
+          );
+          window.setTimeout(() => {
+            const finished = sessionsRef.current.find((s) => s.id === sessionId);
+            const visible = sessionId === activeSessionIdRef.current;
+            const irgatReports = takeIrgatReport(sessionId);
+            if (finished && !isHabitRun(sessionId) && !irgatReports)
+              void announceSessionFinished(finished, visible);
+          }, 0);
+          notifyReviewChanged(sessionId);
+          notifyGitChanged(workCwd);
+          nudgeWorkspace(workCwd);
+          nudgeWatchedFiles();
+        }
+      }
+    },
+    [enqueueHarnessEvent, flushHarnessEvents],
+  );
+
+  useEffect(() => {
+    setOrchestratedCheck(
+      (id) =>
+        !!orchestrator.forSession(id) ||
+        orchestrator.run(id)?.status === "active",
+    );
+  }, []);
+
+  // Once per window: take over this window's chats whose Claude turn went on
+  // working while the app was away. Kept chats no window claims end by
+  // themselves a little later (kept.rs).
+  const keptTakeoverStarted = useRef(false);
+  useEffect(() => {
+    if (keptTakeoverStarted.current) return;
+    keptTakeoverStarted.current = true;
+    void (async () => {
+      const kept = await keptChats().catch(() => []);
+      if (kept.length === 0) return;
+      // Replayed output must find the listeners in place.
+      const release = await acquireHarnessBridge().catch(() => null);
+      if (!release) return;
+      try {
+        await Promise.all(
+          kept.map(async ({ sessionId }) => {
+            const session = sessionsRef.current.find((s) => s.id === sessionId);
+            if (!session) return;
+            if (!survivesRestart(session) || !wasTurnInterrupted(session)) {
+              await discardKeptChat(sessionId).catch(() => undefined);
+              return;
+            }
+            await takeOverKeptTurn(sessionId);
+          }),
+        );
+      } finally {
+        release();
+      }
+    })();
+  }, [takeOverKeptTurn]);
+
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -12987,6 +13103,49 @@ function Workspace({
         sessionId: hostId,
       });
       return true;
+    },
+    newChatWorktree: loadNewChatWorktree,
+    worktrees: async (cwd) => {
+      const { worktrees } = await listWorktrees(cwd);
+      const remote = isRemoteProjectPath(cwd);
+      return worktrees.map((tree) => ({
+        path: tree.path,
+        branch: tree.branch,
+        isMain: tree.isMain,
+        missing: tree.missing,
+        ...(remote
+          ? {}
+          : {
+              locked: tree.locked,
+              dirty: tree.dirty,
+              unpushed: tree.unpushed,
+              sessionIds: worktreeSessionIds(tree, sessionsRef.current),
+            }),
+      }));
+    },
+    removeWorktree: async (cwd, path, force) => {
+      const project = remoteProjectFor(cwd);
+      if (!project) {
+        await onRemoveWorktree(cwd, path, force, false);
+        return;
+      }
+      const machine = await remoteMachineFor(project.environmentId);
+      if (!machine) throw new Error("Connect this project's machine first.");
+      const hostPath = parseRemotePath(path)?.hostPath ?? path;
+      try {
+        await remoteRequest(machine.id, "git.worktreeRemove", {
+          projectId: project.projectId,
+          path: hostPath,
+          force,
+        });
+      } catch (error) {
+        if (String(error).includes("Unsupported host method"))
+          throw new Error(
+            "Update this machine's Irgatos Host in Settings > Connections to delete its worktrees.",
+          );
+        throw error;
+      }
+      notifyGitChanged();
     },
     submit: (sessionId, text, attachments, options) =>
       onSubmit(sessionId, text, attachments, options),

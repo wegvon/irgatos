@@ -92,6 +92,7 @@ import {
 import {
   defaultSessionChoice,
   modelEffortSetting,
+  preferredModelSettings,
   modelsFor,
   resolveModel,
   showProviderInModelPicker,
@@ -169,6 +170,18 @@ import { orchestrator } from "../../orchestration/model/orchestration";
  * devices and relays each API call here, so the browser always reads and
  * acts on this window's live sessions.
  */
+export type WebWorktree = {
+  path: string;
+  branch: string | null;
+  isMain: boolean;
+  missing?: boolean;
+  locked?: boolean;
+  dirty?: boolean | null;
+  unpushed?: number | null;
+  /** Chats on this Mac that work in it; empty is not known for a remote one. */
+  sessionIds?: string[];
+};
+
 export type WebAccessDeps = {
   sessions: () => readonly Session[];
   /** What the desktop Fleet lists: open chats plus runs on other machines. */
@@ -178,6 +191,12 @@ export type WebAccessDeps = {
   remoteSession?: (session: Session) => Promise<Session | undefined>;
   /** Deletes a remote chat's conversation on its host; false when it has none. */
   removeRemote?: (session: Session) => Promise<boolean>;
+  /** Settings > Worktrees: new chats in a git project start in a worktree. */
+  newChatWorktree?: () => boolean;
+  /** The project's git worktrees, on this Mac or on its machine. */
+  worktrees?: (cwd: string) => Promise<WebWorktree[]>;
+  /** Deletes a linked worktree with the desktop's own checks; keeps its branch. */
+  removeWorktree?: (cwd: string, path: string, force: boolean) => Promise<void>;
   /** A `plan` turn asks the agent for a plan first, as the composer's Plan does. */
   submit: (
     sessionId: string,
@@ -849,9 +868,21 @@ export async function handleWebAccess(
         harnesses: deps.harnesses().map((harness) => ({
           harness,
           title: HARNESS_TITLE[harness] ?? harness,
-          models: deps
-            .models(harness)
-            .map((model) => ({ id: model.id, name: model.name })),
+          models: deps.models(harness).map((model) => {
+            const effort = modelEffortSetting(model);
+            return {
+              id: model.id,
+              name: model.name,
+              ...(effort
+                ? {
+                    effort: {
+                      default: effort.value,
+                      options: effort.options.map((option) => option.value),
+                    },
+                  }
+                : {}),
+            };
+          }),
         })),
       };
       return result;
@@ -869,6 +900,24 @@ export async function handleWebAccess(
       };
       return result;
     }
+    case "worktrees": {
+      const cwd = typeof input.cwd === "string" ? input.cwd : "";
+      if (!deps.projects().includes(cwd))
+        throw new Error("Pick one of your projects.");
+      if (!deps.worktrees) throw new Error("Worktrees are not available here.");
+      return { worktrees: await deps.worktrees(cwd) };
+    }
+    case "removeWorktree": {
+      const cwd = typeof input.cwd === "string" ? input.cwd : "";
+      if (!deps.projects().includes(cwd))
+        throw new Error("Pick one of your projects.");
+      if (!deps.removeWorktree)
+        throw new Error("Worktrees are not available here.");
+      const path = text(input, "path", 4096).trim();
+      if (!path) throw new Error("Choose a worktree to delete.");
+      await deps.removeWorktree(cwd, path, input.force === true);
+      return { removed: true };
+    }
     case "setModel": {
       const session = await findSession(deps, input);
       const harness = text(input, "harness", 100) as HarnessId;
@@ -878,8 +927,25 @@ export async function handleWebAccess(
       const known = deps.models(harness);
       if (known.length && !known.some((entry) => entry.id === model))
         throw new Error("That model is not available on your Mac.");
+      // An effort given with the model is checked against the new model and
+      // applied with it, so the switch and the level land as one change.
+      const effort = typeof input.effort === "string" ? input.effort.trim() : "";
+      const picked =
+        known.find((entry) => entry.id === model) ?? resolveModel(harness, model);
+      const setting = effort ? modelEffortSetting(picked) : undefined;
+      if (effort && !setting)
+        throw new Error("This model has no effort levels to choose from.");
+      if (setting && !setting.options.some((option) => option.value === effort))
+        throw new Error(
+          `No effort "${effort}". Use one of: ${setting.options.map((option) => option.value).join(", ")}.`,
+        );
       deps.setModel(session.id, harness, model);
-      return { model };
+      if (setting)
+        deps.setModelSettings(session.id, {
+          ...preferredModelSettings(picked, session.modelSettings),
+          [setting.id]: effort,
+        });
+      return setting ? { model, effort } : { model };
     }
     case "setEffort": {
       const session = await findSession(deps, input);
@@ -1089,23 +1155,63 @@ export async function handleWebAccess(
         throw new Error("Pick one of your projects.");
       const cwd = path || (await deps.freeChatDir());
       const fallback = deps.choice(path || undefined);
-      const harness =
-        typeof input.harness === "string" &&
-        deps.harnesses().includes(input.harness as HarnessId)
-          ? (input.harness as HarnessId)
-          : fallback.harness;
-      const picked = typeof input.model === "string" ? input.model : "";
-      const model = deps.models(harness).some((entry) => entry.id === picked)
+      const askedHarness =
+        typeof input.harness === "string" ? input.harness.trim() : "";
+      if (askedHarness && !deps.harnesses().includes(askedHarness as HarnessId))
+        throw new Error(
+          `No provider "${askedHarness}". Use one of: ${deps.harnesses().join(", ")}.`,
+        );
+      const harness = (askedHarness as HarnessId) || fallback.harness;
+      const picked = typeof input.model === "string" ? input.model.trim() : "";
+      const known = deps.models(harness);
+      // A model asked for by name must exist: falling back quietly would
+      // run the work on a model nobody chose.
+      if (picked && known.length && !known.some((entry) => entry.id === picked))
+        throw new Error(
+          `No model "${picked}" for ${harness}. Use one of: ${known.map((entry) => entry.id).join(", ")}.`,
+        );
+      const model = picked
         ? picked
         : harness === fallback.harness
           ? fallback.model
           : resolveModel(harness).id;
+      const askedEffort =
+        typeof input.effort === "string" ? input.effort.trim() : "";
+      let modelSettings: Record<string, string> | undefined;
+      if (askedEffort) {
+        const setting = modelEffortSetting(
+          known.find((entry) => entry.id === model) ??
+            resolveModel(harness, model),
+        );
+        if (!setting)
+          throw new Error("This model has no effort levels to choose from.");
+        if (!setting.options.some((option) => option.value === askedEffort))
+          throw new Error(
+            `No effort "${askedEffort}". Use one of: ${setting.options.map((option) => option.value).join(", ")}.`,
+          );
+        modelSettings = { [setting.id]: askedEffort };
+      }
       const mode = runtimeMode(input.mode);
-      const base = typeof input.worktree === "string" ? input.worktree : "";
-      if (base) {
-        if (!path) throw new Error("A worktree needs a project.");
+      // `worktree`: a branch to start a new worktree from, "HEAD" for the
+      // project's current branch, "current" for its current checkout, or
+      // "auto" for a worktree whenever the project uses git. Left out, the
+      // Settings default decides.
+      const asked = typeof input.worktree === "string" ? input.worktree.trim() : "";
+      const inCheckout = asked === "current";
+      const auto = asked === "auto";
+      let base = inCheckout || auto ? "" : asked;
+      if (base && !path) throw new Error("A worktree needs a project.");
+      const wantsDefault =
+        !!path && (auto || (!asked && !!deps.newChatWorktree?.()));
+      if (base || wantsDefault) {
         const found = await deps.branches(path).catch(() => null);
-        if (!found?.branches.some((branch) => branch.name === base))
+        if (base === "HEAD" || wantsDefault) {
+          // A project with no git branch has no worktrees: the default
+          // quietly keeps its checkout; an explicit request is refused.
+          if (!found?.current && base === "HEAD")
+            throw new Error("This project has no git branch to start a worktree from.");
+          base = found?.current ?? "";
+        } else if (!found?.branches.some((branch) => branch.name === base))
           throw new Error("That branch is no longer in the project.");
       }
       const attachments = takeUploads(input);
@@ -1117,6 +1223,7 @@ export async function handleWebAccess(
           cwd,
           harness,
           model,
+          ...(modelSettings ? { modelSettings } : {}),
           reveal: false,
           ...(mode && !NO_ACCESS_MODES.includes(harness)
             ? { runtimeMode: mode }
@@ -1124,7 +1231,7 @@ export async function handleWebAccess(
           ...(input.plan === true ? { intent: "plan" as const } : {}),
           ...(base
             ? { workspaceMode: "worktree" as const, worktreeBase: base }
-            : path
+            : path && !inCheckout
               ? {}
               : { workspaceMode: "current" as const }),
         },

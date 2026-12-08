@@ -1436,6 +1436,44 @@ describe("local orchestration", () => {
       f.call("steer", { taskId: task.id, text: "Too late" }),
     ).rejects.toThrow(/Only a running agent can be steered.*message/s);
   });
+  it("shows the lead what a running agent is doing, and stops once it ends", async () => {
+    const f = setup();
+    await f.start();
+    await f.delegate(["a"]);
+    await vi.waitFor(() => expect(f.host.submit).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("running"));
+    const task = f.tasks()[0];
+    const worker = f.sessions.find((session) => session.id === task.sessionId)!;
+    worker.blocks = [
+      { id: "old", role: "assistant", text: "From an earlier turn" },
+      { id: "u", role: "user", text: "Do a", startedAt: Date.now() - 90_000 },
+      {
+        id: "t",
+        role: "tool",
+        text: "",
+        tool: { title: "Edit", detail: "src/a.ts", intent: "Rename the helper" },
+      },
+      { id: "a", role: "assistant", text: "Now rewriting the parser." },
+    ];
+    const got = (await f.call("get", { taskId: task.id })) as {
+      progress: { runningSeconds: number; steps: string[]; saying: string };
+    };
+    expect(got.progress.steps).toEqual(["Rename the helper — Edit: src/a.ts"]);
+    expect(got.progress.saying).toBe("Now rewriting the parser.");
+    expect(got.progress.runningSeconds).toBeGreaterThanOrEqual(90);
+    const listed = (await f.call("list", {})) as {
+      run: { tasks: { doing?: string }[] };
+    };
+    expect(listed.run.tasks[0].doing).toMatch(
+      /^\d+s in: Rename the helper — Edit: src\/a\.ts$/,
+    );
+    f.completions.get(task.sessionId)!({ status: "completed", text: "Done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(
+      ((await f.call("get", { taskId: task.id })) as { progress?: unknown })
+        .progress,
+    ).toBeUndefined();
+  });
   it("blocks ordinary sessions while a run owns their checkout", async () => {
     const f = setup();
     await f.start();

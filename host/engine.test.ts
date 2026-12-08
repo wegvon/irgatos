@@ -922,4 +922,20 @@ describe("headless session ownership", () => {
       }),
     ).toThrow();
   });
+
+  it("accepts answers keyed by a long question text", () => {
+    // Claude questions use their full text as the ID, often past 200 characters.
+    const question = "Hangisi esas alınsın? ".repeat(20);
+    const custom = { [question]: "En yenisi hangisiyse onu baz al" };
+    expect(
+      parseCommand({
+        type: "answer",
+        commandId: "x",
+        sessionId: "y",
+        runId: "z",
+        requestId: 1,
+        reply: { kind: "answered", answers: { [question]: ["__custom__"] }, custom },
+      }),
+    ).toMatchObject({ reply: { answers: { [question]: ["__custom__"] }, custom } });
+  });
 });

@@ -425,6 +425,31 @@ describe("handleWebAccess", () => {
     expect(d.removeRemote).not.toHaveBeenCalled();
   });
 
+  it("lists and deletes a project's worktrees", async () => {
+    const d = deps([]);
+    d.worktrees = vi.fn(async () => [
+      { path: "/Users/me/code/shop", branch: "main", isMain: true },
+      { path: "/Users/me/code/shop-worktrees/wt-x", branch: "x", isMain: false },
+    ]);
+    d.removeWorktree = vi.fn(async () => {});
+    const listed = (await handleWebAccess(d, "worktrees", {
+      cwd: "/Users/me/code/shop",
+    })) as { worktrees: { branch: string }[] };
+    expect(listed.worktrees.map((tree) => tree.branch)).toEqual(["main", "x"]);
+    await handleWebAccess(d, "removeWorktree", {
+      cwd: "/Users/me/code/shop",
+      path: "/Users/me/code/shop-worktrees/wt-x",
+    });
+    expect(d.removeWorktree).toHaveBeenCalledWith(
+      "/Users/me/code/shop",
+      "/Users/me/code/shop-worktrees/wt-x",
+      false,
+    );
+    await expect(
+      handleWebAccess(d, "removeWorktree", { cwd: "/etc", path: "/etc/x" }),
+    ).rejects.toThrow("Pick one of your projects");
+  });
+
   it("reaches back further when the page asks for earlier messages", async () => {
     const blocks: Block[] = Array.from({ length: 3_000 }, (_, index) => ({
       id: `m${index}`,
@@ -654,12 +679,60 @@ describe("handleWebAccess", () => {
         harness: "claude",
         models: [
           { id: "opus", name: "Opus" },
-          { id: "sonnet", name: "Sonnet" },
+          {
+            id: "sonnet",
+            name: "Sonnet",
+            effort: { default: "medium", options: ["medium", "high"] },
+          },
         ],
       },
       { harness: "codex", models: [{ id: "gpt-5", name: "GPT-5" }] },
     ]);
     expect(result.harnesses[1]?.title).toBe("Codex");
+  });
+
+  it("starts and switches chats on the model and effort asked for", async () => {
+    const d = deps([chat("a", { model: "opus", modelSettings: { fast: "1" } })]);
+    const cwd = "/Users/me/code/shop";
+    await handleWebAccess(d, "newChat", {
+      cwd,
+      text: "a",
+      harness: "claude",
+      model: "sonnet",
+      effort: "high",
+    });
+    expect(d.launch.mock.calls.at(-1)?.[0]).toMatchObject({
+      model: "sonnet",
+      modelSettings: { effort: "high" },
+    });
+    // A wrong name is refused, never swapped for the default model.
+    await expect(
+      handleWebAccess(d, "newChat", { cwd, text: "b", harness: "claude", model: "sonet" }),
+    ).rejects.toThrow('No model "sonet" for claude. Use one of: opus, sonnet.');
+    await expect(
+      handleWebAccess(d, "newChat", { cwd, text: "c", harness: "gemini" }),
+    ).rejects.toThrow('No provider "gemini"');
+    await expect(
+      handleWebAccess(d, "newChat", { cwd, text: "d", harness: "claude", model: "opus", effort: "high" }),
+    ).rejects.toThrow("no effort levels");
+    await expect(
+      handleWebAccess(d, "newChat", { cwd, text: "e", harness: "claude", model: "sonnet", effort: "max" }),
+    ).rejects.toThrow('No effort "max". Use one of: medium, high.');
+    expect(d.launch).toHaveBeenCalledTimes(1);
+
+    await handleWebAccess(d, "setModel", {
+      sessionId: "a",
+      harness: "claude",
+      model: "sonnet",
+      effort: "high",
+    });
+    expect(d.setModel).toHaveBeenCalledWith("a", "claude", "sonnet");
+    // Settings the new model lacks (fast) are dropped, as the picker does.
+    expect(d.setModelSettings).toHaveBeenCalledWith("a", { effort: "high" });
+    await expect(
+      handleWebAccess(d, "setModel", { sessionId: "a", harness: "claude", model: "opus", effort: "high" }),
+    ).rejects.toThrow("no effort levels");
+    expect(d.setModel).toHaveBeenCalledTimes(1);
   });
 
   it("lists a project's local branches for a new worktree", async () => {
@@ -998,6 +1071,30 @@ describe("handleWebAccess", () => {
     ).rejects.toThrow("Pick one of your projects.");
   });
 
+  it("chooses where a new project chat works", async () => {
+    const d = deps([]);
+    const cwd = "/Users/me/code/shop";
+    const launched = () => d.launch.mock.calls.at(-1)?.[0];
+    await handleWebAccess(d, "newChat", { cwd, text: "a", worktree: "auto" });
+    expect(launched()).toMatchObject({ workspaceMode: "worktree", worktreeBase: "main" });
+    await handleWebAccess(d, "newChat", { cwd, text: "b", worktree: "current" });
+    expect(launched()).toMatchObject({ workspaceMode: "current" });
+    await handleWebAccess(d, "newChat", { cwd, text: "c" });
+    expect(launched()?.workspaceMode).toBeUndefined();
+    d.newChatWorktree = () => true;
+    await handleWebAccess(d, "newChat", { cwd, text: "d" });
+    expect(launched()).toMatchObject({ workspaceMode: "worktree", worktreeBase: "main" });
+    // A folder without git keeps working in place, unless a worktree was demanded.
+    d.branches = vi.fn(async () => {
+      throw new Error("not a git repository");
+    });
+    await handleWebAccess(d, "newChat", { cwd, text: "e", worktree: "auto" });
+    expect(launched()?.workspaceMode).toBeUndefined();
+    await expect(
+      handleWebAccess(d, "newChat", { cwd, text: "f", worktree: "HEAD" }),
+    ).rejects.toThrow("no git branch");
+  });
+
   it("starts a new chat with a model, access, plan and worktree", async () => {
     const d = deps([]);
     await handleWebAccess(d, "newChat", {
@@ -1033,10 +1130,16 @@ describe("handleWebAccess", () => {
     await expect(
       handleWebAccess(d, "newChat", { cwd: "", text: "x", worktree: "main" }),
     ).rejects.toThrow("needs a project");
+    await expect(
+      handleWebAccess(d, "newChat", {
+        cwd: "/Users/me/code/shop",
+        text: "y",
+        model: "made-up",
+      }),
+    ).rejects.toThrow('No model "made-up"');
     await handleWebAccess(d, "newChat", {
       cwd: "/Users/me/code/shop",
       text: "y",
-      model: "made-up",
       mode: "root",
     });
     expect(d.launch).toHaveBeenLastCalledWith(

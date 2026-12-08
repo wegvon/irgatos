@@ -26,6 +26,7 @@ import {
 import {
   createHostWorktree,
   hostWorktrees,
+  removeHostWorktree,
   resolveHostWorktreeAsync,
 } from "./git-worktrees";
 import {
@@ -305,12 +306,16 @@ export function createHostServer(
                 "models.list",
                 "approvals",
                 "questions",
+                // Answers keyed by full question text (Claude), up to 10,000 characters.
+                "questions.longIds",
                 "diff",
                 "git.branches",
                 "git.switch",
                 "git.createBranch",
                 "git.worktrees",
                 "git.worktreeCreate",
+                "git.worktreeCreate.busy",
+                "git.worktreeRemove",
                 "files.read",
                 "files.list",
                 "files.index",
@@ -327,6 +332,8 @@ export function createHostServer(
                 "sessions.draft",
                 "sessions.plan",
                 "usage.claude",
+                // Usage on a setup-token or ended login, read through Claude Code.
+                "usage.claudeCode",
               ],
             };
             break;
@@ -518,14 +525,32 @@ export function createHostServer(
               String(params.projectId ?? ""),
             );
             const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostWorktree(
-                project.cwd,
-                params.branch,
-                params.base,
-                params.existing,
-                cwd,
-              ),
+            // A new working copy is a new folder: it leaves every existing
+            // checkout alone, so chats that are running need not finish first.
+            result = await createHostWorktree(
+              project.cwd,
+              params.branch,
+              params.base,
+              params.existing,
+              cwd,
+            );
+            workspace.invalidateRoots();
+            break;
+          }
+          case "git.worktreeRemove": {
+            const project = engine.store.project(
+              String(params.projectId ?? ""),
+            );
+            // Every chat of the project counts, archived ones too: a chat
+            // whose folder is gone cannot be opened again.
+            const cwds = engine.store
+              .sessions(project.id)
+              .map((snapshot) => snapshot.session.cwd);
+            result = await removeHostWorktree(
+              project.cwd,
+              params.path,
+              params.force ?? false,
+              cwds,
             );
             workspace.invalidateRoots();
             break;

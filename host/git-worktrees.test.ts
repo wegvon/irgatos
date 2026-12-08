@@ -8,6 +8,7 @@ import { HostStore } from "./store";
 import {
   createHostWorktree,
   hostWorktrees,
+  removeHostWorktree,
   renameHostWorktreeBranch,
   resolveHostWorktree,
 } from "./git-worktrees";
@@ -198,4 +199,44 @@ it("creates registered host worktrees and binds new sessions to the selected che
   // The desktop leaves `base` out for an existing branch; it must still work.
   const withoutBase = await createHostWorktree(cwd, "existing-2", undefined, true);
   expect(withoutBase.branch).toBe("existing-2");
+});
+
+it("deletes a linked worktree only when it is safe", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "irgat-host-remove-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  git("init", "-q");
+  git("checkout", "-q", "-b", "main");
+  writeFileSync(join(cwd, "file.txt"), "initial\n");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initial");
+  const root = (await hostWorktrees(cwd)).defaultRoot;
+  cleanups.push(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const main = (await hostWorktrees(cwd)).worktrees[0].path;
+  const tree = await createHostWorktree(cwd, "feature/gone", "HEAD", false);
+
+  await expect(removeHostWorktree(cwd, main, false, [])).rejects.toThrow("main working copy");
+  await expect(removeHostWorktree(cwd, join(cwd, "nope"), false, [])).rejects.toThrow(
+    "not a registered worktree",
+  );
+  await expect(
+    removeHostWorktree(cwd, tree.path, false, [join(tree.path, "sub")]),
+  ).rejects.toThrow("chats using this worktree");
+  writeFileSync(join(tree.path, "scratch.txt"), "draft\n");
+  await expect(removeHostWorktree(cwd, tree.path, false, [])).rejects.toThrow(
+    "uncommitted or untracked",
+  );
+  execFileSync("git", ["worktree", "lock", tree.path], { cwd });
+  await expect(removeHostWorktree(cwd, tree.path, true, [])).rejects.toThrow("locked");
+  execFileSync("git", ["worktree", "unlock", tree.path], { cwd });
+
+  await expect(removeHostWorktree(cwd, tree.path, true, [main])).resolves.toEqual({
+    path: tree.path,
+    branch: "feature/gone",
+  });
+  expect((await hostWorktrees(cwd)).worktrees.map((item) => item.branch)).toEqual(["main"]);
+  // The branch stays, so its commits are not lost.
+  expect(git("branch", "--list", "feature/gone").toString()).toContain("feature/gone");
 });

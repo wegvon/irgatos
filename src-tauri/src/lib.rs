@@ -43,6 +43,7 @@ mod irgat_transcript;
 mod jira;
 mod jsonc;
 mod kanban;
+mod kept;
 mod lightpanda;
 mod agent_chrome;
 mod linear;
@@ -304,6 +305,7 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             opened_files::queue_launch_args();
             harness::reap_orphaned_harness_processes();
+            harness::sweep_unclaimed_kept(app.handle());
             session_store::init(app.handle())?;
             automations::init(app.handle());
             control::init(app.handle())?;
@@ -672,6 +674,9 @@ pub fn run() {
             harness::harness_write,
             harness::harness_kill,
             harness::harness_kill_all,
+            harness::harness_kept_list,
+            harness::harness_reattach,
+            harness::harness_kept_discard,
             harness::harness_http,
             harness::harness_sse_open,
             harness::harness_sse_close,
@@ -940,7 +945,13 @@ pub fn run() {
 
 fn reap_harness_children(handle: &tauri::AppHandle) {
     if let Some(host) = handle.try_state::<harness::HarnessHost>() {
-        host.kill_all();
+        // A confirmed quit leaves kept Claude chats mid-turn running for the
+        // next app (see `kept`); closing the last window ends everything.
+        if window::allow_exit() {
+            host.kill_all_but(&control::active_sessions(handle), Some(handle));
+        } else {
+            host.kill_all();
+        }
     }
     if let Some(host) = handle.try_state::<pty::PtyHost>() {
         host.kill_all();

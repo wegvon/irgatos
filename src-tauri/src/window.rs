@@ -617,8 +617,10 @@ pub fn confirm_quit(app: AppHandle) {
     // Belt and braces. `RunEvent::Exit` reaps too, and it also runs before the
     // process is gone, but a macOS terminate that skips the run loop would not
     // reach it — and `kill_all`'s SIGKILL wait only works while we're alive.
+    // Kept Claude chats mid-turn go on working; the next app takes them over
+    // (see `kept`). Everything else ends with the app.
     if let Some(host) = app.try_state::<crate::harness::HarnessHost>() {
-        host.kill_all();
+        host.kill_all_but(&crate::control::active_sessions(&app), Some(&app));
     }
     if let Some(host) = app.try_state::<crate::pty::PtyHost>() {
         host.kill_all();

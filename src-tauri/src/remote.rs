@@ -488,6 +488,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "git.createBranch"
             | "git.worktrees"
             | "git.worktreeCreate"
+            | "git.worktreeRemove"
             | "files.read"
             | "files.list"
             | "files.index"
@@ -805,6 +806,7 @@ mod tests {
             "git.createBranch",
             "git.worktrees",
             "git.worktreeCreate",
+            "git.worktreeRemove",
             "attachments.upload",
             "attachments.read",
         ] {

@@ -97,6 +97,10 @@ export function macToolsContext(cli: string, installed: ReadonlySet<string>): st
     lines.push(
       `- Sign-ins: when a site in the browser needs signing in for work the user asked for, open its sign-in page and run \`${cli} secrets.login --json '{"onePassword":true}'\`. It fills the user's 1Password login saved for that site, and the item's one-time code on the page that asks for it; 1Password asks the user to allow it and you never see the values.`,
     );
+  if (installed.has("supabase"))
+    lines.push(
+      "- Supabase CLI is signed in here; use it in your own shell, never the dashboard, and never ask the user for an access token. It targets a local database by default: always pass --remote (the linked project, or --remote=<project ref>) for a hosted project, or it fails to reach 127.0.0.1:54322. Reads: `supabase db query --remote --read-only \"select ...\"` (or -f file.sql). A change to a hosted project (a write query, db push, migration repair, functions deploy, secrets set) is refused without --yes: name the exact command and project to the user, wait for their yes, then run it with --yes. db dump, db diff and db pull need Docker running; if Docker is not running, say so instead of working around it. If db push says remote migrations are missing locally, show the user that instead of writing to supabase_migrations by hand.",
+    );
   if (installed.has("gitleaks"))
     lines.push(
       "- Your commits are checked by gitleaks for passwords and keys. If one is stopped, take the secret out of the files (into the Irgatos Vault or an ignored .env) and commit again; never bypass the check with --no-verify.",

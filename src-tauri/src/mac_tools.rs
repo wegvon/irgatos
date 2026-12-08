@@ -242,7 +242,7 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 /// Tools Settings shows beside the ones agents read with.
-pub const OTHER_TOOLS: [(&str, &str, &str, &[&str]); 2] = [
+pub const OTHER_TOOLS: [(&str, &str, &str, &[&str]); 3] = [
     (
         "op",
         "1Password (op)",
@@ -254,6 +254,12 @@ pub const OTHER_TOOLS: [(&str, &str, &str, &[&str]); 2] = [
         "gitleaks",
         "Checks agents' commits for passwords and keys.",
         &["version"],
+    ),
+    (
+        "supabase",
+        "Supabase CLI",
+        "Supabase projects: SQL, migrations, functions. Agents query hosted projects with --remote and change them only after the user says yes.",
+        &["projects", "list"],
     ),
 ];
 

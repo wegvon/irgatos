@@ -17,6 +17,7 @@ import type {
   HarnessEvent,
   RewindLastTurnInput,
   RewindLastTurnResult,
+  HarnessSessionInput,
   SendTurnInput,
   SteerTurnInput,
 } from "./types";
@@ -58,6 +59,11 @@ export type HarnessAdapter = {
   canSteer?: boolean;
   commands?: NativeCommandProvider;
   sendTurn(input: SendTurnInput): Promise<void>;
+  /**
+   * Take over a turn that kept running while the app restarted; resolves
+   * when it ends. Only providers whose process can outlive the app have it.
+   */
+  attachTurn?(input: HarnessSessionInput): Promise<void>;
   /** Trigger provider-owned compaction outside Irgatos's normal user-turn path. */
   compactContext?(input: CompactContextInput): Promise<void>;
   /**
@@ -300,6 +306,35 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
           input.onAccepted?.();
         },
       });
+    } finally {
+      activeTurnSessions.delete(input.sessionId);
+      if (controlled)
+        await invoke("control_turn_finished", { sessionId: input.sessionId });
+      scheduleIdlePark(input.harness, input.sessionId);
+    }
+  });
+}
+
+/** Take over a turn a previous app left running (see `attachTurn`). */
+export function attachHarnessTurn(
+  input: HarnessSessionInput & { harness: HarnessId },
+) {
+  return queueSessionOperation(input.sessionId, async () => {
+    const adapter = requireHarness(input.harness);
+    if (!adapter.attachTurn)
+      throw new Error(`${input.harness} cannot take over a running turn`);
+    cancelIdlePark(input.sessionId);
+    const controlled = typeof isTauri === "function" && isTauri();
+    if (controlled)
+      await invoke("control_authorize_turn", {
+        sessionId: input.sessionId,
+        cwd: input.cwd,
+        appAccess: input.appAccess === true,
+        reattach: true,
+      });
+    activeTurnSessions.add(input.sessionId);
+    try {
+      await adapter.attachTurn(input);
     } finally {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)

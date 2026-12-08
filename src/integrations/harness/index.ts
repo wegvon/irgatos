@@ -1,4 +1,10 @@
-export { startHarnessBridge, killAllChildren } from "./core/child";
+export {
+  acquireHarnessBridge,
+  discardKeptChat,
+  keptChats,
+  killAllChildren,
+  startHarnessBridge,
+} from "./core/child";
 export {
   harnessLoginArgs,
   isHarnessAuthError,
@@ -172,6 +178,7 @@ export {
   requireHarness,
   isLiveHarness,
   sendHarnessTurn,
+  attachHarnessTurn,
   compactHarnessContext,
   canCompactHarnessContext,
   steerHarnessTurn,

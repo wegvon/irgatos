@@ -375,6 +375,9 @@ export function shapeSession(session: Json, names: HostNames = {}): Json {
     title: session.title,
     harness: session.harness,
     model: session.model,
+    ...((session.effort as Json | undefined)?.value
+      ? { effort: (session.effort as Json).value }
+      : {}),
     project: session.projectLabel,
     host: hostOf(String(session.cwd ?? ''), names),
     cwd: session.cwd,
@@ -387,6 +390,77 @@ export function shapeSession(session: Json, names: HostNames = {}): Json {
     transcript: blocks.map(shapeBlock),
   };
 }
+
+// --------------------------------------------------------------- models --
+
+const slug = (text: unknown) =>
+  String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+/**
+ * Finds the model an agent meant: its id (claude:sonnet), the part after the
+ * colon (sonnet), its name (Sonnet 5.5) or an API-style id
+ * (claude-sonnet-5-5), case and punctuation ignored. Throws with the choices
+ * rather than let a near miss start the work on another model.
+ */
+export function pickModel(
+  models: Json,
+  asked: string,
+  harness?: string,
+): { harness: string; model: string } {
+  const want = slug(asked);
+  const groups = ((models.harnesses as Json[]) ?? []).filter(
+    (entry) => !harness || entry.harness === harness,
+  );
+  if (harness && !groups.length) {
+    const ids = ((models.harnesses as Json[]) ?? []).map((entry) => entry.harness);
+    throw new Error(`No harness "${harness}". Use one of: ${ids.join(', ')}.`);
+  }
+  const hits: { harness: string; model: string; exact: boolean }[] = [];
+  for (const group of groups)
+    for (const model of (group.models as Json[]) ?? []) {
+      const id = String(model.id);
+      const keys = [
+        id,
+        id.slice(id.indexOf(':') + 1),
+        model.name,
+        `${group.harness} ${model.name}`,
+      ].map(slug);
+      if (keys.includes(want))
+        hits.push({ harness: String(group.harness), model: id, exact: id === asked });
+    }
+  const exact = hits.filter((hit) => hit.exact);
+  const found = exact.length ? exact : hits;
+  if (found.length === 1) return { harness: found[0].harness, model: found[0].model };
+  const listed = (found.length ? found.map((hit) => ({ harness: hit.harness, id: hit.model })) : groups.flatMap(
+    (group) => ((group.models as Json[]) ?? []).map((model) => ({
+      harness: String(group.harness),
+      id: `${model.id} (${model.name})`,
+    })),
+  )).map((entry) => entry.id);
+  throw new Error(
+    found.length
+      ? `"${asked}" matches several models: ${listed.join(', ')}. Give the full id or a harness.`
+      : `No model "${asked}"${harness ? ` for ${harness}` : ''}. Use one of: ${listed.join(', ')}.`,
+  );
+}
+
+const modelProps = {
+  model: {
+    type: 'string',
+    description:
+      'Model from irgatos_projects: its id (claude:sonnet), short name (sonnet) or display ' +
+      'name (Sonnet 5.5). The harness follows from the model when you leave it out.',
+  },
+  effort: {
+    type: 'string',
+    description:
+      'Thinking effort for models that have it (e.g. low, medium, high, max). irgatos_projects ' +
+      'lists each model\'s levels.',
+  },
+};
 
 // ---------------------------------------------------------------- tools --
 
@@ -463,7 +537,8 @@ export const TOOLS: Tool[] = [
     name: 'irgatos_projects',
     description:
       'Projects you can delegate to, grouped by host ("local" or a connected remote machine ' +
-      'id), with the default agent for each, plus every available harness and its models. ' +
+      'id), with the default agent for each, plus every available harness and its models ' +
+      '(id, name and thinking-effort levels). ' +
       'Use a project path from here as irgatos_delegate\'s "project".',
     inputSchema: { type: 'object', properties: { ...instanceProp }, additionalProperties: false },
     annotations: { readOnlyHint: true },
@@ -493,7 +568,14 @@ export const TOOLS: Tool[] = [
         harnesses: ((models.harnesses as Json[]) ?? []).map((entry) => ({
           harness: entry.harness,
           title: entry.title,
-          models: ((entry.models as Json[]) ?? []).map((model) => model.id),
+          models: ((entry.models as Json[]) ?? []).map((model) => {
+            const effort = model.effort as Json | undefined;
+            return {
+              id: model.id,
+              name: model.name,
+              ...(effort ? { efforts: effort.options, defaultEffort: effort.default } : {}),
+            };
+          }),
         })),
       };
     },
@@ -518,7 +600,7 @@ export const TOOLS: Tool[] = [
         },
         title: { type: 'string', description: 'Optional short chat title.' },
         harness: { type: 'string', description: 'Agent harness id from irgatos_projects (e.g. claude, codex).' },
-        model: { type: 'string', description: 'Model id for that harness.' },
+        ...modelProps,
         mode: {
           type: 'string',
           enum: ['supervised', 'auto-accept-edits', 'auto', 'full-access'],
@@ -526,7 +608,12 @@ export const TOOLS: Tool[] = [
         },
         worktree: {
           type: 'string',
-          description: 'Run in a new git worktree based on this branch, keeping the checkout untouched.',
+          description:
+            'Where the agent works. Default "auto": a new git worktree from the current branch ' +
+            '(the project checkout is left untouched, so parallel tasks never collide; a non-git ' +
+            'project uses its folder). A branch name starts the worktree from that branch. ' +
+            '"current" works directly in the project checkout. Clean up finished worktrees with ' +
+            'irgatos_remove_worktree.',
         },
         plan: { type: 'boolean', description: 'Ask the agent to plan first instead of editing.' },
       },
@@ -536,10 +623,19 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const body: Json = { text: str(args, 'prompt') };
-      for (const key of ['harness', 'model', 'mode', 'worktree'] as const)
+      for (const key of ['harness', 'mode', 'worktree', 'effort'] as const)
         if (str(args, key, false)) body[key] = args[key];
+      const asked = str(args, 'model', false);
+      if (asked)
+        Object.assign(
+          body,
+          pickModel(await client.read<Json>('models'), asked, str(args, 'harness', false) || undefined),
+        );
       const project = str(args, 'project', false);
-      if (project) body.cwd = project;
+      if (project) {
+        body.cwd = project;
+        body.worktree ??= 'auto';
+      }
       if (args.plan === true) body.plan = true;
       const { sessionId } = await client.write<{ sessionId: string }>('newChat', body);
       const title = str(args, 'title', false);
@@ -550,6 +646,59 @@ export const TOOLS: Tool[] = [
         host: project ? hostOf(project, ctx.hostNames(instanceArg(args))) : 'local',
       };
     },
+  },
+  {
+    name: 'irgatos_worktrees',
+    description:
+      'The git worktrees of a project, local or on a remote host: the main checkout and each ' +
+      'linked worktree with its branch. Local ones also say whether they have uncommitted ' +
+      'changes or unpushed commits and which chats work in them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        project: { type: 'string', description: 'Project path from irgatos_projects.' },
+      },
+      required: ['project'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) => {
+      const project = str(args, 'project');
+      const listed = await ctx
+        .client(instanceArg(args))
+        .read<{ worktrees: Json[] }>('worktrees', { cwd: project });
+      return { host: hostOf(project, ctx.hostNames(instanceArg(args))), ...listed };
+    },
+  },
+  {
+    name: 'irgatos_remove_worktree',
+    description:
+      'Delete a linked git worktree of a project, local or remote; its branch is kept. Refused ' +
+      'for the main checkout, a locked or detached worktree, and one a chat still works in ' +
+      '(delete those chats first). Uncommitted or untracked changes need force, which discards ' +
+      'them for good. Only delete worktrees you created or were asked to remove.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        project: { type: 'string', description: 'Project path from irgatos_projects.' },
+        path: { type: 'string', description: 'Worktree path from irgatos_worktrees.' },
+        force: {
+          type: 'boolean',
+          description: 'Also delete uncommitted and untracked changes in it. Default false.',
+        },
+      },
+      required: ['project', 'path'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: true },
+    run: async (args, ctx) =>
+      ctx.client(instanceArg(args)).write('removeWorktree', {
+        cwd: str(args, 'project'),
+        path: str(args, 'path'),
+        force: args.force === true,
+      }),
   },
   {
     name: 'irgatos_overview',
@@ -721,6 +870,33 @@ export const TOOLS: Tool[] = [
     },
     annotations: { destructiveHint: true },
     run: async (args, ctx) => ctx.client(instanceArg(args)).write('stop', { id: str(args, 'sessionId') }),
+  },
+  {
+    name: 'irgatos_set_model',
+    description:
+      'Change the model and/or thinking effort of an existing chat. It applies from the next ' +
+      'message (irgatos_send); a turn already running finishes on its current model. A model ' +
+      'of another harness switches the chat the way the app\'s model picker does.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...sessionProps,
+        harness: { type: 'string', description: 'Harness id, only to tell apart models with the same name.' },
+        ...modelProps,
+      },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const id = str(args, 'sessionId');
+      const asked = str(args, 'model', false);
+      const effort = str(args, 'effort', false);
+      if (!asked && !effort) throw new Error('Give a model, an effort, or both.');
+      if (!asked) return client.write('setEffort', { id, value: effort });
+      const picked = pickModel(await client.read<Json>('models'), asked, str(args, 'harness', false) || undefined);
+      return client.write('setModel', { id, ...picked, ...(effort ? { effort } : {}) });
+    },
   },
   {
     name: 'irgatos_delete',

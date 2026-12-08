@@ -416,6 +416,9 @@ import {
   loadQuickComposerEnabled,
   loadQuickComposerShortcut,
   loadTabAnimationsEnabled,
+  loadNewChatWorktree,
+  saveNewChatWorktree,
+  subscribeNewChatWorktree,
   saveClaudeHooks,
   saveIdleAgentLimit,
   IDLE_AGENT_LIMITS,
@@ -734,6 +737,7 @@ export function SettingsView({
                 <ProvidersPage cwd={cwd} recents={recents} />
               ) : null}
               {section === "usage" ? <AgentQuotaSettings /> : null}
+              {section === "worktrees" ? <NewChatWorktreeRow /> : null}
               {section === "worktrees" ? (
                 <WorktreesPage
                   cwd={cwd}
@@ -5641,6 +5645,29 @@ function Group({
         {children}
       </div>
     </section>
+  );
+}
+
+/** Where a new chat in a git project starts: its current checkout or a
+ * worktree of its own, so parallel chats do not edit the same files. */
+function NewChatWorktreeRow() {
+  const on = useSyncExternalStore(
+    subscribeNewChatWorktree,
+    loadNewChatWorktree,
+    () => false,
+  );
+  return (
+    <Row
+      id="new-chat-worktree"
+      label="Start new chats in a worktree"
+      description="A new chat in a git project gets its own worktree from the current branch, so chats running side by side never edit the same checkout. You can still pick Current checkout in the composer before sending."
+    >
+      <Toggle
+        label="Start new chats in a worktree"
+        on={on}
+        onChange={saveNewChatWorktree}
+      />
+    </Row>
   );
 }
 

@@ -14,6 +14,7 @@ import { loadClaudeHooks } from "../../../../features/settings/model/settings";
 import { handoffTranscriptAllowRules } from "../../../../features/sessions/data/handoffTranscriptFile";
 import {
   killChild,
+  reattachChild,
   resolveClaudeBinary,
   spawnChild,
   unwatchChild,
@@ -137,6 +138,12 @@ type BackgroundTask = {
 type Live = {
   cwd: string;
   claudeSessionId: string;
+  /**
+   * Control requests a previous app already answered. A turn taken over
+   * after a restart reads Claude's output again from its start; these are
+   * not asked or answered twice.
+   */
+  answered?: Set<string>;
   providerAccountId?: string;
   runtimeMode: RuntimeMode;
   planning: boolean;
@@ -251,6 +258,61 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
     });
   await live.turns;
 }
+
+/**
+ * Take over a turn a previous app left running in a kept Claude process (see
+ * `kept.rs`). Its output since the turn began is replayed, then followed
+ * live; this resolves when the turn ends, like `sendClaudeTurn`.
+ */
+export async function attachClaudeTurn(
+  input: HarnessSessionInput,
+): Promise<void> {
+  const gate: AttachGate = {};
+  const live = await ensureLive(input, gate);
+  live.onEvent = input.onEvent;
+  live.runtimeMode = input.runtimeMode;
+  live.cancelled = false;
+  live.muteUpdates = false;
+  resetTurnState(live);
+  const turnPromise = new Promise<void>((resolve, reject) => {
+    live.turnDone = resolve;
+    live.turnFailed = reject;
+  });
+  live.activeTurn = true;
+  live.turns = turnPromise.catch(() => undefined);
+  gate.release?.();
+  try {
+    await turnPromise;
+  } catch (error) {
+    if (live.cancelled) return;
+    live.onEvent({
+      type: "session.error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  } finally {
+    live.turnDone = null;
+    live.turnFailed = null;
+  }
+}
+
+/** Ids of the control requests answered in these lines written to Claude. */
+export function answeredControlRequests(inputs: string[]): Set<string> {
+  const answered = new Set<string>();
+  for (const line of inputs) {
+    const rec = parseJsonLine(line);
+    if (!rec || stringField(rec, "type") !== "control_response") continue;
+    const response = rec.response;
+    const id =
+      response && typeof response === "object"
+        ? (response as Record<string, unknown>).request_id
+        : undefined;
+    if (typeof id === "string" && id) answered.add(id);
+  }
+  return answered;
+}
+
+type AttachGate = { release?: () => void };
 
 export async function compactClaudeContext(
   input: CompactContextInput,
@@ -431,7 +493,15 @@ export function restoreClaudeTaskLists(
   });
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+/**
+ * With `attach`, take over the kept process a previous app left running
+ * instead of starting one; its output is held until `attach.release`, so the
+ * caller can set up the turn first.
+ */
+async function ensureLive(
+  input: HarnessSessionInput,
+  attach?: AttachGate,
+): Promise<Live> {
   const settingsKey = settingsKeyFor(input);
   const planning = input.intent === "plan";
   const existing = liveByThread.get(input.sessionId);
@@ -465,7 +535,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   ) {
     resumeByThread.delete(input.sessionId);
   }
-  const { path } = await resolveClaudeBinaryImpl();
+  const path = attach ? "" : (await resolveClaudeBinaryImpl()).path;
   const liveRef: { current: Live | null } = { current: null };
   const claudeSessionId =
     canResume && resume ? resume.sessionId : crypto.randomUUID();
@@ -526,28 +596,66 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   };
   liveRef.current = live;
 
-  watchChild(
-    input.sessionId,
-    (line) => {
-      const current = liveRef.current;
-      if (!current) return;
-      handleLine(input.sessionId, current, line);
-    },
-    (code) => {
-      liveByThread.delete(input.sessionId);
-      const current = liveRef.current;
-      if (!current?.muteUpdates) {
-        (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
-      }
-      current?.turnFailed?.(new Error("Claude Code exited"));
-      current?.initDone?.();
-      if (current) {
-        current.turnDone = null;
-        current.turnFailed = null;
-        current.initDone = null;
-      }
-    },
-  );
+  // Output and exit of a taken-over process wait until the turn is set up.
+  let held: string[] | null = attach ? [] : null;
+  let heldExit: { code: number | null } | null = null;
+  const onLine = (line: string) => {
+    if (held) {
+      held.push(line);
+      return;
+    }
+    const current = liveRef.current;
+    if (!current) return;
+    handleLine(input.sessionId, current, line);
+  };
+  const onExit = (code: number | null) => {
+    if (held) {
+      heldExit = { code };
+      return;
+    }
+    exited(code);
+  };
+  watchChild(input.sessionId, onLine, onExit);
+  if (attach) {
+    try {
+      const { inputs } = await reattachChild(input.sessionId);
+      live.answered = answeredControlRequests(inputs);
+    } catch (error) {
+      unwatchChild(input.sessionId);
+      throw error;
+    }
+    live.initialized = true;
+    // Ids the previous app used for its own requests stay unused.
+    live.nextControlId = Date.now();
+    liveByThread.set(input.sessionId, live);
+    resumeByThread.set(input.sessionId, {
+      sessionId: claudeSessionId,
+      cwd: input.cwd,
+      providerAccountId: input.providerAccountId,
+    });
+    attach.release = () => {
+      const lines = held ?? [];
+      held = null;
+      for (const line of lines) onLine(line);
+      if (heldExit) exited(heldExit.code);
+    };
+    return live;
+  }
+
+  function exited(code: number | null) {
+    liveByThread.delete(input.sessionId);
+    const current = liveRef.current;
+    if (!current?.muteUpdates) {
+      (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
+    }
+    current?.turnFailed?.(new Error("Claude Code exited"));
+    current?.initDone?.();
+    if (current) {
+      current.turnDone = null;
+      current.turnFailed = null;
+      current.initDone = null;
+    }
+  }
 
   await spawnChild(
     input.sessionId,
@@ -559,6 +667,11 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     input.cwd,
     { provider: "claude", id: input.providerAccountId ?? "default" },
     "claude",
+    undefined,
+    undefined,
+    // A chat keeps working through a restart of the app; side prompts
+    // (titles, commit messages) do not need to.
+    input.ephemeral !== true,
   );
 
   liveByThread.set(input.sessionId, live);
@@ -596,18 +709,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
 
-  live.emittedAssistant = "";
-  live.emittedReasoning = "";
-  live.pendingAssistantBoundary = false;
-  live.toolsByIndex.clear();
-  live.toolsById.clear();
-  live.agentTasks.clear();
-  live.backgroundTasks.clear();
-  live.backgroundRows.clear();
-  clearAwaitingResume(live);
-  live.backgroundKey = "";
-  live.taskNotes = [];
-  live.turnResultSeen = false;
+  resetTurnState(live);
 
   const turnPromise = new Promise<void>((resolve, reject) => {
     live.turnDone = resolve;
@@ -632,6 +734,21 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     live.turnDone = null;
     live.turnFailed = null;
   }
+}
+
+function resetTurnState(live: Live): void {
+  live.emittedAssistant = "";
+  live.emittedReasoning = "";
+  live.pendingAssistantBoundary = false;
+  live.toolsByIndex.clear();
+  live.toolsById.clear();
+  live.agentTasks.clear();
+  live.backgroundTasks.clear();
+  live.backgroundRows.clear();
+  clearAwaitingResume(live);
+  live.backgroundKey = "";
+  live.taskNotes = [];
+  live.turnResultSeen = false;
 }
 
 function handleLine(sessionId: string, live: Live, line: string): void {
@@ -660,6 +777,8 @@ function handleLine(sessionId: string, live: Live, line: string): void {
 
   const control = parseControlRequest(rec);
   if (control) {
+    // Answered by the app that ran this turn before a restart.
+    if (live.answered?.has(control.requestId)) return;
     const turn = live.turnDone;
     void handleControlRequest(sessionId, live, control).catch(
       (error: unknown) => {

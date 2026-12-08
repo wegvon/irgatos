@@ -176,6 +176,35 @@ describe('tools', () => {
     });
   });
 
+  it('delegates project work into its own worktree unless told otherwise', async () => {
+    const { ctx, calls } = fakeApp({ newChat: { sessionId: 's9' } });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p' });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', worktree: 'current' });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go' });
+    expect(calls.map((call) => (call.body as { worktree?: string }).worktree)).toEqual([
+      'auto',
+      'current',
+      undefined,
+    ]);
+  });
+
+  it('lists and deletes worktrees on a host', async () => {
+    const project = 'remote://box/home/me/app';
+    const { ctx, calls } = fakeApp({
+      worktrees: { worktrees: [{ path: `${project}`, branch: 'main', isMain: true }] },
+      removeWorktree: { removed: true },
+    });
+    const listed = (await callTool(ctx, 'irgatos_worktrees', { project })).data;
+    expect(listed).toMatchObject({ host: 'claude-box', worktrees: [{ branch: 'main' }] });
+    expect(calls[0]).toMatchObject({ method: 'GET' });
+    expect(calls[0].url).toContain('cwd=remote');
+    await callTool(ctx, 'irgatos_remove_worktree', { project, path: `${project}-worktrees/wt-x` });
+    expect(calls[1]).toMatchObject({
+      method: 'POST',
+      body: { cwd: project, path: `${project}-worktrees/wt-x`, force: false },
+    });
+  });
+
   it('deletes a chat through the app', async () => {
     const { ctx, calls } = fakeApp({ deleteChat: { deleted: true } });
     const result = await callTool(ctx, 'irgatos_delete', { sessionId: 's1' });
@@ -230,12 +259,85 @@ describe('tools', () => {
         ],
         harnesses: [],
       },
-      models: { harnesses: [{ harness: 'claude', title: 'Claude', models: [{ id: 'opus', name: 'Opus' }] }] },
+      models: {
+        harnesses: [
+          {
+            harness: 'claude',
+            title: 'Claude',
+            models: [
+              { id: 'opus', name: 'Opus', effort: { default: 'high', options: ['low', 'high'] } },
+              { id: 'haiku', name: 'Haiku' },
+            ],
+          },
+        ],
+      },
     });
     const result = await callTool(ctx, 'irgatos_projects', {});
     expect(Object.keys(result.data.hosts)).toEqual(['local', 'claude-box']);
     expect(result.data.hosts['claude-box'][0].project).toBe('remote://box/srv/api');
-    expect(result.data.harnesses).toEqual([{ harness: 'claude', title: 'Claude', models: ['opus'] }]);
+    expect(result.data.harnesses).toEqual([
+      {
+        harness: 'claude',
+        title: 'Claude',
+        models: [
+          { id: 'opus', name: 'Opus', efforts: ['low', 'high'], defaultEffort: 'high' },
+          { id: 'haiku', name: 'Haiku' },
+        ],
+      },
+    ]);
+  });
+
+  const models = {
+    harnesses: [
+      {
+        harness: 'claude',
+        title: 'Claude Code',
+        models: [
+          { id: 'claude:opus', name: 'Opus 5.5' },
+          { id: 'claude:sonnet', name: 'Sonnet 5.5' },
+          { id: 'claude:sonnet-5', name: 'Sonnet 5' },
+        ],
+      },
+      { harness: 'codex', title: 'Codex', models: [{ id: 'codex:gpt-6', name: 'GPT-6' }] },
+    ],
+  };
+
+  it.each([
+    ['claude:sonnet', 'claude', 'claude:sonnet'],
+    ['sonnet', 'claude', 'claude:sonnet'],
+    ['Sonnet 5.5', 'claude', 'claude:sonnet'],
+    ['claude-sonnet-5-5', 'claude', 'claude:sonnet'],
+    ['sonnet-5', 'claude', 'claude:sonnet-5'],
+    ['gpt-6', 'codex', 'codex:gpt-6'],
+  ])('delegates with model %s', async (model, harness, id) => {
+    const { ctx, calls } = fakeApp({ models, newChat: { sessionId: 's9' } });
+    const result = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', model, effort: 'high' });
+    expect(result.isError).toBe(false);
+    expect(calls.at(-1)!.body).toEqual({ text: 'go', harness, model: id, effort: 'high' });
+  });
+
+  it('refuses a model it cannot find instead of starting on another', async () => {
+    const { ctx, calls } = fakeApp({ models, newChat: { sessionId: 's9' } });
+    const result = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', model: 'gpt-7' });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('claude:sonnet (Sonnet 5.5)');
+    const wrongHarness = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', model: 'sonnet', harness: 'codex' });
+    expect(wrongHarness).toMatchObject({ isError: true, text: expect.stringContaining('for codex') });
+    expect(calls.some((call) => call.url.includes('newChat'))).toBe(false);
+  });
+
+  it('changes the model and effort of a chat', async () => {
+    const { ctx, calls } = fakeApp({ models, setModel: { model: 'claude:sonnet' }, setEffort: { effort: 'low' } });
+    await callTool(ctx, 'irgatos_set_model', { sessionId: 's1', model: 'Sonnet 5.5', effort: 'max' });
+    expect(calls.at(-1)).toMatchObject({
+      method: 'POST',
+      body: { id: 's1', harness: 'claude', model: 'claude:sonnet', effort: 'max' },
+    });
+    await callTool(ctx, 'irgatos_set_model', { sessionId: 's1', effort: 'low' });
+    expect(calls.at(-1)!.url).toContain('/api/setEffort');
+    expect(calls.at(-1)!.body).toEqual({ id: 's1', value: 'low' });
+    const nothing = await callTool(ctx, 'irgatos_set_model', { sessionId: 's1' });
+    expect(nothing.isError).toBe(true);
   });
 });
 

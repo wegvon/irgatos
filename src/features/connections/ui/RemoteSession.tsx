@@ -245,9 +245,14 @@ function ConnectedRemoteSession({
   const [selectedCwd, setSelectedCwd] = useState(
     () => remotePendingWorktree(shell.id) ?? project.cwd,
   );
-  const [draftWorkspaceMode, setDraftWorkspaceMode] =
-    useState<WorkspaceMode>("current");
-  const [draftWorktreeBase, setDraftWorktreeBase] = useState("HEAD");
+  // A launch (the phone, MCP, an agent) may already have chosen a worktree;
+  // otherwise it stays unset so the composer can apply the new-chat default.
+  const [draftWorkspaceMode, setDraftWorkspaceMode] = useState<
+    WorkspaceMode | undefined
+  >(() => shell.workspaceMode);
+  const [draftWorktreeBase, setDraftWorktreeBase] = useState(
+    () => shell.worktreeBase || "HEAD",
+  );
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const preparingRef = useRef(false);

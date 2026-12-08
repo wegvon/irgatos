@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { survivesRestart } from "../../features/sessions/model/keptTurns";
 import {
   bindHarnessSession,
   forgetHarnessSession,
@@ -171,7 +172,11 @@ export async function reportQuitPoll(id: number): Promise<void> {
     liveWorkspace.flush();
     // Every running turn, not just the resumable ones `inFlightRefs` keeps:
     // an Inbox Ask still counts as work nobody agreed to throw away.
-    inFlight = liveWorkspace.sessions().filter(isInFlightSession).length;
+    // Claude chats that go on working through the restart are not lost.
+    inFlight = liveWorkspace
+      .sessions()
+      .filter((session) => isInFlightSession(session) && !survivesRestart(session))
+      .length;
   }
   await invoke("quit_poll_reply", { id, inFlight }).catch(() => undefined);
 }

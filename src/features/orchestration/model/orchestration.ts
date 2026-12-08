@@ -26,6 +26,7 @@ import {
   type OrchestrationWorkspace,
   type WorkerGuidance,
 } from "./orchestrationState";
+import { workerProgress } from "./orchestrationProgress";
 import { taskWaitReason, waitForLead } from "./orchestrationWaiting";
 
 export {
@@ -934,7 +935,7 @@ export class Orchestrator {
     const run = this.run(id);
     if (!run || run.status !== "active") return prompt;
     const cli = `${shellPath(run.cli)} control`;
-    return `${prompt}\n\n<irgat_orchestration>\nYou are the lead of a local Irgatos run. Coordinate the user's task using ${cli}. Run \`${cli} --help\` before your first command; it documents every action, its exact JSON fields and the retry rule. Credentials are already in your environment; never print them.\nEach call prints one JSON line and exits non-zero unless "ok" is true; read the "error" text, it says what to do next. Unknown JSON fields are rejected rather than ignored, so fix the field name instead of guessing. If a call fails before reaching Irgatos, retry it with the "requestId" from that response so the work is never queued twice.\nUse list to discover allowed harness/model IDs. Delegate bounded tasks with project-relative files (directories reserve their descendants), self-contained prompts and dependsOn task IDs. Use the checkout selected for this run. You may read and plan; leave project file edits to workers. Never start workers outside this CLI. Workers with overlapping files are queued. For project-wide validation, generators or broad formatting, assign a separate task with files ["."] and wait for other workers to finish. Workers must never commit, push, switch branches or write outside the selected checkout. If the user requested those final operations, review and integrate every worker, call finish, then perform the explicitly authorized finalization yourself from the lead checkout.\nAgents never prompt the user. When one needs an approval or answers a question, list, get and wait report it as needsInput on that task, and you decide with respond or answer; it stays stopped until you do. Judge the request against the task you assigned, and put it to the user in this conversation only when the call is genuinely theirs.\nSteer a running agent with steer to correct its course without losing its work; use message only once it has stopped. Read results with get or wait; completed means a turn finished, not that the work passed review. Review the actual changes, message a worker for fixes, and use review to accept each completed task. A scope-blocked worker is isolated to that task: use message if it should stay within its existing scope, retry with corrected project-relative files if the assignment was too narrow, or cancel it if no longer needed. Never expand scope merely to excuse an unexpected write. Call finish only when required work and combined validation are complete. You receive worker results automatically when idle; use bounded wait calls while supervising. If the run is paused, list/get/wait remain readable and explain the reason. Stop polling, report that reason, and ask the user to click Resume; Resume automatically continues interrupted workers from their retained checkouts. Do not expose credentials, create worktrees, switch branches or silently escalate worker permissions.\n</irgat_orchestration>`;
+    return `${prompt}\n\n<irgat_orchestration>\nYou are the lead of a local Irgatos run. Coordinate the user's task using ${cli}. Run \`${cli} --help\` before your first command; it documents every action, its exact JSON fields and the retry rule. Credentials are already in your environment; never print them.\nEach call prints one JSON line and exits non-zero unless "ok" is true; read the "error" text, it says what to do next. Unknown JSON fields are rejected rather than ignored, so fix the field name instead of guessing. If a call fails before reaching Irgatos, retry it with the "requestId" from that response so the work is never queued twice.\nUse list to discover allowed harness/model IDs. Delegate bounded tasks with project-relative files (directories reserve their descendants), self-contained prompts and dependsOn task IDs. Use the checkout selected for this run. You may read and plan; leave project file edits to workers. Never start workers outside this CLI. Workers with overlapping files are queued. For project-wide validation, generators or broad formatting, assign a separate task with files ["."] and wait for other workers to finish. Workers must never commit, push, switch branches or write outside the selected checkout. If the user requested those final operations, review and integrate every worker, call finish, then perform the explicitly authorized finalization yourself from the lead checkout.\nAgents never prompt the user. When one needs an approval or answers a question, list, get and wait report it as needsInput on that task, and you decide with respond or answer; it stays stopped until you do. Judge the request against the task you assigned, and put it to the user in this conversation only when the call is genuinely theirs.\nSteer a running agent with steer to correct its course without losing its work; use message only once it has stopped. While an agent runs, list and wait show its latest step as "doing" and get shows its recent steps and words as "progress": read them between waits, and steer or cancel as soon as one drifts instead of waiting for it to finish. Read results with get or wait; completed means a turn finished, not that the work passed review. Review the actual changes, message a worker for fixes, and use review to accept each completed task. A scope-blocked worker is isolated to that task: use message if it should stay within its existing scope, retry with corrected project-relative files if the assignment was too narrow, or cancel it if no longer needed. Never expand scope merely to excuse an unexpected write. Call finish only when required work and combined validation are complete. You receive worker results automatically when idle; use bounded wait calls while supervising. If the run is paused, list/get/wait remain readable and explain the reason. Stop polling, report that reason, and ask the user to click Resume; Resume automatically continues interrupted workers from their retained checkouts. Do not expose credentials, create worktrees, switch branches or silently escalate worker permissions.\n</irgat_orchestration>`;
   }
   async handle(
     leadId: string,
@@ -1005,8 +1006,28 @@ export class Orchestrator {
         scopes: undefined,
         waitingFor: this.waitingFor(run, task),
         needsInput: this.pendingInput(task),
+        doing: this.doing(task),
       })),
     };
+  }
+  /** A running worker has no result yet; this is what the lead steers by. */
+  private progress(task: OrchestrationTask) {
+    return task.status === "running"
+      ? workerProgress(this.host?.session(task.sessionId))
+      : undefined;
+  }
+  /** The one-line form of it, for the views that list every task. */
+  private doing(task: OrchestrationTask): string | undefined {
+    const progress = this.progress(task);
+    if (!progress) return undefined;
+    const latest =
+      progress.steps[progress.steps.length - 1] ??
+      progress.saying?.replace(/\s+/g, " ").slice(-200);
+    const time =
+      progress.runningSeconds === undefined
+        ? ""
+        : `${progress.runningSeconds}s in`;
+    return [time, latest].filter(Boolean).join(": ") || undefined;
   }
   private inactiveReason(run: OrchestrationRun): string {
     return run.status === "paused"
@@ -1112,6 +1133,7 @@ export class Orchestrator {
           scopes: undefined,
           waitingFor: this.waitingFor(this.run(run.leadId)!, target),
           needsInput: this.pendingInput(target),
+          progress: this.progress(target),
         };
       }
       case "delegate": {
