@@ -1,5 +1,3 @@
-import { editIrgatFile } from "../features/irgats/model/irgatFiles";
-import { memoryDate } from "../features/irgats/model/irgatMemory";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
@@ -23,13 +21,10 @@ import {
   resumeIrgatUsageLimit,
   switchIrgatUsageLimitAccount,
 } from "../features/irgats/model/irgatUsageLimit";
-import { queueStatusAfterStop } from "../features/irgats/model/irgatMessaging";
 import {
   enqueueIrgatSessionCompletion,
-  takeIrgatReport,
   IrgatSessionCompletionBatches,
 } from "../features/irgats/model/irgatSessionCompletion";
-import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import {
   remoteAgentSessionProject,
 } from "../features/connections/model/remoteAgentSessions";
@@ -58,7 +53,6 @@ import {
   attachOrchestrationWorkers,
   consolidateOrchestrationTabs,
   prepareOrchestrationWorkerDetails,
-  releaseOrchestrationWorker,
 } from "../features/orchestration/model/orchestrationWorkspace";
 import {
   OrchestrationActions,
@@ -103,9 +97,6 @@ import {
   type LaunchedSessionView,
 } from "../features/irgats/model/irgatSpawnedSessions";
 import {
-  approveProjectAccess,
-} from "../features/irgats/model/irgatProjectAccess";
-import {
   publishCardSessions,
   publishRemoteCardSessions,
 } from "../features/irgats/model/irgatCards";
@@ -113,11 +104,6 @@ import {
   remoteLaunchedState,
   useRemoteAgentSessionStates,
 } from "../features/connections/model/remoteAgentSessionStates";
-import {
-  approveIrgatProposal,
-  irgatProposalOutcome,
-  withLearnedRule,
-} from "../features/irgats/model/irgatProposal";
 import {
   resolveIrgatActivity,
   type IrgatActivitySelection,
@@ -134,11 +120,7 @@ import {
 } from "../features/source-control/model/worktreeFocus";
 import {
   assertWorktreeFilesClosed,
-  detachSessionWorktree,
   checkWorktreeRemoval,
-  listWorktrees,
-  removeWorktree,
-  worktreeSessionIds,
   type Worktree,
 } from "../features/source-control/model/worktrees";
 import { OPEN_BROWSER_URL_EVENT } from "../features/source-control/model/worktreeEnv";
@@ -291,15 +273,9 @@ import {
   type TerminalMetaPatch,
 } from "../features/terminal/model/terminalTab";
 import {
-  applyHarnessEvent,
   applyHarnessEvents,
-  bindHarnessSession,
   cancelHarnessTurn,
-  canCompactHarnessContext,
-  canForkHarnessSession,
   canSteerHarness,
-  compactHarnessContext,
-  forkHarnessSession,
   forgetHarnessSession,
   migrateIrgatxSession,
   isLiveHarness,
@@ -310,8 +286,6 @@ import {
   respondHarnessApproval,
   respondHarnessQuestion,
   keepHarnessQuestionOpen,
-  runHarnessTextPrompt,
-  attachHarnessTurn,
   acquireHarnessBridge,
   discardKeptChat,
   keptChats,
@@ -320,7 +294,6 @@ import {
   stopHarnessSession,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
-  stopStreaming,
   pickTextHarness,
   type ApprovalDecision,
   type UserQuestionReply,
@@ -329,17 +302,13 @@ import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
 import {
   buildDeterministicHandoff,
   buildHandoffComposerCard,
-  completeHandoff,
   HANDOFF_TITLE,
   isPreparingHandoff,
-  planComposerSwitch,
   sessionChildHarnesses,
   sessionThroughTurn,
 } from "../features/sessions/model/handoff";
 import {
-  applyBtwHarnessEvent,
   btwTurnHarness,
-  buildBtwPrompt,
   replaceBtwThread,
   sealBtwResponseBlocks,
   supportsBtwHarness,
@@ -351,21 +320,16 @@ import {
 } from "../features/sessions/model/editLastTurn";
 import {
   finishSessionTurn,
-  flushSessionCheckpoint,
   notifyReviewChanged,
 } from "../features/sessions/model/checkpoint";
-import { nudgeWatchedFiles } from "../features/files/model/fileWatch";
 import {
   type EditorNavigationTarget,
   type OpenFileFn,
 } from "../features/search/model/search";
 import {
   mergeModelSettings,
-  nativeModelId,
-  preferredModelSettings,
   resolveModel,
   saveLastModelSettings,
-  saveRecentModelChoice,
 } from "../features/sessions/model/models";
 
 import { planTitle } from "../features/sessions/model/plan";
@@ -418,27 +382,20 @@ import {
   getComposerDraft,
   setComposerDraft,
 } from "../features/sessions/model/draftCache";
-import { createSessionRemover } from "../features/sessions/model/sessionRemoval";
 import {
   DEFAULT_PROVIDER_ACCOUNT_ID,
   providerAccountExists,
-  selectedProviderAccountId,
   supportsProviderAccounts,
   type ProviderAccountProvider,
 } from "../features/providers/model/providerAccounts";
 import {
-  HARNESS_LABEL,
-  HARNESS_TITLE,
-  canReplaceSessionTitle,
   formatSessionTitle,
   sessionNeedsInput,
   newDefaultSession,
   newSession,
   removeSessionDraft,
   sessionDisplayTitle,
-  sessionDraftBlock,
   sessionWorkCwd,
-  titleFromPrompt,
   type Attachment,
   type Block,
   type BtwThread,
@@ -457,7 +414,6 @@ import {
   canDispatchQueuedHead,
   canSteerQueuedHead,
   canSteerQueuedMessage,
-  retryUnsentMessages,
   dequeueQueuedMessage,
   queuedMessageForSubmit,
 } from "../features/sessions/model/messageQueue";
@@ -479,7 +435,6 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../features/quotas/model/usageLimitStore";
-import { automationHoldId } from "../features/quotas/model/usageLimitRegistry";
 import { useUsageLimitSnapshot } from "../features/quotas/hooks/useUsageLimitHold";
 import {
   fetchClaudeRateLimits,
@@ -494,20 +449,12 @@ import {
   listSessionsByProject,
   persistFingerprint,
   setSessionArchived,
-  setSessionLinkedWorkItem,
   setSessionPinned,
   shouldPersistSession,
   upsertSession,
-  flushSessionWrites,
-  wholeSessionBlocks,
   type SessionSummary,
 } from "../features/sessions/data/sessionStore";
 import { rememberLoadedSession } from "../features/sessions/data/sessionCache";
-import {
-  canForkSession,
-  forkedSession,
-  planFork,
-} from "../features/sessions/model/forkSession";
 import {
   TranscriptPool,
   TranscriptPoolOutlet,
@@ -564,7 +511,6 @@ import {
 } from "../features/workspace/model/tabVisitHistory";
 import {
   consumeOperatorCommand,
-  operatorEnabledInThread,
 } from "../features/sessions/model/operatorCommand";
 import {
   createIrgat,
@@ -621,7 +567,6 @@ import {
   dropRelays,
   isHabitRun,
   relayApproval,
-  takeRelayedApproval,
 } from "../features/irgats/model/irgatHabits";
 import { setLiveHost } from "../features/voice/live/liveHost";
 import {
@@ -629,7 +574,6 @@ import {
   ensureIrgatSession,
   createIrgatChildSession,
   deleteIrgatChildSession,
-  resetIrgatSession,
 } from "../features/irgats/model/irgatWorkspace";
 import { warmNativeSkills } from "../features/skills/model/skills";
 import { nativeSkillContextForSession } from "../features/sessions/model/sessionSkills";
@@ -693,10 +637,8 @@ import {
   claimDueAutomations,
   listAutomations,
   adoptAutomationRuns,
-  startAutomationRun,
   unlaunchableHeldRuns,
   subscribeAutomations,
-  updateAutomationRun,
   type Automation,
   type AutomationRun,
 } from "../features/automations/model/automations";
@@ -704,7 +646,6 @@ import { useQuickComposerLaunches } from "../features/quick-composer/hooks/useQu
 import type { QuickLaunch } from "../features/quick-composer/model/quickComposer";
 import type { AgentRetryRequest } from "../features/agent-tree/ui/AgentTreeView";
 import { claimInboxAutomationRuns } from "../features/automations/model/automationEvents";
-import { previousConversation } from "../features/automations/model/automationReuse";
 import {
   SECOND_OPINION_TITLE,
   buildSecondOpinionRequest,
@@ -779,35 +720,21 @@ import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
-import { inboxAskKey } from "../features/inbox/model/inboxAsk";
 import { linkMailSession } from "../features/mail/model/mail";
 import type { MailAskRequest, MailChat } from "../features/mail/ui/MailView";
 import {
-  githubWorkItemThread,
   inboxComposerCard,
   type InboxItem,
 } from "../features/inbox/model/githubTasks";
 import {
-  linkedWorkItemFromAutomationEvent,
   linkedWorkItemFromInboxItem,
 } from "../features/sessions/model/sessionWorkItem";
-import {
-  completeLinkedWorkItemUpdateCard,
-  failLinkedWorkItemUpdateCard,
-  pendingLinkedWorkItemUpdateCard,
-  type LinkedWorkItemUpdateCard,
+import type {
+  LinkedWorkItemUpdateCard,
 } from "../features/inbox/model/linkedWorkItemActivity";
 import type { LinkedSessionUpdate } from "../features/inbox/model/linkedSessionUpdates";
 import { markLinkedSessionUpdateSeen } from "../features/inbox/model/linkedSessionSeen";
 import { inboxTrackerDescription } from "../features/inbox/model/inboxContext";
-import {
-  gitlabWorkItemDetails,
-  peekGitlabWorkItemDetails,
-} from "../features/inbox/model/gitlab";
-import {
-  azureDevOpsWorkItemDetails,
-  peekAzureDevOpsWorkItemDetails,
-} from "../features/inbox/model/azureDevOps";
 import {
   loadCloseToTray,
   loadAutosave,
@@ -835,7 +762,6 @@ import {
 } from "../features/files/editor/editorSearch";
 
 import {
-  mergeHistorySummary,
   mergeProjectHistorySummary,
   replaceProjectHistory,
   historyWithLiveSessions,
@@ -847,7 +773,6 @@ import {
   wasTurnInterrupted,
 } from "../features/sessions/model/inFlight";
 import {
-  prepareTakeover,
   setOrchestratedCheck,
   survivesRestart,
 } from "../features/sessions/model/keptTurns";
@@ -894,15 +819,31 @@ import {
   sessionProviderHold,
   providerOnHold,
   setsEqual,
-  withHarnessChoice,
   providerSignInRequestKey,
-  trackSessionEdits,
-  nudgeWorkspace,
-  nudgeOpenEditors,
   sameSettings,
   SessionPersistence,
   useInFlightSessionSync,
   submitSessionTurn,
+  removeHistorySession,
+  runSideQuestion,
+  launchAutomationRun,
+  answerApproval,
+  removeSessionWorktree,
+  submitSideQuestion,
+  compactSessionContext,
+  launchQuickComposerSession,
+  selectProviderAccount,
+  revealLinkedUpdate,
+  resetIrgatChat,
+  askAboutInboxItem,
+  stopSessionTurn,
+  takeOverKeptSessionTurn,
+  saveSessionDraft,
+  retrySideQuestion,
+  resumeSessionQueue,
+  changeSessionModel,
+  forkSessionAt,
+  linkSessionWorkItem,
 } from "./controllers/sessionController";
 import {
   openSessionIds,
@@ -910,7 +851,6 @@ import {
   NO_TITLE_TABS,
   NO_USAGE_PROVIDERS,
   NO_SIDE_PANES,
-  confirmDiscardUnsaved,
   titleTabsEqual,
   selectedChangePath,
   selectedChangeKind,
@@ -933,6 +873,7 @@ import {
   openDiffInWorkspace,
   moveProjectLocation,
   revealTerminalTab,
+  type LinkedWorkItemPanelState,
 } from "./controllers/workspaceLayoutController";
 import {
   bindOrchestrator,
@@ -1035,12 +976,6 @@ const FreeChatView = lazySurface(
 );
 
 const NEW_CHAT_SHORTCUT = `${MOD}${SHIFT}H`;
-
-type LinkedWorkItemPanelState = {
-  item: LinkedWorkItem;
-  sessionId: string;
-  cwd: string;
-};
 
 /** The session's provider and account are waiting out a usage limit. */
 // Register capabilities before composer hooks choose their discovery strategy.
@@ -4196,152 +4131,31 @@ function Workspace({
   );
 
   const revealLinkedSessionUpdate = useCallback(
-    (sessionId: string, update: LinkedSessionUpdate) => {
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      if (!session?.linkedWorkItem) return;
-      if (
-        session.linkedWorkItemUpdateCard?.updatedAt === update.updatedAt &&
-        session.linkedWorkItemUpdateCard.status !== "error"
-      ) {
-        return;
-      }
-      if (
-        linkedWorkItemActivityFetches.current.get(sessionId) ===
-        update.updatedAt
-      ) {
-        return;
-      }
-      const pending = pendingLinkedWorkItemUpdateCard(update);
-      linkedWorkItemActivityFetches.current.set(sessionId, update.updatedAt);
-      // A stale/error card should not remain visible while fresh details load.
-      // The session itself is already open; this request stays fully detached
-      // from the navigation path.
-      setLinkedWorkItemUpdateCard(sessionId, (current) =>
-        current?.updatedAt === update.updatedAt && current.status === "ready"
-          ? current
-          : undefined,
-      );
-
-      void githubWorkItemThread(
-        session.cwd,
-        session.linkedWorkItem.repo,
-        session.linkedWorkItem.kind,
-        session.linkedWorkItem.number,
-        { force: true },
-      ).then(
-        (thread) => {
-          if (
-            linkedWorkItemActivityFetches.current.get(sessionId) !==
-            pending.updatedAt
-          ) {
-            return;
-          }
-          linkedWorkItemActivityFetches.current.delete(sessionId);
-          if (
-            linkedSessionUpdatesRef.current.get(sessionId)?.updatedAt !==
-            pending.updatedAt
-          ) {
-            return;
-          }
-          setLinkedWorkItemUpdateCard(sessionId, () =>
-            completeLinkedWorkItemUpdateCard(pending, thread),
-          );
+    (sessionId: string, update: LinkedSessionUpdate) =>
+      revealLinkedUpdate(
+        {
+          sessionsRef,
+          linkedWorkItemActivityFetches,
+          setLinkedWorkItemUpdateCard,
+          linkedSessionUpdatesRef,
         },
-        () => {
-          if (
-            linkedWorkItemActivityFetches.current.get(sessionId) !==
-            pending.updatedAt
-          ) {
-            return;
-          }
-          linkedWorkItemActivityFetches.current.delete(sessionId);
-          if (
-            linkedSessionUpdatesRef.current.get(sessionId)?.updatedAt !==
-            pending.updatedAt
-          ) {
-            return;
-          }
-          setLinkedWorkItemUpdateCard(sessionId, () =>
-            failLinkedWorkItemUpdateCard(pending),
-          );
-        },
-      );
-    },
+        sessionId,
+        update,
+      ),
     [setLinkedWorkItemUpdateCard],
   );
 
   const onAskInboxItem = useCallback(
-    (item: InboxItem): Promise<string> => {
-      const key = inboxAskKey(item);
-      const pending = openingInboxSessions.current.get(key);
-      if (pending) return pending;
-      const opening = (async () => {
-        let session = sessionsRef.current.find(
-          (entry) => entry.inboxAsk?.key === key,
-        );
-        if (!session) {
-          const candidate = item.projectPath || sidebarCwd;
-          const cwd =
-            candidate && candidate !== "~"
-              ? candidate
-              : await invoke<string>("default_cwd");
-          const description =
-            item.provider === "linear" || item.provider === "jira"
-              ? await inboxTrackerDescription(item)
-              : item.provider === "gitlab" &&
-                  (item.kind === "issue" || item.kind === "pr")
-                ? (
-                    peekGitlabWorkItemDetails(
-                      item.repo,
-                      item.kind,
-                      item.number,
-                    ) ??
-                    (await gitlabWorkItemDetails(
-                      item.repo,
-                      item.kind,
-                      item.number,
-                    ))
-                  ).body
-                : item.provider === "azuredevops" &&
-                    (item.kind === "issue" || item.kind === "pr")
-                  ? (
-                      peekAzureDevOpsWorkItemDetails(
-                        item.repo,
-                        item.kind,
-                        item.number,
-                      ) ??
-                      (await azureDevOpsWorkItemDetails(
-                        item.repo,
-                        item.kind,
-                        item.number,
-                      ))
-                    ).body
-                  : undefined;
-          session = {
-            ...newDefaultSession(cwd),
-            title: `Ask · ${item.title}`,
-            inboxAsk: {
-              key,
-              title: item.title,
-              url: item.url,
-              provider: item.provider,
-              description,
-            },
-          };
-          sessionsRef.current = [...sessionsRef.current, session];
-          setSessions(sessionsRef.current);
-        }
-        return session.id;
-      })();
-      openingInboxSessions.current.set(key, opening);
-      void opening.then(
-        () => openingInboxSessions.current.delete(key),
-        () => openingInboxSessions.current.delete(key),
-      );
-      return opening;
-    },
+    (item: InboxItem): Promise<string> =>
+      askAboutInboxItem(
+        {
+          openingInboxSessions,
+          sessionsRef,
+          sidebarCwd,
+          setSessions,
+        },
+        item,
+      ),
     [sidebarCwd],
   );
 
@@ -4445,83 +4259,22 @@ function Workspace({
   );
 
   const onSelectProviderAccount = useCallback(
-    (
-      provider: ProviderAccountProvider,
-      accountId: string,
-      sessionId?: string,
-    ) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === (sessionId ?? activeSessionIdRef.current),
-      );
-      if (!current || current.harness !== provider) return;
-
-      if (current.blocks.length === 0 && !current.busy) {
-        if (current.providerAccountId === accountId) return;
-        updateSessionState(sessionsRef, setSessions, (sessions) =>
-          sessions.map((session) =>
-            session.id === current.id
-              ? { ...session, providerAccountId: accountId }
-              : session,
-          ),
-        );
-        return;
-      }
-
-      const currentId = current.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
-      if (currentId === accountId) return;
-
-      // Provider thread ids are account-owned. Keep the current conversation
-      // pinned to its account and open a clean one for the selected profile.
-      const owner = irgatForSession(current.id);
-      const session = {
-        ...(owner
-          ? createIrgatChildSession(
-              owner.id,
-              current,
-              (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
-            )
-          : newSession(
-              current.harness,
-              current.cwd,
-              current.model,
-              current.runtimeMode,
-              current.modelSettings,
-            )),
-        providerAccountId: accountId,
-      };
-      const tab = newTab(session.id);
-      updateSessionState(sessionsRef, setSessions, (sessions) => [
-        ...sessions,
-        session,
-      ]);
-      if (owner) {
-        // Like New chat: the roster lists this child, so store it before
-        // opening, or a restart leaves a row with nothing behind it.
-        void upsertSession(session).then(
-          () => onOpenIrgat(owner.id, session.id),
-          (error) => {
-            updateIrgat(owner.id, (irgat) => ({
-              ...irgat,
-              childSessionIds: irgat.childSessionIds?.filter(
-                (id) => id !== session.id,
-              ),
-            }));
-            updateSessionState(sessionsRef, setSessions, (sessions) =>
-              sessions.filter((entry) => entry.id !== session.id),
-            );
-            void message(String(error), {
-              title: "Could not open a chat for this account",
-              kind: "error",
-            });
-          },
-        );
-      } else if (isFreeChatSession(current)) openFreeChat(session.id);
-      else {
-        appendTab(tab, current.cwd);
-        setActiveTabId(tab.id);
-      }
-      setComposerFocused(true);
-    },
+    (provider: ProviderAccountProvider, accountId: string, sessionId?: string) =>
+      selectProviderAccount(
+        {
+          sessionsRef,
+          activeSessionIdRef,
+          setSessions,
+          onOpenIrgat,
+          openFreeChat,
+          appendTab,
+          setActiveTabId,
+          setComposerFocused,
+        },
+        provider,
+        accountId,
+        sessionId,
+      ),
     [appendTab, openFreeChat, onOpenIrgat],
   );
   /**
@@ -4530,111 +4283,22 @@ function Workspace({
    * carries a recap. The source chat is left exactly as it was.
    */
   const onForkSession = useCallback(
-    async (
-      sourceId: string,
-      turn?: Block[],
-      reveal = true,
-    ): Promise<Session | undefined> => {
-      const loaded = sessionsRef.current.find(
-        (session) => session.id === sourceId,
-      );
-      if (!loaded || !canForkSession(loaded)) return undefined;
-      const source = loaded.irgatTranscript
-        ? { ...loaded, blocks: await wholeSessionBlocks(loaded) }
-        : loaded;
-      const plan = planFork(source, turn);
-      // The end of a running turn is not a place to cut yet.
-      if (!plan || (source.busy && plan.nextPrompt == null)) return undefined;
-      const owner = irgatForSession(source.id);
-      const cwd = sessionWorkCwd(source);
-      let providerSessionId: string | null = null;
-      if (
-        source.providerSessionId &&
-        canForkHarnessSession(source.harness) &&
-        (!source.busy || source.harness === "claude")
-      ) {
-        providerSessionId = await forkHarnessSession({
-          harness: source.harness,
-          sessionId: source.id,
-          cwd,
-          model: source.model,
-          modelSettings: source.modelSettings,
-          providerAccountId: source.providerAccountId,
-          runtimeMode: source.runtimeMode,
-          ephemeral: source.ephemeral === true,
-          codexStore: owner ? "irgat" : undefined,
-          providerSessionId: source.providerSessionId,
-          keepTurns: plan.keepTurns,
-          ...(plan.nextPrompt != null ? { nextPrompt: plan.nextPrompt } : {}),
-          ...(plan.throughProviderTurnId
-            ? { throughProviderTurnId: plan.throughProviderTurnId }
-            : {}),
-          onEvent: (event) => enqueueHarnessEvent(source.id, event),
-        }).catch(() => null);
-      }
-      const fresh = owner
-        ? createIrgatChildSession(
-            owner.id,
-            source,
-            (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
-          )
-        : newSession(
-            source.harness,
-            source.cwd,
-            source.model,
-            source.runtimeMode,
-            source.modelSettings,
-          );
-      const session = forkedSession({
-        source,
-        plan,
-        fresh,
-        dividerId: crypto.randomUUID(),
-        providerSessionId,
-      });
-      if (providerSessionId) {
-        bindHarnessSession(
-          session.harness,
-          session.id,
-          providerSessionId,
-          cwd,
-          session.providerAccountId,
-        );
-      }
-      updateSessionState(sessionsRef, setSessions, (sessions) => [
-        ...sessions,
-        session,
-      ]);
-      if (owner) {
-        // Like New chat: the roster lists this child, so store it first.
-        try {
-          await upsertSession(session);
-        } catch (error) {
-          updateIrgat(owner.id, (irgat) => ({
-            ...irgat,
-            childSessionIds: irgat.childSessionIds?.filter(
-              (id) => id !== session.id,
-            ),
-          }));
-          updateSessionState(sessionsRef, setSessions, (sessions) =>
-            sessions.filter((entry) => entry.id !== session.id),
-          );
-          throw error;
-        }
-        if (reveal) await onOpenIrgat(owner.id, session.id);
-      }
-      if (!reveal) return session;
-      if (owner) {
-        // Opened on its Irgat's page above.
-      } else if (isFreeChatSession(source)) openFreeChat(session.id);
-      else {
-        const tab = newTab(session.id);
-        appendTab(tab, source.cwd);
-        setActiveTabId(tab.id);
-      }
-      setComposerFocused(true);
-      return session;
-    },
+    (sourceId: string, turn?: Block[], reveal = true): Promise<Session | undefined> =>
+      forkSessionAt(
+        {
+          sessionsRef,
+          enqueueHarnessEvent,
+          setSessions,
+          onOpenIrgat,
+          openFreeChat,
+          appendTab,
+          setActiveTabId,
+          setComposerFocused,
+        },
+        sourceId,
+        turn,
+        reveal,
+      ),
     [appendTab, enqueueHarnessEvent, openFreeChat, onOpenIrgat],
   );
   const onForkFromTurn = useCallback(
@@ -4706,75 +4370,25 @@ function Workspace({
   }, [onOpenIrgat]);
 
   const onResetIrgat = useCallback(
-    async (sessionId: string): Promise<void> => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (!current || !isIrgatSession(sessionId))
-        throw new Error("This Irgat's conversation is no longer available.");
-      if (removingSessionIds.current.has(sessionId))
-        throw new Error("This conversation is already being reset.");
-
-      removingSessionIds.current.add(sessionId);
-      persistence.current.pending.delete(sessionId);
-      invalidateLoadedSession(sessionId);
-      try {
-        await resetIrgatSession(current, {
-          stop: async (id) => {
-            const latest = (await stopSessionForRemoval(id)) ?? current;
-            const stopped = {
-              ...stopStreaming(latest),
-              queueStatus: "paused" as const,
-            };
-            sessionsRef.current = sessionsRef.current.map((session) =>
-              session.id === id ? stopped : session,
-            );
-            setSessions(sessionsRef.current);
-            return stopped;
-          },
-          remove: async (stopped) => {
-            await Promise.all(
-              sessionChildHarnesses(stopped).map((harness) =>
-                forgetHarnessSession(harness, sessionId),
-              ),
-            );
-            await flushSessionCheckpoint(sessionId);
-            const imagePaths = stopped.blocks.flatMap((block) =>
-              block.role === "image" && block.image ? [block.image.path] : [],
-            );
-            await orchestrator.deleteSession(sessionId, () =>
-              deleteSession(sessionId, imagePaths),
-            );
-          },
-          replace: (fresh) => {
-            persistence.current.pending.delete(sessionId);
-            persistence.current.lastPersisted.delete(sessionId);
-            persistence.current.lastPersistedUserBlock.delete(sessionId);
-            persistence.current.lastBoundProvider.delete(sessionId);
-            invalidateLoadedSession(sessionId);
-            sessionsRef.current = sessionsRef.current.map((session) =>
-              session.id === sessionId ? fresh : session,
-            );
-            setSessions(sessionsRef.current);
-            setHistory((history) =>
-              history.filter((entry) => entry.id !== sessionId),
-            );
-            setStoredLinkedSessions((history) =>
-              history.filter((entry) => entry.id !== sessionId),
-            );
-            if (irgatViewIdRef.current === sessionId) {
-              irgatViewRequest.current += 1;
-              irgatViewIdRef.current = fresh.id;
-              setIrgatViewId(fresh.id);
-              setComposerFocused(true);
-              setComposerFocusToken((token) => token + 1);
-            }
-          },
-        });
-      } finally {
-        removingSessionIds.current.delete(sessionId);
-      }
-    },
+    (sessionId: string): Promise<void> =>
+      resetIrgatChat(
+        {
+          sessionsRef,
+          removingSessionIds,
+          persistence,
+          invalidateLoadedSession,
+          stopSessionForRemoval,
+          setSessions,
+          setHistory,
+          setStoredLinkedSessions,
+          irgatViewIdRef,
+          irgatViewRequest,
+          setIrgatViewId,
+          setComposerFocused,
+          setComposerFocusToken,
+        },
+        sessionId,
+      ),
     [invalidateLoadedSession, stopSessionForRemoval],
   );
 
@@ -5200,127 +4814,30 @@ function Workspace({
   );
 
   const onRemoveWorktree = useCallback(
-    async (cwd: string, path: string, force: boolean, keepSessions = false) => {
-      if (removingWorktreePaths.current.has(path)) {
-        throw new Error("This worktree is already being deleted.");
-      }
-      removingWorktreePaths.current.add(path);
-      const lockedIds = new Set<string>();
-      const forgottenIds = new Set<string>();
-      try {
-        if (
-          [...switchingWorktrees.current.values()].some((target) =>
-            isEqualOrInside(target, path),
-          )
-        ) {
-          throw new Error(
-            "A session is selecting this worktree. Try deleting it again once selection finishes.",
-          );
-        }
-        await onCheckWorktreeRemoval(cwd, path, force);
-        const listed = await listWorktrees(cwd);
-        const tree = listed.worktrees.find(
-          (entry) => pathKey(entry.path) === pathKey(path),
-        );
-        if (!tree) throw new Error("This worktree is no longer available.");
-        const ids = worktreeSessionIds(tree, sessionsRef.current);
-        if (!keepSessions && ids.length) {
-          throw new Error(
-            "Move or delete the sessions using this worktree first.",
-          );
-        }
-        if (
-          ids.some(
-            (id) =>
-              removingSessionIds.current.has(id) ||
-              switchingWorktrees.current.has(id),
-          )
-        ) {
-          throw new Error(
-            "Wait for these sessions to finish changing before deleting the worktree.",
-          );
-        }
-        for (const id of ids) {
-          removingSessionIds.current.add(id);
-          lockedIds.add(id);
-          persistence.current.pending.delete(id);
-          invalidateLoadedSession(id);
-        }
-        for (const id of ids) {
-          await stopSessionForRemoval(id);
-          const session = sessionsRef.current.find((entry) => entry.id === id);
-          if (!session) continue;
-          await flushSessionCheckpoint(id);
-          forgottenIds.add(id);
-          for (const harness of sessionChildHarnesses(session)) {
-            await forgetHarnessSession(harness, id);
-          }
-          const latest = sessionsRef.current.find((entry) => entry.id === id);
-          if (!latest) continue;
-          const stopped = {
-            ...stopStreaming(latest),
-            busy: false,
-            queueStatus: "paused" as const,
-            pendingQuestion: undefined,
-          };
-          sessionsRef.current = sessionsRef.current.map((entry) =>
-            entry.id === id ? stopped : entry,
-          );
-          setSessions(sessionsRef.current);
-          if (shouldPersistSession(stopped)) await upsertSession(stopped);
-        }
-        await flushSessionWrites();
-        checkOpenWorktreeFiles(path);
-        const removed = await removeWorktree(cwd, path, force, keepSessions);
-        const affected = new Set([...ids, ...removed.sessionIds]);
-        if (isEqualOrInside(projectCwdRef.current, path)) {
-          setProjectCwd(removed.projectCwd);
-          setRecents(rememberProject(removed.projectCwd));
-        }
-        for (const id of affected) {
-          invalidateLoadedSession(id);
-          persistence.current.pending.delete(id);
-          persistence.current.lastPersisted.delete(id);
-        }
-        sessionsRef.current = sessionsRef.current.map((session) =>
-          affected.has(session.id)
-            ? detachSessionWorktree(session, removed.projectCwd, path)
-            : session,
-        );
-        setSessions(sessionsRef.current);
-        const patchSummary = (entry: SessionSummary) =>
-          affected.has(entry.id)
-            ? detachSessionWorktree(entry, removed.projectCwd, path)
-            : entry;
-        setHistory((current) => current.map(patchSummary));
-        setStoredLinkedSessions((current) => current.map(patchSummary));
-        for (const id of affected) notifyReviewChanged(id);
-      } catch (error) {
-        // Removal may fail after idle agent processes were stopped. Rebind
-        // their saved threads so the unchanged working copy can still resume.
-        const kept = sessionsRef.current.filter(
-          (session) => forgottenIds.has(session.id) && !session.worktreeRemoved,
-        );
-        bindResumedSessions(kept);
-        for (const session of kept) {
-          const pending = session.pendingSwitch;
-          if (pending?.fromProviderSessionId) {
-            bindHarnessSession(
-              pending.from,
-              session.id,
-              pending.fromProviderSessionId,
-              sessionWorkCwd(session),
-              pending.fromProviderAccountId,
-              session.blocks,
-            );
-          }
-        }
-        throw error;
-      } finally {
-        removingWorktreePaths.current.delete(path);
-        for (const id of lockedIds) removingSessionIds.current.delete(id);
-      }
-    },
+    (cwd: string, path: string, force: boolean, keepSessions = false) =>
+      removeSessionWorktree(
+        {
+          removingWorktreePaths,
+          switchingWorktrees,
+          onCheckWorktreeRemoval,
+          sessionsRef,
+          removingSessionIds,
+          persistence,
+          invalidateLoadedSession,
+          stopSessionForRemoval,
+          setSessions,
+          checkOpenWorktreeFiles,
+          projectCwdRef,
+          setProjectCwd,
+          setRecents,
+          setHistory,
+          setStoredLinkedSessions,
+        },
+        cwd,
+        path,
+        force,
+        keepSessions,
+      ),
     [
       checkOpenWorktreeFiles,
       invalidateLoadedSession,
@@ -5330,223 +4847,40 @@ function Workspace({
   );
 
   const onRemoveHistorySession = useCallback(
-    async (
-      sessionId: string,
-      mode: "archive" | "delete",
-      skipDeleteConfirm = false,
-      origin: "ui" | "cli" = "ui",
-    ): Promise<boolean> => {
-      if (
-        removingSessionIds.current.has(sessionId) ||
-        switchingWorktrees.current.has(sessionId) ||
-        deleteConfirmationPending.current
-      )
-        return false;
-      const open = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      const summary = history.find((entry) => entry.id === sessionId);
-      const seed = open ?? summary;
-      const label = seed
-        ? sessionDisplayTitle(seed.title, seed.harness)
-        : "this session";
-      removingSessionIds.current.add(sessionId);
-      let deleteWorktreePath: string | undefined;
-      if (mode === "delete" && !skipDeleteConfirm) {
-        deleteConfirmationPending.current = true;
-        let unusedWorktree: string | undefined;
-        if (seed?.worktreeCwd) {
-          try {
-            const { worktrees } = await listWorktrees(seed.cwd);
-            const tree = worktrees.find(
-              (entry) => pathKey(entry.path) === pathKey(seed.worktreeCwd!),
-            );
-            if (
-              tree &&
-              !tree.isMain &&
-              !tree.locked &&
-              tree.branch &&
-              worktreeSessionIds(tree, sessionsRef.current).every(
-                (id) => id === sessionId,
-              )
-            )
-              unusedWorktree = tree.path;
-          } catch {
-            // A failed lookup must never offer filesystem cleanup.
-          }
-        }
-        // Deleting can't be undone, so it always asks, like chats and Irgats.
-        const choice = await new Promise<SessionDeleteChoice>((resolve) => {
-          setSessionDeleteDialog({ title: label, unusedWorktree, resolve });
-        });
-        deleteConfirmationPending.current = false;
-        if (!choice.confirmed) {
-          removingSessionIds.current.delete(sessionId);
-          return false;
-        }
-        if (choice.deleteWorktree) deleteWorktreePath = unusedWorktree;
-      }
-      invalidateLoadedSession(sessionId);
-      persistence.current.pending.delete(sessionId);
-      try {
-        const remover = createSessionRemover({
-          mode,
-          preserveOpenFiles: origin === "cli",
-          scope: tabCloseScope,
-          replacement: {
-            harness: seed?.harness ?? "cursor",
-            cwd: seed?.cwd ?? sidebarCwd,
-            model: seed?.model,
-            runtimeMode: seed?.runtimeMode,
-            modelSettings: open?.modelSettings,
-          },
-          workspace: {
-            snapshot: () => ({
-              tabs: tabsRef.current,
-              sessions: sessionsRef.current,
-              activeTabId: activeTabIdRef.current,
-              dirtyFiles: dirtyFilesRef.current,
-            }),
-            apply: (change) => {
-              if (change.type === "stopped") {
-                const next = sessionsRef.current.map((session) =>
-                  session.id === sessionId ? change.session : session,
-                );
-                sessionsRef.current = next;
-                setSessions(next);
-                return;
-              }
-
-              if (change.type === "orchestrationReleased") {
-                const released = sessionsRef.current.map((session) =>
-                  releaseOrchestrationWorker(session, change.leadId),
-                );
-                sessionsRef.current = released;
-                setSessions(released);
-                for (const [id, cached] of loadedSessionCache.current) {
-                  if (
-                    releaseOrchestrationWorker(cached, change.leadId) !== cached
-                  )
-                    invalidateLoadedSession(id);
-                }
-                // Pending reads may still carry the deleted lead's ownership.
-                for (const id of sessionLoads.current.keys()) {
-                  invalidateLoadedSession(id);
-                }
-                for (const [id, pending] of persistence.current.pending) {
-                  persistence.current.pending.set(
-                    id,
-                    releaseOrchestrationWorker(pending, change.leadId),
-                  );
-                }
-                const releaseSummary = (entry: SessionSummary) =>
-                  entry.orchestrationLeadId === change.leadId
-                    ? { ...entry, orchestrationLeadId: undefined }
-                    : entry;
-                setHistory((current) => current.map(releaseSummary));
-                setStoredLinkedSessions((current) =>
-                  current.map(releaseSummary),
-                );
-                return;
-              }
-
-              const { removal } = change;
-              persistence.current.lastPersisted.delete(sessionId);
-              persistence.current.pending.delete(sessionId);
-              const closingFiles = filesInWorkspaceTabs(removal.closedTabs);
-              setDirtyFiles((current) => {
-                const next = new Set(current);
-                for (const file of closingFiles) next.delete(file.id);
-                return next;
-              });
-              sessionsRef.current = removal.sessions;
-              tabsRef.current = removal.tabs;
-              setSessions(removal.sessions);
-              setTabs(removal.tabs);
-              if (removal.activeTabId !== activeTabIdRef.current) {
-                activateTab(removal.activeTabId);
-              }
-              const activeTab = removal.tabs.find(
-                (tab) => tab.id === removal.activeTabId,
-              );
-              setComposerFocused(
-                removal.sessions.some(
-                  (session) => session.id === activeTab?.focusedId,
-                ),
-              );
-              if (change.mode === "archive") {
-                if (change.session && shouldPersistSession(change.session)) {
-                  rememberLoadedSession(
-                    loadedSessionCache.current,
-                    change.session,
-                  );
-                }
-                const archived =
-                  change.savedSummary ??
-                  summary ??
-                  (change.session && summaryFromSession(change.session));
-                if (archived) {
-                  setHistory((current) =>
-                    mergeHistorySummary(current, {
-                      ...archived,
-                      archived: true,
-                    }),
-                  );
-                }
-              } else {
-                setHistory((current) =>
-                  current.filter((entry) => entry.id !== sessionId),
-                );
-                void refreshHistory(sidebarCwd);
-              }
-            },
-          },
-          confirm: async (closedTabs, removalMode) => {
-            if (origin === "cli") return true;
-            const files = filesInWorkspaceTabs(closedTabs);
-            const unsaved = files.some(
-              (file) =>
-                isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
-            );
-            if (
-              unsaved &&
-              !(await confirmDiscardUnsaved(
-                `${removalMode === "archive" ? "Archive" : "Delete"} this conversation with unsaved files?`,
-              ))
-            )
-              return false;
-            const terminals = files.filter((file) => file.terminal);
-            return (
-              terminals.length === 0 || (await confirmCloseTerminals(terminals))
-            );
-          },
-          stop: stopSessionForRemoval,
-        });
-        const removed = await remover.remove(sessionId);
-        if (removed) forgetConversations([sessionId]);
-        if (removed && deleteWorktreePath && seed) {
-          try {
-            await onRemoveWorktree(seed.cwd, deleteWorktreePath, false);
-          } catch (error) {
-            void message(
-              `The session was deleted. Its worktree was kept.\n\n${String(error)}\n\nYou can manage it in Settings → Worktrees.`,
-              { title: "Irgatos", kind: "warning" },
-            );
-          }
-        }
-        return removed;
-      } catch (error) {
-        if (origin === "cli") throw error;
-        const detail = error instanceof Error ? error.message : String(error);
-        void message(`Could not ${mode} this conversation.\n\n${detail}`, {
-          title: "Irgatos",
-          kind: "error",
-        });
-        return false;
-      } finally {
-        removingSessionIds.current.delete(sessionId);
-      }
-    },
+    (sessionId: string, mode: "archive" | "delete", skipDeleteConfirm = false, origin: "ui" | "cli" = "ui"): Promise<boolean> =>
+      removeHistorySession(
+        {
+          removingSessionIds,
+          switchingWorktrees,
+          deleteConfirmationPending,
+          sessionsRef,
+          history,
+          setSessionDeleteDialog,
+          invalidateLoadedSession,
+          persistence,
+          tabCloseScope,
+          sidebarCwd,
+          tabsRef,
+          activeTabIdRef,
+          dirtyFilesRef,
+          setSessions,
+          loadedSessionCache,
+          sessionLoads,
+          setHistory,
+          setStoredLinkedSessions,
+          setDirtyFiles,
+          setTabs,
+          activateTab,
+          setComposerFocused,
+          refreshHistory,
+          stopSessionForRemoval,
+          onRemoveWorktree,
+        },
+        sessionId,
+        mode,
+        skipDeleteConfirm,
+        origin,
+      ),
     [
       activateTab,
       history,
@@ -5644,78 +4978,23 @@ function Workspace({
   );
 
   const onSetHistorySessionLinkedWorkItem = useCallback(
-    (sessionId: string, linkedWorkItem: LinkedWorkItem | undefined) => {
-      const previousLinkedWorkItem =
-        sessionsRef.current.find((session) => session.id === sessionId)
-          ?.linkedWorkItem ??
-        history.find((session) => session.id === sessionId)?.linkedWorkItem;
-      invalidateLoadedSession(sessionId);
-      loadedSessionCache.current.delete(sessionId);
-
-      const nextSessions = sessionsRef.current.map((session) =>
-        session.id === sessionId ? { ...session, linkedWorkItem } : session,
-      );
-      sessionsRef.current = nextSessions;
-      setSessions(nextSessions);
-      setHistory((current) =>
-        current.map((session) =>
-          session.id === sessionId ? { ...session, linkedWorkItem } : session,
-        ),
-      );
-      setStoredLinkedSessions((current) =>
-        linkedWorkItem
-          ? current.map((session) =>
-              session.id === sessionId
-                ? { ...session, linkedWorkItem }
-                : session,
-            )
-          : current.filter((session) => session.id !== sessionId),
-      );
-      setLinkedWorkItemPanels((current) => {
-        if (!current.has(sessionId)) return current;
-        const next = new Map(current);
-        next.delete(sessionId);
-        return next;
-      });
-
-      void setSessionLinkedWorkItem(sessionId, linkedWorkItem).catch(
-        (error) => {
-          const rolledBackSessions = sessionsRef.current.map((session) =>
-            session.id === sessionId &&
-            session.linkedWorkItem === linkedWorkItem
-              ? { ...session, linkedWorkItem: previousLinkedWorkItem }
-              : session,
-          );
-          sessionsRef.current = rolledBackSessions;
-          setSessions(rolledBackSessions);
-          setHistory((current) =>
-            current.map((session) =>
-              session.id === sessionId &&
-              session.linkedWorkItem === linkedWorkItem
-                ? { ...session, linkedWorkItem: previousLinkedWorkItem }
-                : session,
-            ),
-          );
-          setStoredLinkedSessions((current) =>
-            previousLinkedWorkItem
-              ? current.map((session) =>
-                  session.id === sessionId
-                    ? {
-                        ...session,
-                        linkedWorkItem: previousLinkedWorkItem,
-                      }
-                    : session,
-                )
-              : current.filter((session) => session.id !== sessionId),
-          );
-          void refreshHistory(sidebarCwd);
-          void message(
-            `Could not update this conversation's GitHub link.\n\n${String(error)}`,
-            { title: "Irgatos", kind: "error" },
-          );
+    (sessionId: string, linkedWorkItem: LinkedWorkItem | undefined) =>
+      linkSessionWorkItem(
+        {
+          sessionsRef,
+          history,
+          invalidateLoadedSession,
+          loadedSessionCache,
+          setSessions,
+          setHistory,
+          setStoredLinkedSessions,
+          setLinkedWorkItemPanels,
+          refreshHistory,
+          sidebarCwd,
         },
-      );
-    },
+        sessionId,
+        linkedWorkItem,
+      ),
     [history, invalidateLoadedSession, refreshHistory, sidebarCwd],
   );
 
@@ -6467,55 +5746,16 @@ function Workspace({
   }, []);
 
   const onModelChange = useCallback(
-    (sessionId: string, harness: HarnessId, model: string) => {
-      const current = sessionsRef.current.find((s) => s.id === sessionId);
-      if (!current) return;
-      if (isPreparingHandoff(current)) return;
-      const resolved = resolveModel(harness, model);
-      saveRecentModelChoice(resolved.harness, resolved.id);
-      if (current.modelSettings) {
-        saveLastModelSettings(current.modelSettings, "fill");
-      }
-      const modelSettings = preferredModelSettings(
-        resolved,
-        current.modelSettings,
-      );
-      const plan = planComposerSwitch(current, harness);
-      const recoverLimit =
-        !current.busy &&
-        !!current.usageLimit &&
-        (current.harness !== harness || current.model !== resolved.id);
-      if (plan.kind === "empty") {
-        void forgetHarnessSession(plan.forget, sessionId);
-      }
-      setSessions((prev) =>
-        prev.map((s) => {
-          if (s.id !== sessionId) return s;
-          let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
-          if (plan.kind === "arm") {
-            next = { ...next, pendingSwitch: plan.pending };
-          } else if (plan.kind === "revert") {
-            next = {
-              ...next,
-              pendingSwitch: undefined,
-              ...(plan.restoreProviderSessionId
-                ? { providerSessionId: plan.restoreProviderSessionId }
-                : { providerSessionId: undefined }),
-              ...(plan.restoreProviderAccountId
-                ? { providerAccountId: plan.restoreProviderAccountId }
-                : { providerAccountId: undefined }),
-            };
-          } else if (plan.kind === "empty") {
-            next = { ...next, pendingSwitch: undefined };
-          }
-          return recoverLimit
-            ? isIrgatSession(sessionId)
-              ? resumeIrgatUsageLimit(next)
-              : resumeUsageLimitedSession(next)
-            : next;
-        }),
-      );
-    },
+    (sessionId: string, harness: HarnessId, model: string) =>
+      changeSessionModel(
+        {
+          sessionsRef,
+          setSessions,
+        },
+        sessionId,
+        harness,
+        model,
+      ),
     [],
   );
 
@@ -6539,58 +5779,17 @@ function Workspace({
   );
 
   const onSaveDraft = useCallback(
-    (
-      sessionId: string,
-      text: string,
-      attachments: Attachment[] = [],
-      appRequestId?: string,
-    ) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (current && remoteProjectFor(current.cwd))
-        return !!remoteSessionActions(sessionId)?.saveDraft(text, attachments);
-      if (
-        !current ||
-        current.busy ||
-        sessionDraftBlock(current) ||
-        current.inboxAsk ||
-        current.worktreeRemoved ||
-        (!text.trim() && attachments.length === 0)
-      ) {
-        return false;
-      }
-      const placeholderTitle = canReplaceSessionTitle(
-        current.title,
-        current.harness,
-        HARNESS_LABEL[current.harness],
-      );
-      const title = placeholderTitle
-        ? titleFromPrompt(text, current.harness, attachments)
-        : current.title;
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId && !sessionDraftBlock(session)
-            ? {
-                ...session,
-                title,
-                blocks: [
-                  ...session.blocks,
-                  {
-                    id: crypto.randomUUID(),
-                    role: "user",
-                    text,
-                    ...(attachments.length > 0 ? { attachments } : {}),
-                    draft: true,
-                    ...(appRequestId ? { appRequestId } : {}),
-                  },
-                ],
-              }
-            : session,
-        ),
-      );
-      return true;
-    },
+    (sessionId: string, text: string, attachments: Attachment[] = [], appRequestId?: string) =>
+      saveSessionDraft(
+        {
+          sessionsRef,
+          setSessions,
+        },
+        sessionId,
+        text,
+        attachments,
+        appRequestId,
+      ),
     [],
   );
 
@@ -6635,62 +5834,18 @@ function Workspace({
    * transcript, then followed live, and the turn ends like any other.
    */
   const takeOverKeptTurn = useCallback(
-    async (sessionId: string) => {
-      const before = sessionsRef.current.find((s) => s.id === sessionId);
-      if (!before) return;
-      const prepared = prepareTakeover(before);
-      sessionsRef.current = sessionsRef.current.map((s) =>
-        s.id === sessionId ? prepared : s,
-      );
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? prepareTakeover(s) : s)),
-      );
-      const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
-      turnGen.current.set(sessionId, gen);
-      const workCwd = sessionWorkCwd(prepared);
-      try {
-        await attachHarnessTurn({
-          harness: prepared.harness,
-          sessionId,
-          cwd: workCwd,
-          model: prepared.model,
-          modelSettings: prepared.modelSettings,
-          providerAccountId: prepared.providerAccountId,
-          runtimeMode: prepared.runtimeMode,
-          onEvent: (event) => {
-            if (turnGen.current.get(sessionId) !== gen) return;
-            nudgeOpenEditors(event, workCwd);
-            trackSessionEdits(sessionId, workCwd, event);
-            enqueueHarnessEvent(sessionId, event);
-          },
-        });
-      } catch (error) {
-        if (turnGen.current.get(sessionId) === gen)
-          enqueueHarnessEvent(sessionId, {
-            type: "session.error",
-            message: error instanceof Error ? error.message : String(error),
-          });
-      } finally {
-        if (turnGen.current.get(sessionId) === gen) {
-          flushHarnessEvents();
-          await flushSessionCheckpoint(sessionId);
-          setSessions((prev) =>
-            prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
-          );
-          window.setTimeout(() => {
-            const finished = sessionsRef.current.find((s) => s.id === sessionId);
-            const visible = sessionId === activeSessionIdRef.current;
-            const irgatReports = takeIrgatReport(sessionId);
-            if (finished && !isHabitRun(sessionId) && !irgatReports)
-              void announceSessionFinished(finished, visible);
-          }, 0);
-          notifyReviewChanged(sessionId);
-          notifyGitChanged(workCwd);
-          nudgeWorkspace(workCwd);
-          nudgeWatchedFiles();
-        }
-      }
-    },
+    (sessionId: string) =>
+      takeOverKeptSessionTurn(
+        {
+          sessionsRef,
+          setSessions,
+          turnGen,
+          enqueueHarnessEvent,
+          flushHarnessEvents,
+          activeSessionIdRef,
+        },
+        sessionId,
+      ),
     [enqueueHarnessEvent, flushHarnessEvents],
   );
 
@@ -6998,210 +6153,35 @@ function Workspace({
   );
 
   const launchAutomation = useCallback(
-    async (
-      automation: Automation,
-      run: AutomationRun,
-      reveal = false,
-      prompt = run.prompt ?? automation.prompt,
-      sourceWorkItem?: LinkedWorkItem,
-      /** Run anyway, or the hold this run waited on has ended. */
-      force = false,
-    ) => {
-      // A scheduled run whose provider is out of quota waits, still pending,
-      // for the reset instead of failing. A manual run is the user's call.
-      if (!force && run.trigger !== "manual") {
-        const accountId = holdAccountId(
-          automation.harness,
-          undefined,
-          automation.cwd,
-        );
-        if (usageLimitRegistry.get(automation.harness, accountId)) {
-          const id = automationHoldId(run.id);
-          heldAutomationRuns.current.set(id, {
-            automation,
-            run,
-            prompt,
-            ...(sourceWorkItem ? { sourceWorkItem } : {}),
-          });
-          usageLimitRegistry.holdWork({
-            id,
-            kind: "automation",
-            harness: automation.harness,
-            accountId,
-            label: automation.name,
-            ownerId: automation.id,
-          });
-          return;
-        }
-      }
-      let reservationId: string | undefined;
-      let releaseAfterSettle = false;
-      const releaseReservation = () => {
-        if (!reservationId) return;
-        automationSessionReservations.current.delete(reservationId);
-        reservationId = undefined;
-      };
-      try {
-        // Claim it: one window executes a run, and only while its automation
-        // still exists and is on. A run that waited starts with the
-        // automation's current settings; an Inbox event run keeps its own
-        // prompt, written for that event.
-        const started = await startAutomationRun(run.id);
-        if (!started) return;
-        automation = started.automation;
-        if (run.trigger !== "event") prompt = automation.prompt;
-        run = started.run;
-        const eventRun = run.trigger === "event";
-        const linkedWorkItem =
-          sourceWorkItem ?? linkedWorkItemFromAutomationEvent(run);
-        // Continue the last run: from history when its tab was closed.
-        const previous =
-          automation.reuseSession &&
-          automation.lastSessionId &&
-          automation.workspaceMode !== "worktree"
-            ? await ensureOpenSession(automation.lastSessionId).catch(
-                () => null,
-              )
-            : undefined;
-        const continuing = previousConversation(
-          automation,
-          previous,
-          automationSessionReservations.current,
-        );
-        if (continuing.kind === "busy") {
-          await updateAutomationRun(run.id, "skipped", {
-            error: continuing.reason,
-          });
-          return;
-        }
-        const startNote =
-          continuing.kind === "new" ? continuing.note : undefined;
-        let session =
-          continuing.kind === "reuse" ? continuing.session : undefined;
-
-        if (!session) {
-          session = {
-            ...newSession(
-              automation.harness,
-              automation.cwd,
-              automation.model,
-              automation.runtimeMode,
-              automation.modelSettings,
-            ),
-            title: eventRun
-              ? HARNESS_LABEL[automation.harness]
-              : formatSessionTitle(automation.harness, automation.name),
-            automationId: automation.id,
-            ...(linkedWorkItem ? { linkedWorkItem } : {}),
-            ...(automation.workspaceMode === "worktree"
-              ? { workspaceMode: "worktree" as const, worktreeBase: "HEAD" }
-              : automation.workspaceMode === "existing" && automation.worktreeCwd
-                ? { worktreeCwd: automation.worktreeCwd }
-                : {}),
-          };
-          const nextSessions = [...sessionsRef.current, session];
-          sessionsRef.current = nextSessions;
-          setSessions(nextSessions);
-          const tab = newTab(session.id);
-          appendTab(tab, automation.cwd);
-          if (reveal) {
-            setActiveTabId(tab.id);
-            setComposerFocused(false);
-          }
-        } else {
-          const stamped = {
-            ...session,
-            automationId: automation.id,
-            model: automation.model,
-            modelSettings: automation.modelSettings ?? {},
-            runtimeMode: automation.runtimeMode,
-            ...(linkedWorkItem ? { linkedWorkItem } : {}),
-          };
-          session = stamped;
-          const nextSessions = sessionsRef.current.map((entry) =>
-            entry.id === stamped.id ? stamped : entry,
-          );
-          sessionsRef.current = nextSessions;
-          setSessions(nextSessions);
-          const reusedId = session.id;
-          if (
-            !tabsRef.current.some((tab) =>
-              leafIds(tab.layout).includes(reusedId),
-            )
-          ) {
-            const tab = newTab(reusedId);
-            appendTab(tab, automation.cwd);
-            if (reveal) {
-              setActiveTabId(tab.id);
-              setComposerFocused(false);
-            }
-          } else if (reveal) {
-            focusOpenSession(session.id);
-          }
-        }
-
-        reservationId = session.id;
-        automationSessionReservations.current.add(session.id);
-
-        if (automation.sessionFolderId && looksLikeProject(automation.cwd)) {
-          saveSessionFolders(
-            automation.cwd,
-            placeSessionInFolder(loadSessionFolders(automation.cwd), session.id, {
-              kind: "existing",
-              folderId: automation.sessionFolderId,
-            }),
-          );
-        }
-
-        if (reveal) {
-          setSearchViewOpen(false);
-          setInboxViewOpen(false);
-          setNotesViewOpen(false);
-          setAutomationsViewOpen(false);
-          setKanbanViewOpen(false);
-          setFleetViewOpen(false);
-          setSidebarTab("sessions", session.cwd);
-        }
-
-        await updateAutomationRun(run.id, "running", {
-          sessionId: session.id,
-        });
-        // From here the settlement callback owns reservation cleanup, including
-        // a rejected submission that never starts an agent turn.
-        releaseAfterSettle = true;
-        await submitWithSettlement({
-          submit: (onSettled) =>
-            submitSession(session.id, prompt, [], {
-              refreshTitle: eventRun,
-              onSettled,
-            }),
-          rejectionMessage:
-            "The selected agent session could not start this run.",
-          onSettled: (outcome) => {
-            const status =
-              outcome.status === "completed"
-                ? "succeeded"
-                : outcome.status === "cancelled"
-                  ? "cancelled"
-                  : "failed";
-            const error = outcome.error ?? startNote;
-            void updateAutomationRun(run.id, status, {
-              sessionId: session.id,
-              ...(error ? { error } : {}),
-            })
-              .catch(() => undefined)
-              .finally(releaseReservation);
-          },
-        });
-      } catch (reason: unknown) {
-        await updateAutomationRun(run.id, "failed", {
-          error: reason instanceof Error ? reason.message : String(reason),
-        }).catch(() => undefined);
-        throw reason;
-      } finally {
-        if (!releaseAfterSettle) releaseReservation();
-      }
-    },
+    (automation: Automation, run: AutomationRun, reveal = false, prompt = run.prompt ?? automation.prompt, sourceWorkItem?: LinkedWorkItem, force = false) =>
+      launchAutomationRun(
+        {
+          heldAutomationRuns,
+          automationSessionReservations,
+          ensureOpenSession,
+          sessionsRef,
+          setSessions,
+          appendTab,
+          setActiveTabId,
+          setComposerFocused,
+          tabsRef,
+          focusOpenSession,
+          setSearchViewOpen,
+          setInboxViewOpen,
+          setNotesViewOpen,
+          setAutomationsViewOpen,
+          setKanbanViewOpen,
+          setFleetViewOpen,
+          setSidebarTab,
+          submitSession,
+        },
+        automation,
+        run,
+        reveal,
+        prompt,
+        sourceWorkItem,
+        force,
+      ),
     [appendTab, ensureOpenSession, focusOpenSession, submitSession],
   );
 
@@ -7290,82 +6270,32 @@ function Workspace({
   }, [sessions]);
 
   const launchQuickSession = useCallback(
-    (
-      launch: QuickLaunch,
-      deliveryId: string,
-      placement?: AppSessionPlacement,
-      onSettled?: (outcome: ControlOutcome) => void,
-      openTab?: boolean,
-    ) =>
-      acceptQuickLaunch(
-        launch,
-        deliveryId,
+    (launch: QuickLaunch, deliveryId: string, placement?: AppSessionPlacement, onSettled?: (outcome: ControlOutcome) => void, openTab?: boolean) =>
+      launchQuickComposerSession(
         {
-          getSessions: () => sessionsRef.current,
-          updateSessions: (update) => {
-            sessionsRef.current = update(sessionsRef.current);
-            // Compose with submission's queued transcript updates.
-            setSessions(update);
-          },
+          sessionsRef,
+          setSessions,
           appendTab,
-          placeSession: (sessionId, target, cwd) => {
-            const anchor = sessionsRef.current.find(
-              (session) => session.id === target.besideSessionId,
-            );
-            const tab = tabsRef.current.find((entry) =>
-              leafIds(entry.layout).includes(target.besideSessionId),
-            );
-            if (!anchor || !sameProjectPath(anchor.cwd, cwd) || !tab)
-              throw new Error("The target session must be open in this project");
-            const nextTabs = tabsRef.current.map((entry) =>
-              entry.id === tab.id
-                ? {
-                    ...entry,
-                    layout: splitPane(
-                      entry.layout,
-                      target.besideSessionId,
-                      target.direction,
-                      sessionId,
-                    ),
-                    focusedId: launch.reveal ? sessionId : entry.focusedId,
-                    diffFocused: launch.reveal ? false : entry.diffFocused,
-                  }
-                : entry,
-            );
-            tabsRef.current = nextTabs;
-            setTabs(nextTabs);
-            return tab.id;
-          },
+          tabsRef,
+          setTabs,
           setProjectCwd,
           setRecents,
-          revealTab: (id, cwd) => {
-            setActiveTabId(id);
-            setComposerFocused(false);
-            setSearchViewOpen(false);
-            setInboxViewOpen(false);
-            setNotesViewOpen(false);
-            setAutomationsViewOpen(false);
-            setKanbanViewOpen(false);
-            setFleetViewOpen(false);
-            setSidebarTab("sessions", cwd);
-          },
-          submit: (id, text, attachments, options) =>
-            onSettled
-              ? submitWithSettlement({
-                  submit: (settle) =>
-                    submitSession(id, text, attachments, {
-                      ...options,
-                      appRequestId: deliveryId,
-                      onSettled: settle,
-                    }),
-                  onSettled,
-                  rejectionMessage: "The monitored session could not start.",
-                })
-              : submitSession(id, text, attachments, options),
-          saveDraft: (id, prompt, attachments, requestId) =>
-            flushSync(() => onSaveDraft(id, prompt, attachments, requestId)),
+          setActiveTabId,
+          setComposerFocused,
+          setSearchViewOpen,
+          setInboxViewOpen,
+          setNotesViewOpen,
+          setAutomationsViewOpen,
+          setKanbanViewOpen,
+          setFleetViewOpen,
+          setSidebarTab,
+          submitSession,
+          onSaveDraft,
         },
+        launch,
+        deliveryId,
         placement,
+        onSettled,
         openTab,
       ),
     [appendTab, submitSession, onSaveDraft],
@@ -7805,55 +6735,15 @@ function Workspace({
   );
 
   const onResumeQueue = useCallback(
-    (sessionId: string) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (
-        !session ||
-        (session.busy &&
-          !irgatForSession(sessionId) &&
-          !session.queuedMessages?.some((message) => message.error)) ||
-        session.queueStatus !== "paused" ||
-        !session.queuedMessages?.length
-      ) {
-        return;
-      }
-      if (irgatForSession(sessionId)) {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? entry.usageLimit
-                ? resumeIrgatUsageLimit(entry)
-                : {
-                    ...entry,
-                    queueStatus: "active",
-                    queuedMessages: entry.queuedMessages?.map((message) => ({
-                      ...message,
-                      error: undefined,
-                    })),
-                  }
-              : entry,
-          ),
-        );
-        return;
-      }
-      // A message the provider never accepted: Retry sends it, not a continue.
-      if (session.queuedMessages.some((message) => message.error)) {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId ? retryUnsentMessages(entry) : entry,
-          ),
-        );
-        return;
-      }
-      setSessions((prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId ? { ...entry, queueStatus: "resuming" } : entry,
-        ),
-      );
-      onSubmit(sessionId, CONTINUE_PROMPT, [], {
-        followUpBehavior: "steer",
-      });
-    },
+    (sessionId: string) =>
+      resumeSessionQueue(
+        {
+          sessionsRef,
+          setSessions,
+          onSubmit,
+        },
+        sessionId,
+      ),
     [onSubmit],
   );
 
@@ -8291,320 +7181,33 @@ function Workspace({
       source: Session;
       thread: BtwThread;
       harness: HarnessId;
-    }) => {
-      const harness = input.harness;
-      if (!supportsBtwHarness(harness)) return;
-      const cwd = sessionWorkCwd(input.source);
-      const model = nativeModelId(
-        input.thread.model ?? input.source.model,
-      ).trim();
-      if (!cwd || cwd === "~") {
-        updateBtwThread(
-          input.sessionId,
-          input.userBlockId,
-          input.thread.id,
-          (thread) =>
-            thread
-              ? {
-                  ...thread,
-                  status: "error",
-                  updatedAt: Date.now(),
-                  error:
-                    "A project working directory is required for this question.",
-                }
-              : undefined,
-        );
-        return;
-      }
-      if (!model && harness === "codex") {
-        updateBtwThread(
-          input.sessionId,
-          input.userBlockId,
-          input.thread.id,
-          (thread) =>
-            thread
-              ? {
-                  ...thread,
-                  status: "error",
-                  updatedAt: Date.now(),
-                  error: "The selected Codex model is unavailable.",
-                }
-              : undefined,
-        );
-        return;
-      }
-
-      let prompt: string;
-      try {
-        prompt = buildBtwPrompt({
-          blocks: input.source.blocks,
-          thread: input.thread,
-          cwd,
-        });
-      } catch (error) {
-        updateBtwThread(
-          input.sessionId,
-          input.userBlockId,
-          input.thread.id,
-          (thread) =>
-            thread
-              ? {
-                  ...thread,
-                  status: "error",
-                  updatedAt: Date.now(),
-                  error:
-                    error instanceof Error
-                      ? error.message
-                      : "The completed turn is no longer available.",
-                }
-              : undefined,
-        );
-        return;
-      }
-
-      const key = `${input.sessionId}:${input.thread.id}`;
-      btwRequestsRef.current.get(key)?.controller.abort();
-      const controller = new AbortController();
-      btwRequestsRef.current.set(key, {
-        sessionId: input.sessionId,
-        controller,
-      });
-
-      const userMessageId =
-        input.thread.messages[input.thread.messages.length - 1]?.id ??
-        input.thread.id;
-      const responseModel = model || input.source.model;
-
-      void runHarnessTextPrompt({
-        harness,
-        cwd,
-        providerAccountId: input.source.providerAccountId,
-        model: model || undefined,
-        modelSettings: input.thread.modelSettings ?? input.source.modelSettings,
-        ephemeral: false,
-        codexStore: isIrgatSession(input.source.id) ? "irgat" : undefined,
-        threadId: input.thread.providerThreadId,
-        onThreadId: (providerThreadId) => {
-          if (controller.signal.aborted) return;
-          updateBtwThread(
-            input.sessionId,
-            input.userBlockId,
-            input.thread.id,
-            (thread) =>
-              thread && thread.providerThreadId !== providerThreadId
-                ? {
-                    ...thread,
-                    providerThreadId,
-                    updatedAt: Date.now(),
-                  }
-                : thread,
-          );
+    }) =>
+      runSideQuestion(
+        {
+          updateBtwThread,
+          btwRequestsRef,
         },
-        onEvent: (event) => {
-          if (controller.signal.aborted) return;
-          updateBtwThread(
-            input.sessionId,
-            input.userBlockId,
-            input.thread.id,
-            (thread) =>
-              thread?.status === "running"
-                ? {
-                    ...thread,
-                    updatedAt: Date.now(),
-                    pendingBlocks: applyBtwHarnessEvent(
-                      thread.pendingBlocks ?? [],
-                      event,
-                      harness,
-                      responseModel,
-                      userMessageId,
-                    ),
-                  }
-                : undefined,
-          );
-        },
-        intent: "plan",
-        prompt,
-        signal: controller.signal,
-      })
-        .then((output) => {
-          if (controller.signal.aborted) return;
-          const text = output.trim();
-          if (!text) {
-            throw new Error(
-              `${HARNESS_TITLE[harness]} returned an empty side answer.`,
-            );
-          }
-          updateBtwThread(
-            input.sessionId,
-            input.userBlockId,
-            input.thread.id,
-            (thread) => {
-              if (!thread) return undefined;
-              const pendingBlocks = thread.pendingBlocks ?? [];
-              const blocks =
-                pendingBlocks.length > 0
-                  ? sealBtwResponseBlocks(
-                      pendingBlocks,
-                      harness,
-                      responseModel,
-                      userMessageId,
-                    )
-                  : undefined;
-              return {
-                ...thread,
-                status: "ready",
-                updatedAt: Date.now(),
-                pendingBlocks: undefined,
-                messages: [
-                  ...thread.messages,
-                  {
-                    id: crypto.randomUUID(),
-                    role: "assistant",
-                    text,
-                    createdAt: Date.now(),
-                    ...(blocks?.length ? { blocks } : {}),
-                  },
-                ],
-                error: undefined,
-              };
-            },
-          );
-        })
-        .catch((error: unknown) => {
-          if (controller.signal.aborted) return;
-          const message =
-            error instanceof Error
-              ? error.message
-              : `${HARNESS_TITLE[harness]} could not answer this side question.`;
-          updateBtwThread(
-            input.sessionId,
-            input.userBlockId,
-            input.thread.id,
-            (thread) =>
-              thread
-                ? {
-                    ...thread,
-                    status: "error",
-                    updatedAt: Date.now(),
-                    pendingBlocks: undefined,
-                    error: message,
-                  }
-                : undefined,
-          );
-        })
-        .finally(() => {
-          if (btwRequestsRef.current.get(key)?.controller === controller) {
-            btwRequestsRef.current.delete(key);
-          }
-        });
-    },
+        input,
+      ),
     [updateBtwThread],
   );
 
   const onBtwSubmit = useCallback(
-    (
-      sessionId: string,
-      turn: Block[],
-      threadId: string,
-      messageId: string,
-      text: string,
-      model?: string,
-      modelSettings?: Record<string, string>,
-    ) => {
-      const source = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      const sourceUserId = turn.find((block) => block.role === "user")?.id;
-      const sourceEndBlockId = turn[turn.length - 1]?.id;
-      const turnHarness = source
-        ? harnessForTurn(source.blocks, turn, source.harness)
-        : undefined;
-      const turnModel = turn.find((block) => block.role === "user")?.turnModel
-        ?.id;
-      const sourceBlockEarly = source?.blocks.find(
-        (block) => block.id === sourceUserId && block.role === "user",
-      );
-      const existingEarly = sourceBlockEarly?.btwThreads?.find(
-        (thread) => thread.id === threadId,
-      );
-      const requestHarness = source
-        ? supportsBtwHarness(turnHarness)
-          ? turnHarness
-          : (existingEarly?.harness ??
-            btwTurnHarness(source.blocks, turn, source.harness))
-        : undefined;
-      if (
-        !source ||
-        !supportsBtwHarness(requestHarness) ||
-        source.worktreeRemoved ||
-        !sourceUserId ||
-        !sourceEndBlockId
-      ) {
-        return false;
-      }
-      const sourceBlock = sourceBlockEarly;
-      if (!sourceBlock) return false;
-      const existing = existingEarly;
-      const selectedModel =
-        model?.trim() ||
-        existing?.model ||
-        turnModel ||
-        nativeModelId(source.model).trim();
-      const selectedModelSettings =
-        modelSettings ??
-        existing?.modelSettings ??
-        preferredModelSettings(
-          resolveModel(requestHarness!, selectedModel || source.model),
-          source.modelSettings,
-        );
-      if (existing?.status === "running") return false;
-      if (existing && existing.sourceEndBlockId !== sourceEndBlockId) {
-        return false;
-      }
-      const now = Date.now();
-      const thread: BtwThread = existing
-        ? {
-            ...existing,
-            harness: existing.harness ?? turnHarness,
-            model: selectedModel || undefined,
-            modelSettings: selectedModelSettings,
-            status: "running",
-            updatedAt: now,
-            error: undefined,
-            pendingBlocks: [],
-            messages: [
-              ...existing.messages,
-              { id: messageId, role: "user", text, createdAt: now },
-            ],
-          }
-        : {
-            id: threadId,
-            sourceEndBlockId,
-            createdAt: now,
-            updatedAt: now,
-            status: "running",
-            pendingBlocks: [],
-            harness: requestHarness,
-            ...(selectedModel ? { model: selectedModel } : {}),
-            modelSettings: selectedModelSettings,
-            messages: [{ id: messageId, role: "user", text, createdAt: now }],
-          };
-      const updated = updateBtwThread(
+    (sessionId: string, turn: Block[], threadId: string, messageId: string, text: string, model?: string, modelSettings?: Record<string, string>) =>
+      submitSideQuestion(
+        {
+          sessionsRef,
+          updateBtwThread,
+          runBtwRequest,
+        },
         sessionId,
-        sourceUserId,
+        turn,
         threadId,
-        () => thread,
-      );
-      if (!updated) return false;
-      runBtwRequest({
-        sessionId,
-        userBlockId: sourceUserId,
-        source,
-        thread,
-        harness: thread.harness ?? requestHarness!,
-      });
-      return true;
-    },
+        messageId,
+        text,
+        model,
+        modelSettings,
+      ),
     [runBtwRequest, updateBtwThread],
   );
 
@@ -8745,56 +7348,17 @@ function Workspace({
   );
 
   const onBtwRetry = useCallback(
-    (sessionId: string, turn: Block[], threadId: string) => {
-      const source = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      const sourceUserId = turn.find((block) => block.role === "user")?.id;
-      const turnHarness = source
-        ? harnessForTurn(source.blocks, turn, source.harness)
-        : undefined;
-      const sourceBlock = source?.blocks.find(
-        (block) => block.id === sourceUserId && block.role === "user",
-      );
-      const existing = sourceBlock?.btwThreads?.find(
-        (thread) => thread.id === threadId,
-      );
-      const threadHarness = source
-        ? (existing?.harness ??
-          btwTurnHarness(source.blocks, turn, source.harness) ??
-          turnHarness)
-        : undefined;
-      if (
-        !source ||
-        !supportsBtwHarness(threadHarness) ||
-        source.worktreeRemoved ||
-        !sourceUserId
-      ) {
-        return;
-      }
-      if (!sourceBlock || !existing || existing.status !== "error") return;
-      const thread: BtwThread = {
-        ...existing,
-        status: "running",
-        updatedAt: Date.now(),
-        error: undefined,
-        pendingBlocks: [],
-      };
-      const updated = updateBtwThread(
+    (sessionId: string, turn: Block[], threadId: string) =>
+      retrySideQuestion(
+        {
+          sessionsRef,
+          updateBtwThread,
+          runBtwRequest,
+        },
         sessionId,
-        sourceUserId,
+        turn,
         threadId,
-        () => thread,
-      );
-      if (!updated) return;
-      runBtwRequest({
-        sessionId,
-        userBlockId: sourceUserId,
-        source: updated,
-        thread,
-        harness: thread.harness ?? threadHarness!,
-      });
-    },
+      ),
     [runBtwRequest, updateBtwThread],
   );
 
@@ -8841,160 +7405,32 @@ function Workspace({
   // turn gets stopped (an Antigravity Irgat resumed a mail run that way).
 
   const onCompactContext = useCallback(
-    (sessionId: string) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (current && remoteProjectFor(current.cwd))
-        return remoteSessionActions(sessionId)?.compact() ?? false;
-      if (!current || current.busy || current.worktreeRemoved) return false;
-      if (!canCompactHarnessContext(current.harness)) {
-        const unsupported = sessionsRef.current.map((session) =>
-          session.id === sessionId
-            ? applyHarnessEvent(session, {
-                type: "status",
-                text: `${HARNESS_TITLE[current.harness]} does not support manual context compaction.`,
-              })
-            : session,
-        );
-        sessionsRef.current = unsupported;
-        syncDockBadge(unsupported);
-        setSessions(unsupported);
-        return true;
-      }
-
-      const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
-      turnGen.current.set(sessionId, gen);
-      const workCwd = sessionWorkCwd(current);
-      const started = sessionsRef.current.map((session) =>
-        session.id === sessionId
-          ? applyHarnessEvent(
-              { ...session, busy: true },
-              { type: "status", text: "Compacting context…" },
-            )
-          : session,
-      );
-      sessionsRef.current = started;
-      syncDockBadge(started);
-      setSessions(started);
-
-      void (async () => {
-        try {
-          await compactHarnessContext({
-            harness: current.harness,
-            sessionId,
-            cwd: workCwd,
-            model: current.model,
-            modelSettings: current.modelSettings,
-            providerAccountId: supportsProviderAccounts(current.harness)
-              ? (current.providerAccountId ??
-                selectedProviderAccountId(current.harness, current.cwd))
-              : undefined,
-            runtimeMode: current.runtimeMode,
-            ephemeral: current.ephemeral === true,
-            codexStore: isIrgatSession(sessionId) ? "irgat" : undefined,
-            controlsAgents:
-              isIrgatSession(sessionId) ||
-              operatorEnabledInThread(current.blocks) ||
-              orchestrator.run(sessionId)?.status === "active",
-            onEvent: (event) => {
-              if (turnGen.current.get(sessionId) !== gen) return;
-              enqueueHarnessEvent(sessionId, event);
-            },
-          });
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "status",
-            text: "Compacted context",
-          });
-        } catch (error: unknown) {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, {
-            type: "session.error",
-            message:
-              error instanceof Error
-                ? error.message
-                : `${current.harness} could not compact this context`,
-          });
-        } finally {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          flushHarnessEvents();
-          const finished = sessionsRef.current.map((session) =>
-            session.id === sessionId ? { ...session, busy: false } : session,
-          );
-          sessionsRef.current = finished;
-          syncDockBadge(finished);
-          setSessions(finished);
-        }
-      })();
-      return true;
-    },
+    (sessionId: string) =>
+      compactSessionContext(
+        {
+          sessionsRef,
+          setSessions,
+          turnGen,
+          enqueueHarnessEvent,
+          flushHarnessEvents,
+        },
+        sessionId,
+      ),
     [enqueueHarnessEvent, flushHarnessEvents],
   );
 
   const onStop = useCallback(
-    (sessionId: string, managed = false) => {
-      void invoke("computer_use_revoke", { sessionId }).catch(console.error);
-      const remote = sessionsRef.current.find((s) => s.id === sessionId);
-      if (remote && remoteProjectFor(remote.cwd)) {
-        remoteSessionActions(sessionId)?.stop();
-        return;
-      }
-      if (!managed) {
-        const stopping = orchestrator.stopForSession(sessionId);
-        if (stopping) {
-          void stopping.catch(console.error);
-          return stopping;
-        }
-      }
-      const session = sessionsRef.current.find((s) => s.id === sessionId);
-      turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
-      flushHarnessEvents();
-      const cancelling = Promise.all(
-        (session ? sessionChildHarnesses(session) : []).map(async (id) => {
-          try {
-            await cancelHarnessTurn(id, sessionId);
-          } finally {
-            await stopHarnessSession(id, sessionId);
-          }
-        }),
-      );
-      const checkpointFinished = session
-        ? finishSessionTurn(sessionId, sessionWorkCwd(session), {
-            after: cancelling.catch(() => undefined),
-          })
-        : Promise.resolve();
-      void cancelling.catch(console.error);
-      setSessions((prev) =>
-        prev.map((s) => {
-          if (s.id !== sessionId) return s;
-          const stopped = stopStreaming(s);
-          const completed = isPreparingHandoff(stopped)
-            ? completeHandoff(stopped, buildDeterministicHandoff(stopped))
-            : stopped;
-          const ready = { ...completed, worktreePreparing: undefined };
-          return ready.queuedMessages?.length
-            ? {
-                ...ready,
-                queueStatus: queueStatusAfterStop(
-                  s,
-                  !!irgatForSession(sessionId),
-                ),
-              }
-            : ready;
-        }),
-      );
-      if (session) {
-        notifyReviewChanged(sessionId);
-        nudgeWorkspace(sessionWorkCwd(session));
-        notifyGitChanged(sessionWorkCwd(session));
-        nudgeWatchedFiles();
-        window.setTimeout(() => nudgeWatchedFiles(), 150);
-      } else {
-        notifyReviewChanged(sessionId);
-      }
-      return Promise.all([cancelling, checkpointFinished]);
-    },
+    (sessionId: string, managed = false) =>
+      stopSessionTurn(
+        {
+          sessionsRef,
+          turnGen,
+          flushHarnessEvents,
+          setSessions,
+        },
+        sessionId,
+        managed,
+      ),
     [flushHarnessEvents],
   );
 
@@ -9048,178 +7484,19 @@ function Workspace({
   }, [onStop]);
 
   const onApproval = useCallback(
-    (sessionId: string, requestId: number, decision: ApprovalDecision) => {
-      // A request on another machine with no tab here is answered there.
-      if (remoteRunningTarget(sessionId)) {
-        void answerRemoteRunning(remoteRunningRef.current, sessionId, {
-          type: "approve",
-          requestId,
-          decision,
-        }).catch(() => {});
-        return;
-      }
-      const session = sessionsRef.current.find((s) => s.id === sessionId);
-      if (!session || session.worktreeRemoved) return;
-      const projectRequest = session.blocks.find(
-        (block) =>
-          block.irgatProjectAccess && block.approval?.requestId === requestId,
-      );
-      if (projectRequest) {
-        if (projectRequest.approval?.decided) return;
-        const granted =
-          decision === "allow" && approveProjectAccess(session, projectRequest);
-        decideIrgatBlockRef.current(
-          sessionId,
-          projectRequest.id,
-          granted ? "allow" : decision === "deny" ? "deny" : "cancelled",
-        );
-        if (granted) {
-          const project = projectRequest.irgatProjectAccess!.project;
-          appendLiveRef.current(
-            sessionId,
-            {
-              id: crypto.randomUUID(),
-              role: "system",
-              text: `${projectName(project)} projesine erişim onaylandı.`,
-            },
-            (latest) => {
-              // A newer user request supersedes the work this approval was for.
-              if (
-                latest.blocks
-                  .slice()
-                  .reverse()
-                  .find((block) => block.role === "user")?.id !==
-                projectRequest.irgatProjectAccess?.userTurnId
-              )
-                return;
-              void submitSessionRef.current(
-                sessionId,
-                `Irgatos: The user approved your access to ${JSON.stringify(project)}. It is now assigned to you. Continue the user's pending request using app sessions.start for requested project agents; do not substitute provider-native subagents.`,
-                [],
-                { internal: true },
-              );
-            },
-          );
-        }
-        return;
-      }
-      const proposalRequest = session.blocks.find(
-        (block) => block.irgatProposal && block.approval?.requestId === requestId,
-      );
-      if (proposalRequest) {
-        if (proposalRequest.approval?.decided) return;
-        const request = proposalRequest.irgatProposal!;
-        // A rule for another Irgat's standing instructions, not a new Irgat.
-        if (request.ruleFor) {
-          const target = request.ruleFor;
-          decideIrgatBlockRef.current(
-            sessionId,
-            proposalRequest.id,
-            decision === "allow" ? "allow" : decision === "deny" ? "deny" : "cancelled",
-          );
-          const finish = (added: boolean, note: string) =>
-            appendLiveRef.current(
-              sessionId,
-              { id: crypto.randomUUID(), role: "system", text: note },
-              (latest) => {
-                if (
-                  latest.blocks
-                    .slice()
-                    .reverse()
-                    .find((block) => block.role === "user")?.id !== request.userTurnId
-                )
-                  return;
-                void submitSessionRef.current(
-                  sessionId,
-                  irgatProposalOutcome(request, added),
-                  [],
-                  { internal: true },
-                );
-              },
-            );
-          if (decision !== "allow" || !findIrgat(target)) {
-            finish(false, `${request.name} için kural eklenmedi.`);
-            return;
-          }
-          void editIrgatFile(target, "soul", (soul) =>
-            withLearnedRule(soul, request.instructions, memoryDate()),
-          ).then(
-            () => finish(true, `Kural ${request.name}'ın talimatlarına eklendi.`),
-            () => finish(false, `${request.name}'ın talimatları kaydedilemedi; kural eklenmedi.`),
-          );
-          return;
-        }
-        const created =
-          decision === "allow"
-            ? approveIrgatProposal(session, proposalRequest)
-            : undefined;
-        decideIrgatBlockRef.current(
-          sessionId,
-          proposalRequest.id,
-          created ? "allow" : decision === "deny" ? "deny" : "cancelled",
-        );
-        appendLiveRef.current(
-          sessionId,
-          {
-            id: crypto.randomUUID(),
-            role: "system",
-            text: created
-              ? `${request.name} kuruldu; Irgat listesinde.`
-              : decision === "allow"
-                ? `${request.name} kurulamadı: bu adda bir Irgat zaten var ya da istek geçersiz.`
-                : `${request.name} kurulmadı.`,
-          },
-          (latest) => {
-            // A newer user request supersedes the work this proposal was for.
-            if (
-              latest.blocks
-                .slice()
-                .reverse()
-                .find((block) => block.role === "user")?.id !== request.userTurnId
-            )
-              return;
-            void submitSessionRef.current(
-              sessionId,
-              irgatProposalOutcome(request, !!created),
-              [],
-              { internal: true },
-            );
-          },
-        );
-        return;
-      }
-      // An approval a habit's hidden run asked for, put to the user in the
-      // Irgat's chat: answer the run, and settle the question in the chat.
-      if (isIrgatSession(sessionId)) {
-        const asked = session.blocks.find(
-          (block) => block.irgatHabit && block.approval?.requestId === requestId,
-        );
-        if (asked) {
-          const relay = takeRelayedApproval(sessionId, requestId);
-          const run = relay
-            ? sessionsRef.current.find((s) => s.id === relay.runId)
-            : undefined;
-          if (relay && run)
-            respondHarnessApproval(
-              run.harness,
-              run.id,
-              relay.requestId,
-              decision,
-            );
-          decideIrgatBlockRef.current(
-            sessionId,
-            asked.id,
-            relay && run ? (decision === "deny" ? "deny" : "allow") : "cancelled",
-          );
-          return;
-        }
-      }
-      if (remoteProjectFor(session.cwd)) {
-        remoteSessionActions(sessionId)?.approve(requestId, decision);
-        return;
-      }
-      respondHarnessApproval(session.harness, sessionId, requestId, decision);
-    },
+    (sessionId: string, requestId: number, decision: ApprovalDecision) =>
+      answerApproval(
+        {
+          remoteRunningRef,
+          sessionsRef,
+          decideIrgatBlockRef,
+          appendLiveRef,
+          submitSessionRef,
+        },
+        sessionId,
+        requestId,
+        decision,
+      ),
     [],
   );
 

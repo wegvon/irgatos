@@ -1,4 +1,15 @@
 import {
+  type LinkedWorkItem,
+  sessionNeedsInput,
+  sessionDisplayTitle,
+  type HarnessId,
+  type Session,
+  newSession,
+  newDefaultSession,
+  sessionWorkCwd,
+  retargetSessionToProject,
+} from "../../features/sessions/model/session";
+import {
   useEffect,
   useRef,
   type RefObject,
@@ -62,16 +73,6 @@ import {
   rememberProject,
   replaceProjectPath,
 } from "../../features/projects/model/recents";
-import {
-  sessionNeedsInput,
-  sessionDisplayTitle,
-  type HarnessId,
-  type Session,
-  newSession,
-  newDefaultSession,
-  sessionWorkCwd,
-  retargetSessionToProject,
-} from "../../features/sessions/model/session";
 import type {
   RateLimitProvider,
 } from "../../features/providers/model/rateLimits";
@@ -160,6 +161,13 @@ import {
   resolveOpenablePath,
 } from "../../features/files/model/fileIndex";
 import { loadDiffViewer } from "../../features/settings/model/settings";
+
+/** A linked work item open in the side panel, with the chat it came from. */
+export type LinkedWorkItemPanelState = {
+  item: LinkedWorkItem;
+  sessionId: string;
+  cwd: string;
+};
 
 export function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   const ids = new Set<string>();
