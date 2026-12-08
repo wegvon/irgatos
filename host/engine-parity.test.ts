@@ -316,3 +316,43 @@ describe("provider capability parity", () => {
     );
   });
 });
+
+describe("desktop chats moving to the host", () => {
+  it("continues the provider conversation a desktop chat already has", () => {
+    const directory = mkdtempSync(join(tmpdir(), "irgat-resume-test-"));
+    const store = new HostStore(join(directory, "host.db"));
+    const project = store.addProject(directory, "Test");
+    const provider = fake([]);
+    const engine = new HostEngine(store, { claude: provider });
+    cleanups.push(async () => {
+      await engine.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const { sessionId } = engine.command({
+      type: "create",
+      commandId: "resume",
+      projectId: project.id,
+      harness: "claude",
+      model: "claude:test",
+      runtimeMode: "supervised",
+      resumeProviderSessionId: "desktop-claude-1",
+    });
+    expect(store.session(sessionId).session.providerSessionId).toBe("desktop-claude-1");
+    expect(provider.bind).toHaveBeenCalledWith(sessionId, "desktop-claude-1", expect.any(String), undefined);
+  });
+
+  it("rejects a malformed provider session to resume", () => {
+    expect(() =>
+      parseCommand({
+        type: "create",
+        commandId: "bad",
+        projectId: "p",
+        harness: "claude",
+        model: "m",
+        runtimeMode: "supervised",
+        resumeProviderSessionId: "../../etc",
+      }),
+    ).toThrow("Invalid provider session to resume");
+  });
+});

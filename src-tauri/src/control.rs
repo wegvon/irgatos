@@ -243,6 +243,34 @@ pub fn app_token(app: &AppHandle, session_id: &str) -> Option<String> {
         .map(|grant| grant.token.clone())
 }
 
+/// The synthetic session the desktop's local engine host holds a grant for.
+pub const LOCAL_ENGINE_SESSION: &str = "local-engine";
+
+/// The endpoint and a credential for the local engine host to hand its
+/// provider children. The grant belongs to no window and no turn, so every
+/// request with it is refused (fail closed) until the request names a turn
+/// this app runs; it only points the agents' CLI at this app.
+pub fn local_engine_grant(app: &AppHandle) -> Option<(String, String)> {
+    let host = app.try_state::<ControlHost>()?;
+    let mut inner = host.inner.lock().ok()?;
+    let token = inner
+        .app_grants
+        .entry(LOCAL_ENGINE_SESSION.to_string())
+        .or_insert_with(|| Grant {
+            window: String::new(),
+            session: LOCAL_ENGINE_SESSION.to_string(),
+            cwd: String::new(),
+            token: format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            ),
+        })
+        .token
+        .clone();
+    Some((host.endpoint.clone(), token))
+}
+
 /// Chats with a turn running right now.
 pub fn active_sessions(app: &AppHandle) -> HashSet<String> {
     app.try_state::<ControlHost>()

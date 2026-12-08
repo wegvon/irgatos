@@ -67,6 +67,9 @@ export class HostStore {
   // treat returned values as immutable.
   private cache = new Map<string, HostSession>();
   private receiptsSincePrune = 0;
+  /** Hashes of credentials valid only for this process (the desktop's local
+   * engine token); never written to the database. */
+  private sessionTokens = new Set<string>();
 
   constructor(path: string) {
     this.attachmentDir = join(dirname(path), "attachments");
@@ -433,10 +436,17 @@ export class HostStore {
     );
   }
 
+  /** Accepts `token` until this process exits, without pairing a device. */
+  allowSessionToken(token: string): void {
+    this.sessionTokens.add(this.hash(token));
+  }
+
   authenticated(token: string): boolean {
-    return !!this.db
-      .prepare("SELECT id FROM devices WHERE hash=?")
-      .get(this.hash(token));
+    const hash = this.hash(token);
+    return (
+      this.sessionTokens.has(hash) ||
+      !!this.db.prepare("SELECT id FROM devices WHERE hash=?").get(hash)
+    );
   }
 
   private hash(token: string): string {

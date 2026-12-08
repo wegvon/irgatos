@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { createServer, type AddressInfo } from "node:net";
 import {
@@ -102,3 +103,83 @@ it(
   },
   process.platform === "win32" ? 60_000 : 20_000,
 );
+
+it(
+  "serves a desktop local engine on an ephemeral port with a token that only lives in memory",
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "irgat-cli-local-"));
+    const cli = resolve("build/host/irgat-host.mjs");
+    const token = randomBytes(32).toString("base64url");
+    const child = spawn(
+      process.execPath,
+      [cli, "serve", "--data-dir", directory, "--port", "0", "--local-token-stdin"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const exited = new Promise<number | null>((done) =>
+      child.once("exit", (code) => done(code)),
+    );
+    try {
+      const ready = new Promise<{ port: number; environmentId: string }>(
+        (done, fail) => {
+          let out = "";
+          child.stdout.on("data", (chunk: Buffer) => {
+            out += chunk.toString("utf8");
+            const line = out
+              .split("\n")
+              .find((entry) => entry.startsWith("IRGAT_HOST_READY "));
+            if (line) done(JSON.parse(line.slice("IRGAT_HOST_READY ".length)));
+          });
+          child.once("exit", () => fail(new Error(`Host exited: ${out}`)));
+        },
+      );
+      child.stdin.write(`${token}\n`);
+      const { port, environmentId } = await ready;
+      expect(port).toBeGreaterThan(0);
+      const describe = (credential: string) =>
+        fetch(`http://127.0.0.1:${port}/rpc`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${credential}` },
+          body: JSON.stringify({ version: 1, method: "environment.describe", params: {} }),
+        });
+      const response = await describe(token);
+      expect(response.status).toBe(200);
+      expect(
+        ((await response.json()) as { result: { environmentId: string } }).result
+          .environmentId,
+      ).toBe(environmentId);
+      expect((await describe(randomBytes(32).toString("base64url"))).status).toBe(401);
+      // The token is never paired, so nothing outlives this process.
+      expect(readFileSync(join(directory, "host.db")).includes(token)).toBe(false);
+      child.stdin.end();
+      expect(await exited).toBe(0);
+      expect(existsSync(join(directory, "running.json"))).toBe(false);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await exited;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
+
+it("refuses a malformed local token before taking ownership", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "irgat-cli-local-bad-"));
+  const child = spawn(
+    process.execPath,
+    [resolve("build/host/irgat-host.mjs"), "serve", "--data-dir", directory, "--port", "0", "--local-token-stdin"],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  let errors = "";
+  child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
+  const code = await new Promise<number | null>((done) => {
+    child.once("exit", done);
+    child.stdin.end("short\n");
+  });
+  try {
+    expect(code).toBe(1);
+    expect(errors).toContain("Invalid local token");
+    expect(existsSync(join(directory, "running.json"))).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

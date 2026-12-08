@@ -132,6 +132,12 @@ export function parseCommand(input: unknown): HostCommand {
         : v.providerAccountId;
     if (account !== undefined && (v.harness !== "claude" || !isNamedAccountId(account)))
       throw new Error("Invalid provider account");
+    if (
+      v.resumeProviderSessionId !== undefined &&
+      (typeof v.resumeProviderSessionId !== "string" ||
+        !/^[A-Za-z0-9._:-]{1,200}$/.test(v.resumeProviderSessionId))
+    )
+      throw new Error("Invalid provider session to resume");
     return {
       type: "create",
       commandId,
@@ -149,6 +155,9 @@ export function parseCommand(input: unknown): HostCommand {
         : {}),
       runtimeMode: v.runtimeMode as Session["runtimeMode"],
       ...(account ? { providerAccountId: account } : {}),
+      ...(v.resumeProviderSessionId !== undefined
+        ? { resumeProviderSessionId: v.resumeProviderSessionId as string }
+        : {}),
     };
   }
   const sessionId = text(v.sessionId, "session ID");
@@ -617,7 +626,7 @@ export class HostEngine {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
           throw new Error("Wait for the Git operation on the host to finish");
-        this.provider(command.harness);
+        const provider = this.provider(command.harness);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
         value = {
@@ -641,9 +650,23 @@ export class HostEngine {
             ...(command.autoWorktreeBranch
               ? { branch: command.autoWorktreeBranch, worktreeCwd: cwd }
               : {}),
+            ...(command.resumeProviderSessionId
+              ? { providerSessionId: command.resumeProviderSessionId }
+              : {}),
             blocks: [],
           },
         };
+        // Continues a conversation the desktop started before it used this
+        // host, so the provider keeps its context.
+        const resume = command.resumeProviderSessionId;
+        if (resume)
+          effect = (saved) =>
+            provider.bind(
+              saved.session.id,
+              resume,
+              saved.session.cwd,
+              saved.session.providerAccountId,
+            );
       } else {
         value = this.store.session(command.sessionId);
         if (

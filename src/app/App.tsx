@@ -1,3 +1,12 @@
+import {
+  respondSessionApproval,
+  respondSessionQuestion,
+  steerSessionTurn,
+} from "../features/local-engine/model/localEngineRouting";
+import {
+  localEngineStatus,
+  setLocalEngineEnabled,
+} from "../features/local-engine/model/localEngine";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
@@ -273,13 +282,10 @@ import {
   probeHarnessAvailability,
   refreshHarnessCatalogs,
   registerBuiltinHarnesses,
-  respondHarnessApproval,
-  respondHarnessQuestion,
   keepHarnessQuestionOpen,
   acquireHarnessBridge,
   discardKeptChat,
   keptChats,
-  steerHarnessTurn,
   startHarnessBridge,
   stopHarnessSession,
   configureHarnessIdlePark,
@@ -711,6 +717,7 @@ import { inboxTrackerDescription } from "../features/inbox/model/inboxContext";
 import {
   loadCloseToTray,
   loadAutosave,
+  loadLocalEngineMode,
   loadCollapsedProjectRailMode,
   loadFileTabMode,
   loadLiveAgentsEnabled,
@@ -803,6 +810,7 @@ import {
   askAboutInboxItem,
   stopSessionTurn,
   takeOverKeptSessionTurn,
+  takeOverLocalEngineTurn,
   saveSessionDraft,
   retrySideQuestion,
   resumeSessionQueue,
@@ -5702,6 +5710,34 @@ function Workspace({
     })();
   }, [takeOverKeptTurn]);
 
+  // Once per window: the native side starts the local engine when it is on,
+  // and this window follows the chats whose turn the engine kept running
+  // while no window showed them.
+  const localEngineTakeoverStarted = useRef(false);
+  useEffect(() => {
+    if (localEngineTakeoverStarted.current) return;
+    localEngineTakeoverStarted.current = true;
+    const wanted = loadLocalEngineMode();
+    void localEngineStatus()
+      .then((status) =>
+        status.enabled === wanted ? status : setLocalEngineEnabled(wanted),
+      )
+      .catch(() => undefined);
+    if (!wanted) return;
+    for (const session of sessionsRef.current)
+      void takeOverLocalEngineTurn(
+        {
+          sessionsRef,
+          setSessions,
+          turnGen,
+          enqueueHarnessEvent,
+          flushHarnessEvents,
+          activeSessionIdRef,
+        },
+        session.id,
+      ).catch(() => false);
+  }, [enqueueHarnessEvent, flushHarnessEvents]);
+
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -5949,7 +5985,7 @@ function Workspace({
     },
     respond: (runId, requestId, decision) => {
       const run = sessionsRef.current.find((session) => session.id === runId);
-      if (run) respondHarnessApproval(run.harness, run.id, requestId, decision);
+      if (run) respondSessionApproval(run.harness, run.id, requestId, decision);
     },
   });
 
@@ -6129,7 +6165,7 @@ function Workspace({
         longTurnsNudged.current.add(turnId);
         // Steered straight into the running turn; it never shows as a message.
         void Promise.resolve(
-          steerHarnessTurn({
+          steerSessionTurn({
             harness: session.harness,
             sessionId: session.id,
             cwd: sessionWorkCwd(session),
@@ -7126,7 +7162,7 @@ function Workspace({
         remoteSessionActions(sessionId)?.answer(requestId, reply);
         return;
       }
-      respondHarnessQuestion(session.harness, sessionId, requestId, reply);
+      respondSessionQuestion(session.harness, sessionId, requestId, reply);
     },
     [],
   );

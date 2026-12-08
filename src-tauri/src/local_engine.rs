@@ -1,0 +1,1103 @@
+//! The desktop's local engine: the bundled `irgat-host` running beside the
+//! app on a random loopback port, so local Claude, Antigravity and Vibe turns
+//! run in a process that outlives any window. As with `remote.rs`, the
+//! renderer never receives the host's credential: every request and event
+//! stream goes through here, which adds it.
+//!
+//! The host keeps its own database in the app data folder; `irgat.db` and the
+//! sessions in it are never read or written by this module.
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State};
+
+use crate::remote::{self, StreamMessage};
+
+const SETTINGS_FILE: &str = "local-engine.json";
+const DATA_DIR: &str = "local-engine";
+const EVENTS: &str = "irgat:local-engine-events";
+/// The line `irgat-host serve --local-token-stdin` prints once it listens.
+const READY_PREFIX: &str = "IRGAT_HOST_READY ";
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the host gets to interrupt its turns and close its database
+/// after its stdin closes, before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const MIN_NODE_MAJOR: u32 = 24;
+const STDERR_TAIL: usize = 4000;
+
+/// How to start a host process. Tests start a stand-in.
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(String, String)>,
+    pub log: Option<PathBuf>,
+}
+
+struct Running {
+    child: Child,
+    /// Held open: the host stops when it reads end of file here, so it also
+    /// stops when this app dies without cleaning up.
+    stdin: Option<ChildStdin>,
+    port: u16,
+    environment_id: String,
+    token: String,
+}
+
+/// What a request needs to reach the host.
+#[derive(Clone)]
+struct Connection {
+    endpoint: String,
+    environment_id: String,
+    token: String,
+}
+
+impl Running {
+    fn connection(&self) -> Connection {
+        Connection {
+            endpoint: format!("http://127.0.0.1:{}", self.port),
+            environment_id: self.environment_id.clone(),
+            token: self.token.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    running: Option<Running>,
+    starting: bool,
+    error: Option<String>,
+    /// Bumped by every stop: a start that finishes after one is discarded.
+    epoch: u64,
+    /// The app is exiting; nothing starts again.
+    closed: bool,
+}
+
+struct EventStream {
+    generation: u64,
+    stop: Arc<AtomicBool>,
+    /// The window that opened it; closing the window stops the stream.
+    owner: String,
+}
+
+#[derive(Default)]
+pub struct LocalEngine {
+    inner: Mutex<Inner>,
+    /// Serializes starts, so concurrent first requests share one host.
+    start: Mutex<()>,
+    streams: Mutex<HashMap<String, EventStream>>,
+    stream_generation: AtomicU64,
+}
+
+/// What the renderer may know about the host: never its credential.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    enabled: bool,
+    /// `stopped`, `starting`, `running` or `failed`.
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// 32 random bytes, the shape the host accepts as a credential.
+fn new_token() -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 32];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "Could not create a local engine credential")?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Records a host that exited on its own.
+fn reap(inner: &mut Inner) {
+    let Some(running) = inner.running.as_mut() else {
+        return;
+    };
+    if let Ok(Some(status)) = running.child.try_wait() {
+        inner.error = Some(format!("The local engine stopped unexpectedly ({status})"));
+        inner.running = None;
+    }
+}
+
+fn stop_process(mut running: Running) {
+    drop(running.stdin.take());
+    let deadline = Instant::now() + STOP_GRACE;
+    while Instant::now() < deadline {
+        if !matches!(running.child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = running.child.kill();
+    let _ = running.child.wait();
+}
+
+fn append_tail(tail: &Mutex<String>, line: &str) {
+    if let Ok(mut tail) = tail.lock() {
+        tail.push_str(line);
+        tail.push('\n');
+        if tail.len() > STDERR_TAIL {
+            let cut = tail.len() - STDERR_TAIL;
+            let cut = (cut..tail.len())
+                .find(|&i| tail.is_char_boundary(i))
+                .unwrap_or(tail.len());
+            tail.drain(..cut);
+        }
+    }
+}
+
+fn spawn(launch: &Launch, token: &str) -> Result<Running, String> {
+    let mut cmd = Command::new(&launch.program);
+    cmd.args(&launch.args)
+        .envs(launch.env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::hide_window_console(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start the local engine: {e}"))?;
+    let fail = |child: &mut Child, message: String| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(message)
+    };
+    // The credential travels on stdin only: never argv, never the environment.
+    let mut stdin = child.stdin.take();
+    let sent = stdin
+        .as_mut()
+        .map(|pipe| {
+            pipe.write_all(format!("{token}\n").as_bytes())
+                .and_then(|()| pipe.flush())
+        })
+        .is_some_and(|result| result.is_ok());
+    if !sent {
+        return fail(&mut child, "Could not start the local engine".into());
+    }
+    let log = launch
+        .log
+        .as_ref()
+        .and_then(|path| File::create(path).ok())
+        .map(|file| Arc::new(Mutex::new(file)));
+    let tail = Arc::new(Mutex::new(String::new()));
+    let (ready_tx, ready_rx) = mpsc::channel::<String>();
+    if let Some(stdout) = child.stdout.take() {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            let mut ready = Some(ready_tx);
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Some(rest) = line.strip_prefix(READY_PREFIX) {
+                    if let Some(tx) = ready.take() {
+                        let _ = tx.send(rest.to_string());
+                    }
+                }
+                if let Some(log) = &log {
+                    if let Ok(mut file) = log.lock() {
+                        let _ = writeln!(file, "{line}");
+                    }
+                }
+            }
+        });
+    }
+    let stderr = child.stderr.take().map(|stderr| {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                append_tail(&tail, &line);
+                if let Some(log) = &log {
+                    if let Ok(mut file) = log.lock() {
+                        let _ = writeln!(file, "{line}");
+                    }
+                }
+            }
+        })
+    });
+    let ready = ready_rx.recv_timeout(READY_TIMEOUT);
+    let parsed = ready.ok().and_then(|line| {
+        let value: Value = serde_json::from_str(&line).ok()?;
+        let port = value
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port > 0)?;
+        let environment_id = value
+            .get("environmentId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?
+            .to_string();
+        Some((port, environment_id))
+    });
+    let Some((port, environment_id)) = parsed else {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(handle) = stderr {
+            let _ = handle.join();
+        }
+        let detail = tail
+            .lock()
+            .map(|tail| tail.trim().to_string())
+            .unwrap_or_default();
+        return Err(if detail.is_empty() {
+            "The local engine did not start".into()
+        } else {
+            format!("The local engine did not start: {detail}")
+        });
+    };
+    Ok(Running {
+        child,
+        stdin,
+        port,
+        environment_id,
+        token: token.to_string(),
+    })
+}
+
+/// Errors worded for a host on this computer rather than over SSH.
+fn local_error(error: String) -> String {
+    if error.starts_with("Machine is unreachable") {
+        "The local engine is not responding. It restarts on the next request.".into()
+    } else {
+        error.replacen(
+            "Host rejected request",
+            "Local engine rejected the request",
+            1,
+        )
+    }
+}
+
+impl LocalEngine {
+    fn status(&self, enabled: bool) -> Status {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Status {
+                enabled,
+                state: "failed",
+                port: None,
+                environment_id: None,
+                pid: None,
+                error: Some("The local engine is unavailable".into()),
+            };
+        };
+        reap(&mut inner);
+        let running = inner.running.as_ref();
+        Status {
+            enabled,
+            state: if running.is_some() {
+                "running"
+            } else if inner.starting {
+                "starting"
+            } else if inner.error.is_some() && enabled {
+                "failed"
+            } else {
+                "stopped"
+            },
+            port: running.map(|r| r.port),
+            environment_id: running.map(|r| r.environment_id.clone()),
+            pid: running.map(|r| r.child.id()),
+            error: if running.is_none() && enabled {
+                inner.error.clone()
+            } else {
+                None
+            },
+        }
+    }
+
+    fn current(&self) -> Result<Option<Connection>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "The local engine is unavailable")?;
+        if inner.closed {
+            return Err("Irgatos is quitting".into());
+        }
+        reap(&mut inner);
+        Ok(inner.running.as_ref().map(Running::connection))
+    }
+
+    /// The running host, started first when there is none.
+    fn connection(
+        &self,
+        launch: &dyn Fn() -> Result<Launch, String>,
+    ) -> Result<Connection, String> {
+        if let Some(connection) = self.current()? {
+            return Ok(connection);
+        }
+        let _start = self
+            .start
+            .lock()
+            .map_err(|_| "The local engine is unavailable")?;
+        if let Some(connection) = self.current()? {
+            return Ok(connection);
+        }
+        let epoch = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "The local engine is unavailable")?;
+            inner.starting = true;
+            inner.error = None;
+            inner.epoch
+        };
+        let started = launch().and_then(|launch| spawn(&launch, &new_token()?));
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "The local engine is unavailable")?;
+        inner.starting = false;
+        match started {
+            Ok(running) if inner.epoch != epoch || inner.closed => {
+                drop(inner);
+                stop_process(running);
+                Err("The local engine was turned off".into())
+            }
+            Ok(running) => {
+                let connection = running.connection();
+                inner.running = Some(running);
+                Ok(connection)
+            }
+            Err(error) => {
+                inner.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Stops the host and its event streams. `close` keeps it from starting
+    /// again, for the app's exit.
+    fn stop(&self, close: bool) {
+        if let Ok(mut streams) = self.streams.lock() {
+            for (_, stream) in streams.drain() {
+                stream.stop.store(true, Ordering::SeqCst);
+            }
+        }
+        let running = self.inner.lock().ok().and_then(|mut inner| {
+            inner.epoch += 1;
+            inner.closed |= close;
+            inner.error = None;
+            inner.running.take()
+        });
+        if let Some(running) = running {
+            stop_process(running);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.stop(true);
+    }
+
+    /// Drops a host that refused a connection, so the next request restarts
+    /// it. Another thread may have replaced it meanwhile; that one is kept.
+    fn forget(&self, connection: &Connection) {
+        let stale = self.inner.lock().ok().and_then(|mut inner| {
+            let same = inner
+                .running
+                .as_ref()
+                .is_some_and(|running| running.token == connection.token);
+            same.then(|| inner.running.take()).flatten()
+        });
+        if let Some(running) = stale {
+            stop_process(running);
+        }
+    }
+
+    fn request(
+        &self,
+        launch: &dyn Fn() -> Result<Launch, String>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let connection = self.connection(launch)?;
+        let call = |connection: &Connection, params: Value| {
+            remote::rpc(
+                &connection.endpoint,
+                &connection.token,
+                Some(&connection.environment_id),
+                method,
+                params,
+            )
+        };
+        match call(&connection, params.clone()) {
+            // A refused connection never reached the host, so retrying on a
+            // restarted one cannot apply a command twice.
+            Err(error) if error.starts_with("Machine is unreachable") => {
+                self.forget(&connection);
+                call(&self.connection(launch)?, params).map_err(local_error)
+            }
+            result => result.map_err(local_error),
+        }
+    }
+
+    fn register_stream(
+        &self,
+        stream_id: &str,
+        owner: &str,
+    ) -> Result<(u64, Arc<AtomicBool>), String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let generation = self.stream_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut streams = self
+            .streams
+            .lock()
+            .map_err(|_| "Event streams are unavailable")?;
+        if let Some(old) = streams.insert(
+            stream_id.to_string(),
+            EventStream {
+                generation,
+                stop: stop.clone(),
+                owner: owner.to_string(),
+            },
+        ) {
+            old.stop.store(true, Ordering::SeqCst);
+        }
+        Ok((generation, stop))
+    }
+
+    /// Whether this reader still owns `stream_id`; removes it when it does.
+    fn finish_stream(&self, stream_id: &str, generation: u64) -> bool {
+        let Ok(mut streams) = self.streams.lock() else {
+            return false;
+        };
+        if streams.get(stream_id).map(|s| s.generation) != Some(generation) {
+            return false;
+        }
+        streams.remove(stream_id);
+        true
+    }
+
+    fn close_stream(&self, stream_id: &str) {
+        if let Some(stream) = self
+            .streams
+            .lock()
+            .ok()
+            .and_then(|mut s| s.remove(stream_id))
+        {
+            stream.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn close_window_streams(&self, label: &str) {
+        if let Ok(mut streams) = self.streams.lock() {
+            streams.retain(|_, stream| {
+                let owned = stream.owner == label;
+                if owned {
+                    stream.stop.store(true, Ordering::SeqCst);
+                }
+                !owned
+            });
+        }
+    }
+}
+
+fn base_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join(DATA_DIR))
+        .map_err(|_| "No app data folder".into())
+}
+
+fn enabled(app: &AppHandle) -> bool {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join(SETTINGS_FILE)).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn parse_node_major(version: &str) -> Option<u32> {
+    version
+        .trim()
+        .strip_prefix('v')?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn node_binary() -> Result<PathBuf, String> {
+    const MISSING: &str =
+        "The local engine needs Node.js 24 or newer. Install it, then turn the local engine on again.";
+    let node = crate::harness::resolve_gui_binary("node").ok_or(MISSING)?;
+    let output = Command::new(&node)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| MISSING)?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    match parse_node_major(&version) {
+        Some(major) if major >= MIN_NODE_MAJOR => Ok(node),
+        Some(_) => Err(format!(
+            "The local engine needs Node.js 24 or newer; {} has {version}.",
+            node.display()
+        )),
+        None => Err(MISSING.into()),
+    }
+}
+
+/// The host code built into this app; a debug build without it uses the
+/// checkout's `npm run host:build` output.
+fn host_bundle() -> Result<std::borrow::Cow<'static, [u8]>, String> {
+    if !crate::remote_ssh::HOST_BUNDLE.is_empty() {
+        return Ok(crate::remote_ssh::HOST_BUNDLE.into());
+    }
+    if cfg!(debug_assertions) {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/host/irgat-host.mjs");
+        if let Ok(bytes) = std::fs::read(built) {
+            if !bytes.is_empty() {
+                return Ok(bytes.into());
+            }
+        }
+    }
+    Err("This Irgatos build does not include the host. Rebuild the app with `npm run host:build` first.".into())
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    crate::state_file::write_atomic(path, bytes)
+}
+
+fn private_dir(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn launch(app: &AppHandle) -> Result<Launch, String> {
+    let base = base_dir(app)?;
+    let runtime = base.join("runtime");
+    private_dir(&base)?;
+    private_dir(&runtime)?;
+    let entry = runtime.join("host.mjs");
+    write_if_changed(&entry, &host_bundle()?)?;
+    write_if_changed(
+        &runtime.join("provider-guard.mjs"),
+        crate::remote_ssh::PROVIDER_GUARD,
+    )?;
+    let program = node_binary()?;
+    let mut env = vec![("PATH".to_string(), crate::harness::gui_search_path())];
+    if let Some((endpoint, token)) = crate::control::local_engine_grant(app) {
+        env.push(("IRGAT_HOST_CONTROL_ENDPOINT".into(), endpoint.clone()));
+        env.push(("IRGAT_HOST_CONTROL_TOKEN".into(), token.clone()));
+        env.push(("IRGAT_HOST_APP_ENDPOINT".into(), endpoint));
+        env.push(("IRGAT_HOST_APP_TOKEN".into(), token));
+    }
+    if let Some(hooks) = crate::commit_guard::hooks_dir(app) {
+        env.push((
+            "IRGAT_HOST_COMMIT_GUARD_HOOKS".into(),
+            hooks.to_string_lossy().into_owned(),
+        ));
+    }
+    Ok(Launch {
+        program,
+        args: vec![
+            entry.into_os_string(),
+            "serve".into(),
+            "--data-dir".into(),
+            base.join("host").into_os_string(),
+            "--port".into(),
+            "0".into(),
+            "--local-token-stdin".into(),
+        ],
+        env,
+        log: Some(base.join("host.log")),
+    })
+}
+
+/// Starts the host at launch when the user turned the local engine on.
+pub fn init(app: &AppHandle) {
+    if !enabled(app) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<LocalEngine>();
+        if let Err(error) = state.connection(&|| launch(&app)) {
+            eprintln!("local engine: {error}");
+        }
+    });
+}
+
+/// Stops the streams a closed window opened. The host and its turns keep
+/// running, so a window opened later reconnects to them.
+pub fn window_closed(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<LocalEngine>() {
+        state.close_window_streams(label);
+    }
+}
+
+#[tauri::command]
+pub fn local_engine_status(app: AppHandle, state: State<'_, LocalEngine>) -> Status {
+    state.status(enabled(&app))
+}
+
+#[tauri::command(async)]
+pub fn local_engine_set_enabled(
+    app: AppHandle,
+    state: State<'_, LocalEngine>,
+    enabled: bool,
+) -> Result<Status, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "No app data folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::state_file::write_json_atomic(
+        &dir.join(SETTINGS_FILE),
+        &json!({ "enabled": enabled }),
+        true,
+    )?;
+    if enabled {
+        // A failure is reported in the status rather than as an error.
+        let _ = state.connection(&|| launch(&app));
+    } else {
+        state.stop(false);
+    }
+    Ok(state.status(enabled))
+}
+
+fn local_method(method: &str) -> bool {
+    // The token is this process's, not a paired device's.
+    method != "devices.revokeSelf" && remote::supported_remote_method(method)
+}
+
+fn require_enabled(app: &AppHandle) -> Result<(), String> {
+    if enabled(app) {
+        Ok(())
+    } else {
+        Err("The local engine is off. Turn it on in Settings > Connections.".into())
+    }
+}
+
+#[tauri::command(async)]
+pub fn local_engine_request(
+    app: AppHandle,
+    state: State<'_, LocalEngine>,
+    method: String,
+    params: Value,
+) -> Result<Value, String> {
+    require_enabled(&app)?;
+    if !local_method(&method) {
+        return Err("Unsupported local engine request".into());
+    }
+    state.request(&|| launch(&app), &method, params)
+}
+
+fn valid_stream_id(stream_id: &str) -> bool {
+    !stream_id.is_empty()
+        && stream_id.len() <= 64
+        && stream_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Opens the host's live session events for `streamId`. Frames arrive as
+/// `irgat:local-engine-events` with that ID; an `end` frame follows only a
+/// stream that stopped on its own, and the renderer then reopens it.
+#[tauri::command(async)]
+pub fn local_engine_events_open(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, LocalEngine>,
+    stream_id: String,
+    session_id: Option<String>,
+    after_rev: Option<u64>,
+) -> Result<(), String> {
+    if !valid_stream_id(&stream_id) {
+        return Err("Invalid event stream ID".into());
+    }
+    require_enabled(&app)?;
+    let connection = state.connection(&|| launch(&app))?;
+    let url = remote::events_url(
+        &connection.endpoint,
+        &connection.environment_id,
+        session_id.as_deref(),
+        after_rev,
+    )?;
+    let reader = match remote::open_events(&url, &connection.token) {
+        Ok(response) => response.into_reader(),
+        Err(error) => {
+            if error.starts_with("Machine is unreachable") {
+                state.forget(&connection);
+            }
+            return Err(local_error(error));
+        }
+    };
+    let owner = window.label().to_string();
+    if !app.webview_windows().contains_key(&owner) {
+        return Err("The window that opened this stream has closed".into());
+    }
+    let (generation, stop) = state.register_stream(&stream_id, &owner)?;
+    std::thread::spawn(move || {
+        let target = EventTarget::webview_window(owner);
+        let result =
+            remote::pump_events(reader, &stop, remote::EVENTS_IDLE_LIMIT, |event, data| {
+                let _ = app.emit_to(
+                    target.clone(),
+                    EVENTS,
+                    StreamMessage {
+                        stream_id: &stream_id,
+                        event,
+                        data: Some(data),
+                        error: None,
+                    },
+                );
+            });
+        let state = app.state::<LocalEngine>();
+        if !state.finish_stream(&stream_id, generation) || stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = app.emit_to(
+            target,
+            EVENTS,
+            StreamMessage {
+                stream_id: &stream_id,
+                event: "end",
+                data: None,
+                error: result.err().map(local_error).as_deref(),
+            },
+        );
+    });
+    Ok(())
+}
+
+/// Stops a stream; its reader exits within one short read timeout and sends
+/// no `end` frame.
+#[tauri::command]
+pub fn local_engine_events_close(state: State<'_, LocalEngine>, stream_id: String) {
+    state.close_stream(&stream_id);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    /// A stand-in host: takes its token on stdin, announces a port, records
+    /// what it saw and stops when its stdin closes.
+    const FAKE_HOST: &str = r#"read token
+printf '%s' "$token" > "$DIR/token"
+printf 'IRGAT_HOST_READY {"port":%s,"environmentId":"env-test","pid":%s}\n' "$PORT" "$$"
+if [ -n "$CRASH" ]; then exit 7; fi
+cat > /dev/null
+: > "$DIR/stopped"
+"#;
+
+    fn fake(dir: &Path, port: u16, script: &str, crash: bool) -> Launch {
+        let mut env = vec![
+            ("DIR".to_string(), dir.to_string_lossy().into_owned()),
+            ("PORT".to_string(), port.to_string()),
+        ];
+        if crash {
+            env.push(("CRASH".into(), "1".into()));
+        }
+        Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env,
+            log: Some(dir.join("host.log")),
+        }
+    }
+
+    fn wait_for(mut check: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn tokens_are_fresh_host_credentials() {
+        let a = new_token().unwrap();
+        let b = new_token().unwrap();
+        assert_eq!(a.len(), 43);
+        assert!(a
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn starts_once_reports_the_port_and_never_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::default();
+        let launch = || Ok(fake(dir.path(), 4242, FAKE_HOST, false));
+        assert_eq!(engine.status(true).state, "stopped");
+        let first = engine.connection(&launch).unwrap();
+        let again = engine.connection(&launch).unwrap();
+        assert_eq!(first.token, again.token, "a running host is reused");
+        assert_eq!(first.endpoint, "http://127.0.0.1:4242");
+        let status = engine.status(true);
+        assert_eq!(status.state, "running");
+        assert_eq!(status.port, Some(4242));
+        assert_eq!(status.environment_id.as_deref(), Some("env-test"));
+        // The host got the token on stdin, and it is nowhere the renderer sees.
+        let seen = std::fs::read_to_string(dir.path().join("token")).unwrap();
+        assert_eq!(seen, first.token);
+        let serialized = serde_json::to_string(&status).unwrap();
+        assert!(!serialized.contains(&first.token));
+        assert!(!serialized.to_lowercase().contains("token"));
+        engine.shutdown();
+    }
+
+    #[test]
+    fn shutdown_closes_stdin_so_the_host_stops_cleanly_and_stays_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::default();
+        let launch = || Ok(fake(dir.path(), 4243, FAKE_HOST, false));
+        engine.connection(&launch).unwrap();
+        let pid = engine.status(true).pid.unwrap();
+        engine.shutdown();
+        assert!(
+            dir.path().join("stopped").exists(),
+            "the host saw end of file"
+        );
+        // SAFETY: probing a PID with signal 0 sends nothing.
+        assert!(wait_for(|| unsafe { libc::kill(pid as i32, 0) } != 0));
+        assert_eq!(engine.status(true).state, "stopped");
+        assert!(
+            engine.connection(&launch).is_err(),
+            "nothing restarts during exit"
+        );
+    }
+
+    #[test]
+    fn a_restart_gets_a_new_process_and_a_new_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::default();
+        let launch = || Ok(fake(dir.path(), 4244, FAKE_HOST, false));
+        let first = engine.connection(&launch).unwrap();
+        let first_pid = engine.status(true).pid;
+        engine.stop(false);
+        let second = engine.connection(&launch).unwrap();
+        assert_ne!(first.token, second.token);
+        assert_ne!(first_pid, engine.status(true).pid);
+        engine.shutdown();
+    }
+
+    #[test]
+    fn a_crashed_host_is_reported_and_restarted_on_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::default();
+        engine
+            .connection(&|| Ok(fake(dir.path(), 4245, FAKE_HOST, true)))
+            .unwrap();
+        assert!(wait_for(|| engine.status(true).state == "failed"));
+        assert!(engine
+            .status(true)
+            .error
+            .unwrap()
+            .contains("stopped unexpectedly"));
+        assert!(
+            engine.status(false).error.is_none(),
+            "an engine turned off shows no error"
+        );
+        engine
+            .connection(&|| Ok(fake(dir.path(), 4246, FAKE_HOST, false)))
+            .unwrap();
+        assert_eq!(engine.status(true).port, Some(4246));
+        engine.shutdown();
+    }
+
+    #[test]
+    fn a_host_that_never_becomes_ready_reports_its_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::default();
+        let error = engine
+            .connection(&|| {
+                Ok(fake(
+                    dir.path(),
+                    1,
+                    "echo 'Node is too old' >&2; exit 3",
+                    false,
+                ))
+            })
+            .err()
+            .unwrap();
+        assert!(error.contains("did not start"), "{error}");
+        assert!(error.contains("Node is too old"), "{error}");
+        assert_eq!(engine.status(true).state, "failed");
+        let launch_error = engine.connection(&|| Err("No Node".into())).err().unwrap();
+        assert_eq!(launch_error, "No Node");
+    }
+
+    #[test]
+    fn requests_carry_the_host_token_and_restart_a_refusing_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut authorization = String::new();
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("authorization:") {
+                    authorization = line[line.len() - value.len()..].trim().to_string();
+                }
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let reply = r#"{"result":{"ok":true}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (authorization, String::from_utf8(body).unwrap())
+        });
+        let engine = LocalEngine::default();
+        let result = engine
+            .request(
+                &|| Ok(fake(dir.path(), port, FAKE_HOST, false)),
+                "environment.describe",
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        let (authorization, body) = server.join().unwrap();
+        let token = std::fs::read_to_string(dir.path().join("token")).unwrap();
+        assert_eq!(authorization, format!("Bearer {token}"));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["environmentId"], "env-test");
+        assert_eq!(body["method"], "environment.describe");
+        engine.shutdown();
+
+        // Nothing listens on this port: the host is dropped and started again.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = closed.local_addr().unwrap().port();
+        drop(closed);
+        let engine = LocalEngine::default();
+        let starts = std::sync::atomic::AtomicUsize::new(0);
+        let error = engine
+            .request(
+                &|| {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    Ok(fake(dir.path(), dead, FAKE_HOST, false))
+                },
+                "environment.describe",
+                json!({}),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert!(error.contains("local engine is not responding"), "{error}");
+        engine.shutdown();
+    }
+
+    /// The real bundled host, when this checkout has built it and Node 24+
+    /// is installed: ephemeral port, stdin token, clean stop.
+    #[test]
+    fn runs_the_bundled_host_on_an_ephemeral_port() {
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/host/irgat-host.mjs");
+        let Ok(node) = node_binary() else { return };
+        if !entry.is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("host");
+        let engine = LocalEngine::default();
+        let launch = || {
+            Ok(Launch {
+                program: node.clone(),
+                args: vec![
+                    entry.clone().into_os_string(),
+                    "serve".into(),
+                    "--data-dir".into(),
+                    data.clone().into_os_string(),
+                    "--port".into(),
+                    "0".into(),
+                    "--local-token-stdin".into(),
+                ],
+                env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+                log: None,
+            })
+        };
+        let described = engine
+            .request(&launch, "environment.describe", json!({}))
+            .unwrap();
+        let status = engine.status(true);
+        assert_eq!(
+            described["environmentId"].as_str(),
+            status.environment_id.as_deref()
+        );
+        assert_ne!(status.port, Some(3774));
+        let token = engine.current().unwrap().unwrap().token;
+        let db = std::fs::read(data.join("host.db")).unwrap();
+        assert!(!db.windows(token.len()).any(|w| w == token.as_bytes()));
+        engine.shutdown();
+        assert!(wait_for(|| !data.join("running.json").exists()));
+    }
+
+    #[test]
+    fn streams_belong_to_their_window_and_a_replacement_wins() {
+        let engine = LocalEngine::default();
+        let (first, first_stop) = engine.register_stream("s1", "main").unwrap();
+        let (second, _) = engine.register_stream("s1", "main").unwrap();
+        assert!(
+            first_stop.load(Ordering::SeqCst),
+            "the replaced reader stops"
+        );
+        assert!(
+            !engine.finish_stream("s1", first),
+            "an old reader cannot remove the new one"
+        );
+        let (_, other_stop) = engine.register_stream("s2", "other").unwrap();
+        engine.close_window_streams("main");
+        assert!(!engine.finish_stream("s1", second));
+        assert!(!other_stop.load(Ordering::SeqCst));
+        engine.close_stream("s2");
+        assert!(other_stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn only_host_methods_a_local_desktop_needs_are_proxied() {
+        assert!(local_method("commands.dispatch"));
+        assert!(local_method("sessions.sync"));
+        assert!(!local_method("devices.revokeSelf"));
+        assert!(!local_method("lifecycle"));
+        assert!(valid_stream_id("abc-1_2"));
+        assert!(!valid_stream_id("../x"));
+        assert_eq!(parse_node_major("v24.21.0\n"), Some(24));
+        assert_eq!(parse_node_major("22.1.0"), None);
+    }
+}

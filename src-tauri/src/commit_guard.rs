@@ -178,6 +178,14 @@ pub fn configure_child(app: &AppHandle, cmd: &mut Command) {
     }
 }
 
+/// The hooks folder agents started now should use, while the check is active.
+pub fn hooks_dir(app: &AppHandle) -> Option<PathBuf> {
+    if !active(app) {
+        return None;
+    }
+    write_hooks(app).ok()
+}
+
 pub fn status(app: &AppHandle) -> Value {
     json!({
         "enabled": enabled_setting(app),

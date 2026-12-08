@@ -121,7 +121,7 @@ fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
 /// (`host/sync-transfer.ts`), so it bounds memory without limiting transcripts.
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
-fn rpc(
+pub(crate) fn rpc(
     endpoint: &str,
     token: &str,
     environment_id: Option<&str>,
@@ -400,19 +400,19 @@ const EVENTS_READ_TIMEOUT: Duration = Duration::from_millis(500);
 const EVENTS_SLOW_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// The host sends a keepalive every 15 seconds. A socket silent for three of
 /// them is treated as dead, as after a network change that sent no reset.
-const EVENTS_IDLE_LIMIT: Duration = Duration::from_secs(45);
+pub(crate) const EVENTS_IDLE_LIMIT: Duration = Duration::from_secs(45);
 /// One event's frame; larger session changes come through `sessions.sync`.
 const MAX_EVENT_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StreamMessage<'a> {
-    stream_id: &'a str,
-    event: &'a str,
+pub(crate) struct StreamMessage<'a> {
+    pub(crate) stream_id: &'a str,
+    pub(crate) event: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<&'a str>,
+    pub(crate) data: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<&'a str>,
+    pub(crate) error: Option<&'a str>,
 }
 
 /// Splits server-sent events into `(event, data)` frames. Comments, such as
@@ -458,7 +458,7 @@ impl SseParser {
 /// Reads frames until the host closes the stream, a read fails, nothing
 /// (not even a keepalive) arrives for `idle`, or `stop` is set. Read timeouts
 /// only give the loop a chance to notice `stop`.
-fn pump_events(
+pub(crate) fn pump_events(
     mut reader: impl Read,
     stop: &AtomicBool,
     idle: Duration,
@@ -499,7 +499,7 @@ fn pump_events(
     Ok(())
 }
 
-fn events_url(
+pub(crate) fn events_url(
     endpoint: &str,
     environment_id: &str,
     session_id: Option<&str>,
@@ -520,7 +520,7 @@ fn events_url(
     Ok(url.into())
 }
 
-fn open_events(url: &str, token: &str) -> Result<ureq::Response, String> {
+pub(crate) fn open_events(url: &str, token: &str) -> Result<ureq::Response, String> {
     let mut slow = false;
     loop {
         let agent = ureq::AgentBuilder::new()
@@ -804,7 +804,7 @@ pub(crate) fn open_remote_project(app: &AppHandle, path: &str) -> Result<RemoteP
     })
 }
 
-fn supported_remote_method(method: &str) -> bool {
+pub(crate) fn supported_remote_method(method: &str) -> bool {
     matches!(
         method,
         "environment.describe"

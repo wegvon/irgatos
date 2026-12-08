@@ -416,8 +416,8 @@ fn powershell_quote(value: &str) -> String {
 
 /// The host code built into this app (`npm run host:build`, see build.rs).
 /// Empty when the app was compiled without it.
-const HOST_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/irgat-host.mjs"));
-const PROVIDER_GUARD: &[u8] = include_bytes!("../../host/provider-guard.mjs");
+pub(crate) const HOST_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/irgat-host.mjs"));
+pub(crate) const PROVIDER_GUARD: &[u8] = include_bytes!("../../host/provider-guard.mjs");
 const HOST_RUNTIMES: &str = include_str!("../../host/runtimes.json");
 
 pub fn bootstrap_script(platform: HostPlatform) -> Result<String, String> {
