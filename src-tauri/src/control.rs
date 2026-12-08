@@ -210,6 +210,9 @@ fn request_grant(
     }
     .cloned()
     .ok_or("Connection revoked or unauthorized")?;
+    if grant.window.is_empty() && !host.active.contains_key(&grant.session) {
+        return Err(APP_TURN_INACTIVE.into());
+    }
     if namespace == "app"
         && (host.grants.contains_key(&grant.session)
             || host.workers.contains_key(&grant.session)
@@ -1159,6 +1162,7 @@ mod tests {
         assert!(request_grant(&inner, "app", "two-token", Some("two")).is_ok());
         inner.active.remove("two");
         assert!(request_grant(&inner, "app", "two-token", Some("two")).is_err());
+        assert!(request_grant(&inner, "control", "two-token", Some("two")).is_err());
     }
 
     #[test]
