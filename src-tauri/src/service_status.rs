@@ -114,8 +114,13 @@ pub async fn service_status_check(app: AppHandle, ids: Vec<String>) -> Vec<Servi
     let jobs: Vec<_> = ids
         .into_iter()
         .map(|id| {
-            let raw = endpoint(&app, &id);
-            tauri::async_runtime::spawn_blocking(move || probe(id, raw))
+            // Resolving the URL reads settings and asks gog, which runs
+            // processes: it belongs on the blocking pool too.
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let raw = endpoint(&app, &id);
+                probe(id, raw)
+            })
         })
         .collect();
     let mut out = Vec::new();

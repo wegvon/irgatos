@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::html_text::{decode_entities, html_text};
 use super::quoted::split_quoted;
-use crate::untrusted_text::{clean_text, HiddenPart};
+use crate::untrusted_text::{clean_text, strip_controls, HiddenPart};
 
 /// Bodies longer than this are cut for the view and for agents.
 pub const MAX_BODY_CHARS: usize = 40_000;
@@ -29,6 +29,17 @@ pub struct ThreadSummary {
     pub message_count: usize,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentItem {
+    /// The message the attachment belongs to; a download needs both ids.
+    pub message_id: String,
+    pub attachment_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -45,6 +56,10 @@ pub struct Message {
     pub quoted: String,
     pub unread: bool,
     pub attachments: Vec<String>,
+    /// The same attachments with the ids a download needs. `attachments`
+    /// stays the plain names the view already reads.
+    #[serde(default, rename = "attachmentItems")]
+    pub attachment_items: Vec<AttachmentItem>,
     /// Text in the mail a person cannot see; never part of `body`.
     pub hidden: Vec<HiddenPart>,
     #[serde(skip)]
@@ -88,22 +103,44 @@ pub struct Thread {
     pub me: String,
 }
 
-fn header(message: &Value, name: &str) -> String {
-    message
-        .pointer("/payload/headers")
-        .and_then(Value::as_array)
-        .and_then(|headers| {
-            headers.iter().find(|h| {
-                h.get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
-            })
+fn header_value(headers: &[Value], name: &str) -> String {
+    headers
+        .iter()
+        .find(|h| {
+            h.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
         })
         .and_then(|h| h.get("value"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_string()
+}
+
+fn header(message: &Value, name: &str) -> String {
+    message
+        .pointer("/payload/headers")
+        .and_then(Value::as_array)
+        .map(|headers| header_value(headers, name))
+        .unwrap_or_default()
+}
+
+/// A header of one MIME part, which keeps its own `headers` list.
+fn part_header(part: &Value, name: &str) -> String {
+    part.get("headers")
+        .and_then(Value::as_array)
+        .map(|headers| header_value(headers, name))
+        .unwrap_or_default()
+}
+
+/// A list row's single line: no line breaks, no bidi or invisible
+/// characters a sender could use to make "safe" read as "pay".
+fn one_line(text: &str) -> String {
+    strip_controls(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn labels(message: &Value) -> Vec<&str> {
@@ -149,7 +186,7 @@ pub fn summary(thread: &Value) -> Option<ThreadSummary> {
     let list = if sent.is_empty() { all } else { sent };
     let first = list.first()?;
     let last = list.last()?;
-    let subject = header(first, "Subject");
+    let subject = one_line(&header(first, "Subject"));
     Some(ThreadSummary {
         id,
         subject: if subject.is_empty() {
@@ -157,8 +194,10 @@ pub fn summary(thread: &Value) -> Option<ThreadSummary> {
         } else {
             subject
         },
-        from: header(last, "From"),
-        snippet: decode_entities(last.get("snippet").and_then(Value::as_str).unwrap_or("")),
+        from: one_line(&header(last, "From")),
+        snippet: one_line(&decode_entities(
+            last.get("snippet").and_then(Value::as_str).unwrap_or(""),
+        )),
         date: internal_date(last),
         unread: has_label(&list, "UNREAD"),
         in_inbox: has_label(&list, "INBOX"),
@@ -189,9 +228,15 @@ pub fn thread(thread: &Value, drafts: Vec<Draft>, me: &str) -> Option<Thread> {
 }
 
 pub fn message(m: &Value) -> Message {
+    let id = m
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let mut attachments = Vec::new();
+    let mut attachment_items = Vec::new();
     if let Some(payload) = m.get("payload") {
-        collect_attachments(payload, &mut attachments);
+        collect_attachments(payload, &id, &mut attachments, &mut attachment_items);
     }
     let mut hidden = Vec::new();
     let subject = clean_text(&header(m, "Subject"), &mut hidden);
@@ -201,11 +246,7 @@ pub fn message(m: &Value) -> Message {
         .unwrap_or_default();
     let (text, quoted) = split_quoted(&text);
     Message {
-        id: m
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        id,
         from: header(m, "From"),
         to: header(m, "To"),
         cc: header(m, "Cc"),
@@ -215,6 +256,7 @@ pub fn message(m: &Value) -> Message {
         quoted,
         unread: labels(m).contains(&"UNREAD"),
         attachments,
+        attachment_items,
         hidden,
         message_id_header: header(m, "Message-ID"),
         references: header(m, "References"),
@@ -229,21 +271,41 @@ pub fn draft(value: &Value) -> Option<Draft> {
     Some(Draft {
         id,
         to: header(m, "To"),
-        body: m
-            .get("payload")
-            .map(|payload| body(payload, &mut Vec::new()))
-            .unwrap_or_default(),
+        body: m.get("payload").map(draft_body).unwrap_or_default(),
         updated: internal_date(m),
     })
 }
 
-fn collect_attachments(part: &Value, out: &mut Vec<String>) {
+fn collect_attachments(
+    part: &Value,
+    message_id: &str,
+    names: &mut Vec<String>,
+    items: &mut Vec<AttachmentItem>,
+) {
     let name = part
         .get("filename")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !name.is_empty() {
-        out.push(name.to_string());
+        names.push(name.to_string());
+        items.push(AttachmentItem {
+            message_id: message_id.to_string(),
+            attachment_id: part
+                .pointer("/body/attachmentId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            filename: name.to_string(),
+            mime_type: part
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            size: part
+                .pointer("/body/size")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+        });
     }
     for child in part
         .get("parts")
@@ -251,7 +313,7 @@ fn collect_attachments(part: &Value, out: &mut Vec<String>) {
         .into_iter()
         .flatten()
     {
-        collect_attachments(child, out);
+        collect_attachments(child, message_id, names, items);
     }
 }
 
@@ -263,7 +325,7 @@ fn part_text(part: &Value, mime: &str) -> Option<String> {
         .is_some_and(|name| !name.is_empty());
     if kind.eq_ignore_ascii_case(mime) && !is_attachment {
         if let Some(data) = part.pointer("/body/data").and_then(Value::as_str) {
-            return decode_base64url(data);
+            return decode_part(part, data);
         }
     }
     part.get("parts")
@@ -272,11 +334,40 @@ fn part_text(part: &Value, mime: &str) -> Option<String> {
         .find_map(|child| part_text(child, mime))
 }
 
-/// The readable text of a payload: plain text when the sender gave it,
-/// otherwise what a person sees of the HTML. What they cannot see (comments,
-/// invisible styles and characters, base64 text) goes to `hidden` instead.
+/// The `charset=` a part's Content-Type names, lowercased.
+fn charset_of(part: &Value) -> String {
+    part_header(part, "Content-Type")
+        .split(';')
+        .filter_map(|param| param.split_once('='))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))
+        .map(|(_, value)| {
+            value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+/// A part's body as text, read in the charset its Content-Type names. Gmail
+/// hands over bytes; treating Turkish Windows-1254 as UTF-8 turns "ı" and
+/// "ş" into replacement characters.
+fn decode_part(part: &Value, data: &str) -> Option<String> {
+    let bytes = decode_base64url_bytes(data)?;
+    let text = decode_charset(&bytes, &charset_of(part))
+        .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+    Some(text.replace("\r\n", "\n"))
+}
+
+/// The readable text of a payload: plain text when the sender wrote any,
+/// otherwise what a person sees of the HTML. An empty (or whitespace-only)
+/// `text/plain` part is not what the sender meant to say, so the HTML part
+/// is used instead. What a person cannot see (comments, invisible styles
+/// and characters, base64 text) goes to `hidden` instead.
 pub fn body(payload: &Value, hidden: &mut Vec<HiddenPart>) -> String {
-    let text = match part_text(payload, "text/plain") {
+    let plain = part_text(payload, "text/plain").filter(|text| !text.trim().is_empty());
+    let text = match plain {
         Some(text) => text,
         None => part_text(payload, "text/html")
             .map(|html| {
@@ -291,6 +382,16 @@ pub fn body(payload: &Value, hidden: &mut Vec<HiddenPart>) -> String {
     truncate(text.trim(), MAX_BODY_CHARS)
 }
 
+/// A draft's own text. The user wrote it, so base64-looking runs are left
+/// as typed: stripping them would corrupt an id they meant to send.
+fn draft_body(payload: &Value) -> String {
+    let text = part_text(payload, "text/plain")
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| part_text(payload, "text/html").map(|html| html_text(&html).0))
+        .unwrap_or_default();
+    truncate(text.trim(), MAX_BODY_CHARS)
+}
+
 pub fn truncate(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}\n[…truncated]", &text[..at]),
@@ -298,13 +399,72 @@ pub fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-fn decode_base64url(data: &str) -> Option<String> {
+fn decode_base64url_bytes(data: &str) -> Option<Vec<u8>> {
     let clean: String = data.chars().filter(|c| !c.is_whitespace()).collect();
-    let bytes = URL_SAFE_NO_PAD
+    URL_SAFE_NO_PAD
         .decode(clean.trim_end_matches('='))
         .or_else(|_| URL_SAFE.decode(&clean))
-        .ok()?;
-    Some(String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
+        .ok()
+}
+
+/// Non-UTF-8 mail is written in a single-byte charset; these are the ones
+/// Turkish and German senders use. Each byte is one character, so a small
+/// table replaces `String::from_utf8_lossy`'s ``.
+fn decode_charset(bytes: &[u8], charset: &str) -> Option<String> {
+    let table: fn(u8) -> char = match charset {
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1" | "cp819" => latin1,
+        "windows-1252" | "cp1252" | "cp-1252" | "ansi" => windows_1252,
+        "windows-1254" | "cp1254" | "cp-1254" => windows_1254,
+        "iso-8859-9" | "iso8859-9" | "iso_8859-9" | "latin5" | "latin-5" | "l5" => latin5,
+        _ => return None,
+    };
+    Some(bytes.iter().map(|&byte| table(byte)).collect())
+}
+
+/// ISO-8859-1: every byte is its own code point.
+fn latin1(byte: u8) -> char {
+    char::from(byte)
+}
+
+/// The 0x80..=0x9F block Windows-1252 replaces with punctuation. The few
+/// undefined bytes stay C1 controls, as Windows leaves them.
+const CP1252_HIGH: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+];
+
+fn windows_1252(byte: u8) -> char {
+    if (0x80..=0x9F).contains(&byte) {
+        CP1252_HIGH[usize::from(byte - 0x80)]
+    } else {
+        char::from(byte)
+    }
+}
+
+/// Windows-1254 is Windows-1252 with the Turkish letters in place.
+fn windows_1254(byte: u8) -> char {
+    match byte {
+        0xD0 => 'Ğ',
+        0xDD => 'İ',
+        0xDE => 'Ş',
+        0xF0 => 'ğ',
+        0xFD => 'ı',
+        0xFE => 'ş',
+        _ => windows_1252(byte),
+    }
+}
+
+/// ISO-8859-9 (Latin-5) is ISO-8859-1 with the same six Turkish letters.
+fn latin5(byte: u8) -> char {
+    match byte {
+        0xD0 => 'Ğ',
+        0xDD => 'İ',
+        0xDE => 'Ş',
+        0xF0 => 'ğ',
+        0xFD => 'ı',
+        0xFE => 'ş',
+        _ => latin1(byte),
+    }
 }
 
 /// The bare address in `Name <a@b>` (or the whole value when it has none).
@@ -330,12 +490,50 @@ pub fn reply_recipient(messages: &[Message], me: &str) -> String {
     messages.last().map(|m| m.to.clone()).unwrap_or_default()
 }
 
+/// An RFC 2047 encoded header value. Non-ASCII text is cut into encoded
+/// words of at most 75 characters, joined by a CRLF and a space: one long
+/// encoded word is rejected or wrapped by mail servers, a chunk is not.
 fn encode_header(value: &str) -> String {
     let value = value.replace(['\r', '\n'], " ");
     if value.is_ascii() {
-        value
-    } else {
-        format!("=?UTF-8?B?{}?=", STANDARD.encode(value.as_bytes()))
+        return value;
+    }
+    // `=?UTF-8?B?` and `?=` take 12 characters, leaving 63 for base64: 45
+    // whole bytes, so a letter is never split across two encoded words.
+    const MAX_BYTES: usize = 45;
+    let mut words: Vec<String> = Vec::new();
+    let mut chunk = String::new();
+    for c in value.chars() {
+        if chunk.len() + c.len_utf8() > MAX_BYTES {
+            words.push(std::mem::take(&mut chunk));
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(chunk);
+    }
+    words
+        .iter()
+        .map(|word| format!("=?UTF-8?B?{}?=", STANDARD.encode(word.as_bytes())))
+        .collect::<Vec<_>>()
+        .join("\r\n ")
+}
+
+/// `Ayşe Yılmaz <ayse@example.com>` with only the display name encoded; the
+/// address itself stays ASCII so the SMTP envelope still reads it.
+fn encode_address(value: &str) -> String {
+    let value = value.replace(['\r', '\n'], " ");
+    match (value.rfind('<'), value.rfind('>')) {
+        (Some(start), Some(end)) if start < end => {
+            let address = &value[start..=end];
+            let name = value[..start].trim();
+            if name.is_empty() {
+                address.to_string()
+            } else {
+                format!("{} {address}", encode_header(name))
+            }
+        }
+        _ => encode_header(value.trim()),
     }
 }
 
@@ -363,25 +561,29 @@ pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, Strin
         return Err("This thread has no one to reply to".into());
     }
     let last = thread.messages.last();
+    // Message-IDs are written by the sender's mail server, or by anyone who
+    // sends the user a mail. A line break in one would add headers of its
+    // own (a Bcc, say) to the reply, so it is folded to a single line.
     let in_reply_to = last
-        .map(|m| m.message_id_header.clone())
+        .map(|m| m.message_id_header.replace(['\r', '\n'], " "))
         .unwrap_or_default();
+    let in_reply_to = in_reply_to.trim();
     let references = last
         .map(|m| {
-            [m.references.as_str(), m.message_id_header.as_str()]
-                .iter()
-                .filter(|s| !s.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" ")
+            let mut ids: Vec<&str> = m.references.split_whitespace().collect();
+            // The message being answered belongs at the end, once.
+            if !in_reply_to.is_empty() && !ids.contains(&in_reply_to) {
+                ids.push(in_reply_to);
+            }
+            ids.join(" ")
         })
         .unwrap_or_default();
     let mut mime = String::new();
     let me = thread.me.replace(['\r', '\n'], " ");
     if !me.trim().is_empty() {
-        mime.push_str(&format!("From: {}\r\n", me.trim()));
+        mime.push_str(&format!("From: {}\r\n", encode_address(me.trim())));
     }
-    mime.push_str(&format!("To: {}\r\n", to.trim()));
+    mime.push_str(&format!("To: {}\r\n", encode_address(to.trim())));
     mime.push_str(&format!(
         "Subject: {}\r\n",
         encode_header(&reply_subject(&thread.subject))
@@ -390,10 +592,7 @@ pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, Strin
         mime.push_str(&format!("In-Reply-To: {in_reply_to}\r\n"));
     }
     if !references.is_empty() {
-        mime.push_str(&format!(
-            "References: {}\r\n",
-            references.replace(['\r', '\n'], " ")
-        ));
+        mime.push_str(&format!("References: {references}\r\n"));
     }
     mime.push_str("MIME-Version: 1.0\r\n");
     mime.push_str("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
@@ -584,5 +783,210 @@ mod tests {
             "> > Türel Bey & ekip"
         );
         assert_eq!(decode_entities("&ü çok"), "&ü çok");
+    }
+
+    #[test]
+    fn attachments_carry_the_ids_a_download_needs() {
+        let t = thread(&sample_thread(), vec![], "me@x").unwrap();
+        let message = &t.messages[0];
+        assert_eq!(message.attachments, vec!["fatura.pdf"]);
+        assert_eq!(
+            message.attachment_items,
+            vec![AttachmentItem {
+                message_id: "m1".into(),
+                attachment_id: "x".into(),
+                filename: "fatura.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_html_when_plain_text_is_empty() {
+        let payload = json!({
+            "mimeType": "multipart/alternative",
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": b64("  \r\n \t ")}},
+                {"mimeType": "text/html", "body": {"data": b64("<p>Fatura ekte</p>")}}
+            ]
+        });
+        let mut hidden = Vec::new();
+        assert_eq!(body(&payload, &mut hidden), "Fatura ekte");
+        // An empty part with no HTML sibling is still nothing, not a panic.
+        let empty = json!({"mimeType": "text/plain", "body": {"data": b64("   ")}});
+        assert_eq!(body(&empty, &mut Vec::new()), "");
+    }
+
+    /// The bytes of `text` in a Windows-1254 style single-byte charset.
+    fn single_byte(text: &str, windows: bool) -> Vec<u8> {
+        text.chars()
+            .map(|c| match c {
+                'ğ' => 0xF0,
+                'Ğ' => 0xD0,
+                'ı' => 0xFD,
+                'İ' => 0xDD,
+                'ş' => 0xFE,
+                'Ş' => 0xDE,
+                'ç' => 0xE7,
+                'Ç' => 0xC7,
+                'ö' => 0xF6,
+                'Ö' => 0xD6,
+                'ü' => 0xFC,
+                'Ü' => 0xDC,
+                'é' => 0xE9,
+                '€' if windows => 0x80,
+                c => c as u8,
+            })
+            .collect()
+    }
+
+    fn part_in_charset(text: &str, charset: &str, windows: bool) -> Value {
+        json!({
+            "mimeType": "text/plain",
+            "headers": [{"name": "Content-Type", "value": format!("text/plain; charset=\"{charset}\"")}],
+            "body": {"data": URL_SAFE_NO_PAD.encode(single_byte(text, windows))}
+        })
+    }
+
+    #[test]
+    fn decodes_turkish_and_latin_single_byte_charsets() {
+        let turkish = "Faturanız hazır: şirketimiz ödeme bekliyor, ığüşöç";
+        for charset in ["windows-1254", "iso-8859-9"] {
+            let mut hidden = Vec::new();
+            assert_eq!(
+                body(&part_in_charset(turkish, charset, true), &mut hidden),
+                turkish,
+                "{charset}"
+            );
+        }
+        let latin = "Café crème, €5, déjà vu";
+        let mut hidden = Vec::new();
+        assert_eq!(
+            body(&part_in_charset(latin, "windows-1252", true), &mut hidden),
+            latin
+        );
+        assert_eq!(
+            body(
+                &part_in_charset("Café crème", "iso-8859-1", false),
+                &mut Vec::new()
+            ),
+            "Café crème"
+        );
+        // An unknown charset still falls back to UTF-8 rather than failing.
+        assert_eq!(
+            body(
+                &part_in_charset("Fatura", "x-unknown", false),
+                &mut Vec::new()
+            ),
+            "Fatura"
+        );
+    }
+
+    #[test]
+    fn a_draft_keeps_its_base64_looking_text() {
+        let encoded = STANDARD.encode("Sayın yetkili, ekteki belge için teşekkürler.");
+        let d = draft(&json!({
+            "id": "r2",
+            "message": {
+                "internalDate": "5",
+                "payload": {"mimeType": "text/plain", "headers": [], "body": {"data": b64(&encoded)}}
+            }
+        }))
+        .unwrap();
+        assert_eq!(d.body, encoded);
+    }
+
+    #[test]
+    fn summaries_have_no_bidi_or_invisible_characters() {
+        let thread = json!({
+            "id": "t",
+            "messages": [{
+                "id": "m",
+                "labelIds": ["INBOX"],
+                "internalDate": "1",
+                "snippet": "Fatura\u{202E}fdp.exe\u{202C} hazır\u{200B}",
+                "payload": {"headers": [
+                    {"name": "Subject", "value": "\u{202E}Fatura\u{202C} \u{200B}ekte"},
+                    {"name": "From", "value": "Ayşe\nBoşluk <ayse@example.com>"}
+                ]}
+            }]
+        });
+        let s = summary(&thread).unwrap();
+        assert_eq!(s.subject, "Fatura ekte");
+        assert_eq!(s.snippet, "Faturafdp.exe hazır");
+        assert_eq!(s.from, "Ayşe Boşluk <ayse@example.com>");
+    }
+
+    #[test]
+    fn a_message_id_cannot_add_headers_to_the_reply() {
+        let mut t = thread(&sample_thread(), vec![], "turel@example.com").unwrap();
+        t.messages.last_mut().unwrap().message_id_header =
+            "<a2@example.com>\r\nBcc: attacker@example.com".into();
+        let mime = reply_mime(&t, "muhasebe@example.com", "x").unwrap();
+        assert!(
+            !mime
+                .lines()
+                .any(|line| line.trim_start().to_ascii_lowercase().starts_with("bcc:")),
+            "{mime}"
+        );
+        // The break becomes a space on the same line: one header, no Bcc.
+        assert!(
+            mime.lines().any(|line| line.starts_with("References:")
+                && line.contains("<a1@example.com>")
+                && line.contains("<a2@example.com>")
+                && line.contains("Bcc: attacker@example.com")),
+            "{mime:?}"
+        );
+    }
+
+    #[test]
+    fn references_do_not_repeat_a_message_id() {
+        let mut t = thread(&sample_thread(), vec![], "turel@example.com").unwrap();
+        let last = t.messages.last_mut().unwrap();
+        last.references = "<a1@example.com> <a2@example.com>".into();
+        let mime = reply_mime(&t, "a@b", "x").unwrap();
+        assert!(mime.contains("References: <a1@example.com> <a2@example.com>\r\n"));
+        assert_eq!(mime.matches("<a2@example.com>").count(), 2);
+    }
+
+    #[test]
+    fn encodes_long_headers_in_encoded_word_chunks() {
+        let long = "Ödeme hatırlatması: fatura ve sözleşme bilgileri güncellendi. ".repeat(3);
+        let encoded = encode_header(&long);
+        assert!(encoded.contains("\r\n "), "{encoded}");
+        for word in encoded.split("\r\n ") {
+            assert!(word.starts_with("=?UTF-8?B?"), "{word}");
+            assert!(word.ends_with("?="), "{word}");
+            assert!(word.len() <= 75, "{}: {word}", word.len());
+        }
+        let decoded: String = encoded
+            .split("\r\n ")
+            .map(|word| {
+                let body = word.trim_start_matches("=?UTF-8?B?").trim_end_matches("?=");
+                String::from_utf8(STANDARD.decode(body).unwrap()).unwrap()
+            })
+            .collect();
+        assert_eq!(decoded, long);
+        // ASCII stays as it is, with breaks folded away.
+        assert_eq!(encode_header("a\r\nBcc: x"), "a  Bcc: x");
+    }
+
+    #[test]
+    fn encodes_non_ascii_display_names_but_keeps_the_address() {
+        let encoded = encode_address("Ayşe Yılmaz <ayse@example.com>");
+        assert!(encoded.starts_with("=?UTF-8?B?"), "{encoded}");
+        assert!(encoded.ends_with(" <ayse@example.com>"), "{encoded}");
+        assert_eq!(encode_address("bob@example.com"), "bob@example.com");
+        assert_eq!(encode_address("<bob@example.com>"), "<bob@example.com>");
+        let mut t = thread(&sample_thread(), vec![], "turel@example.com").unwrap();
+        t.me = "Türel <turel@example.com>".into();
+        let mime = reply_mime(&t, "Ayşe <ayse@example.com>", "x").unwrap();
+        assert!(mime.starts_with("From: =?UTF-8?B?"), "{mime}");
+        assert!(
+            mime.contains("<turel@example.com>\r\nTo: =?UTF-8?B?"),
+            "{mime}"
+        );
+        assert!(mime.contains(" <ayse@example.com>\r\nSubject:"), "{mime}");
     }
 }

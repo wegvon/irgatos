@@ -606,6 +606,20 @@ pub(crate) fn exec_output_env(
     envs: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    exec_output_env_removing(command, args, cwd, envs, &[], timeout)
+}
+
+/// Like [`exec_output_env`], and with `unset` removed from the child's
+/// environment: a variable the app inherited from the login shell must not
+/// decide what the child may do.
+pub(crate) fn exec_output_env_removing(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    envs: &[(&str, &str)],
+    unset: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new(command);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -613,6 +627,9 @@ pub(crate) fn exec_output_env(
         .stderr(Stdio::piped());
     prepare_child(&mut cmd, command);
     cmd.envs(envs.iter().copied());
+    for key in unset {
+        cmd.env_remove(key);
+    }
     if let Some(dir) = cwd {
         let workdir = expand_home(dir);
         if workdir.is_dir() {

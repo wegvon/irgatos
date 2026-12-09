@@ -587,6 +587,22 @@ describe("an unattended run's costly steps", () => {
     expect(habitStepDecision(step("ssh prod reboot"))).toBe("ask");
   });
 
+  it("always asks before a message goes out, whatever else would allow it", async () => {
+    const { habitStepDecision } = await import("./irgatHabits");
+    const step = (title: string, kind?: string) =>
+      ({ id: "b", role: "tool", text: "", tool: { kind, title } }) as never;
+    for (const send of [
+      "gog gmail send --to a@example.com --subject fatura",
+      "gog gmail drafts send --to a@example.com",
+      "env -u GOG_GMAIL_NO_SEND gog gmail send --to a@example.com",
+      "/usr/sbin/sendmail -t < mail.txt",
+      "python3 -c 'import smtplib'",
+    ])
+      // Even a step whose kind is an edit, or that names no kind at all.
+      for (const kind of ["execute", "shell", undefined, "edit"])
+        expect(habitStepDecision(step(send, kind)), send).toBe("ask");
+  });
+
   it("finds the command behind a label, in capitals, and after a separator", async () => {
     const { habitStepDecision } = await import("./irgatHabits");
     const step = (title: string, kind = "execute") =>

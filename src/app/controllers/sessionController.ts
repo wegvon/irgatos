@@ -380,7 +380,11 @@ import {
   inboxAskPrompt,
   inboxAskKey,
 } from "../../features/inbox/model/inboxAsk";
-import { claimMailHint, mailContext } from "../../features/mail/model/mail";
+import {
+  mailContext,
+  markMailHintSent,
+  peekMailHint,
+} from "../../features/mail/model/mail";
 import {
   resolveLinkedWorkItem,
   linkedWorkItemFromAutomationEvent,
@@ -2445,11 +2449,13 @@ export function submitSessionTurn(
         );
         if (tools) appContext.push(tools);
       }
-      // A chat started from the Mail page hears about its thread once.
+      // A chat started from the Mail page hears about its thread once per
+      // provider conversation, and only once this turn was dispatched.
+      const mailHintProvider = current.providerSessionId;
       const mailLink =
         rawCommand || orchestrator.forSession(sessionId)
           ? null
-          : await claimMailHint(sessionId);
+          : await peekMailHint(sessionId, mailHintProvider);
       if (mailLink) {
         const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
         appContext.push(mailContext(cli, mailLink));
@@ -2466,6 +2472,7 @@ export function submitSessionTurn(
         return;
       }
       await sendTurn(sendText);
+      if (mailLink) markMailHintSent(sessionId, mailHintProvider);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
           sessionId,

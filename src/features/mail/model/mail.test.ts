@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   accountLabel,
+  clearLocalMailDraft,
   connectionName,
   gogSignInCommand,
+  getLocalMailDraft,
   mailConnected,
   DEFAULT_MAIL_FOLDER,
   executorAccountsUrl,
@@ -12,11 +14,23 @@ import {
   MAIL_FOLDERS,
   mailContext,
   mailQuery,
+  markMailHintSent,
   needsReconnect,
   neighbourOf,
+  peekMailHint,
   restoreRow,
   senderName,
+  setLocalMailDraft,
+  splitTextWithLinks,
 } from "./mail";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => ({
+    account: "google.org.work.",
+    threadId: "t1",
+    subject: "Fatura",
+  })),
+}));
 
 describe("mailQuery", () => {
   it("narrows the folder by the search", () => {
@@ -141,19 +155,28 @@ describe("deleting a thread", () => {
     expect(restoreRow(["a", "b"], "b", 0, same)).toEqual(["a", "b"]);
   });
 
-  it("deletes on ⌫ or ⌦, alone or with ⌘", () => {
+  it("deletes on ⌘⌫ or ⌘⌦, never on a bare ⌫", () => {
     const key = (k: string, mods: Partial<Record<string, boolean>> = {}) => ({
       key: k,
+      metaKey: false,
       altKey: false,
       ctrlKey: false,
       shiftKey: false,
       ...mods,
     });
-    expect(isDeleteShortcut(key("Backspace"))).toBe(true);
-    expect(isDeleteShortcut(key("Delete"))).toBe(true);
     expect(isDeleteShortcut(key("Backspace", { metaKey: true }))).toBe(true);
-    expect(isDeleteShortcut(key("Backspace", { altKey: true }))).toBe(false);
-    expect(isDeleteShortcut(key("a"))).toBe(false);
+    expect(isDeleteShortcut(key("Delete", { metaKey: true }))).toBe(true);
+    expect(isDeleteShortcut(key("Backspace", { ctrlKey: true }))).toBe(true);
+    // A bare ⌫ is the user editing text, not asking for a thread to go.
+    expect(isDeleteShortcut(key("Backspace"))).toBe(false);
+    expect(isDeleteShortcut(key("Delete"))).toBe(false);
+    expect(isDeleteShortcut(key("Backspace", { metaKey: true, altKey: true }))).toBe(
+      false,
+    );
+    expect(
+      isDeleteShortcut(key("Backspace", { metaKey: true, shiftKey: true })),
+    ).toBe(false);
+    expect(isDeleteShortcut(key("a", { metaKey: true }))).toBe(false);
   });
 });
 
@@ -184,8 +207,17 @@ describe("gog connection", () => {
 describe("label folders", () => {
   it("writes labels the way Gmail searches them", () => {
     expect(labelQuery("Faturalar")).toBe("label:Faturalar");
-    expect(labelQuery("İş/Müşteriler 2026")).toBe("label:İş-Müşteriler-2026");
-    expect(labelQuery("Ödeme & Fatura")).toBe("label:Ödeme-Fatura");
+    // A name Gmail reads as one word stays bare; anything else is quoted.
+    expect(labelQuery("Client (VIP)")).toBe('label:"Client (VIP)"');
+    expect(labelQuery("[VIP]")).toBe('label:"[VIP]"');
+    expect(labelQuery("Invoices/2026")).toBe('label:"Invoices/2026"');
+    expect(labelQuery("İş/Müşteriler 2026")).toBe(
+      'label:"İş/Müşteriler 2026"',
+    );
+    expect(labelQuery("Ödeme & Fatura")).toBe('label:"Ödeme & Fatura"');
+    expect(labelQuery('Say "hi" \\ bye')).toBe(
+      'label:"Say \\"hi\\" \\\\ bye"',
+    );
     expect(labelQuery("  ")).toBe("");
   });
 
@@ -198,5 +230,95 @@ describe("label folders", () => {
     );
     expect(mailQuery("sent", "", "İş")).toBe("in:sent label:İş");
     expect(mailQuery("unread", "")).toBe("in:inbox is:unread");
+  });
+});
+
+describe("a chat started from a thread", () => {
+  it("hears about the thread once per provider conversation", async () => {
+    expect(await peekMailHint("s1", "p1")).toEqual({
+      account: "google.org.work.",
+      threadId: "t1",
+      subject: "Fatura",
+    });
+    expect(await peekMailHint("s1", "p1")).toEqual({
+      account: "google.org.work.",
+      threadId: "t1",
+      subject: "Fatura",
+    });
+    // Nothing was dispatched, so the hint was never recorded as heard.
+    markMailHintSent("s1", "p1");
+    expect(await peekMailHint("s1", "p1")).toBeNull();
+    // The provider names its session right after a chat's first turn.
+    markMailHintSent("s2", undefined);
+    expect(await peekMailHint("s2", "p2")).toBeNull();
+    expect(await peekMailHint("s2", "p2")).toBeNull();
+    // A model or provider switch starts a new conversation: hear it again.
+    expect(await peekMailHint("s1", "p3")).not.toBeNull();
+    markMailHintSent("s1", "p3");
+    expect(await peekMailHint("s1", "p3")).toBeNull();
+  });
+});
+
+describe("an unsent draft", () => {
+  it("survives switching threads and is cleared once sent", () => {
+    setLocalMailDraft("a@x.com", "t1", { reply: "Merhaba", askText: "Özetle" });
+    expect(getLocalMailDraft("a@x.com", "t1")).toEqual({
+      reply: "Merhaba",
+      askText: "Özetle",
+    });
+    // Keyed by account as well: the same thread id elsewhere is another draft.
+    expect(getLocalMailDraft("b@x.com", "t1")).toBeNull();
+    clearLocalMailDraft("a@x.com", "t1");
+    expect(getLocalMailDraft("a@x.com", "t1")).toBeNull();
+  });
+
+  it("empties itself when nothing is typed", () => {
+    setLocalMailDraft("a@x.com", "t2", { reply: "x" });
+    setLocalMailDraft("a@x.com", "t2", { reply: "" });
+    expect(getLocalMailDraft("a@x.com", "t2")).toBeNull();
+  });
+});
+
+describe("links in a mail", () => {
+  it("splits the text around web addresses", () => {
+    expect(splitTextWithLinks("no links here")).toEqual([
+      { kind: "text", text: "no links here" },
+    ]);
+    expect(
+      splitTextWithLinks("See https://example.com/a?b=1 or http://x.test now"),
+    ).toEqual([
+      { kind: "text", text: "See " },
+      { kind: "link", href: "https://example.com/a?b=1", text: "https://example.com/a?b=1" },
+      { kind: "text", text: " or " },
+      { kind: "link", href: "http://x.test", text: "http://x.test" },
+      { kind: "text", text: " now" },
+    ]);
+  });
+
+  it("leaves the sentence's punctuation out of the address", () => {
+    expect(splitTextWithLinks("Go to https://example.com/x.")[1]).toEqual({
+      kind: "link",
+      href: "https://example.com/x",
+      text: "https://example.com/x",
+    });
+    expect(
+      splitTextWithLinks("(see https://example.com/y), then")[1],
+    ).toEqual({
+      kind: "link",
+      href: "https://example.com/y",
+      text: "https://example.com/y",
+    });
+    // Brackets the address opened stay part of it.
+    expect(
+      splitTextWithLinks("https://en.wikipedia.org/wiki/Ada_(math)")[0],
+    ).toEqual({
+      kind: "link",
+      href: "https://en.wikipedia.org/wiki/Ada_(math)",
+      text: "https://en.wikipedia.org/wiki/Ada_(math)",
+    });
+  });
+
+  it("returns nothing for no text", () => {
+    expect(splitTextWithLinks("")).toEqual([]);
   });
 });

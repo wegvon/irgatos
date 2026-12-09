@@ -921,9 +921,17 @@ fn send(
                 "Cannot connect to Irgatos at {address}: {error}. The app may have restarted, or this agent's sandbox may be blocking localhost."
             ))
         })?;
+    // An approved Cloudflare change may run for minutes; one mail turn may
+    // wait on gog (60s) or Executor (90s), so its reply must outlast both.
+    let read_seconds = if action == "tools.run" {
+        200
+    } else if action.starts_with("mail.") {
+        95
+    } else {
+        40
+    };
     stream
-        // An approved Cloudflare change may run for minutes.
-        .set_read_timeout(Some(Duration::from_secs(if action == "tools.run" { 200 } else { 40 })))
+        .set_read_timeout(Some(Duration::from_secs(read_seconds)))
         .map_err(|e| unsent(e.to_string()))?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))

@@ -26,6 +26,7 @@ import {
   isAgentToolName,
   titleFromToolInput,
 } from "../../core/preview";
+import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
 import { streamTextDelta } from "../../core/streamText";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 
@@ -1088,6 +1089,34 @@ export function previewFromTool(
       rawInput: input,
     },
   );
+}
+
+/**
+ * The command a permission request would run, read the way the run card
+ * shows it: the tool's own command field, and the shell preview on top.
+ */
+export function claudeToolCommand(
+  toolName: string,
+  input: Record<string, unknown>,
+): string {
+  const parts = [stringField(input, "command"), stringField(input, "cmd")].filter(
+    (part): part is string => !!part,
+  );
+  const preview = previewFromTool(toolName, input)?.title;
+  if (preview) parts.push(preview);
+  return parts.join("\n");
+}
+
+/**
+ * Whether full access may run this tool without asking the user. Anything
+ * except a message to other people: a send cannot be taken back, so it still
+ * reaches the approval prompt even with every rule off.
+ */
+export function claudeAutoApproveFullAccess(
+  toolName: string,
+  input: Record<string, unknown>,
+): boolean {
+  return !sendsMessage(claudeToolCommand(toolName, input));
 }
 
 export function summarizeToolRequest(

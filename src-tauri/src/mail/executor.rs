@@ -272,7 +272,9 @@ return Promise.all(
 "#;
 
 /// Threads of several accounts at once. With `paged`, only accounts that
-/// have a next page are read. One account failing does not hide the others.
+/// have a next page are read. One account failing does not hide the others,
+/// and neither does one thread: a page only fails when every thread in it
+/// failed.
 pub const LIST: &str = r#"
 return Promise.all(
   INPUT.accounts.map(async (account) => {
@@ -285,11 +287,18 @@ return Promise.all(
         maxResults: INPUT.perAccount,
         ...(pageToken ? { pageToken } : {}),
       });
-      const threads = await Promise.all(
+      const fetched = await Promise.all(
         ((list && list.threads) || []).map((thread) =>
           call(account, "users.threads.get", { userId: "me", id: thread.id, format: "metadata" })
+            .then((value) => ({ value }))
+            .catch((error) => ({ error: String((error && error.message) || error) }))
         )
       );
+      const threads = fetched.filter((item) => item.value).map((item) => item.value);
+      if (fetched.length > 0 && threads.length === 0) {
+        const first = fetched.find((item) => item.error) || {};
+        throw new Error(first.error || "no thread could be read");
+      }
       return { account, threads, next: (list && list.nextPageToken) || null };
     } catch (error) {
       return { account, threads: [], next: null, error: String((error && error.message) || error) };
@@ -313,16 +322,28 @@ const lists = await Promise.all(
 return lists.flat();
 "#;
 
-/// The thread, the mailbox address and the drafts that belong to it.
+/// The thread, the mailbox address and the drafts that belong to it. Gmail
+/// lists drafts newest first, so up to five pages are read for the thread's
+/// own: an old thread's draft can sit far past the first page.
 pub const READ: &str = r#"
-const [thread, profile, drafts] = await Promise.all([
+const [thread, profile] = await Promise.all([
   gmail("users.threads.get", { userId: "me", id: INPUT.threadId, format: "full" }),
   gmail("users.getProfile", { userId: "me" }),
-  gmail("users.drafts.list", { userId: "me", maxResults: 100 }),
 ]);
-const mine = ((drafts && drafts.drafts) || []).filter(
-  (draft) => draft.message && draft.message.threadId === INPUT.threadId
-);
+const mine = [];
+let pageToken = null;
+for (let page = 0; page < 5; page += 1) {
+  const listed = await gmail("users.drafts.list", {
+    userId: "me",
+    maxResults: 100,
+    ...(pageToken ? { pageToken } : {}),
+  });
+  for (const draft of (listed && listed.drafts) || []) {
+    if (draft.message && draft.message.threadId === INPUT.threadId) mine.push(draft);
+  }
+  pageToken = (listed && listed.nextPageToken) || null;
+  if (!pageToken) break;
+}
 const full = await Promise.all(
   mine.map((draft) => gmail("users.drafts.get", { userId: "me", id: draft.id, format: "full" }))
 );
@@ -341,11 +362,16 @@ pub const SEND_DRAFT: &str = r#"
 return gmail("users.drafts.send", { userId: "me", body: { id: INPUT.draftId } });
 "#;
 
+/// Adds and removes the labels of one Mail page action: "unread" adds
+/// UNREAD, "archive" removes INBOX, and so on.
 pub const MODIFY: &str = r#"
 await gmail("users.threads.modify", {
   userId: "me",
   id: INPUT.threadId,
-  body: { removeLabelIds: INPUT.remove },
+  body: {
+    removeLabelIds: INPUT.remove || [],
+    addLabelIds: INPUT.add || [],
+  },
 });
 return true;
 "#;
@@ -383,6 +409,17 @@ mod tests {
             ["google.org.broken.", "google.org.home.", "google.org.work."]
         );
         assert!(parse_accounts(&json!([])).is_err());
+    }
+
+    #[test]
+    fn scripts_page_drafts_and_survive_one_bad_thread() {
+        // "unread" works because the modify body carries added labels too.
+        assert!(MODIFY.contains("addLabelIds"));
+        assert!(MODIFY.contains("removeLabelIds"));
+        // An old thread's draft can be past the first page of drafts.
+        assert!(READ.contains("nextPageToken"));
+        // One thread failing leaves the rest of the page readable.
+        assert!(LIST.contains(".catch("));
     }
 
     #[test]

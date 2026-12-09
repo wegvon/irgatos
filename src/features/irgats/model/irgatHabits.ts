@@ -4,6 +4,7 @@ import {
   nextAutomationRunAt,
   type AutomationScheduleKind,
 } from "../../automations/model/automations";
+import { sendsMessage } from "../../sessions/model/outboundSend";
 import type { Block } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
 import {
@@ -1053,12 +1054,14 @@ function soleAppCliAction(command: string): string | undefined {
  * How an unattended run with full access answers a step its agent asks
  * about: costly ones go to the user, the rest go ahead. Read-only SSH
  * inspections (`df`, `free`, `docker compose ps`, `zpool status`…) run
- * unattended; any mutating or interactive SSH still asks.
+ * unattended; any mutating or interactive SSH still asks. A message to other
+ * people always asks: nobody can take a send back.
  */
 export function habitStepDecision(block: Block): "allow" | "ask" {
+  const command = stepCommand(block);
+  if (sendsMessage(command)) return "ask";
   const kind = block.tool?.kind;
   if (kind === "execute" || kind === "shell" || !kind || kind === "other") {
-    const command = stepCommand(block);
     // Its own ledger, kept with the app CLI and nothing chained to it.
     if (soleAppCliAction(command)) return "allow";
     if (COSTLY_COMMAND.test(command)) return "ask";

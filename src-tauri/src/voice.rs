@@ -270,11 +270,17 @@ pub async fn next_prompt_suggest(
     if reply.trim().is_empty() {
         return Ok(None);
     }
-    if session_id
-        .as_deref()
-        .is_some_and(|id| crate::mail::is_mail_session(&app, id))
-    {
-        return Ok(None);
+    // Reading the mail links is file I/O, so it stays off the async worker.
+    if let Some(session_id) = session_id {
+        let app = app.clone();
+        let from_mail = tauri::async_runtime::spawn_blocking(move || {
+            crate::mail::is_mail_session(&app, &session_id)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        if from_mail {
+            return Ok(None);
+        }
     }
     let Some(key) = live_key(&app).await? else {
         return Ok(None);

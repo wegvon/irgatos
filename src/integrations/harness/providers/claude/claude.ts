@@ -60,6 +60,7 @@ import {
   parseToolProgress,
   taskListFromTodos,
   previewFromTool,
+  claudeAutoApproveFullAccess,
   toolIntent,
   resolveClaudeApiModelId,
   runtimeModeToPermission,
@@ -1244,7 +1245,12 @@ async function handleControlRequest(
     return;
   }
 
-  if (live.runtimeMode === "full-access") {
+  // Full access answers everything but a message to other people, which
+  // still reaches the user below.
+  if (
+    live.runtimeMode === "full-access" &&
+    claudeAutoApproveFullAccess(toolName, input)
+  ) {
     await writeJson(
       sessionId,
       buildControlResponse(

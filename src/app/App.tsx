@@ -8235,7 +8235,27 @@ function Workspace({
         const answer = [...open.blocks]
           .reverse()
           .find((block) => block.role === "assistant" && block.text.trim());
-        return { title: open.title, busy: !!open.busy, reply: answer?.text };
+        // A chat that stopped on an error says so, unless a later turn took
+        // over; the Mail page must never just show "Working…".
+        const failed =
+          open.busy || open.usageLimit
+            ? undefined
+            : [...open.blocks]
+                .reverse()
+                .find(
+                  (block) =>
+                    block.role === "system" &&
+                    block.notice === "error" &&
+                    block.text.trim(),
+                );
+        return {
+          title: open.title,
+          busy: !!open.busy,
+          reply: answer?.text,
+          needsInput: sessionNeedsInput(open),
+          error: failed?.text.trim(),
+          usageLimit: Boolean(open.usageLimit),
+        };
       }
       const saved = history.find((session) => session.id === sessionId);
       return saved ? { title: saved.title, busy: false } : undefined;

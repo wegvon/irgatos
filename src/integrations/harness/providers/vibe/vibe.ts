@@ -440,6 +440,8 @@ async function handlePermission(
     runtimeMode: live.runtimeMode,
     planning: live.planning,
     kind,
+    // What the call would run; a send is never answered without the user.
+    command: [title, preview?.title].filter(Boolean).join("\n"),
     optionIds: request.optionIds,
   });
   if (automatic) {

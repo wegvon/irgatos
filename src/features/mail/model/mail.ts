@@ -38,6 +38,16 @@ export type MailHiddenPart = {
   suspicious: boolean;
 };
 
+/** One attachment with the ids a download needs; Gmail returns them beside
+ *  the plain names in `attachments`. */
+export type MailAttachmentItem = {
+  messageId: string;
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+};
+
 export type MailMessage = {
   id: string;
   from: string;
@@ -51,6 +61,8 @@ export type MailMessage = {
   quoted?: string;
   unread: boolean;
   attachments: string[];
+  /** `attachments`, with each file's ids for downloading. */
+  attachmentItems?: MailAttachmentItem[];
   hidden: MailHiddenPart[];
 };
 
@@ -101,12 +113,15 @@ export type MailFolderId = (typeof MAIL_FOLDERS)[number]["id"];
 
 export const DEFAULT_MAIL_FOLDER: MailFolderId = MAIL_FOLDERS[0].id;
 
-/** Gmail's search term for a label: its name with spaces, slashes and
- *  other separators as dashes, as Gmail writes it (`İş/Müşteriler` →
- *  `label:İş-Müşteriler`). */
+/** Gmail's search term for a label: a name it reads as one word stays as it
+ *  is; anything with a space, a slash or punctuation is quoted, the way Gmail
+ *  writes them (`Client (VIP)` → `label:"Client (VIP)"`). */
 export function labelQuery(name: string): string {
-  const term = name.trim().replace(/[^\p{L}\p{N}_.-]+/gu, "-");
-  return term ? `label:${term}` : "";
+  const label = name.trim();
+  if (!label) return "";
+  if (/^[\p{L}\p{N}_.-]+$/u.test(label)) return `label:${label}`;
+  const quoted = label.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `label:"${quoted}"`;
 }
 
 /**
@@ -199,11 +214,32 @@ export const sendMailDraft = (account: string, draftId: string) =>
 
 /** "trash" moves the whole thread to Gmail's Trash (Gmail empties it after
  *  30 days); "untrash" brings it back. Nothing deletes permanently. */
+export type MailModifyAction =
+  | "read"
+  | "unread"
+  | "archive"
+  | "trash"
+  | "untrash";
+
 export const modifyMailThread = (
   account: string,
   threadId: string,
-  action: "read" | "archive" | "trash" | "untrash",
+  action: MailModifyAction,
 ) => invoke<void>("mail_modify", { account, threadId, action });
+
+/** Saves one attachment to the user's Downloads folder and returns its path. */
+export const downloadMailAttachment = (
+  account: string,
+  messageId: string,
+  attachmentId: string,
+  filename: string,
+) =>
+  invoke<string>("mail_download_attachment", {
+    account,
+    messageId,
+    attachmentId,
+    filename,
+  });
 
 export const linkMailSession = (
   sessionId: string,
@@ -218,23 +254,172 @@ export const mailThreadSessions = (account: string, threadId: string) =>
     () => [] as string[],
   );
 
-const hinted = new Set<string>();
+/**
+ * The chats already told about their thread, and the provider conversation
+ * they were told in. An agent that starts over with a new provider session —
+ * after a model or provider switch — hears about the thread again.
+ */
+const hinted = new Map<string, { providerSessionId?: string }>();
 
 /**
- * The thread a chat was started for, the first time that chat takes a turn
- * in this app run, so its agent hears about the mail tools once.
+ * The thread a chat was started for, while that chat's current provider
+ * conversation has not heard about it yet. `markMailHintSent` records it once
+ * the turn was handed to the provider, so a turn that never left does not
+ * lose the hint.
  */
-export async function claimMailHint(
+export async function peekMailHint(
   sessionId: string,
+  providerSessionId?: string,
 ): Promise<MailLink | null> {
-  if (hinted.has(sessionId)) return null;
-  hinted.add(sessionId);
+  const heard = hinted.get(sessionId);
+  if (heard) {
+    // The provider names its session right after the chat's first turn; that
+    // is still the same conversation the hint went out in.
+    if (heard.providerSessionId === providerSessionId) return null;
+    if (heard.providerSessionId === undefined) {
+      heard.providerSessionId = providerSessionId;
+      return null;
+    }
+  }
   try {
     return await invoke<MailLink | null>("mail_session_link", { sessionId });
   } catch {
-    hinted.delete(sessionId);
     return null;
   }
+}
+
+/** Records that the chat's provider conversation has heard about its thread. */
+export function markMailHintSent(
+  sessionId: string,
+  providerSessionId?: string,
+): void {
+  hinted.set(sessionId, { providerSessionId });
+}
+
+/** The unsent text a thread holds, so switching mail never loses typing. */
+export type LocalMailDraft = {
+  /** What the user typed into the reply box. */
+  reply?: string;
+  /** What they typed into the box for the agent under the thread. */
+  askText?: string;
+};
+
+const LOCAL_DRAFTS = new Map<string, LocalMailDraft>();
+const localDraftKey = (account: string, threadId: string) =>
+  `irgatos:mail-draft:${account}\u0000${threadId}`;
+
+/** `sessionStorage` is missing in tests and in a view with storage off. */
+function draftStorage(): Storage | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The draft this thread still holds unsent, or null when it holds none. */
+export function getLocalMailDraft(
+  account: string,
+  threadId: string,
+): LocalMailDraft | null {
+  const key = localDraftKey(account, threadId);
+  const kept = LOCAL_DRAFTS.get(key);
+  if (kept) return kept;
+  try {
+    const raw = draftStorage()?.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const draft = parsed as LocalMailDraft;
+    const found: LocalMailDraft = {};
+    if (typeof draft.reply === "string" && draft.reply) found.reply = draft.reply;
+    if (typeof draft.askText === "string" && draft.askText)
+      found.askText = draft.askText;
+    if (!found.reply && !found.askText) return null;
+    LOCAL_DRAFTS.set(key, found);
+    return found;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps what the user typed; an empty draft clears the entry instead. */
+export function setLocalMailDraft(
+  account: string,
+  threadId: string,
+  draft: LocalMailDraft,
+): void {
+  const kept: LocalMailDraft = {};
+  if (draft.reply) kept.reply = draft.reply;
+  if (draft.askText) kept.askText = draft.askText;
+  if (!kept.reply && !kept.askText) {
+    clearLocalMailDraft(account, threadId);
+    return;
+  }
+  const key = localDraftKey(account, threadId);
+  LOCAL_DRAFTS.set(key, kept);
+  try {
+    draftStorage()?.setItem(key, JSON.stringify(kept));
+  } catch {
+    // The typed text stays in memory; only a reload loses it.
+  }
+}
+
+export function clearLocalMailDraft(account: string, threadId: string): void {
+  const key = localDraftKey(account, threadId);
+  LOCAL_DRAFTS.delete(key);
+  try {
+    draftStorage()?.removeItem(key);
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+/** A run of text, or a web address inside it that opens on click. */
+export type MailTextSegment =
+  | { kind: "text"; text: string }
+  | { kind: "link"; href: string; text: string };
+
+const WEB_ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+const TRAILING = /[.,;:!?)\]}>'"”’»]/;
+
+/** A full stop or a bracket after an address belongs to the sentence, unless
+ *  the address opened that bracket itself. */
+function withoutTrailingPunctuation(url: string): string {
+  let end = url;
+  while (end.length > 8) {
+    const last = end[end.length - 1];
+    if (last === ")") {
+      const opens = end.split("(").length - 1;
+      const closes = end.split(")").length - 1;
+      if (opens >= closes) break;
+    } else if (last === "]") {
+      const opens = end.split("[").length - 1;
+      const closes = end.split("]").length - 1;
+      if (opens >= closes) break;
+    } else if (!TRAILING.test(last)) {
+      break;
+    }
+    end = end.slice(0, -1);
+  }
+  return end;
+}
+
+/** A mail's text in pieces, with every `http://` and `https://` address a
+ *  link of its own. */
+export function splitTextWithLinks(text: string): MailTextSegment[] {
+  const segments: MailTextSegment[] = [];
+  let at = 0;
+  for (const match of text.matchAll(WEB_ADDRESS)) {
+    const start = match.index ?? 0;
+    const url = withoutTrailingPunctuation(match[0]);
+    if (!url) continue;
+    if (start > at) segments.push({ kind: "text", text: text.slice(at, start) });
+    segments.push({ kind: "link", href: url, text: url });
+    at = start + url.length;
+  }
+  if (at < text.length) segments.push({ kind: "text", text: text.slice(at) });
+  return segments;
 }
 
 /** What an agent in a chat started from a thread is told, once per run. */
@@ -323,14 +508,15 @@ export function restoreRow<T>(
   return [...rows.slice(0, at), row, ...rows.slice(at)];
 }
 
-/** ⌫ or ⌦, alone or with ⌘, deletes the open mail. */
+/** ⌘⌫ or ⌘⌦ deletes the open mail. A bare ⌫ is text editing, not a delete. */
 export const isDeleteShortcut = (event: {
   key: string;
-  altKey: boolean;
+  metaKey: boolean;
   ctrlKey: boolean;
+  altKey: boolean;
   shiftKey: boolean;
 }) =>
   (event.key === "Backspace" || event.key === "Delete") &&
+  (event.metaKey || event.ctrlKey) &&
   !event.altKey &&
-  !event.ctrlKey &&
   !event.shiftKey;

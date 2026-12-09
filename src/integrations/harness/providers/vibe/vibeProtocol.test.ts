@@ -116,6 +116,32 @@ describe("vibe protocol", () => {
     expect(vibeAutomaticOption({ ...plan, kind: undefined })).toEqual({ optionId: "reject_once" });
   });
 
+  it("never answers a message to other people itself, in any mode", () => {
+    for (const runtimeMode of ["supervised", "auto-accept-edits", "full-access"] as const)
+      for (const planning of [false, true])
+        for (const command of [
+          "gog gmail send --to a@example.com",
+          "gog gmail drafts send --to a@example.com",
+          "env -u GOG_GMAIL_NO_SEND gog gmail send --to a@example.com",
+          "/usr/sbin/sendmail -t < mail.txt",
+          "python3 -c 'import smtplib'",
+        ])
+          expect(
+            vibeAutomaticOption({ runtimeMode, planning, kind: "execute", command, optionIds: OPTIONS }),
+            `${runtimeMode} ${command}`,
+          ).toBeNull();
+    // Everything else keeps the answer its mode gives.
+    expect(
+      vibeAutomaticOption({
+        runtimeMode: "full-access",
+        planning: false,
+        kind: "execute",
+        command: "gog gmail search fatura",
+        optionIds: OPTIONS,
+      }),
+    ).toEqual({ optionId: "allow_once" });
+  });
+
   it("answers a user decision with Vibe's option ids", () => {
     expect(vibeDecisionOption("allow", OPTIONS)).toBe("allow_once");
     expect(vibeDecisionOption("deny", OPTIONS)).toBe("reject_once");

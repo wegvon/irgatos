@@ -23,6 +23,13 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const PARALLEL: usize = 6;
 /// Gmail's own list without a search: everything but Spam and Trash.
 const ALL_MAIL: &str = "-in:spam -in:trash";
+/// Drafts read per page, and how many pages: Gmail lists drafts newest
+/// first, so an old thread's draft can sit far past the first page.
+const DRAFT_PAGE: usize = 100;
+const DRAFT_PAGES: usize = 5;
+/// The variable that makes gog refuse to send, removed only for the Send
+/// button's own command.
+const NO_SEND_ENV: &str = "GOG_GMAIL_NO_SEND";
 
 /// Where gog was found last time.
 static BINARY_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -38,11 +45,17 @@ pub fn forget() {
     if let Ok(mut path) = BINARY_PATH.lock() {
         *path = None;
     }
-    if let Ok(mut accounts) = ACCOUNTS.lock() {
-        *accounts = None;
-    }
+    forget_accounts();
     if let Ok(mut missing) = MISSING_SINCE.lock() {
         *missing = None;
+    }
+}
+
+/// Forgets the cached accounts only: a command that failed may mean a
+/// Google sign-in was added, removed or expired since they were read.
+fn forget_accounts() {
+    if let Ok(mut accounts) = ACCOUNTS.lock() {
+        *accounts = None;
     }
 }
 
@@ -95,7 +108,11 @@ pub fn find() -> Option<Gog> {
 
 /// The first useful line of what gog printed on failure.
 fn explain(stderr: &str, stdout: &str) -> String {
-    let text = if stderr.trim().is_empty() { stdout } else { stderr };
+    let text = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
     let line = text
         .lines()
         .map(str::trim)
@@ -145,7 +162,10 @@ pub fn parse_accounts(listed: &Value) -> Vec<Account> {
         if !services.is_empty() && !services.iter().any(|s| s.eq_ignore_ascii_case("gmail")) {
             continue;
         }
-        if accounts.iter().any(|a| a.email.eq_ignore_ascii_case(&email)) {
+        if accounts
+            .iter()
+            .any(|a| a.email.eq_ignore_ascii_case(&email))
+        {
             continue;
         }
         accounts.push(Account {
@@ -159,13 +179,17 @@ pub fn parse_accounts(listed: &Value) -> Vec<Account> {
 
 /// Labels added and removed for a Mail page action. Trash is Gmail's Trash
 /// label, which Gmail empties after 30 days; nothing deletes permanently.
+/// Undo adds Inbox back, so the thread returns where it was, not just to
+/// All Mail.
 pub fn action_labels(action: &str) -> Result<(Labels, Labels), String> {
     const NONE: Labels = &[];
+    const INBOX: Labels = &["INBOX"];
     match action {
         "read" => Ok((NONE, &["UNREAD"])),
+        "unread" => Ok((&["UNREAD"], NONE)),
         "archive" => Ok((NONE, &["INBOX"])),
         "trash" => Ok((&["TRASH"], NONE)),
-        "untrash" => Ok((NONE, &["TRASH"])),
+        "untrash" => Ok((INBOX, &["TRASH"])),
         _ => Err("Unknown mail action".into()),
     }
 }
@@ -188,6 +212,39 @@ fn parallel<T: Sync, R: Send>(items: &[T], limit: usize, f: impl Fn(&T) -> R + S
     out
 }
 
+/// One account's page when nothing in it could be read.
+fn failed_page(account: &str, error: String) -> Value {
+    json!({ "account": account, "threads": [], "next": null, "error": error })
+}
+
+/// The page token saved for `account`, whatever its case: the page comes
+/// back keyed by the address gog used, and a mailbox is one mailbox in any
+/// case.
+fn account_page_token<'a>(
+    page_tokens: &'a HashMap<String, String>,
+    account: &str,
+) -> Option<&'a str> {
+    page_tokens
+        .get(account)
+        .or_else(|| {
+            page_tokens
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case(account))
+                .map(|(_, token)| token)
+        })
+        .map(String::as_str)
+        .filter(|token| !token.is_empty())
+}
+
+/// The thread a listed draft belongs to: gog hands it over flat, Gmail's own
+/// shape nests it under `message`.
+fn draft_thread(draft: &Value) -> Option<&str> {
+    draft
+        .get("threadId")
+        .or_else(|| draft.pointer("/message/threadId"))
+        .and_then(Value::as_str)
+}
+
 impl Gog {
     pub fn path(&self) -> String {
         self.binary.to_string_lossy().into_owned()
@@ -208,22 +265,31 @@ impl Gog {
             all.push(account.to_string());
         }
         all.extend(args.iter().map(|s| s.to_string()));
-        let output = crate::harness::exec_output_env(
+        // The Send button's command is the one that may send, so a
+        // GOG_GMAIL_NO_SEND inherited from the login shell must not refuse it.
+        let unset: &[&str] = if may_send { &[NO_SEND_ENV] } else { &[] };
+        let output = crate::harness::exec_output_env_removing(
             &self.binary.to_string_lossy(),
             &all,
             None,
             // Raw JSON as Gmail returns it: Irgatos fences mail for agents itself.
             &[("GOG_WRAP_UNTRUSTED", "0"), ("NO_COLOR", "1")],
+            unset,
             TIMEOUT,
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
+            // A sign-in may have expired or been removed: read them again.
+            forget_accounts();
             return Err(explain(&String::from_utf8_lossy(&output.stderr), &stdout));
         }
         if stdout.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&stdout).map_err(|_| "gog returned an unreadable answer".into())
+        serde_json::from_str(&stdout).map_err(|_| {
+            forget_accounts();
+            "gog returned an unreadable answer".to_string()
+        })
     }
 
     /// Every Google account signed in to gog with Gmail.
@@ -259,7 +325,11 @@ impl Gog {
 
     /// A whole thread as Gmail's `users.threads.get` (format full) gives it.
     fn thread(&self, account: &str, thread_id: &str) -> Result<Value, String> {
-        let answer = self.run(Some(account), &["gmail", "thread", "get", "--", thread_id], false)?;
+        let answer = self.run(
+            Some(account),
+            &["gmail", "thread", "get", "--", thread_id],
+            false,
+        )?;
         answer
             .get("thread")
             .cloned()
@@ -269,20 +339,22 @@ impl Gog {
 
     /// One account's page in the shape `merge_pages` reads.
     fn page(&self, account: &str, query: &str, max: usize, page_token: Option<&str>) -> Value {
-        let query = if query.trim().is_empty() { ALL_MAIL } else { query.trim() };
-        let max = max.to_string();
-        // Only the ids are used. `--ids-only` would skip gog's own detail
-        // fetch, but released gog (0.47.1) does not have it yet.
-        let mut args = vec!["gmail", "search", "--max", max.as_str()];
-        if let Some(token) = page_token {
-            args.extend(["--page", token]);
-        }
-        args.extend(["--", query]);
-        let listed = match self.run(Some(account), &args, false) {
+        let query = if query.trim().is_empty() {
+            ALL_MAIL
+        } else {
+            query.trim()
+        };
+        let listed = match self.search(account, query, max, page_token, true) {
             Ok(listed) => listed,
-            Err(error) => {
-                return json!({ "account": account, "threads": [], "next": null, "error": error })
+            // gog before 0.48 has no `--ids-only`; the plain search lists the
+            // same threads, only with a detail fetch of its own.
+            Err(error) if error.to_ascii_lowercase().contains("flag") => {
+                match self.search(account, query, max, page_token, false) {
+                    Ok(listed) => listed,
+                    Err(error) => return failed_page(account, error),
+                }
             }
+            Err(error) => return failed_page(account, error),
         };
         let ids: Vec<String> = listed
             .get("threads")
@@ -292,19 +364,48 @@ impl Gog {
             .filter_map(|t| t.get("id").and_then(Value::as_str).map(str::to_string))
             .collect();
         let mut threads = Vec::new();
+        let mut failures = Vec::new();
         for result in parallel(&ids, PARALLEL, |id| self.thread(account, id)) {
             match result {
                 Ok(thread) => threads.push(thread),
-                Err(error) => {
-                    return json!({ "account": account, "threads": [], "next": null, "error": error })
-                }
+                Err(error) => failures.push(error),
             }
+        }
+        // A thread Gmail would not hand over is left out, not fatal: the
+        // account only fails when every thread in the page did.
+        if !ids.is_empty() && threads.is_empty() {
+            let error = failures
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "gog returned no thread".to_string());
+            return failed_page(account, error);
         }
         let next = listed
             .get("nextPageToken")
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty());
         json!({ "account": account, "threads": threads, "next": next })
+    }
+
+    /// One page of `gmail search`: only the thread ids when `ids_only`.
+    fn search(
+        &self,
+        account: &str,
+        query: &str,
+        max: usize,
+        page_token: Option<&str>,
+        ids_only: bool,
+    ) -> Result<Value, String> {
+        let max = max.to_string();
+        let mut args = vec!["gmail", "search", "--max", max.as_str()];
+        if ids_only {
+            args.push("--ids-only");
+        }
+        if let Some(token) = page_token {
+            args.extend(["--page", token]);
+        }
+        args.extend(["--", query]);
+        self.run(Some(account), &args, false)
     }
 
     /// Threads of several accounts. With `paged`, only accounts that have a
@@ -318,7 +419,7 @@ impl Gog {
         per_account: usize,
     ) -> Value {
         let parts = parallel(accounts, accounts.len(), |account| {
-            let token = page_tokens.get(account).map(String::as_str);
+            let token = account_page_token(page_tokens, account);
             if paged && token.is_none() {
                 return json!({ "account": account, "threads": [], "next": null });
             }
@@ -340,18 +441,44 @@ impl Gog {
         .collect()
     }
 
+    /// The ids of `thread_id`'s drafts, up to `DRAFT_PAGES` pages deep.
+    fn list_drafts(&self, account: &str, thread_id: &str) -> Result<Vec<String>, String> {
+        let mut ids = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..DRAFT_PAGES {
+            let max = DRAFT_PAGE.to_string();
+            let mut args = vec!["gmail", "drafts", "list", "--max", max.as_str()];
+            if let Some(token) = page_token.as_deref() {
+                args.extend(["--page", token]);
+            }
+            let listed = self.run(Some(account), &args, false)?;
+            for draft in listed
+                .get("drafts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|d| draft_thread(d) == Some(thread_id))
+            {
+                if let Some(id) = draft.get("id").and_then(Value::as_str) {
+                    ids.push(id.to_string());
+                }
+            }
+            match listed
+                .get("nextPageToken")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                Some(next) => page_token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        Ok(ids)
+    }
+
     /// The thread, the mailbox address and the drafts that belong to it.
     pub fn read(&self, account: &str, thread_id: &str) -> Result<Value, String> {
         let thread = self.thread(account, thread_id)?;
-        let listed = self.run(Some(account), &["gmail", "drafts", "list", "--max", "100"], false)?;
-        let mine: Vec<String> = listed
-            .get("drafts")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|d| d.get("threadId").and_then(Value::as_str) == Some(thread_id))
-            .filter_map(|d| d.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
+        let mine = self.list_drafts(account, thread_id)?;
         let mut drafts = Vec::new();
         for draft in parallel(&mine, PARALLEL, |id| self.draft(account, id)) {
             drafts.push(draft?);
@@ -360,7 +487,11 @@ impl Gog {
     }
 
     fn draft(&self, account: &str, draft_id: &str) -> Result<Value, String> {
-        let answer = self.run(Some(account), &["gmail", "drafts", "get", "--", draft_id], false)?;
+        let answer = self.run(
+            Some(account),
+            &["gmail", "drafts", "get", "--", draft_id],
+            false,
+        )?;
         answer
             .get("draft")
             .cloned()
@@ -387,8 +518,22 @@ impl Gog {
         let path = file.path().to_string_lossy().into_owned();
         let mut args = vec!["gmail", "drafts"];
         match draft_id {
-            Some(id) => args.extend(["update", "--raw-file", path.as_str(), "--thread-id", thread_id, "--", id]),
-            None => args.extend(["create", "--raw-file", path.as_str(), "--thread-id", thread_id]),
+            Some(id) => args.extend([
+                "update",
+                "--raw-file",
+                path.as_str(),
+                "--thread-id",
+                thread_id,
+                "--",
+                id,
+            ]),
+            None => args.extend([
+                "create",
+                "--raw-file",
+                path.as_str(),
+                "--thread-id",
+                thread_id,
+            ]),
         }
         let saved = self.run(Some(account), &args, false)?;
         let id = draft_id_or(&saved, draft_id).ok_or("Gmail did not return the draft")?;
@@ -396,7 +541,11 @@ impl Gog {
     }
 
     pub fn send_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
-        self.run(Some(account), &["gmail", "drafts", "send", "--", draft_id], true)?;
+        self.run(
+            Some(account),
+            &["gmail", "drafts", "send", "--", draft_id],
+            true,
+        )?;
         Ok(())
     }
 
@@ -413,6 +562,85 @@ impl Gog {
         self.run(Some(account), &args, false)?;
         Ok(())
     }
+
+    /// Saves one attachment of a message into `dir` and returns its path. The
+    /// name is one path segment, and an existing file is never overwritten.
+    pub fn download_attachment(
+        &self,
+        account: &str,
+        message_id: &str,
+        attachment_id: &str,
+        filename: &str,
+        dir: &Path,
+    ) -> Result<String, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = unique_path(dir, &safe_filename(filename));
+        let out = path.to_string_lossy().into_owned();
+        let answer = self.run(
+            Some(account),
+            &[
+                "gmail",
+                "attachment",
+                "--out",
+                out.as_str(),
+                "--",
+                message_id,
+                attachment_id,
+            ],
+            false,
+        )?;
+        let saved = answer
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or(&out)
+            .to_string();
+        if !Path::new(&saved).is_file() {
+            return Err("gog did not save the attachment".into());
+        }
+        Ok(saved)
+    }
+}
+
+/// `name` as one path segment: no directory part, no control characters and
+/// no leading dot, so a download cannot land outside the folder it is for.
+fn safe_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\0' | ':'))
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim();
+    let name: String = cleaned.chars().take(120).collect();
+    if name.trim().is_empty() {
+        "attachment".to_string()
+    } else {
+        name
+    }
+}
+
+/// `dir/name`, with `-2`, `-3`… before the extension until it names a file
+/// that does not exist yet.
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem, format!(".{extension}"))
+        }
+        _ => (name, String::new()),
+    };
+    let mut path = dir.join(name);
+    let mut n = 2;
+    while path.exists() && n <= 500 {
+        path = dir.join(format!("{stem}-{n}{extension}"));
+        n += 1;
+    }
+    if path.exists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or_default();
+        path = dir.join(format!("{stem}-{stamp}{extension}"));
+    }
+    path
 }
 
 /// Names of the user's own labels in a `labels list` answer.
@@ -454,18 +682,82 @@ mod tests {
         let (add, remove) = action_labels("read").unwrap();
         assert!(add.is_empty());
         assert_eq!(remove, ["UNREAD"]);
+        let (add, remove) = action_labels("unread").unwrap();
+        assert_eq!(add, ["UNREAD"]);
+        assert!(remove.is_empty());
         assert_eq!(action_labels("archive").unwrap().1, ["INBOX"]);
         let (add, remove) = action_labels("trash").unwrap();
         assert_eq!(add, ["TRASH"]);
         assert!(remove.is_empty());
-        assert_eq!(action_labels("untrash").unwrap().1, ["TRASH"]);
+        // Undo puts the thread back in Inbox, where its mail was.
+        let (add, remove) = action_labels("untrash").unwrap();
+        assert_eq!(add, ["INBOX"]);
+        assert_eq!(remove, ["TRASH"]);
         assert!(action_labels("delete").is_err());
+    }
+
+    #[test]
+    fn finds_a_page_token_in_any_case() {
+        let tokens = HashMap::from([
+            ("Turel@Gmail.com".to_string(), "p1".to_string()),
+            ("empty@x".to_string(), String::new()),
+        ]);
+        assert_eq!(account_page_token(&tokens, "Turel@Gmail.com"), Some("p1"));
+        assert_eq!(account_page_token(&tokens, "turel@gmail.com"), Some("p1"));
+        // An empty token is no token: the account has no next page.
+        assert_eq!(account_page_token(&tokens, "empty@x"), None);
+        assert_eq!(account_page_token(&tokens, "other@x"), None);
+    }
+
+    #[test]
+    fn reads_the_thread_of_a_listed_draft_in_either_shape() {
+        assert_eq!(
+            draft_thread(&json!({"id": "d", "threadId": "t1"})),
+            Some("t1")
+        );
+        assert_eq!(
+            draft_thread(&json!({"id": "d", "message": {"threadId": "t2"}})),
+            Some("t2")
+        );
+        assert_eq!(draft_thread(&json!({"id": "d"})), None);
+    }
+
+    #[test]
+    fn keeps_downloaded_names_to_one_segment() {
+        assert_eq!(safe_filename("Fatura.pdf"), "Fatura.pdf");
+        assert_eq!(safe_filename("../../etc/passwd"), "passwd");
+        assert_eq!(safe_filename("C:\\Windows\\evil.exe"), "evil.exe");
+        assert_eq!(safe_filename(" .hidden "), "hidden");
+        assert_eq!(safe_filename("a\r\nb.pdf"), "ab.pdf");
+        assert_eq!(safe_filename("   "), "attachment");
+        assert_eq!(safe_filename(&"F".repeat(400)).chars().count(), 120);
+    }
+
+    #[test]
+    fn never_overwrites_a_downloaded_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = unique_path(dir.path(), "Fatura.pdf");
+        assert_eq!(first, dir.path().join("Fatura.pdf"));
+        std::fs::write(&first, b"one").unwrap();
+        let second = unique_path(dir.path(), "Fatura.pdf");
+        assert_eq!(second, dir.path().join("Fatura-2.pdf"));
+        std::fs::write(&second, b"two").unwrap();
+        assert_eq!(
+            unique_path(dir.path(), "Fatura.pdf"),
+            dir.path().join("Fatura-3.pdf")
+        );
+        // A name without an extension keeps all of it.
+        let plain = unique_path(dir.path(), "notes");
+        assert_eq!(plain, dir.path().join("notes"));
     }
 
     #[test]
     fn finds_the_saved_draft_id() {
         assert_eq!(draft_id(&json!({"draftId": "r1"})).as_deref(), Some("r1"));
-        assert_eq!(draft_id(&json!({"result": {"draftId": "r2"}})).as_deref(), Some("r2"));
+        assert_eq!(
+            draft_id(&json!({"result": {"draftId": "r2"}})).as_deref(),
+            Some("r2")
+        );
         assert_eq!(draft_id_or(&json!({}), Some("old")).as_deref(), Some("old"));
     }
 
@@ -492,6 +784,9 @@ mod tests {
     #[test]
     fn runs_in_bounded_parallel_in_order() {
         let items: Vec<usize> = (0..10).collect();
-        assert_eq!(parallel(&items, 3, |n| n * 2), (0..10).map(|n| n * 2).collect::<Vec<_>>());
+        assert_eq!(
+            parallel(&items, 3, |n| n * 2),
+            (0..10).map(|n| n * 2).collect::<Vec<_>>()
+        );
     }
 }

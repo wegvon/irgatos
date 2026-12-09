@@ -645,6 +645,7 @@ pub fn run() {
             mail::mail_save_draft,
             mail::mail_send_draft,
             mail::mail_modify,
+            mail::mail_download_attachment,
             mail::mail_link_session,
             mail::mail_session_link,
             mail::mail_thread_sessions,

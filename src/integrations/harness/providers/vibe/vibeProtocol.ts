@@ -1,5 +1,6 @@
 import { promptBlocks, type PromptContentBlock } from "../../../../features/sessions/model/attachments";
 import type { AgentModel } from "../../../../features/sessions/model/models";
+import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
 import type { Attachment, RuntimeMode } from "../../../../features/sessions/model/session";
 
 export const VIBE_AUTH_HELP =
@@ -125,14 +126,18 @@ export function modelsFromVibeSession(result: unknown): AgentModel[] {
 /**
  * Vibe's permission request names only the tool call id; its kind and title
  * arrived earlier in a `tool_call` update. Decide what Irgatos does without
- * the user: an option id to answer with, or null to ask.
+ * the user: an option id to answer with, or null to ask. A message to other
+ * people is never answered here, in any mode.
  */
 export function vibeAutomaticOption(input: {
   runtimeMode: RuntimeMode;
   planning: boolean;
   kind: string | undefined;
+  /** The tool call's command or title, when it has one. */
+  command?: string;
   optionIds: string[];
 }): { optionId: string } | null {
+  if (sendsMessage(input.command)) return null;
   const kind = (input.kind ?? "").toLowerCase();
   if (input.planning) {
     const readOnly = kind === "read" || kind === "search";

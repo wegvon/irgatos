@@ -5,6 +5,8 @@ import {
 } from "./claudeCatalog";
 import {
   applyClaudePromptEffortPrefix,
+  claudeAutoApproveFullAccess,
+  claudeToolCommand,
   applyClaudeTaskTool,
   askUserQuestionAllowInput,
   assistantToolUses,
@@ -1016,5 +1018,38 @@ describe("totalCostFromResult", () => {
       turnCostCeilingUsd({ inputTokens: 1_000_000, outputTokens: 1_000_000 }),
     ).toBe(180);
     expect(turnCostCeilingUsd({})).toBe(0);
+  });
+});
+
+describe("full access and a message to other people", () => {
+  it("runs everything else without asking", () => {
+    for (const [name, input] of [
+      ["Bash", { command: "ls -la" }],
+      ["Bash", { command: "git status && npm test" }],
+      ["Read", { file_path: "/Users/turel/notes.md" }],
+      ["Grep", { pattern: "send" }],
+      ["Bash", {}],
+    ] as [string, Record<string, unknown>][])
+      expect(claudeAutoApproveFullAccess(name, input), name).toBe(true);
+  });
+
+  it("still asks before a send, whichever field holds the command", () => {
+    for (const [name, input] of [
+      ["Bash", { command: "gog gmail send --to a@example.com --subject f" }],
+      ["Bash", { cmd: "gog gmail drafts send --to a@example.com" }],
+      ["Bash", { command: "env -u GOG_GMAIL_NO_SEND gog gmail send --to a@example.com" }],
+      ["Bash", { command: '/usr/sbin/sendmail -t < mail.txt' }],
+      ["Bash", { command: 'osascript -e \'tell application "Mail" to send message 1\'' }],
+      ["SomeTool", { description: "gog gmail send", command: "gog gmail send" }],
+    ] as [string, Record<string, unknown>][])
+      expect(claudeAutoApproveFullAccess(name, input), name).toBe(false);
+  });
+
+  it("reads the command from the shell preview too", () => {
+    expect(
+      claudeToolCommand("Bash", { command: "gog gmail send --to a@example.com" }),
+    ).toContain("gog gmail send");
+    // A tool without a command field only carries its own name.
+    expect(claudeToolCommand("Read", { file_path: "/tmp/a" })).toBe("Read");
   });
 });
