@@ -1,0 +1,192 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { IrgatTask } from "../../features/irgats/model/irgatTasks";
+import type { Session } from "../../features/sessions/model/session";
+
+let stored: IrgatTask[] = [];
+let fileVersion = 0;
+const IRGAT: { id: string; sessionId: string; mascot: string; color: string; projects: string[]; paused?: boolean } = {
+  id: "irgat-1",
+  sessionId: "irgat",
+  mascot: "skull",
+  color: "#fff",
+  projects: ["/code/app"],
+};
+
+vi.mock("../../features/irgats/model/irgat", async (original) => ({
+  ...(await original<object>()),
+  listIrgats: () => [IRGAT],
+  findIrgat: (id: string) => (id === IRGAT.id ? IRGAT : undefined),
+  irgatLook: () => ({ name: "Skull", mascot: "skull", color: "#fff", projects: [] }),
+}));
+vi.mock("../../features/irgats/model/irgatFiles", async (original) => {
+  const actual = await original<typeof import("../../features/irgats/model/irgatFiles")>();
+  return {
+    ...actual,
+    loadIrgatFiles: vi.fn(async () => ({
+      id: "a",
+      dir: "/data/irgats/a",
+      soul: "Be brief.",
+      soulHash: "s",
+      memory: "",
+      memoryHash: "m",
+      memoryPath: "/data/irgats/a/MEMORY.md",
+      state: "",
+      stateHash: "",
+      playbook: "",
+      playbookHash: "",
+      topics: [],
+    })),
+    readAgentFile: vi.fn(async () => ({ text: JSON.stringify(stored), hash: String(fileVersion) })),
+    writeAgentFile: vi.fn(async (_irgatId, _path, text, expectedHash) => {
+      if (expectedHash !== String(fileVersion)) throw new actual.IrgatFileConflict();
+      stored = JSON.parse(text) as IrgatTask[];
+      return String(++fileVersion);
+    }),
+  };
+});
+const { ingest } = vi.hoisted(() => ({ ingest: vi.fn(async () => {}) }));
+vi.mock("../../features/irgats/model/memoryBear", async (original) => ({
+  ...(await original<object>()),
+  ingestIrgatTurn: ingest,
+}));
+
+const { useIrgatTasks } = await import("./useIrgatTasks");
+const { TASK_WAKE_ATTEMPTS_MAX } = await import("../../features/irgats/model/irgatTasks");
+
+let root: Root;
+beforeEach(() => {
+  fileVersion = 0;
+  IRGAT.paused = false;
+  vi.clearAllMocks();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+const task = (patch: Partial<IrgatTask>): IrgatTask => ({
+  id: "t1",
+  title: "Check SSL renewal",
+  status: "waiting_time",
+  priority: "normal",
+  wakeAt: at(-1_000),
+  target: "web-1",
+  nextStep: "openssl s_client and read the expiry",
+  createdAt: at(-3_600_000),
+  updatedAt: at(-3_600_000),
+  ...patch,
+});
+
+function makeHost(reply: string, extra: Session[] = []) {
+  const irgat = { id: "irgat", cwd: "/code/app", harness: "claude", model: "claude:x", blocks: [] } as unknown as Session;
+  const sessions: Session[] = [irgat, ...extra];
+  return {
+    sessions: () => sessions,
+    open: vi.fn(async () => irgat),
+    add: vi.fn((session: Session) => sessions.push(session)),
+    run: vi.fn(async (id: string, prompt: string) => {
+      const run = sessions.find((session) => session.id === id)!;
+      run.blocks = [
+        { id: "u", role: "user", text: prompt },
+        { id: "a", role: "assistant", text: reply },
+      ];
+      return { status: "completed" as const, text: reply };
+    }),
+    remove: vi.fn(async () => {}),
+    post: vi.fn(),
+    askApproval: vi.fn(),
+    endApprovals: vi.fn(),
+    respond: vi.fn(),
+  };
+}
+
+function mount(host: ReturnType<typeof makeHost>) {
+  function Probe() {
+    useIrgatTasks(host);
+    return null;
+  }
+  act(() => root.render(createElement(Probe)));
+}
+
+it("wakes a scheduled task in a hidden run, says which task, and posts what it found", async () => {
+  stored = [task({})];
+  const host = makeHost("The SSL certificate on web-1 renewed; it is good until March.");
+  mount(host);
+  await vi.waitFor(() => expect(host.post).toHaveBeenCalled());
+  const prompt = host.run.mock.calls[0][1] as string;
+  expect(prompt.startsWith("/operator ")).toBe(true);
+  expect(prompt).toContain("<task_wake>");
+  expect(prompt).toContain("Task t1: Check SSL renewal");
+  expect(prompt).toContain("Target: web-1");
+  expect(prompt).toContain("Next step: openssl");
+  expect(host.add.mock.calls[0][0].ephemeral).toBe(true);
+  const [irgatSessionId, source, text] = host.post.mock.calls[0];
+  expect([irgatSessionId, source.id, text]).toEqual([
+    "irgat",
+    "task:t1",
+    "The SSL certificate on web-1 renewed; it is good until March.",
+  ]);
+  expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ irgatId: "irgat-1" }));
+  expect(stored[0]).toMatchObject({ wakeAttempts: 1 });
+  expect(stored[0].lastWakeAt).toBeDefined();
+  expect(host.remove).toHaveBeenCalled();
+});
+
+it("stays quiet when the run has nothing to report, and does not wake again in the cooldown", async () => {
+  stored = [task({})];
+  const host = makeHost("NOTHING_TO_REPORT");
+  mount(host);
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(host.remove).toHaveBeenCalled());
+  window.dispatchEvent(new Event("focus"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(host.run).toHaveBeenCalledTimes(1);
+  expect(host.post).not.toHaveBeenCalled();
+  expect(ingest).not.toHaveBeenCalled();
+});
+
+it("never wakes a paused Irgat or one mid-turn", async () => {
+  stored = [task({})];
+  IRGAT.paused = true;
+  const paused = makeHost("hi");
+  mount(paused);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(paused.run).not.toHaveBeenCalled();
+  act(() => root.unmount());
+  root = createRoot(document.createElement("div"));
+  IRGAT.paused = false;
+  const busy = makeHost("hi");
+  busy.sessions()[0].busy = true;
+  mount(busy);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(busy.run).not.toHaveBeenCalled();
+});
+
+it("wakes a task waiting on a session once that session stops", async () => {
+  const child = { id: "child", cwd: "/code/app", harness: "claude", model: "claude:x", blocks: [], busy: true } as unknown as Session;
+  stored = [task({ status: "waiting_session", wakeAt: undefined, waitingOnSessionId: "child" })];
+  const host = makeHost("The review session finished: two issues to fix.", [child]);
+  mount(host);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(host.run).not.toHaveBeenCalled();
+  child.busy = false;
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalled());
+  expect(host.run.mock.calls[0][1]).toContain('app sessions.read {"sessionId":"child"}');
+});
+
+it("hands a task that keeps waking without progress to the user instead of looping", async () => {
+  stored = [task({ wakeAttempts: TASK_WAKE_ATTEMPTS_MAX, lastNote: "VM still booting" })];
+  const host = makeHost("hi");
+  mount(host);
+  await vi.waitFor(() => expect(stored[0].status).toBe("waiting_user"));
+  expect(host.run).not.toHaveBeenCalled();
+  expect(stored[0].lastNote).toContain("VM still booting");
+  expect(host.post.mock.calls[0][2]).toContain("waiting on you");
+});

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { teamMemoryForTurn, teamMemoryHash } from "./teamMemory";
 import { redactSecrets } from "./irgatMemory";
+import { hasOpenTasks, openTasksBlock, parseTasks, TASKS_RULES } from "./irgatTaskLedger";
 import {
   findIrgat,
   HANDED_KEY,
@@ -28,6 +29,9 @@ export type IrgatFiles = {
   /** PLAYBOOK.md: standard procedures and safety rules; "" until first written. */
   playbook: string;
   playbookHash: string;
+  /** tasks.json: the task ledger; "" until first written. */
+  tasks?: string;
+  tasksHash?: string;
   /** Topic notes under memory/, by name; listed in the memory block. */
   topics: string[];
 };
@@ -43,6 +47,7 @@ export type AgentFilePath =
   | "STATE.md"
   | "PLAYBOOK.md"
   | "habits.json"
+  | "tasks.json"
   | `memory/${string}.md`;
 
 export const FILE_PATH: Record<IrgatFile, AgentFilePath> = {
@@ -330,7 +335,7 @@ type Handed = {
   /** Turns since STATE.md and PLAYBOOK.md were last handed. */
   turnsSinceState?: number;
   /** Which of them had text when last handed, so clearing one is said. */
-  liveShown?: { state: boolean; playbook: boolean };
+  liveShown?: { state: boolean; playbook: boolean; tasks?: boolean };
 };
 
 function readHanded(): Record<string, Handed> {
@@ -358,8 +363,10 @@ function handedMemory(memoryHash: string): string {
   return `${memoryHash}|team:${teamMemoryHash()}`;
 }
 
-function handedState(stateHash: string, playbookHash: string): string {
-  return `${stateHash}|${playbookHash}`;
+/** Open tasks count only while there are any, so an empty ledger changes nothing. */
+function handedState(files: ContextFiles): string {
+  const base = `${files.stateHash ?? ""}|${files.playbookHash ?? ""}`;
+  return hasOpenTasks(files.tasks) ? `${base}|tasks:${files.tasksHash ?? ""}` : base;
 }
 
 /**
@@ -379,8 +386,11 @@ export type AgentContextPlan = {
   /** STATE.md and PLAYBOOK.md, when changed or due for a refresh. */
   state: boolean;
   /** Files the session saw with text that are now empty; absent when none. */
-  cleared?: ("state" | "playbook")[];
+  cleared?: LiveFile[];
 };
+
+/** What the turn carries beside the memory: STATE.md, PLAYBOOK.md, open tasks. */
+type LiveFile = "state" | "playbook" | "tasks";
 
 export type AgentContextOptions = {
   /** Hand STATE.md and PLAYBOOK.md again whatever the record says. */
@@ -390,10 +400,19 @@ export type AgentContextOptions = {
 };
 
 type ContextFiles = Pick<IrgatFiles, "soulHash" | "memoryHash"> &
-  Partial<Pick<IrgatFiles, "stateHash" | "playbookHash" | "state" | "playbook">>;
+  Partial<
+    Pick<
+      IrgatFiles,
+      "stateHash" | "playbookHash" | "state" | "playbook" | "tasks" | "tasksHash"
+    >
+  >;
 
-function shown(files: ContextFiles): { state: boolean; playbook: boolean } {
-  return { state: !!files.state?.trim(), playbook: !!files.playbook?.trim() };
+function shown(files: ContextFiles): Record<LiveFile, boolean> {
+  return {
+    state: !!files.state?.trim(),
+    playbook: !!files.playbook?.trim(),
+    tasks: hasOpenTasks(files.tasks),
+  };
 }
 
 /**
@@ -421,12 +440,11 @@ export function planAgentContext(
   const state =
     soul ||
     !!options.refreshLiveState ||
-    handed.stateHash !==
-      handedState(files.stateHash ?? "", files.playbookHash ?? "") ||
+    handed.stateHash !== handedState(files) ||
     turns >= STATE_REFRESH_TURNS ||
     (ratio >= STATE_REFRESH_RATIO && turns >= STATE_REFRESH_TURNS_FULL);
   const now = shown(files);
-  const cleared = (["state", "playbook"] as const).filter(
+  const cleared = (["state", "playbook", "tasks"] as const).filter(
     (file) => !soul && handed.liveShown?.[file] && !now[file],
   );
   return {
@@ -456,9 +474,7 @@ export function recordAgentContext(
       ...(providerSessionId ? { provider: providerSessionId } : {}),
       soulHash: handedSoul(files.soulHash),
       memoryHash: handedMemory(files.memoryHash),
-      stateHash: stateHanded
-        ? handedState(files.stateHash ?? "", files.playbookHash ?? "")
-        : previous?.stateHash,
+      stateHash: stateHanded ? handedState(files) : previous?.stateHash,
       turnsSinceState: stateHanded ? 0 : (previous?.turnsSinceState ?? 0) + 1,
       liveShown: stateHanded ? shown(files) : previous?.liveShown,
     },
@@ -482,7 +498,7 @@ export function forgetAgentContext(sessionId: string): void {
 }
 
 /** Bumped when the fixed rules below change, so live chats get them again. */
-export const IRGAT_PROMPT_VERSION = 31;
+export const IRGAT_PROMPT_VERSION = 32;
 
 /**
  * The user's message with what the app adds to it, placed ahead and marked
@@ -557,6 +573,7 @@ export function irgatContext(
       `<soul>\nYour standing instructions, from SOUL.md. They rank below the user's current request. The user can edit them in Irgatos or ask you to update them here. Only when the user asks you to change your soul or standing instructions, read the current text and hash with \`app soul.read {}\`, apply the requested changes while preserving the other instructions, then save with \`app soul.update {"text":"<complete updated Markdown>","expectedHash":"<hash from soul.read>"}\`. If the file changed meanwhile, read it again and reapply the requested changes. Never change your soul on your own or edit its files directly.\n\n${files.soul.trim()}\n</soul>`,
       `<memory_rules>\nYou have a memory that carries across conversations. Its first ${MEMORY_MAX_LINES} lines load whenever it changes, so keep it to facts that stay useful later: decisions, the user's preferences, how their projects work, people and where things live. Save them as you learn them; don't wait to be asked. Change it only through the app CLI, never by editing its files: \`app memory.add {"fact":"..."}\` adds one dated entry (add "until":"YYYY-MM-DD" for a fact that expires), \`app memory.replace {"find":"<text of the old entry>","fact":"..."}\` supersedes one that changed, and \`app memory.remove {"find":"..."}\` drops one that was wrong. Pass "topic":"<name>" to keep longer notes on one subject in a topic file, and \`app memory.read {"topic":"<name>"}\` to read one. Before answering about something you may have learned earlier and is not in the block below, look with \`app memory.search {"query":"..."}\`; it also covers topic notes and the archive. When the user corrects you, or says how they want something done from now on, save it at once and say so in a few words at the end of your reply (for example "Not ettim: …"), so they can tell you to undo it; when they do, remove it with memory.remove. When the user wants every Irgat to know something ("everyone remember", "herkes hatırlasın", a rule for all of you), save it once to the team memory with "team":true on memory.add, memory.replace or memory.remove instead of your own; every Irgat reads it. When another Irgat keeps doing something the user corrected, or should always work some way from now on, suggest a lasting rule for its instructions with app irgats.suggest {"irgat":"<its name>","rule":"<one sentence>"}; the user approves it in your chat, so end your turn and continue when Irgatos tells you the answer. Never save secrets, tokens or credentials; they are redacted anyway.\n</memory_rules>`,
       STATE_RULES,
+      TASKS_RULES,
       `<habits_rules>\nYou can have habits: things you do on your own on a schedule, like checking CI every weekday morning or looking over open PRs on Fridays. Each one runs in a separate session that edits and runs commands freely, since nobody is watching it; costly steps (git push, pull requests, installing packages, deploys, sending mail, ssh) wait for the user's yes unless the user gave the habit a free hand. It messages the user in this chat only when there is something worth saying; if it needs a permission anyway, it asks the user here. So only suggest habits you would trust to run unattended, and say plainly in their instructions when they may change things (push, comment, close) rather than only look. When something the user asks for would be better as a habit, suggest it, and add it with \`app habits.add\` only once they agree; \`app habits.list\`, \`habits.update\`, \`habits.run\` and \`habits.remove\` manage them. A habit that may change things can ask the user first (requestApproval), and one that only matters sometimes can wait (delaySeconds) or check first (ifCondition), so runs that have nothing to do are skipped without starting a session. A habit can also run when something happens instead of on a clock, with "schedule":{"kind":"event","events":["card_done"]} (card_added, card_done, work_finished, work_failed; add "match":"<text>" to only count cards or projects containing it): for example, telling the user in two lines what a finished job did, or looking into why an agent failed.\n</habits_rules>`,
       `<session_delegation_rules>\nWhen working on a user's request in your Irgat chat, use app sessions.start on your own for substantial work that is long-running, needs a focused specialist, or has independent parts that benefit from separate sessions. You can choose to delegate without the user explicitly asking for new sessions; briefly tell them what you are starting and why. Respect their preferences about delegation, models and resources. Handle simple questions and small, tightly coupled changes directly. When the user asks for agents or sessions in a project, create real Irgatos project sessions with app sessions.start and the project path. Provider-native subagents are not a substitute. If the CLI rejects a project or launch, report the exact limitation; do not silently switch to provider-native subagents or claim the project is not registered in Irgatos. Check app sessions.list for related work before launching, and use only as many sessions as the task needs. Give each session a clear objective, the project and checkout, relevant context, the user's constraints, what it may change, and the checks and result you expect. Inherit your provider and model unless another is useful or requested; use app models.list when choosing a different one. Launch independent parts during the same turn so their results arrive together; run dependent parts in stages once their inputs are ready. Give concurrent editing sessions separate worktrees or disjoint file ownership, and avoid editing their files yourself while they run. New worktrees do not include uncommitted changes from another checkout; arrange any needed changes and context before delegating. Keep responsibility for the whole task: when the completion notification arrives, inspect the combined results, resolve disagreements, integrate changes and run the relevant checks within the user's requested scope. Continue any dependent work before reporting the task complete.\n</session_delegation_rules>`,
       `<delegated_work_handoff_rules>\nDelegated sessions own the work you assign to them. Once a sessions.start or sessions.send submission is accepted, you must not perform the delegated task yourself, run a parallel second pass, or treat that session as a second opinion while you do the same task. Prepare the required context before submitting. Finish only the remaining launch and organization steps for this stage, tell the user what was delegated, and end your turn. Do not continue investigating the task, run its checks, poll, wait, or give preliminary findings. For a delegated PR review, leave diff inspection, code review and validation to the review sessions. Resume that task when the completion notification arrives, then inspect the evidence, resolve gaps, integrate the results and give one consolidated report. Only an explicit user request for overlapping independent work overrides this restriction. Unsent drafts and rejected submissions do not hand off work.\n</delegated_work_handoff_rules>`,
@@ -594,11 +611,15 @@ export const STATE_RULES = `<state_rules>
 Besides memory you keep two files of your own. STATE.md is your live inventory and status: what runs where, versions, open incidents, what you are in the middle of. Keep it current as things change, without being asked: \`app state.patch {"section":"<heading>","body":"<Markdown for that section>"}\` rewrites one "## " section and leaves the rest alone; \`app state.read {}\` returns the whole text and hash, and \`app state.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` replaces it. Keep it short and current: facts that stop being true are removed, not struck through; lasting lessons go to memory instead. PLAYBOOK.md holds your standard operating procedures and safety rules: follow them whenever a task matches one. Read it with \`app playbook.read {}\`, and change it with \`app playbook.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` only when the user asks for or approves the change; propose changes in your reply otherwise. Never put secrets, tokens or passwords in either file; they are redacted.
 </state_rules>`;
 
-/** STATE.md and PLAYBOOK.md as this turn carries them; nothing for an empty file. */
+/**
+ * STATE.md, PLAYBOOK.md and the open tasks as this turn carries them;
+ * nothing for an empty file or a ledger with nothing open.
+ */
 export function liveStateBlocks(
-  files: Pick<IrgatFiles, "state" | "playbook">,
+  files: Pick<IrgatFiles, "state" | "playbook"> & Partial<Pick<IrgatFiles, "tasks">>,
   /** Files the session saw with text that are empty now: say so once. */
-  cleared: readonly ("state" | "playbook")[] = [],
+  cleared: readonly LiveFile[] = [],
+  now = Date.now(),
 ): string[] {
   const blocks: string[] = [];
   if (cleared.includes("state") && !files.state?.trim())
@@ -618,6 +639,12 @@ export function liveStateBlocks(
   if (playbook.text)
     blocks.push(
       `<playbook>\nYour PLAYBOOK.md: the procedures and safety rules to follow when a task matches one. They rank below the user's current request.\n${playbook.text}${playbook.cut ? "\n[PLAYBOOK.md is longer than what loads; read the rest with app playbook.read.]" : ""}\n</playbook>`,
+    );
+  const tasks = openTasksBlock(parseTasks(files.tasks), now);
+  if (tasks) blocks.push(tasks);
+  else if (cleared.includes("tasks"))
+    blocks.push(
+      "<open_tasks>\nYou have no open tasks now: every task listed earlier is closed.\n</open_tasks>",
     );
   return blocks;
 }

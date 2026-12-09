@@ -399,3 +399,37 @@ it("tells a running session when its playbook or state was cleared", () => {
   recordAgentContext("fresh", "native-2", live("", ""));
   expect(planAgentContext("fresh", "native-2", live("", ""), { refreshLiveState: true }).cleared).toBeUndefined();
 });
+
+it("carries the open tasks when there are any, again when they change, and says once when none are left", () => {
+  const ledger = (tasks: object[]) => {
+    const text = JSON.stringify(tasks);
+    return { ...files(), tasks: text, tasksHash: `tk:${text}` };
+  };
+  const open = ledger([
+    {
+      id: "ssl",
+      title: "Check SSL renewal",
+      status: "waiting_time",
+      wakeAt: "2020-01-01T00:00:00.000Z",
+      createdAt: "2020-01-01T00:00:00.000Z",
+      updatedAt: "2020-01-01T00:00:00.000Z",
+    },
+  ]);
+  // An empty ledger adds nothing and does not count as a change.
+  expect(liveStateBlocks(ledger([]))).toEqual([]);
+  recordAgentContext("chat", "native-1", files());
+  expect(planAgentContext("chat", "native-1", ledger([])).state).toBe(false);
+  expect(planAgentContext("chat", "native-1", open).state).toBe(true);
+  const look = { name: "Ops", mascot: "skull", color: "#fff", projects: [] };
+  const context = irgatContext(look, open, planAgentContext("chat", "native-1", open));
+  expect(context).toContain("<open_tasks>");
+  expect(context).toContain("Check SSL renewal");
+  recordAgentContext("chat", "native-1", open);
+  expect(planAgentContext("chat", "native-1", open).state).toBe(false);
+  const closed = ledger([{ id: "ssl", title: "Check SSL renewal", status: "done" }]);
+  const plan = planAgentContext("chat", "native-1", closed);
+  expect(plan).toMatchObject({ state: true, cleared: ["tasks"] });
+  expect(irgatContext(look, closed, plan)).toContain("You have no open tasks now");
+  // A fresh session learns how to keep the ledger with its soul.
+  expect(irgatContext(look, files(), { soul: true, memory: false, state: false })).toContain("<tasks_rules>");
+});

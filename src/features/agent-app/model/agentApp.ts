@@ -117,6 +117,20 @@ import {
 } from "../../irgats/model/irgatMemory";
 import { loadTeamMemory, saveTeamMemory } from "../../irgats/model/teamMemory";
 import {
+  addTask,
+  applyTaskPatch,
+  changeTask,
+  closeTask,
+  filterTasks,
+  isTaskStatusFilter,
+  loadTasks,
+  sortOpenTasks,
+  taskPatchInput,
+  taskView,
+  TASK_NOTE_MAX,
+  type TaskFileAccess,
+} from "../../irgats/model/irgatTasks";
+import {
   addWidget,
   findWidget,
   listWidgets,
@@ -389,6 +403,17 @@ const FIELDS = new Map<string, readonly string[]>([
   ],
   ["habits.run", ["id"]],
   ["habits.remove", ["id"]],
+  ["tasks.list", ["status"]],
+  [
+    "tasks.add",
+    ["title", "status", "priority", "target", "nextStep", "lastNote", "wakeAt", "waitingOnSessionId"],
+  ],
+  [
+    "tasks.update",
+    ["id", "title", "status", "priority", "target", "nextStep", "lastNote", "wakeAt", "waitingOnSessionId"],
+  ],
+  ["tasks.done", ["id", "note"]],
+  ["tasks.cancel", ["id", "note"]],
   ["chat.card", [...CARD_FIELDS]],
 ]);
 
@@ -1267,6 +1292,69 @@ async function handleHabits(
   throw new Error(`Unknown app action: ${action}`);
 }
 
+/**
+ * The Irgat's task ledger. Its own chats, its habit runs and its task wake-up
+ * runs all keep it, so a run can open a follow-up or settle what woke it.
+ */
+async function handleTasks(
+  source: Session,
+  action: string,
+  input: Record<string, unknown>,
+  host: AgentAppHost,
+): Promise<unknown> {
+  const irgatId = host.irgatOf?.(source.id)?.id;
+  if (!irgatId)
+    throw new Error("Only a Irgat's conversation, or one of its runs, keeps tasks");
+  const now = (host.now?.() ?? new Date()).getTime();
+  const access: TaskFileAccess = {
+    read: (id, path) => host.readAgentFile(id, path),
+    write: (id, path, text, hash) => host.writeAgentFile(id, path, text, hash),
+  };
+  const id = () => requiredString(input.id, "id", 128);
+  const note = () => {
+    if (input.note === undefined) return undefined;
+    if (typeof input.note !== "string" || input.note.length > TASK_NOTE_MAX)
+      throw new Error(`note must be a string under ${TASK_NOTE_MAX} characters`);
+    return input.note;
+  };
+  switch (action) {
+    case "tasks.list": {
+      const status = input.status ?? "open";
+      if (!isTaskStatusFilter(status))
+        throw new Error(
+          "status must be open, all, active, waiting_time, waiting_user, waiting_session, done, failed or cancelled",
+        );
+      const tasks = filterTasks(await loadTasks(irgatId, access), status);
+      const ordered = status === "open" ? sortOpenTasks(tasks, now) : tasks;
+      return { tasks: ordered.map((task) => taskView(task, now)) };
+    }
+    case "tasks.add": {
+      const task = await addTask(irgatId, taskPatchInput(input, now, true), now, access);
+      return {
+        task: taskView(task, now),
+        ...(task.status === "waiting_time" || task.status === "waiting_session"
+          ? { note: "Irgatos wakes you for it on its own, even after a restart; no need to poll." }
+          : task.status === "waiting_user"
+            ? { note: "It shows in Fleet's Needs you until the user acts on it." }
+            : {}),
+      };
+    }
+    case "tasks.update": {
+      const patch = taskPatchInput(input, now);
+      const task = await changeTask(irgatId, id(), (current) => applyTaskPatch(current, patch, now), access);
+      return { task: taskView(task, now) };
+    }
+    case "tasks.done":
+    case "tasks.cancel": {
+      const text = note();
+      const status = action === "tasks.done" ? "done" : "cancelled";
+      const task = await changeTask(irgatId, id(), (current) => closeTask(current, status, text, now), access);
+      return { task: taskView(task, now) };
+    }
+  }
+  throw new Error(`Unknown app action: ${action}`);
+}
+
 function artifactKind(value: unknown): ArtifactKind {
   if (value === undefined) return "document";
   if (ARTIFACT_KINDS.includes(value as ArtifactKind))
@@ -1629,6 +1717,8 @@ export async function handleAgentApp(
     return handleLiveFile(source, action, input, host);
   if (action.startsWith("habits."))
     return handleHabits(source, action, input, host);
+  if (action.startsWith("tasks."))
+    return handleTasks(source, action, input, host);
   if (action === "chat.card") {
     if (
       !host.postCard ||

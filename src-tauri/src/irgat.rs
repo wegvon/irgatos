@@ -12,6 +12,7 @@
 //!     ├── STATE.md          live inventory and status it keeps current
 //!     ├── PLAYBOOK.md       standard procedures; changed at the user's request
 //!     ├── habits.json       what it does on its own, on a schedule
+//!     ├── tasks.json        open work and timed follow-ups it must not forget
 //!     └── memory/           topic notes read on demand, and archive.md
 //! ```
 //!
@@ -38,6 +39,11 @@ const STATE_FILE: &str = "STATE.md";
 const PLAYBOOK_FILE: &str = "PLAYBOOK.md";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
+const TASKS_FILE: &str = "tasks.json";
+/// The app keeps the ledger far smaller (it prunes closed tasks past this
+/// many); the backend only refuses a write that would grow past it.
+const TASKS_MAX: usize = 100;
+const TASKS_FILE_MAX: usize = 128 * 1024;
 /// Larger than anything that would load: the soul and memory both have far
 /// smaller prompt budgets, this only stops a runaway write.
 const FILE_MAX: usize = 256 * 1024;
@@ -90,12 +96,15 @@ pub struct AgentFiles {
     /// PLAYBOOK.md, "" until it is first written.
     pub playbook: String,
     pub playbook_hash: String,
+    /// tasks.json, "" until it is first written.
+    pub tasks: String,
+    pub tasks_hash: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
 
 /// The files the app reads and writes for an agent, relative to its folder:
-/// SOUL.md, MEMORY.md, STATE.md, PLAYBOOK.md, habits.json, or one
+/// SOUL.md, MEMORY.md, STATE.md, PLAYBOOK.md, habits.json, tasks.json, or one
 /// `memory/<name>.md`. Nothing nested, nothing
 /// hidden, so a path from the agent's CLI can never leave the folder.
 fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -105,6 +114,7 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         STATE_FILE,
         PLAYBOOK_FILE,
         HABITS_FILE,
+        TASKS_FILE,
     ]
     .contains(&relative)
     {
@@ -240,6 +250,7 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
     let memory = read_optional(&memory_path)?.unwrap_or_default();
     let state = read_optional(&dir.join(STATE_FILE))?.unwrap_or_default();
     let playbook = read_optional(&dir.join(PLAYBOOK_FILE))?.unwrap_or_default();
+    let tasks = read_optional(&dir.join(TASKS_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: irgat.to_string(),
         soul_hash: content_hash(soul.as_deref().unwrap_or("")),
@@ -251,6 +262,8 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
         state,
         playbook_hash: content_hash(&playbook),
         playbook,
+        tasks_hash: content_hash(&tasks),
+        tasks,
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })
@@ -284,6 +297,9 @@ fn save(
     if text.len() > FILE_MAX {
         return Err(format!("{relative} is too large"));
     }
+    if relative == TASKS_FILE {
+        check_tasks(text)?;
+    }
     let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
     let dir = agent_dir(root, irgat, legacy_project)?;
     let path = resolve_file(&dir, relative)?;
@@ -295,6 +311,26 @@ fn save(
     }
     write_atomic(&path, text)?;
     Ok(content_hash(text))
+}
+
+/// tasks.json is a bounded JSON array of task objects; anything else is a
+/// bug or a hand edit gone wrong, and is refused before it replaces the ledger.
+fn check_tasks(text: &str) -> Result<(), String> {
+    if text.len() > TASKS_FILE_MAX {
+        return Err(format!("{TASKS_FILE} is too large"));
+    }
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let tasks: Vec<serde_json::Value> =
+        serde_json::from_str(text).map_err(|e| format!("{TASKS_FILE} is not a task list: {e}"))?;
+    if tasks.len() > TASKS_MAX {
+        return Err(format!("{TASKS_FILE} holds at most {TASKS_MAX} tasks"));
+    }
+    if !tasks.iter().all(serde_json::Value::is_object) {
+        return Err(format!("{TASKS_FILE} must hold only task objects"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -553,6 +589,51 @@ mod tests {
     }
 
     #[test]
+    fn tasks_load_empty_until_written_and_save_over_their_hash() {
+        let root = temp_root();
+        let fresh = load(&root, "t", None).unwrap();
+        assert_eq!(fresh.tasks, "");
+        assert_eq!(fresh.tasks_hash, content_hash(""));
+        let ledger = r#"[{"id":"a","title":"Check SSL","status":"waiting_time"}]"#;
+        let hash = save(
+            &root,
+            "t",
+            None,
+            TASKS_FILE,
+            ledger,
+            Some(&fresh.tasks_hash),
+        )
+        .unwrap();
+        assert_eq!(
+            save(&root, "t", None, TASKS_FILE, "[]", Some(&fresh.tasks_hash)),
+            Err(CONFLICT.into())
+        );
+        let loaded = load(&root, "t", None).unwrap();
+        assert_eq!(loaded.tasks, ledger);
+        assert_eq!(loaded.tasks_hash, hash);
+        assert_eq!(read(&root, "t", None, TASKS_FILE).unwrap().hash, hash);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_tasks_file_that_is_not_a_bounded_task_list() {
+        let root = temp_root();
+        for text in ["{}", "[1]", "not json", r#"[{"id":"a"}"#] {
+            assert!(
+                save(&root, "t", None, TASKS_FILE, text, None).is_err(),
+                "{text}"
+            );
+        }
+        let many = format!("[{}]", vec![r#"{"id":"x"}"#; TASKS_MAX + 1].join(","));
+        assert!(save(&root, "t", None, TASKS_FILE, &many, None).is_err());
+        let full = format!("[{}]", vec![r#"{"id":"x"}"#; TASKS_MAX].join(","));
+        save(&root, "t", None, TASKS_FILE, &full, None).unwrap();
+        save(&root, "t", None, TASKS_FILE, "", None).unwrap();
+        assert!(read(&root, "t", None, TASKS_FILE).unwrap().text.is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reads_and_writes_topics_inside_the_folder_only() {
         let root = temp_root();
         save(&root, "m", None, "memory/releases.md", "# Releases", None).unwrap();
@@ -563,6 +644,7 @@ mod tests {
         assert_eq!(topic.text.as_deref(), Some("# Releases"));
         assert_eq!(read(&root, "m", None, "memory/none.md").unwrap().text, None);
         save(&root, "m", None, "habits.json", "[]", None).unwrap();
+        save(&root, "m", None, "tasks.json", "[]", None).unwrap();
         for path in [
             "../x.md",
             "memory/../SOUL.md",
@@ -571,6 +653,8 @@ mod tests {
             "notes.md",
             "state.md",
             "memory/STATE.md/../x.md",
+            "memory/tasks.json",
+            "TASKS.json",
         ] {
             assert!(save(&root, "m", None, path, "x", None).is_err(), "{path}");
         }

@@ -79,6 +79,10 @@ const TICK_MS = 60_000;
 const OWNER = "__irgatHabitsScheduler";
 type OwnedWindow = Window & { [OWNER]?: symbol };
 
+/** What a hidden run posts and asks under: a habit, or a task's wake-up. */
+export type HiddenRunSource = Pick<Habit, "id" | "name"> &
+  Partial<Pick<Habit, "readOnly" | "freeHand">>;
+
 export type IrgatHabitHost = {
   sessions(): Session[];
   /** Loads a session into the app if it is not open. */
@@ -92,7 +96,7 @@ export type IrgatHabitHost = {
   /** Adds a message to the Irgat's chat and lets the user know. */
   post(
     irgatSessionId: string,
-    habit: Habit,
+    habit: HiddenRunSource,
     text: string,
     title: string,
     artifacts?: ArtifactCard[],
@@ -101,7 +105,7 @@ export type IrgatHabitHost = {
   /** Puts an approval the run is waiting on to the user, in the Irgat's chat. */
   askApproval(
     irgatSessionId: string,
-    habit: Habit,
+    habit: HiddenRunSource,
     runId: string,
     block: Block,
   ): void;
@@ -114,7 +118,7 @@ export type IrgatHabitHost = {
 const POLL_MS = 2_000;
 
 /** The last thing the run said, which is its message to the user. */
-function finalReply(session: Session | undefined): string {
+export function finalReply(session: Session | undefined): string {
   if (!session) return "";
   for (let i = session.blocks.length - 1; i >= 0; i--) {
     const block = session.blocks[i];
@@ -130,10 +134,10 @@ function finalReply(session: Session | undefined): string {
  * the Irgat's chat. Only time spent working counts toward the timeout; time
  * waiting on the user has its own, much longer limit.
  */
-async function watchRun(
+export async function watchRun(
   host: IrgatHabitHost,
   irgatId: string,
-  habit: Habit,
+  habit: HiddenRunSource,
   runId: string,
   start: () => Promise<ControlOutcome>,
 ): Promise<ControlOutcome> {
