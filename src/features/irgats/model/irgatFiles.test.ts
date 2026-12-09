@@ -8,7 +8,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { createIrgat, findIrgat, HANDED_KEY, updateIrgat } from "./irgat";
 import {
+  appendPlaybookRule,
   defaultSoul,
+  hasPlaybookRule,
+  PLAYBOOK_MAX_BYTES,
   loadIrgatFiles,
   MEMORY_MAX_LINES,
   memoryWithinBudget,
@@ -282,6 +285,37 @@ it("patches one STATE.md section and leaves the others alone", () => {
   expect(patchMarkdownSection(fenced, "Servers", "- a")).toBe(`${fenced}\n## Servers\n\n- a\n`);
   expect(patchMarkdownSection("", "Keys", "password: hunter2")).not.toContain("hunter2");
   expect(() => patchMarkdownSection(doc, "  ", "x")).toThrow("section");
+});
+
+it("appends a playbook rule under its section, once, leaving the rest alone", () => {
+  const doc =
+    "# Playbook\n\n## Safety Rules\n- Ask before deploys\n\n### Detail\n- keep\n\n## Deploys\n1. Build\n2. Ship\n";
+  const added = appendPlaybookRule(doc, "safety rules", "Never force-push to main.");
+  expect(added).toBe(
+    "# Playbook\n\n## Safety Rules\n- Ask before deploys\n\n### Detail\n- keep\n- Never force-push to main.\n\n## Deploys\n1. Build\n2. Ship\n",
+  );
+  expect(hasPlaybookRule(added, "Safety Rules", "- Never force-push to main.")).toBe(true);
+  expect(hasPlaybookRule(added, "Deploys", "Never force-push to main.")).toBe(false);
+  expect(hasPlaybookRule(doc, "Safety Rules", "Never force-push to main.")).toBe(false);
+  // The same rule again changes nothing.
+  expect(appendPlaybookRule(added, "## Safety Rules", "- Never force-push to main.")).toBe(added);
+  // A missing section goes at the end; the last section keeps its rules.
+  expect(appendPlaybookRule(doc, "Güvenlik Kuralları", "Sunucuyu yeniden başlatmadan önce sor.\nLogları kaydet.")).toBe(
+    `${doc}\n## Güvenlik Kuralları\n\n- Sunucuyu yeniden başlatmadan önce sor.\n  Logları kaydet.\n`,
+  );
+  expect(appendPlaybookRule(doc, "Deploys", "Check CI")).toBe(`${doc}- Check CI\n`);
+  expect(appendPlaybookRule("", "Safety Rules", "Ask first")).toBe("## Safety Rules\n\n- Ask first\n");
+  expect(appendPlaybookRule("## Safety Rules\n", "Safety Rules", "Ask first")).toBe(
+    "## Safety Rules\n\n- Ask first\n",
+  );
+  // A heading inside a code fence is not the section.
+  const fenced = "## Notes\n```\n## Safety Rules\n```\n";
+  expect(appendPlaybookRule(fenced, "Safety Rules", "a")).toBe(`${fenced}\n## Safety Rules\n\n- a\n`);
+  expect(appendPlaybookRule("", "Keys", "password: hunter2-secret")).not.toContain("hunter2");
+  expect(() => appendPlaybookRule(doc, "  ", "x")).toThrow("section");
+  expect(() => appendPlaybookRule(doc, "Safety Rules", "  ")).toThrow("rule");
+  const full = `## Safety Rules\n${"- x\n".repeat(PLAYBOOK_MAX_BYTES / 4)}`;
+  expect(() => appendPlaybookRule(full, "Safety Rules", "One more")).toThrow("24 KB");
 });
 
 it("hands STATE.md and PLAYBOOK.md when they change and again every so many turns", () => {

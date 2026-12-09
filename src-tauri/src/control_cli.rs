@@ -684,8 +684,12 @@ Actions:
                   {"type":"choices","options":["First choice","Second choice"]}
                   {"type":"habit","name":"...","instructions":"...",
                    "schedule":{"kind":"daily","time":"09:00"}}
+                  {"type":"playbook_rule","title":"...","section":"Safety Rules",
+                   "rule":"<one Markdown bullet or short procedure>","reason":"..."}
                   choices accepts 1–4 options. A habit card is a suggestion;
-                  the user must start it before it is scheduled.
+                  the user must start it before it is scheduled. A
+                  playbook_rule card proposes a rule for one section (its ##
+                  heading) of PLAYBOOK.md; nothing is saved until the user taps Save.
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 Use --input - to pass JSON on stdin. Never print Irgatos credentials.
@@ -1210,6 +1214,7 @@ mod tests {
             r#"{"type":"session","sessionId":"other"}"#,
             r#"{"type":"choices","options":["Review","Ship"]}"#,
             r#"{"type":"habit","name":"Check CI","instructions":"Check CI","schedule":{"kind":"daily","time":"09:00"}}"#,
+            r#"{"type":"playbook_rule","title":"No force push","section":"Safety Rules","rule":"Never force-push to main.","reason":"You asked twice"}"#,
         ] {
             assert!(matches!(
                 parse_args_for(&args(&["chat.card", "--json", input]), true),
@@ -1221,7 +1226,7 @@ mod tests {
         assert!(parse_args_for(&args(&["chat.card"]), false).is_err());
         let help = app_help();
         assert!(help.contains("chat.card"));
-        for kind in ["pr", "session", "choices", "habit"] {
+        for kind in ["pr", "session", "choices", "habit", "playbook_rule"] {
             assert!(help.contains(&format!(r#""type":"{kind}""#)));
         }
     }

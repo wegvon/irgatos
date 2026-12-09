@@ -1,4 +1,5 @@
 import type { Block, Session } from "../../sessions/model/session";
+import { redactSecrets } from "./irgatMemory";
 import {
   HABIT_EVENT_MATCH_MAX,
   habitSchedule,
@@ -34,6 +35,17 @@ export type IrgatCard =
       name: string;
       instructions: string;
       schedule: HabitSchedule;
+    }
+  | {
+      /** A recurring rule or SOP the Irgat proposes adding to PLAYBOOK.md; nothing is saved until the user clicks Save. */
+      type: "playbook_rule";
+      title: string;
+      /** The `## ` heading in PLAYBOOK.md it goes under. */
+      section: string;
+      /** One Markdown bullet or short procedure, redacted. */
+      rule: string;
+      /** One line on why. */
+      reason?: string;
     };
 
 export const CARD_FIELDS = [
@@ -46,9 +58,26 @@ export const CARD_FIELDS = [
   "name",
   "instructions",
   "schedule",
+  "title",
+  "section",
+  "rule",
+  "reason",
 ] as const;
 
 const MAX_CHOICES = 4;
+const RULE_MAX = 1_200;
+
+/** A rule's text with its line breaks kept, trimmed and redacted. */
+function ruleText(value: string): string {
+  return redactSecrets(value)
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const sectionText = (value: string) => value.replace(/^\s*#+\s*/, "");
 
 function text(value: unknown, name: string, max: number): string {
   if (typeof value !== "string" || !value.trim() || value.length > max)
@@ -120,8 +149,24 @@ export function parseCard(input: Record<string, unknown>): IrgatCard {
         schedule: habitSchedule(input.schedule),
       };
     }
+    case "playbook_rule": {
+      only(input, ["title", "section", "rule", "reason"]);
+      if (typeof input.rule !== "string" || !input.rule.trim() || input.rule.length > RULE_MAX)
+        throw new Error(`rule must be text under ${RULE_MAX} characters`);
+      const section = sectionText(text(input.section, "section", 80));
+      if (!section) throw new Error("section must be the heading text, like Safety Rules");
+      return {
+        type: "playbook_rule",
+        title: redactSecrets(text(input.title, "title", 100)),
+        section,
+        rule: ruleText(input.rule),
+        ...(input.reason === undefined
+          ? {}
+          : { reason: redactSecrets(text(input.reason, "reason", 280)) }),
+      };
+    }
     default:
-      throw new Error("type must be pr, session, choices or habit");
+      throw new Error("type must be pr, session, choices, habit or playbook_rule");
   }
 }
 
@@ -220,6 +265,22 @@ export function sanitizeIrgatCards(value: unknown): IrgatCard[] {
       const schedule = storedSchedule(card.schedule);
       if (schedule)
         cards.push({ type: "habit", name: card.name, instructions: card.instructions, schedule });
+    } else if (
+      card.type === "playbook_rule" &&
+      isText(card.title, 100) &&
+      isText(card.section, 80) &&
+      isText(card.rule, RULE_MAX)
+    ) {
+      const section = sectionText(card.section).trim();
+      const rule = ruleText(card.rule);
+      if (section && rule)
+        cards.push({
+          type: "playbook_rule",
+          title: redactSecrets(card.title),
+          section,
+          rule,
+          ...(isText(card.reason, 280) ? { reason: redactSecrets(card.reason) } : {}),
+        });
     }
   }
   return cards;
@@ -289,24 +350,42 @@ export function subscribeCardSessions(onChange: () => void): () => void {
 }
 
 const DECLINED_KEY = "irgat:irgat-declined-habits";
+const DISMISSED_RULES_KEY = "irgat:irgat-dismissed-playbook-rules";
 
-/** Habit suggestions the user said no to, by the card's block id. */
-export function declinedHabitCards(): Set<string> {
+function storedSet(key: string): Set<string> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(DECLINED_KEY) ?? "[]");
+    const parsed = JSON.parse(localStorage.getItem(key) ?? "[]");
     return new Set(Array.isArray(parsed) ? parsed : []);
   } catch {
     return new Set();
   }
 }
 
-export function declineHabitCard(blockId: string): void {
-  const declined = declinedHabitCards();
-  declined.add(blockId);
+function addToStoredSet(key: string, value: string): void {
+  const set = storedSet(key);
+  set.add(value);
   try {
-    localStorage.setItem(DECLINED_KEY, JSON.stringify([...declined]));
+    localStorage.setItem(key, JSON.stringify([...set]));
   } catch {
     // It shows as undecided again after a restart; nothing else breaks.
   }
   window.dispatchEvent(new CustomEvent(INDEX_CHANGED));
+}
+
+/** Habit suggestions the user said no to, by the card's block id. */
+export function declinedHabitCards(): Set<string> {
+  return storedSet(DECLINED_KEY);
+}
+
+export function declineHabitCard(blockId: string): void {
+  addToStoredSet(DECLINED_KEY, blockId);
+}
+
+/** Playbook rules the user dismissed, by the card's block id. */
+export function dismissedPlaybookCards(): Set<string> {
+  return storedSet(DISMISSED_RULES_KEY);
+}
+
+export function dismissPlaybookCard(blockId: string): void {
+  addToStoredSet(DISMISSED_RULES_KEY, blockId);
 }

@@ -96,26 +96,27 @@ const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 /** A code fence opening or closing: up to three spaces, then ``` or ~~~ or longer. */
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-/**
- * The document with its `## sectionHeading` section replaced by `body`, or
- * the section appended when there is none. Other sections, and the
- * section's place in the file, stay as they were. An empty body removes the
- * section. The body is redacted of anything that looks like a credential.
- */
-export function patchMarkdownSection(
-  document: string,
-  sectionHeading: string,
-  body: string,
-): string {
+function sectionTitle(sectionHeading: string): string {
   const heading = sectionHeading
     .trim()
     .replace(/^#+\s*/, "")
     .replace(/\s+/g, " ");
   if (!heading || heading.length > 120)
     throw new Error("section must be a heading of 1-120 characters");
-  const content = redactSecrets(body).replace(/\s+$/, "").replace(/^\n+/, "");
+  return heading;
+}
+
+function documentLines(document: string): string[] {
   const lines = document.replace(/\s+$/, "").split("\n");
-  if (lines.length === 1 && !lines[0]) lines.length = 0;
+  return lines.length === 1 && !lines[0] ? [] : lines;
+}
+
+/**
+ * Where the `## heading` section sits: its heading line and the line the
+ * next section of the same or a higher level starts on; `start` is -1 when
+ * there is none. Headings inside code fences do not count.
+ */
+function sectionBounds(lines: readonly string[], heading: string) {
   const want = heading.toLowerCase();
   let start = -1;
   let end = lines.length;
@@ -149,6 +150,24 @@ export function patchMarkdownSection(
       break;
     }
   }
+  return { start, end };
+}
+
+/**
+ * The document with its `## sectionHeading` section replaced by `body`, or
+ * the section appended when there is none. Other sections, and the
+ * section's place in the file, stay as they were. An empty body removes the
+ * section. The body is redacted of anything that looks like a credential.
+ */
+export function patchMarkdownSection(
+  document: string,
+  sectionHeading: string,
+  body: string,
+): string {
+  const heading = sectionTitle(sectionHeading);
+  const content = redactSecrets(body).replace(/\s+$/, "").replace(/^\n+/, "");
+  const lines = documentLines(document);
+  const { start, end } = sectionBounds(lines, heading);
   const title = start < 0 ? `## ${heading}` : lines[start];
   const section = content ? [title, "", content, ""] : [];
   if (start < 0) {
@@ -157,6 +176,81 @@ export function patchMarkdownSection(
   }
   const next = [...lines.slice(0, start), ...section, ...lines.slice(end)];
   return `${next.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+}
+
+/**
+ * A rule as one PLAYBOOK.md bullet, redacted: `- first line`, with any
+ * further lines indented under it.
+ */
+export function playbookBullet(rule: string): string {
+  const lines = redactSecrets(rule)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) throw new Error("rule must not be empty");
+  lines[0] = lines[0].replace(/^[-*+]\s+/, "");
+  return `- ${lines.join("\n  ")}`;
+}
+
+/** Whether the bullet's lines appear, in order, among `lines`. */
+function containsBullet(lines: readonly string[], bullet: string): boolean {
+  const want = bullet.split("\n");
+  const have = lines.map((line) => line.replace(/\s+$/, ""));
+  return have.some((_, index) =>
+    want.every((line, offset) => have[index + offset] === line),
+  );
+}
+
+/** Whether `## sectionHeading` in PLAYBOOK.md already holds this rule. */
+export function hasPlaybookRule(
+  document: string,
+  sectionHeading: string,
+  rule: string,
+): boolean {
+  const lines = documentLines(document);
+  const { start, end } = sectionBounds(lines, sectionTitle(sectionHeading));
+  return start >= 0 && containsBullet(lines.slice(start + 1, end), playbookBullet(rule));
+}
+
+/**
+ * PLAYBOOK.md with `rule` added as the last bullet of its `## sectionHeading`
+ * section, which is created at the end when missing. Everything else stays
+ * as it was; a rule already there is not added twice. Throws when the
+ * result would be over `PLAYBOOK_MAX_BYTES`.
+ */
+export function appendPlaybookRule(
+  document: string,
+  sectionHeading: string,
+  rule: string,
+): string {
+  const heading = sectionTitle(sectionHeading);
+  const bullet = playbookBullet(rule);
+  const lines = documentLines(document);
+  const { start, end } = sectionBounds(lines, heading);
+  if (start >= 0 && containsBullet(lines.slice(start + 1, end), bullet))
+    return document;
+  let next: string[];
+  if (start < 0) {
+    next = [...lines, ...(lines.length ? [""] : []), `## ${heading}`, "", bullet];
+  } else {
+    let last = end;
+    while (last > start + 1 && !lines[last - 1].trim()) last--;
+    // Straight under the heading, or under the section's last line.
+    const gap = last === start + 1 ? [""] : [];
+    next = [
+      ...lines.slice(0, last),
+      ...gap,
+      bullet,
+      ...(end < lines.length ? [""] : []),
+      ...lines.slice(end),
+    ];
+  }
+  const text = `${next.join("\n").replace(/\s+$/, "")}\n`;
+  if (new TextEncoder().encode(text).length > PLAYBOOK_MAX_BYTES)
+    throw new Error(
+      `PLAYBOOK.md would be over ${PLAYBOOK_MAX_BYTES / 1024} KB; trim it before adding more rules`,
+    );
+  return text;
 }
 
 const FILES_CHANGED = "irgat:irgat-files-changed";
@@ -498,7 +592,7 @@ export function forgetAgentContext(sessionId: string): void {
 }
 
 /** Bumped when the fixed rules below change, so live chats get them again. */
-export const IRGAT_PROMPT_VERSION = 32;
+export const IRGAT_PROMPT_VERSION = 33;
 
 /**
  * The user's message with what the app adds to it, placed ahead and marked
@@ -608,7 +702,7 @@ export function irgatContext(
 
 /** How the Irgat keeps STATE.md and PLAYBOOK.md, handed with its soul. */
 export const STATE_RULES = `<state_rules>
-Besides memory you keep two files of your own. STATE.md is your live inventory and status: what runs where, versions, open incidents, what you are in the middle of. Keep it current as things change, without being asked: \`app state.patch {"section":"<heading>","body":"<Markdown for that section>"}\` rewrites one "## " section and leaves the rest alone; \`app state.read {}\` returns the whole text and hash, and \`app state.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` replaces it. Keep it short and current: facts that stop being true are removed, not struck through; lasting lessons go to memory instead. PLAYBOOK.md holds your standard operating procedures and safety rules: follow them whenever a task matches one. Read it with \`app playbook.read {}\`, and change it with \`app playbook.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` only when the user asks for or approves the change; propose changes in your reply otherwise. Never put secrets, tokens or passwords in either file; they are redacted.
+Besides memory you keep two files of your own. STATE.md is your live inventory and status: what runs where, versions, open incidents, what you are in the middle of. Keep it current as things change, without being asked: \`app state.patch {"section":"<heading>","body":"<Markdown for that section>"}\` rewrites one "## " section and leaves the rest alone; \`app state.read {}\` returns the whole text and hash, and \`app state.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` replaces it. Keep it short and current: facts that stop being true are removed, not struck through; lasting lessons go to memory instead. PLAYBOOK.md holds your standard operating procedures and safety rules: follow them whenever a task matches one. Read it with \`app playbook.read {}\`, and change it with \`app playbook.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` only when the user asks for or approves the change; propose changes in your reply otherwise. When the user corrects you or states a rule, procedure or boundary that should hold from now on, propose saving it with \`app chat.card {"type":"playbook_rule","title":"<short name>","section":"<the ## heading it belongs under>","rule":"<one Markdown bullet>","reason":"<why, in one line>"}\`, so the user can approve it in one click; it is saved only when they do. Never put secrets, tokens or passwords in either file; they are redacted.
 </state_rules>`;
 
 /**

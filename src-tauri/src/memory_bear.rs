@@ -319,6 +319,8 @@ impl Client {
             .set("Authorization", &format!("Bearer {}", self.key))
             .set("Content-Type", "application/json")
             .set("Accept", "application/json")
+            // MemoryBear labels entities and summaries in Chinese without it.
+            .set("X-Language-Type", "en")
             .send_string(&body.to_string());
         let raw = match response {
             Ok(response) if response.status() >= 300 => {
@@ -827,10 +829,13 @@ mod tests {
     type Handler = dyn Fn(&str, &Value) -> (u16, Value, Duration) + Send + Sync;
     /// (path, Authorization header, body) for each request.
     type Requests = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
+    /// (path, X-Language-Type header) for each request.
+    type Languages = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
     struct Mock {
         url: String,
         requests: Requests,
+        languages: Languages,
     }
 
     impl Mock {
@@ -859,6 +864,8 @@ mod tests {
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
+        let languages = Arc::new(Mutex::new(Vec::new()));
+        let seen_languages = languages.clone();
         std::thread::spawn(move || {
             for mut request in server.incoming_requests() {
                 let mut raw = String::new();
@@ -870,6 +877,15 @@ mod tests {
                     .find(|h| h.field.equiv("Authorization"))
                     .map(|h| h.value.to_string());
                 let path = request.url().to_string();
+                let language = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("X-Language-Type"))
+                    .map(|h| h.value.to_string());
+                seen_languages
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), language));
                 seen.lock()
                     .unwrap()
                     .push((path.clone(), auth, body.clone()));
@@ -880,7 +896,11 @@ mod tests {
                 );
             }
         });
-        Mock { url, requests }
+        Mock {
+            url,
+            requests,
+            languages,
+        }
     }
 
     /// MemoryBear as the docs describe it: one uuid per other_id.
@@ -950,6 +970,41 @@ mod tests {
             server.body("/v1/end_user/create"),
             json!({"other_id": "irgat:team", "other_name": "Team"})
         );
+    }
+
+    #[test]
+    fn asks_for_english_labels_on_reads_and_writes() {
+        let server = bear(Duration::ZERO);
+        let config = config(&server.url);
+        recall_with(
+            &config, "k", "irgat-l", "L", "q", false, None, None, &no_saved,
+        )
+        .unwrap();
+        ingest_with(
+            &config,
+            "k",
+            "irgat-l",
+            "L",
+            "chat-1",
+            vec![IngestMessage {
+                role: "user".into(),
+                content: "hello".into(),
+                dialog_at: None,
+            }],
+            false,
+            &no_saved,
+        )
+        .unwrap();
+        let languages = server.languages.lock().unwrap().clone();
+        for route in ["/v1/memory/write", "/v1/memory/read/sync"] {
+            let sent: Vec<_> = languages.iter().filter(|(path, _)| path == route).collect();
+            assert!(!sent.is_empty(), "{route} was not called");
+            assert!(
+                sent.iter()
+                    .all(|(_, language)| language.as_deref() == Some("en")),
+                "{route}: {sent:?}"
+            );
+        }
     }
 
     #[test]
