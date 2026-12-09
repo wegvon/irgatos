@@ -61,6 +61,7 @@ export const WEB_WRITE_ACTIONS = [
   "irgatSoul",
   "irgatForget",
   "irgatHabit",
+  "irgatTask",
   "voiceReply",
   "voiceAudio",
   "nextPrompt",

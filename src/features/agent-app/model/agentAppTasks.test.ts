@@ -49,6 +49,7 @@ it("adds, lists, updates and closes tasks in the Irgat's ledger", async () => {
     wakeAt: new Date(NOW.getTime() + 20 * 60_000).toISOString(),
     wake: "wakes in 20m",
   });
+  expect(JSON.parse(files.get("tasks.json") ?? "[]")[0].sourceSessionId).toBe("agent");
   await run("tasks.add", { title: "Pick a DNS provider", status: "waiting_user", priority: "high" });
   const open = await run("tasks.list");
   expect(open.tasks.map((entry: { title: string }) => entry.title)).toEqual([

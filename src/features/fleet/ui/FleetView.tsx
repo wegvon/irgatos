@@ -348,20 +348,19 @@ export function FleetView({
     () => filterWaitingTasks(waitingTasks, query),
     [waitingTasks, query],
   );
-  const renderTask = (entry: WaitingUserTask) => (
-    <li key={`task:${entry.irgatId}:${entry.task.id}`}>
-      <TaskAttentionCard
-        entry={entry}
-        now={now}
-        onOpen={
-          entry.irgatSessionId
-            ? () => onOpenSession(entry.irgatSessionId!)
-            : undefined
-        }
-        onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
-      />
-    </li>
-  );
+  const renderTask = (entry: WaitingUserTask) => {
+    const targetSessionId = entry.task.sourceSessionId ?? entry.irgatSessionId;
+    return (
+      <li key={`task:${entry.irgatId}:${entry.task.id}`}>
+        <TaskAttentionCard
+          entry={entry}
+          now={now}
+          onOpen={targetSessionId ? () => onOpenSession(targetSessionId) : undefined}
+          onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
+        />
+      </li>
+    );
+  };
   const outside = useOutsideClaudeSessions();
   const shownOutside = useMemo(
     () => filterOutsideClaudeSessions(outside, query),

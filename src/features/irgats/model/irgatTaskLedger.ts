@@ -45,6 +45,8 @@ export type IrgatTask = {
   wakeAt?: string;
   /** For `waiting_session`: the session whose end wakes it. */
   waitingOnSessionId?: string;
+  /** The Irgat chat where the task was opened, so Fleet's Open chat lands back there. */
+  sourceSessionId?: string;
   /** Wake-ups since the Irgat last moved the task on itself. */
   wakeAttempts?: number;
   lastWakeAt?: string;
@@ -182,6 +184,9 @@ export function tidyTask(task: IrgatTask): IrgatTask {
   if (task.status === "waiting_time" && task.wakeAt) next.wakeAt = task.wakeAt;
   if (task.status === "waiting_session" && task.waitingOnSessionId)
     next.waitingOnSessionId = task.waitingOnSessionId;
+  const sourceSessionId = task.sourceSessionId?.trim();
+  if (sourceSessionId && sourceSessionId.length <= TASK_SESSION_ID_MAX)
+    next.sourceSessionId = sourceSessionId;
   if (task.wakeAttempts && isOpenTask(task)) next.wakeAttempts = task.wakeAttempts;
   if (task.lastWakeAt) next.lastWakeAt = task.lastWakeAt;
   if (task.doneAt && !isOpenTask(task)) next.doneAt = task.doneAt;
@@ -216,7 +221,7 @@ export function parseTasks(raw: string | null | undefined): IrgatTask[] {
       createdAt,
       updatedAt: iso(value.updatedAt) ?? createdAt,
     };
-    for (const key of ["target", "nextStep", "lastNote", "waitingOnSessionId"] as const) {
+    for (const key of ["target", "nextStep", "lastNote", "waitingOnSessionId", "sourceSessionId"] as const) {
       const field = text(value[key]);
       if (field) task[key] = field;
     }
@@ -270,6 +275,7 @@ export type TaskPatch = {
   lastNote?: string | null;
   wakeAt?: string | null;
   waitingOnSessionId?: string | null;
+  sourceSessionId?: string | null;
 };
 
 function optionalText(value: unknown, name: string, max: number): string | null | undefined {
@@ -341,7 +347,7 @@ export function applyTaskPatch(task: IrgatTask, patch: TaskPatch, now: number): 
   const next: IrgatTask = { ...task, updatedAt: new Date(now).toISOString() };
   if (patch.title !== undefined) next.title = patch.title;
   if (patch.priority !== undefined) next.priority = patch.priority;
-  for (const key of ["target", "nextStep", "lastNote", "wakeAt", "waitingOnSessionId"] as const) {
+  for (const key of ["target", "nextStep", "lastNote", "wakeAt", "waitingOnSessionId", "sourceSessionId"] as const) {
     const value = patch[key];
     if (value === null) delete next[key];
     else if (value !== undefined) next[key] = value;

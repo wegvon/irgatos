@@ -1329,7 +1329,9 @@ async function handleTasks(
       return { tasks: ordered.map((task) => taskView(task, now)) };
     }
     case "tasks.add": {
-      const task = await addTask(irgatId, taskPatchInput(input, now, true), now, access);
+      const patch = taskPatchInput(input, now, true);
+      if (!source.ephemeral) patch.sourceSessionId = source.id;
+      const task = await addTask(irgatId, patch, now, access);
       return {
         task: taskView(task, now),
         ...(task.status === "waiting_time" || task.status === "waiting_session"

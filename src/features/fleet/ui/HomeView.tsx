@@ -288,20 +288,19 @@ export function HomeView({
         {waitingTasks.length ? (
           <Section title="Tasks waiting on you">
             <ul className="grid gap-1.5 md:grid-cols-2" data-home-tasks>
-              {waitingTasks.map((entry) => (
-                <li key={`${entry.irgatId}:${entry.task.id}`}>
-                  <TaskAttentionCard
-                    entry={entry}
-                    now={now}
-                    onOpen={
-                      entry.irgatSessionId
-                        ? () => onOpenSession(entry.irgatSessionId!)
-                        : undefined
-                    }
-                    onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
-                  />
-                </li>
-              ))}
+              {waitingTasks.map((entry) => {
+                const targetSessionId = entry.task.sourceSessionId ?? entry.irgatSessionId;
+                return (
+                  <li key={`${entry.irgatId}:${entry.task.id}`}>
+                    <TaskAttentionCard
+                      entry={entry}
+                      now={now}
+                      onOpen={targetSessionId ? () => onOpenSession(targetSessionId) : undefined}
+                      onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
+                    />
+                  </li>
+                );
+              })}
             </ul>
           </Section>
         ) : null}

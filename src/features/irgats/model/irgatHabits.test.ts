@@ -500,10 +500,29 @@ describe("an unattended run's costly steps", () => {
       "wrangler deploy",
       "rm -rf build",
       "app mail.send {}",
+      "ssh prod",
+      "ssh prod reboot",
+      "ssh -J bastion ubuntu@185.98.60.15 'sudo docker compose restart api'",
+      "ssh -J bastion ubuntu@185.98.60.15 'df -h / > /tmp/out'",
+      "ssh -J bastion ubuntu@185.98.60.15 'df -h /' && rm -rf /tmp/x",
     ])
       expect(habitStepDecision(step(costly)), costly).toBe("ask");
-    for (const fine of ["git status", "npm test", "gh pr list", "curl https://example.com", "ls -la"])
+    for (const fine of [
+      "git status",
+      "npm test",
+      "gh pr list",
+      "curl https://example.com",
+      "ls -la",
+      "ssh -J bastion -i ~/.ssh/id_ed25519 -o BatchMode=yes ubuntu@185.98.60.15 'df -h /; echo ---; free -h; cd /opt/memorybear/deploy && sudo docker compose ps --format \"table {{.Name}}\\t{{.Status}}\"' 2>&1 | head -40",
+      "ssh root@pve1 'zpool status && qm list && pct list'",
+    ])
       expect(habitStepDecision(step(fine)), fine).toBe("allow");
     expect(habitStepDecision(step("src/a.ts", "edit"))).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("ssh -J bastion ubuntu@185.98.60.15 'df -h / && free -h'")),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("ssh -J bastion ubuntu@185.98.60.15 'sudo systemctl restart nginx'")),
+    ).toBe("deny");
   });
 });

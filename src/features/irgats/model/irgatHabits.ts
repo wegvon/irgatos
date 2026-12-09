@@ -906,6 +906,7 @@ export function readOnlyStepDecision(block: Block): "allow" | "deny" {
       preview?.kind === "shell" && preview.title
         ? preview.title
         : block.tool?.title || block.text;
+    if (isReadOnlySshCommand(command)) return "allow";
     if (SHELL_CHAINING.test(command.replace(HARMLESS_REDIRECT, ""))) return "deny";
     const action = appCliAction(command);
     return action && READ_ONLY_APP_ACTIONS.has(action) ? "allow" : "deny";
@@ -929,14 +930,84 @@ const COSTLY_COMMAND = new RegExp(
     String.raw`\b(wrangler|vercel|netlify|flyctl|fly|railway|coolify)\s+(deploy|publish|up)\b`,
     String.raw`\bdocker\s+(push|compose\s+up|run)\b`,
     String.raw`\bapp\s+mail\.send\b`,
-    String.raw`\bssh\b`,
+  ].join("|"),
+  "i",
+);
+
+const SAFE_PIPE_FILTER =
+  /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk)\b/i;
+
+const READ_ONLY_REMOTE_SEGMENT = new RegExp(
+  [
+    String.raw`^(?:cd\s+[^\s;&|<>]+|echo\b.*|printf\b.*|true)$`,
+    String.raw`^(?:df|du|free|uptime|uname|hostname|date|nproc|lscpu|lsblk|findmnt|swapon|ps|who|w|last|stat|ls|cat|head|tail|wc|grep|egrep|fgrep|rg|awk|sort|uniq|cut|tr|jq|readlink|realpath|which|id|whoami)\b`,
+    String.raw`^top\s+.*-b.*-n\s*1\b`,
+    String.raw`^(?:ss|ip\s+(?:addr|a|route|r|link))\b`,
+    String.raw`^docker\s+(?:ps|images|info|version|inspect|logs|stats\s+--no-stream|system\s+df|network\s+ls|volume\s+ls)\b`,
+    String.raw`^docker\s+compose\s+(?:ps|logs|ls|config|images|top|version)\b`,
+    String.raw`^systemctl\s+(?:status|is-active|is-enabled|is-failed|list-units|list-timers|show)\b`,
+    String.raw`^journalctl\b(?!.*(?:--vacuum|--rotate|--flush))`,
+    String.raw`^zpool\s+(?:status|list|iostat|get)\b`,
+    String.raw`^zfs\s+(?:list|get)\b`,
+    String.raw`^(?:qm|pct)\s+(?:list|status|config)\b`,
+    String.raw`^(?:pvesh\s+get|pveversion|pvecm\s+status|pvesm\s+status)\b`,
+    String.raw`^proxmox-backup-manager\s+(?:datastore|snapshot|verify-job|sync-job)\s+list\b`,
+    String.raw`^ufw\s+status\b`,
   ].join("|"),
   "i",
 );
 
 /**
+ * True only when a shell command is a single `ssh ... <target> '<remote>'`
+ * inspection whose remote segments are strictly read-only (no writes,
+ * redirects, subshells, restarts or unknown commands).
+ */
+export function isReadOnlySshCommand(command: string): boolean {
+  const cleaned = command.replace(HARMLESS_REDIRECT, "").trim();
+  if (!/^ssh\s+/i.test(cleaned)) return false;
+  // Pull the quoted remote command (single or double quotes) after the ssh target.
+  const match = cleaned.match(
+    /^ssh(?:\s+(?:-[A-Za-z0-9]+(?:\s+[^\s'"]+)?|\S+@\S+|[^\s'"]+))+\s+('([^']*)'|"([^"]*)")(.*)$/,
+  );
+  if (!match) return false;
+  const remote = (match[2] ?? match[3] ?? "").trim();
+  const trailing = (match[4] ?? "").trim();
+  if (!remote) return false;
+  // Any trailing shell operators outside the SSH call may only pipe to read-only filters.
+  if (trailing) {
+    if (!trailing.startsWith("|")) return false;
+    const pipes = trailing
+      .slice(1)
+      .split("|")
+      .map((part) => part.trim());
+    if (
+      pipes.some(
+        (part) =>
+          !part ||
+          /[;&`<>\n\r]|\$\(/.test(part) ||
+          !SAFE_PIPE_FILTER.test(part),
+      )
+    )
+      return false;
+  }
+  const remoteCleaned = remote.replace(HARMLESS_REDIRECT, "");
+  if (/[<>`]|\$\(/.test(remoteCleaned)) return false;
+  const segments = remoteCleaned
+    .split(/\s*(?:&&|\|\||;|\|)\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (!segments.length) return false;
+  return segments.every((segment) => {
+    const withoutSudo = segment.replace(/^sudo\s+(?:-[a-zA-Z]+\s+)*/, "");
+    return READ_ONLY_REMOTE_SEGMENT.test(withoutSudo);
+  });
+}
+
+/**
  * How an unattended run with full access answers a step its agent asks
- * about: costly ones go to the user, the rest go ahead.
+ * about: costly ones go to the user, the rest go ahead. Read-only SSH
+ * inspections (`df`, `free`, `docker compose ps`, `zpool status`…) run
+ * unattended; any mutating or interactive SSH still asks.
  */
 export function habitStepDecision(block: Block): "allow" | "ask" {
   const kind = block.tool?.kind;
@@ -946,7 +1017,9 @@ export function habitStepDecision(block: Block): "allow" | "ask" {
       preview?.kind === "shell" && preview.title
         ? preview.title
         : `${block.tool?.title ?? ""} ${block.text}`;
-    return COSTLY_COMMAND.test(command) ? "ask" : "allow";
+    if (COSTLY_COMMAND.test(command)) return "ask";
+    if (/\bssh\b/i.test(command)) return isReadOnlySshCommand(command) ? "allow" : "ask";
+    return "allow";
   }
   return "allow";
 }

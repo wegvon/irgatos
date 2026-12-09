@@ -323,6 +323,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       <Home
         overview={overview.data}
         now={now}
+        onReload={overview.reload}
         header={
           <header className="grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-1.5 pt-(--safe-top) [box-sizing:content-box]">
             <span className="flex">{menuButton}</span>

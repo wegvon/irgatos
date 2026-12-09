@@ -104,7 +104,7 @@ function makeHost(reply: string, extra: Session[] = []) {
   const sessions: Session[] = [irgat, ...extra];
   return {
     sessions: () => sessions,
-    open: vi.fn(async () => irgat),
+    open: vi.fn(async (id: string) => sessions.find((session) => session.id === id) ?? irgat),
     add: vi.fn((session: Session) => sessions.push(session)),
     run: vi.fn(async (id: string, prompt: string) => {
       const run = sessions.find((session) => session.id === id)!;
@@ -222,4 +222,41 @@ it("checks for due wake-ups on every native duty tick, even when timers are thro
   act(() => root.unmount());
   expect(dutyListeners.get("irgat:duty-tick")?.size ?? 0).toBe(0);
   root = createRoot(document.createElement("div"));
+});
+
+it("relays wake-up approvals and posts reports to sourceSessionId, never the Irgat record id", async () => {
+  const childChat = {
+    id: "child-chat",
+    cwd: "/code/app",
+    harness: "claude",
+    model: "claude:x",
+    blocks: [],
+    busy: false,
+  } as unknown as Session;
+  stored = [task({ sourceSessionId: "child-chat" })];
+  const host = makeHost("Checked MemoryBear: 53% disk, all 12 healthy.", [childChat]);
+  let resolveRun!: () => void;
+  const runDone = new Promise<void>((resolve) => {
+    resolveRun = resolve;
+  });
+  host.askApproval.mockImplementation(() => resolveRun());
+  host.run.mockImplementation(async (runId: string) => {
+    const run = host.sessions().find((session) => session.id === runId)!;
+    run.blocks.push({
+      id: "apr-1",
+      role: "approval",
+      text: "ssh prod reboot",
+      tool: { kind: "execute", title: "ssh prod reboot" },
+      approval: { requestId: 42 },
+    } as never);
+    await runDone;
+    run.blocks[0].approval!.decided = "allow";
+    return { status: "completed" as const, text: "Checked MemoryBear: 53% disk, all 12 healthy." };
+  });
+  mount(host);
+  await vi.waitFor(() => expect(host.askApproval).toHaveBeenCalled(), { timeout: 5_000 });
+  expect(host.askApproval.mock.calls[0][0]).toBe("child-chat");
+  await vi.waitFor(() => expect(host.post).toHaveBeenCalled(), { timeout: 5_000 });
+  expect(host.post.mock.calls[0][0]).toBe("child-chat");
+  expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "child-chat" }));
 });

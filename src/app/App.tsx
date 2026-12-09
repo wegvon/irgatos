@@ -4114,19 +4114,22 @@ function Workspace({
       setAutomationsViewOpen(false);
       setKanbanViewOpen(false);
       setFleetViewOpen(false);
+      setSettingsOpen(false);
+      setFilePickerOpen(false);
       lastIrgatIdRef.current = irgatId;
       const session =
-        childId && irgatForSession(childId)?.id === irgatId
+        (childId && irgatForSession(childId)?.id === irgatId
           ? await ensureOpenSession(childId)
-          : await ensureIrgatSession(irgatId, {
-              home: homeDir,
-              load: ensureOpenSession,
-              create: (path) => newDefaultSession(path),
-              add: (created) => {
-                sessionsRef.current = [...sessionsRef.current, created];
-                setSessions(sessionsRef.current);
-              },
-            });
+          : null) ??
+        (await ensureIrgatSession(irgatId, {
+          home: homeDir,
+          load: ensureOpenSession,
+          create: (path) => newDefaultSession(path),
+          add: (created) => {
+            sessionsRef.current = [...sessionsRef.current, created];
+            setSessions(sessionsRef.current);
+          },
+        }));
       if (!session || request !== irgatViewRequest.current) return;
       // What the last Irgat had open over its overview is its own; another
       // Irgat opens on its list.

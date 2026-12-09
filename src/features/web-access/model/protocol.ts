@@ -16,6 +16,7 @@ import type { InboxKind, InboxProvider } from "../../inbox/model/githubTasks";
 import type { AccountStatusTone } from "../../providers/model/accountUsage";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import type { IrgatStatus } from "../../irgats/model/irgat";
+import type { IrgatTask } from "../../irgats/model/irgatTasks";
 import type { ServiceStatus } from "../../service-status/model/serviceStatus";
 import type {
   BlockRole,
@@ -40,8 +41,19 @@ export type WebAppearance = {
   palette?: ThemePalette;
 };
 
+export type WebWaitingTask = {
+  irgatId: string;
+  irgatName: string;
+  color: string;
+  /** The chat where the task started, or the Irgat's main chat. */
+  sessionId?: string;
+  task: IrgatTask;
+};
+
 export type WebOverview = {
   needsYou: FleetEntry[];
+  /** Irgat tasks explicitly waiting on a user decision. */
+  waitingTasks?: WebWaitingTask[];
   running: FleetEntry[];
   review: FleetEntry[];
   interrupted: FleetEntry[];
@@ -307,6 +319,12 @@ export type WebIrgatDetail = {
   agents: WebAgent[];
   /** What it does on its own, as its Habits tab on the Mac lists it. */
   habits: WebIrgatHabit[];
+  /** Open and recent tasks in its ledger (tasks.json). */
+  tasks?: IrgatTask[];
+  /** Live inventory and status (STATE.md). */
+  state?: string;
+  /** Standard operating procedures and safety rules (PLAYBOOK.md). */
+  playbook?: string;
 };
 
 /** One of an Irgat's habits, with what the phone can do to it. */

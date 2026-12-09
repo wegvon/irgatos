@@ -44,6 +44,7 @@ import {
   deleteIrgatChildSession,
   ensureIrgatSession,
 } from "../../irgats/model/irgatWorkspace";
+import { loadTasks, type IrgatTask } from "../../irgats/model/irgatTasks";
 import {
   carryModelSettings,
   findRemoteModel,
@@ -157,6 +158,7 @@ import type {
   WebMail,
   WebMailThread,
   WebOverview,
+  WebWaitingTask,
   WebProjects,
   WebServices,
   WebSession,
@@ -258,6 +260,8 @@ export type WebAccessDeps = {
   /** Loads an Irgat's chats into this window without showing them on the Mac. */
   irgatHost: IrgatHost;
   irgatsEnabled: () => boolean;
+  /** Optional override for tests; defaults to reading tasks.json on the Mac. */
+  irgatTasks?: (irgatId: string) => Promise<IrgatTask[]>;
   /** Stores a new chat before it is shown, as the desktop's own does. */
   saveSession: (session: Session) => Promise<unknown>;
   /** Renames a chat the way the sidebar does. */
@@ -811,8 +815,36 @@ export async function handleWebAccess(
         reviews: reviewMarks(),
         runs: orchestrator.snapshot(),
       });
+      let waitingTasks: WebWaitingTask[] = [];
+      if (deps.irgatsEnabled()) {
+        const readTasks = deps.irgatTasks ?? loadTasks;
+        const lists = await Promise.all(
+          listIrgats().map(async (irgat) => {
+            const look = irgatLook(irgat);
+            const items = await readTasks(irgat.id).catch(() => [] as IrgatTask[]);
+            return items
+              .filter((task) => task.status === "waiting_user")
+              .map((task): WebWaitingTask => ({
+                irgatId: irgat.id,
+                irgatName: look.name,
+                color: irgat.color,
+                ...((task.sourceSessionId ?? irgat.sessionId)
+                  ? { sessionId: task.sourceSessionId ?? irgat.sessionId }
+                  : {}),
+                task,
+              }));
+          }),
+        );
+        waitingTasks = lists
+          .flat()
+          .sort(
+            (a, b) =>
+              Date.parse(a.task.updatedAt) - Date.parse(b.task.updatedAt),
+          );
+      }
       const overview: WebOverview = {
         needsYou: fleet.needsYou,
+        ...(waitingTasks.length ? { waitingTasks } : {}),
         running: fleet.running,
         review: fleet.review,
         interrupted: fleet.interrupted,

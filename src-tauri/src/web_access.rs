@@ -106,7 +106,7 @@ const READ_ACTIONS: [&str; 25] = [
     // The desktop's Goals: each request with its progress and result.
     "goals",
 ];
-const WRITE_ACTIONS: [&str; 41] = [
+const WRITE_ACTIONS: [&str; 42] = [
     "upload",
     "send",
     "approval",
@@ -133,6 +133,7 @@ const WRITE_ACTIONS: [&str; 41] = [
     "irgatSoul",
     "irgatForget",
     "irgatHabit",
+    "irgatTask",
     "voiceReply",
     "voiceAudio",
     "nextPrompt",

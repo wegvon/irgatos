@@ -19,6 +19,12 @@ import {
   useAction,
 } from "./parts";
 import {
+  isOpenTask,
+  TASK_STATUS_LABEL,
+  type IrgatTask,
+} from "../../../irgats/model/irgatTasks";
+import {
+  CheckCircle,
   ChevronDown,
   Clock,
   FolderTree,
@@ -28,12 +34,13 @@ import {
   X,
 } from "../../../../shared/ui/icons";
 
-type Tab = "settings" | "agents" | "habits" | "memory";
+type Tab = "settings" | "agents" | "habits" | "tasks" | "memory";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "settings", label: "Settings" },
   { id: "agents", label: "Agents" },
   { id: "habits", label: "Habits" },
+  { id: "tasks", label: "Tasks" },
   { id: "memory", label: "Memory" },
 ];
 
@@ -269,6 +276,12 @@ export function IrgatDetail({
                 {irgat.habits.length}
               </span>
             ) : null}
+            {entry.id === "tasks" &&
+            (irgat.tasks?.filter(isOpenTask).length ?? 0) > 0 ? (
+              <span className="ml-1 tabular-nums text-(--ink-3)">
+                {irgat.tasks!.filter(isOpenTask).length}
+              </span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -335,6 +348,25 @@ export function IrgatDetail({
             morning digest, or to do something once at a set time.
           </Empty>
         )
+      ) : tab === "tasks" ? (
+        <TaskList
+          irgat={irgat}
+          busy={busy}
+          onCommand={(task, command, done) =>
+            void run(
+              `task:${task.id}:${command}`,
+              async () => {
+                await write("irgatTask", {
+                  irgatId: id,
+                  taskId: task.id,
+                  command,
+                });
+                detail.reload();
+              },
+              done,
+            )
+          }
+        />
       ) : (
         <Memory irgat={irgat} onChanged={detail.reload} />
       )}
@@ -773,6 +805,98 @@ function SoulEditor({
   );
 }
 
+function TaskList({
+  irgat,
+  busy,
+  onCommand,
+}: {
+  irgat: WebIrgatDetail;
+  busy: string | null;
+  onCommand: (
+    task: IrgatTask,
+    command: "done" | "snooze" | "cancel",
+    done: string,
+  ) => void;
+}) {
+  const open = (irgat.tasks ?? []).filter(isOpenTask);
+  if (!open.length)
+    return (
+      <Empty
+        icon={
+          <span className="flex size-14 items-center justify-center rounded-2xl bg-content/6 text-(--ink-3)">
+            <CheckCircle className="size-7" />
+          </span>
+        }
+        title="No open tasks"
+      >
+        Follow-ups and decisions {irgat.name} is tracking show up here.
+      </Empty>
+    );
+  return (
+    <Group>
+      {open.map((task) => (
+        <div
+          key={task.id}
+          data-web-task={task.status}
+          className="flex flex-col gap-2.5 px-4 py-3.5"
+        >
+          <div className="min-w-0">
+            <p className="text-[15.5px] font-semibold leading-snug text-(--ink)">
+              {task.title}
+            </p>
+            <p
+              className={`mt-0.5 text-[13px] ${
+                task.status === "waiting_user"
+                  ? "font-medium text-(--tone-amber)"
+                  : "text-(--ink-2)"
+              }`}
+            >
+              {[
+                TASK_STATUS_LABEL[task.status],
+                task.target,
+                task.wakeAt ? `wakes ${habitTime.format(Date.parse(task.wakeAt))}` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+            {task.lastNote ? (
+              <p className="mt-1 text-[13px] leading-snug text-(--ink-3)">
+                {task.lastNote}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => onCommand(task, "done", "Marked done")}
+              className={`${primaryButton} h-9 px-4 text-[13.5px]`}
+            >
+              Done
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => onCommand(task, "snooze", "Snoozed 1 hour")}
+              className={`${secondaryButton} h-9 px-3.5 text-[13.5px]`}
+            >
+              Snooze 1h
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => onCommand(task, "cancel", "Cancelled")}
+              className={`${plainButton} h-9 px-3 text-[13.5px] text-(--ink-3)`}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ))}
+    </Group>
+  );
+}
+
 function Memory({
   irgat,
   onChanged,
@@ -782,7 +906,8 @@ function Memory({
 }) {
   const { busy, run } = useAction();
   const facts = irgat.memory.filter((fact) => !fact.struck);
-  if (!facts.length)
+  const hasFiles = !!(irgat.state?.trim() || irgat.playbook?.trim());
+  if (!facts.length && !hasFiles)
     return (
       <Empty
         icon={
@@ -796,49 +921,72 @@ function Memory({
       </Empty>
     );
   return (
-    <Group>
-      {facts
-        .slice()
-        .reverse()
-        .map((fact) => (
-          <div key={fact.index} className="flex items-start gap-3 px-4 py-3">
-            <span className="min-w-0 flex-1">
-              <span className="web-selectable block whitespace-pre-wrap break-words text-[14.5px] leading-snug text-(--ink)">
-                {fact.text}
-              </span>
-              {fact.date ? (
-                <span className="mt-0.5 block text-[12px] text-(--ink-3)">
-                  {fact.date}
-                </span>
-              ) : null}
-            </span>
-            <button
-              className={`${plainButton} -mr-2 h-8 px-2.5 text-[13.5px] text-(--bad)`}
-              disabled={busy !== null}
-              onClick={() => {
-                if (!window.confirm(`Forget this?\n\n${fact.text}`)) return;
-                void run(
-                  `forget:${fact.index}`,
-                  async () => {
-                    await write("irgatForget", {
-                      irgatId: irgat.id,
-                      index: fact.index,
-                      text: fact.text,
-                    });
-                    onChanged();
-                  },
-                  "Forgotten",
-                );
-              }}
-            >
-              {busy === `forget:${fact.index}` ? (
-                <Spinner className="size-4" />
-              ) : (
-                "Forget"
-              )}
-            </button>
-          </div>
-        ))}
-    </Group>
+    <div className="flex flex-col gap-4">
+      {irgat.state?.trim() ? (
+        <section>
+          <Heading>Live State (STATE.md)</Heading>
+          <pre className="glass web-selectable max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[22px] p-4 font-mono text-[12.5px] leading-relaxed text-(--ink-2)">
+            {irgat.state.trim()}
+          </pre>
+        </section>
+      ) : null}
+      {irgat.playbook?.trim() ? (
+        <section>
+          <Heading>Playbook (PLAYBOOK.md)</Heading>
+          <pre className="glass web-selectable max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[22px] p-4 font-mono text-[12.5px] leading-relaxed text-(--ink-2)">
+            {irgat.playbook.trim()}
+          </pre>
+        </section>
+      ) : null}
+      {facts.length ? (
+        <section>
+          <Heading>Memory</Heading>
+          <Group>
+            {facts
+              .slice()
+              .reverse()
+              .map((fact) => (
+                <div key={fact.index} className="flex items-start gap-3 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="web-selectable block whitespace-pre-wrap break-words text-[14.5px] leading-snug text-(--ink)">
+                      {fact.text}
+                    </span>
+                    {fact.date ? (
+                      <span className="mt-0.5 block text-[12px] text-(--ink-3)">
+                        {fact.date}
+                      </span>
+                    ) : null}
+                  </span>
+                  <button
+                    className={`${plainButton} -mr-2 h-8 px-2.5 text-[13.5px] text-(--bad)`}
+                    disabled={busy !== null}
+                    onClick={() => {
+                      if (!window.confirm(`Forget this?\n\n${fact.text}`)) return;
+                      void run(
+                        `forget:${fact.index}`,
+                        async () => {
+                          await write("irgatForget", {
+                            irgatId: irgat.id,
+                            index: fact.index,
+                            text: fact.text,
+                          });
+                          onChanged();
+                        },
+                        "Forgotten",
+                      );
+                    }}
+                  >
+                    {busy === `forget:${fact.index}` ? (
+                      <Spinner className="size-4" />
+                    ) : (
+                      "Forget"
+                    )}
+                  </button>
+                </div>
+              ))}
+          </Group>
+        </section>
+      ) : null}
+    </div>
   );
 }

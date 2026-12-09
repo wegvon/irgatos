@@ -123,11 +123,19 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       });
       const latestRecord = findIrgat(irgatId);
       if (!claim || stopped || !latestRecord) return;
+      // Post reports and relay approvals back to the chat where the task started,
+      // falling back to the Irgat's main chat when that session is no longer open.
+      const sourceSession =
+        claim.task.sourceSessionId && claim.task.sourceSessionId !== irgatSessionId
+          ? await host.open(claim.task.sourceSessionId)
+          : undefined;
+      if (stopped) return;
+      const targetSessionId = sourceSession?.id ?? irgatSessionId;
       const look = irgatLook(latestRecord);
       const source = runSource(claim.task);
       if (claim.escalated) {
         host.post(
-          irgatSessionId,
+          targetSessionId,
           source,
           `I've checked “${claim.task.title}” several times without settling it, so it's waiting on you now. ${claim.task.lastNote ?? ""}`.trim(),
           look.name,
@@ -153,7 +161,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       let outcome: ControlOutcome;
       try {
         const prompt = `/operator ${taskWakePrompt(look, files, claim.task, claim.reason, now)}`;
-        outcome = await watchRun(host, irgatId, source, run.id, () => host.run(run.id, prompt));
+        outcome = await watchRun(host, targetSessionId, source, run.id, () => host.run(run.id, prompt));
       } catch (error) {
         outcome = {
           status: "failed",
@@ -170,11 +178,11 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       clearHabitRun(run.id);
       const report = outcome.status === "completed" ? habitReport(reply) : undefined;
       if (report) {
-        host.post(irgatSessionId, source, report, look.name, artifacts, cards);
+        host.post(targetSessionId, source, report, look.name, artifacts, cards);
         void ingestIrgatTurn({
           irgatId,
           irgatName: look.name,
-          sessionId: irgatSessionId,
+          sessionId: targetSessionId,
           userText: "",
           assistantText: `Follow-up on my task "${claim.task.title}":\n${report}`,
         });

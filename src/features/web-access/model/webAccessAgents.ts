@@ -72,6 +72,7 @@ import {
   loadHabits,
   type Habit,
 } from "../../irgats/model/irgatHabits";
+import { parseTasks, taskActions } from "../../irgats/model/irgatTasks";
 import { irgatLaunchesAcrossChats } from "../../irgats/model/irgatSpawnedSessions";
 import { ensureIrgatSession } from "../../irgats/model/irgatWorkspace";
 import { PROJECT_MASCOTS } from "../../projects/model/projectMascots";
@@ -143,6 +144,11 @@ export type WebAgentsDeps = {
       habitId: string,
       command: HabitCommand,
     ) => Promise<void>;
+    taskCommand?: (
+      irgatId: string,
+      taskId: string,
+      command: "done" | "snooze" | "cancel",
+    ) => Promise<unknown>;
   };
   voice: {
     settings: () => VoiceSettings;
@@ -196,6 +202,12 @@ export const webAgentsDefaults: Omit<
     forget: (irgatId, edit) => editIrgatFile(irgatId, "memory", edit),
     habits: loadHabits,
     habitCommand: applyHabitCommand,
+    taskCommand: (irgatId, taskId, command) => {
+      const actions = taskActions(irgatId);
+      if (command === "done") return actions.done(taskId);
+      if (command === "snooze") return actions.snooze(taskId);
+      return actions.cancel(taskId);
+    },
   },
   voice: {
     settings: loadVoiceSettings,
@@ -249,6 +261,7 @@ export const WEB_AGENTS_WRITES = [
   "irgatSoul",
   "irgatForget",
   "irgatHabit",
+  "irgatTask",
   "voiceReply",
   "voiceAudio",
   "nextPrompt",
@@ -575,6 +588,9 @@ export async function handleWebAgents(
         })),
         agents: irgatAgents(host, deps, irgat, session.id, look.name, now),
         habits: webHabits(await deps.irgats.habits(irgat.id).catch(() => []), now),
+        tasks: parseTasks(files.tasks),
+        ...(files.state?.trim() ? { state: files.state } : {}),
+        ...(files.playbook?.trim() ? { playbook: files.playbook } : {}),
       };
       return result;
     }
@@ -690,6 +706,22 @@ export async function handleWebAgents(
         text(input, "habitId", 200),
         command,
       );
+      return { done: true };
+    }
+    case "irgatTask": {
+      const irgat = requestedIrgat(host, input);
+      const command = input.command;
+      if (command !== "done" && command !== "snooze" && command !== "cancel")
+        throw new Error("Unknown task command");
+      const run =
+        deps.irgats.taskCommand ??
+        ((id: string, taskId: string, cmd: "done" | "snooze" | "cancel") => {
+          const actions = taskActions(id);
+          if (cmd === "done") return actions.done(taskId);
+          if (cmd === "snooze") return actions.snooze(taskId);
+          return actions.cancel(taskId);
+        });
+      await run(irgat.id, text(input, "taskId", 200), command);
       return { done: true };
     }
     case "irgatForget": {
