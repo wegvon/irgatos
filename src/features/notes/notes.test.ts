@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   appendNoteReference,
   composeNoteMessage,
@@ -13,8 +13,15 @@ import {
   normalizeNoteTags,
   noteTitle,
   rankNoteFiles,
+  resolveNotePromptAssets,
   type Note,
 } from "./notes";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke,
+}));
 
 function note(
   partial: Partial<Note> & Pick<Note, "id" | "slug" | "title">,
@@ -80,6 +87,13 @@ describe("note mentions", () => {
     expect(
       noteSlugsInText("See @note/auth and @note/auth plus @note/plan-2."),
     ).toEqual(["auth", "plan-2"]);
+  });
+
+  it("reads a mention that follows punctuation, not one inside a word", () => {
+    expect(
+      noteSlugsInText('(@note/auth), "@note/plan-2", [@note/ideas] “@note/finance”'),
+    ).toEqual(["auth", "plan-2", "ideas", "finance"]);
+    expect(noteSlugsInText("mail@note/auth and x@note/plan")).toEqual([]);
   });
 
   it("injects referenced bodies after the prompt", () => {
@@ -205,5 +219,39 @@ describe("noteMentionLabel", () => {
     expect(
       noteMentionLabel(note({ id: "n", slug: "auth", title: "Auth" })),
     ).toBe("note/auth");
+  });
+});
+
+describe("resolveNotePromptAssets", () => {
+  it("swaps a note image reference for the file an Irgat can open", async () => {
+    invoke.mockReset();
+    invoke.mockResolvedValue(
+      "/Users/turel/Library/Application Support/irgatos/note-assets/n1/shot.png",
+    );
+    const text = "Look at this:\n\n![shot](/note-assets/n1/shot.png)";
+
+    await expect(resolveNotePromptAssets(text)).resolves.toBe(
+      "Look at this:\n\n![shot](/Users/turel/Library/Application Support/irgatos/note-assets/n1/shot.png)",
+    );
+    expect(invoke).toHaveBeenCalledWith("notes_image_path", {
+      asset: "/note-assets/n1/shot.png",
+    });
+  });
+
+  it("keeps a reference whose image was deleted with its note", async () => {
+    invoke.mockReset();
+    invoke.mockRejectedValue(new Error("missing"));
+    const text = "![gone](/note-assets/n1/gone.png)";
+
+    await expect(resolveNotePromptAssets(text)).resolves.toBe(text);
+  });
+
+  it("leaves a note without images alone", async () => {
+    invoke.mockReset();
+
+    await expect(resolveNotePromptAssets("Just words.")).resolves.toBe(
+      "Just words.",
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

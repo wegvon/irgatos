@@ -49,21 +49,22 @@ const saved: Note = {
 
 const targets: NoteChatTarget[] = [
   {
+    kind: "irgat",
+    irgatId: "boss",
     sessionId: "irgat-chat",
     title: "Captain",
     harness: "claude",
     model: "Opus 4.7",
     project: "Edefyn",
-    irgat: true,
     current: true,
   },
   {
+    kind: "chat",
     sessionId: "tab-codex",
     title: "Fix the login race",
     harness: "codex",
     model: "GPT-5.5",
     project: "portognjeeen",
-    irgat: false,
     current: false,
   },
 ];
@@ -121,13 +122,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(chatTargets: NoteChatTarget[] = []) {
+async function render(chatTargets: NoteChatTarget[] = [], docked = false) {
   await act(async () =>
     root.render(
       createElement(NotesView, {
         cwd: "/work/Edefyn",
         recents: [{ path: "/work/Edefyn", openedAt: 1 }],
         chatTargets,
+        docked,
         onClose,
       }),
     ),
@@ -239,7 +241,7 @@ it("lists the open chats, the one in front first, then New chat", async () => {
   expect(menu).not.toBeNull();
   const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   expect(items.map((item) => item.dataset.noteChatTarget)).toEqual([
-    "irgat-chat",
+    "irgat:boss",
     "tab-codex",
     "new",
   ]);
@@ -250,6 +252,43 @@ it("lists the open chats, the one in front first, then New chat", async () => {
   expect(items[1]!.textContent).toContain("Codex · GPT-5.5 · portognjeeen");
   expect(items[1]!.textContent).not.toContain("Current");
   expect(requests).toHaveLength(0);
+});
+
+it("hands the note to the Irgat behind the chat that was picked", async () => {
+  await render(targets);
+  await act(async () => addToChatButton().click());
+
+  await act(async () => {
+    menuItem("irgat:boss")!.click();
+  });
+
+  expect(requests).toEqual([
+    {
+      card: expect.objectContaining({ id: saved.id }),
+      targetSessionId: "irgat-chat",
+      targetIrgatId: "boss",
+    },
+  ]);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("hands the note to an Irgat that has no chat open yet", async () => {
+  await render([
+    {
+      kind: "irgat",
+      irgatId: "scout",
+      title: "Scout",
+      project: null,
+      current: false,
+    },
+  ]);
+  await act(async () => addToChatButton().click());
+
+  await act(async () => menuItem("irgat:scout")!.click());
+
+  expect(requests).toEqual([
+    { card: expect.objectContaining({ id: saved.id }), targetIrgatId: "scout" },
+  ]);
 });
 
 it("adds the note to the open chat that was picked", async () => {
@@ -282,17 +321,23 @@ it("starts a new chat from the menu's New chat", async () => {
   expect(requests[0]!.targetSessionId).toBeUndefined();
 });
 
-it("hands the note over once when a chat is clicked twice", async () => {
-  await render(targets);
-  await act(async () => addToChatButton().click());
-  const item = menuItem("irgat-chat")!;
-
-  await act(async () => {
-    item.click();
-    item.click();
-  });
+it("stays put beside a docked note so it can go to several places", async () => {
+  await render(targets, true);
+  const add = addToChatButton();
+  await act(async () => add.click());
+  await act(async () => menuItem("tab-codex")!.click());
 
   expect(requests).toHaveLength(1);
-  expect(requests[0]!.targetSessionId).toBe("irgat-chat");
-  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(add.textContent).toContain("Added");
+
+  await act(async () => add.click());
+  await act(async () => menuItem("irgat:boss")!.click());
+
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({
+    targetSessionId: "irgat-chat",
+    targetIrgatId: "boss",
+  });
+  expect(onClose).not.toHaveBeenCalled();
 });

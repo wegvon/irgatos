@@ -142,10 +142,7 @@ it.each(["refocus", "unmount"] as const)(
     vi.useFakeTimers();
     stored = { ...stored, id: `note-title-body-save-${action}` };
     await render();
-    const source = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((button) => button.textContent === "Source")!;
-    await act(async () => source.click());
-    const body = container.querySelector<HTMLTextAreaElement>("textarea.markdown-source-field")!;
+    const body = container.querySelector<HTMLTextAreaElement>('[aria-label="Note body"]')!;
     const title = container.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
     const save = invoke.getMockImplementation()!;
     let finishSave!: () => void;
@@ -235,6 +232,9 @@ it("refreshes an open note after an Operator write", async () => {
 it("keeps a note's consecutive lines on their own lines", async () => {
   stored = { ...stored, body: "> first line\n> second line\n> third line" };
   await render();
+  const previewTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find((button) => button.textContent === "Preview")!;
+  await act(async () => previewTab.click());
 
   const preview = container.querySelector<HTMLElement>('[data-streamdown="blockquote"]')!;
   expect(preview.querySelector("p")?.innerHTML).toBe(
@@ -499,12 +499,8 @@ it.each(["title", "body", "tags"] as const)(
       });
     };
     const editBody = async (value: string) => {
-      const source = [
-        ...container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-      ].find((button) => button.textContent === "Source")!;
-      await act(async () => source.click());
       const input = container.querySelector<HTMLTextAreaElement>(
-        "textarea.markdown-source-field",
+        '[aria-label="Note body"]',
       )!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(
@@ -537,7 +533,7 @@ it.each(["title", "body", "tags"] as const)(
         field === "title" ? "Title after reopening" : "Title before moving",
       body:
         field === "body" ? "Content after reopening" : "Content before moving",
-      tags: field === "tags" ? ["ideas", "after"] : ["ideas", "before"],
+      tags: field === "tags" ? ["ideas", "before", "after"] : ["ideas", "before"],
       sourceCwd: "/work/portognjeeen",
     };
     expect(stored).toMatchObject(expected);
@@ -547,9 +543,8 @@ it.each(["title", "body", "tags"] as const)(
         ?.value,
     ).toBe(expected.title);
     expect(
-      container.querySelector<HTMLTextAreaElement>(
-        "textarea.markdown-source-field",
-      )?.value,
+      container.querySelector<HTMLTextAreaElement>('[aria-label="Note body"]')
+        ?.value,
     ).toBe(expected.body);
     expect(
       [...container.querySelectorAll('[aria-label="Tags"] span')].map(
@@ -943,4 +938,158 @@ it.each([
 
   expect(stored).toMatchObject({ title: "Release notes", slug, slugPending: false });
   expect(upserts().some((note) => note.finalizeSlug)).toBe(false);
+});
+
+function tab(label: string) {
+  return [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+    (button) => button.textContent === label,
+  )!;
+}
+
+it("opens a note ready to type in, with Edit and Preview beside it", async () => {
+  await render();
+
+  expect(tab("Edit").getAttribute("aria-selected")).toBe("true");
+  expect(tab("Preview").getAttribute("aria-selected")).toBe("false");
+  const body = container.querySelector<HTMLTextAreaElement>(
+    '[aria-label="Note body"]',
+  )!;
+  expect(body.tagName).toBe("TEXTAREA");
+  expect(body.value).toBe("Keep this text.");
+
+  await act(async () => tab("Preview").click());
+
+  expect(tab("Preview").getAttribute("aria-selected")).toBe("true");
+  expect(
+    container.querySelector('[aria-label="Note body"]'),
+  ).toBeNull();
+  expect(container.textContent).toContain("Keep this text.");
+});
+
+it("ticks a task in Preview and writes it back to the note", async () => {
+  stored = { ...stored, body: "- [ ] first\n- [x] second" };
+  await render();
+  await act(async () => tab("Preview").click());
+
+  const boxes = [
+    ...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+  ];
+  expect(boxes).toHaveLength(2);
+  expect(boxes[0]!.disabled).toBe(false);
+
+  await act(async () => boxes[0]!.click());
+
+  expect(stored.body).toBe("- [x] first\n- [x] second");
+});
+
+it("offers to reload or keep the note when it changed elsewhere", async () => {
+  vi.useFakeTimers();
+  const save = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args?: { note: NoteUpsert }) =>
+    command === "notes_upsert"
+      ? Promise.reject(new Error("note (conflict): updated elsewhere"))
+      : save(command, args),
+  );
+  await render();
+
+  const body = container.querySelector<HTMLTextAreaElement>(
+    '[aria-label="Note body"]',
+  )!;
+  act(() => typeInto(body, "Mine"));
+  await act(async () => vi.advanceTimersByTime(400));
+
+  const alert = container.querySelector<HTMLElement>('[role="alert"]')!;
+  expect(alert.textContent).toContain("This note was updated elsewhere.");
+  expect(alert.textContent).toContain("Reload latest");
+  expect(alert.textContent).toContain("Keep my version");
+
+  invoke.mockImplementation(save);
+  await act(async () =>
+    [...alert.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Keep my version")!
+      .click(),
+  );
+
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(stored.body).toBe("Mine");
+});
+
+it("pins a note from the editor and shows it in the list", async () => {
+  await render();
+  const pin = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Pin note"]',
+  )!;
+  expect(pin.getAttribute("aria-pressed")).toBe("false");
+
+  await act(async () => pin.click());
+
+  expect(stored.pinned).toBe(true);
+  expect(
+    container
+      .querySelector('[aria-label="Unpin note"]')
+      ?.getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(container.querySelector('[aria-label="Pinned"]')).not.toBeNull();
+});
+
+it("detaches a note from its project so it becomes global", async () => {
+  const save = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args?: { note: NoteUpsert }) => {
+    if (command !== "notes_upsert") return save(command, args);
+    if (args!.note.clearSourceCwd) {
+      stored = { ...stored, sourceCwd: undefined, updatedAt: stored.updatedAt + 1 };
+      return { ...stored };
+    }
+    return save(command, args);
+  });
+  await render();
+  expect(container.textContent).toContain("@note/plan");
+
+  const detach = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Detach note from project"]',
+  )!;
+
+  await act(async () => detach.click());
+
+  expect(stored.sourceCwd).toBeUndefined();
+  expect(
+    container.querySelector('[aria-label="Detach note from project"]'),
+  ).toBeNull();
+});
+
+it("adds a pasted image to the note's assets", async () => {
+  const save = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args?: unknown) => {
+    if (command === "notes_save_image_bytes") {
+      return {
+        name: "shot.png",
+        markdownPath: "/note-assets/note-project-test/9-shot.png",
+      };
+    }
+    return save(command, args);
+  });
+  vi.useFakeTimers();
+  await render();
+  const body = container.querySelector<HTMLTextAreaElement>(
+    '[aria-label="Note body"]',
+  )!;
+  const file = new File([new Uint8Array([1, 2, 3])], "shot.png", {
+    type: "image/png",
+  });
+  const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & {
+    clipboardData: { files: File[] };
+  };
+  Object.defineProperty(paste, "clipboardData", {
+    value: { files: [file] },
+  });
+
+  await act(async () => {
+    body.dispatchEvent(paste);
+  });
+  await act(async () => vi.advanceTimersByTime(400));
+
+  expect(paste.defaultPrevented).toBe(true);
+  expect(stored.body).toContain(
+    "![shot.png](/note-assets/note-project-test/9-shot.png)",
+  );
 });

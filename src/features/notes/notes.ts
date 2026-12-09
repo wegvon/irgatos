@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { fuzzyMatch } from "../../shared/lib/fuzzy";
 import type { ProjectFile } from "../../platform/tauri/fs";
 import type { RankedFile } from "../files/model/fileIndex";
+import type { NoteImageAsset } from "./noteImages";
 import { projectName } from "../../shared/lib/paths";
 import { looksLikeProject } from "../projects/model/recents";
 
@@ -14,6 +16,8 @@ export type Note = {
   title: string;
   body: string;
   tags: string[];
+  /** Kept at the top of the list however old the note is. */
+  pinned?: boolean;
   sourceSessionId?: string;
   sourceCwd?: string;
   /** Slug generated for a note created without a title; replaced once from its first real title. */
@@ -22,7 +26,7 @@ export type Note = {
   updatedAt: number;
 };
 
-export type NoteUpsert = {
+export type NoteUpsertInput = {
   id: string;
   title: string;
   body: string;
@@ -32,6 +36,36 @@ export type NoteUpsert = {
   sourceCwd?: string;
   /** Replace a pending slug from the title. Set once the title is done being typed; ignored unless the slug is pending. */
   finalizeSlug?: boolean;
+  /** Pin the note. Omitting it leaves an existing note's pin alone. */
+  pinned?: boolean;
+  /** The `updatedAt` this editor loaded; a save against a newer note is refused as a conflict. */
+  expectedUpdatedAt?: number;
+  /** Detach the note from its project. */
+  clearSourceCwd?: boolean;
+};
+
+export type NoteUpsert = NoteUpsertInput;
+
+/** A note body appended to by an Irgat or another window. */
+export type NoteAppendInput = {
+  id: string;
+  text: string;
+  heading?: string;
+  expectedUpdatedAt?: number;
+};
+
+export type NoteSearchInput = {
+  query?: string;
+  tag?: string;
+  project?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type NoteSearchPage = {
+  total: number;
+  offset: number;
+  notes: Note[];
 };
 
 /** Note chip shown in the composer and on the user turn in the thread. */
@@ -63,10 +97,18 @@ const MAX_TITLE = 200;
 export const MAX_NOTE_TAGS = 20;
 export const MAX_NOTE_TAG_LENGTH = 48;
 const MAX_NOTE_PICKER = 8;
-const NOTE_SLUG_RE = /(^|\s)@note\/([A-Za-z0-9_-]+)/g;
+const NOTE_SLUG_RE = /(^|[\s([{"'“”‘’<*_~])@note\/([A-Za-z0-9_-]+)/g;
+/** A note image the markdown points at, held in the app's data folder. */
+const NOTE_ASSET_REF_RE = /(\]\(\s*)(\/note-assets\/[^\s)]+)(\s*\))/g;
+const NOTES_TAURI_EVENT = "notes:changed";
 
 let cache: Note[] | null = null;
 let inflight: Promise<Note[]> | null = null;
+/**
+ * Bumped by every write. A list that started before a write must not put its
+ * older rows back into the cache, and must not be joined by later callers.
+ */
+let revision = 0;
 
 export function peekNotes(): Note[] | null {
   return cache;
@@ -74,20 +116,28 @@ export function peekNotes(): Note[] | null {
 
 export function invalidateNotes() {
   cache = null;
+  inflight = null;
+  revision += 1;
+}
+
+/** Cache out, listeners in: every window and surface reloads the note list. */
+function notesChanged() {
+  invalidateNotes();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+  }
 }
 
 export async function loadNotes(refresh = false): Promise<Note[]> {
   if (!refresh && cache) return cache;
   if (!refresh && inflight) return inflight;
 
+  const startedAt = revision;
   const promise = invoke<Note[]>("notes_list")
     .then((notes) => {
-      cache = notes;
+      // A save landed while this list was in flight, so its rows are stale.
+      if (startedAt === revision) cache = notes;
       return notes;
-    })
-    .catch(() => {
-      if (!cache) cache = [];
-      return cache;
     })
     .finally(() => {
       if (inflight === promise) inflight = null;
@@ -101,15 +151,82 @@ export async function getNote(id: string): Promise<Note | null> {
   return note;
 }
 
-export async function upsertNote(note: NoteUpsert): Promise<Note> {
+export async function upsertNote(note: NoteUpsertInput): Promise<Note> {
   const saved = await invoke<Note>("notes_upsert", { note });
-  cache = null;
+  notesChanged();
   return saved;
 }
 
 export async function deleteNote(id: string): Promise<void> {
   await invoke("notes_delete", { id });
-  cache = null;
+  notesChanged();
+}
+
+export async function appendNote(input: NoteAppendInput): Promise<Note> {
+  const saved = await invoke<Note>("notes_append", {
+    id: input.id,
+    text: input.text,
+    ...(input.heading ? { heading: input.heading } : {}),
+    ...(input.expectedUpdatedAt != null
+      ? { expectedUpdatedAt: input.expectedUpdatedAt }
+      : {}),
+  });
+  notesChanged();
+  return saved;
+}
+
+export async function searchNotes(
+  input: NoteSearchInput = {},
+): Promise<NoteSearchPage> {
+  return invoke<NoteSearchPage>("notes_search", {
+    query: input.query ?? null,
+    tag: input.tag ?? null,
+    project: input.project ?? null,
+    limit: input.limit ?? null,
+    offset: input.offset ?? null,
+  });
+}
+
+/** Saves a pasted clipboard image, which has no file on disk to copy from. */
+export async function saveNoteImageBytes(
+  noteId: string,
+  bytes: Uint8Array,
+  extension: string,
+  alt?: string,
+): Promise<NoteImageAsset> {
+  return invoke<NoteImageAsset>("notes_save_image_bytes", {
+    noteId,
+    bytes: Array.from(bytes),
+    extension,
+    ...(alt ? { alt } : {}),
+  });
+}
+
+/**
+ * Every note write, from this window or another, from an Irgat or a habit run.
+ * Tauri emits `notes:changed` for the Rust-side writes; the window event covers
+ * this window's own, so a listener reacts to both but only once per source.
+ */
+export function subscribeNotesChanged(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener(NOTES_CHANGED_EVENT, onChange);
+  let disposed = false;
+  let unlisten: (() => void) | undefined;
+  try {
+    void listen(NOTES_TAURI_EVENT, () => onChange())
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+  } catch {
+    // Outside Tauri there is no native event to listen to.
+  }
+  return () => {
+    disposed = true;
+    window.removeEventListener(NOTES_CHANGED_EVENT, onChange);
+    unlisten?.();
+  };
 }
 
 export async function createNote(input: {
@@ -381,19 +498,59 @@ export type AddNoteToChatRequest = {
   card: NoteComposerCard;
   /** An open chat to add it to; a new chat when absent. */
   targetSessionId?: string;
+  /** An Irgat to hand it to, opened or not. */
+  targetIrgatId?: string;
 };
 
-export function requestAddNoteToChat(note: Note, targetSessionId?: string) {
+export function requestAddNoteToChat(
+  note: Note,
+  target?: string | { sessionId?: string; irgatId?: string },
+) {
   if (typeof window === "undefined") return;
   if (!note.body.replace(/\r\n?/g, "\n").trim()) return;
+  const sessionId = typeof target === "string" ? target : target?.sessionId;
+  const irgatId = typeof target === "string" ? undefined : target?.irgatId;
   window.dispatchEvent(
     new CustomEvent<AddNoteToChatRequest>(ADD_NOTE_TO_CHAT_EVENT, {
       detail: {
         card: noteComposerCard(note),
-        ...(targetSessionId ? { targetSessionId } : {}),
+        ...(sessionId ? { targetSessionId: sessionId } : {}),
+        ...(irgatId ? { targetIrgatId: irgatId } : {}),
       },
     }),
   );
+}
+
+/**
+ * Replaces note image references with the real local file paths, so an Irgat
+ * handed the note can open its screenshots instead of reading a URL that only
+ * the app knows. Assets that no longer exist keep their reference.
+ */
+export async function resolveNotePromptAssets(text: string): Promise<string> {
+  if (!text.includes("/note-assets/")) return text;
+  const assets = new Set<string>();
+  NOTE_ASSET_REF_RE.lastIndex = 0;
+  for (const match of text.matchAll(NOTE_ASSET_REF_RE)) {
+    const asset = match[2];
+    if (asset) assets.add(asset);
+  }
+  if (assets.size === 0) return text;
+  const paths = new Map<string, string>();
+  await Promise.all(
+    [...assets].map(async (asset) => {
+      try {
+        const path = await invoke<string>("notes_image_path", { asset });
+        if (path) paths.set(asset, path);
+      } catch {
+        // The image was deleted with its note; the reference stays as it was.
+      }
+    }),
+  );
+  if (paths.size === 0) return text;
+  return text.replace(NOTE_ASSET_REF_RE, (whole, open, asset, close) => {
+    const path = paths.get(asset);
+    return path ? `${open}${path}${close}` : whole;
+  });
 }
 
 export function composeNoteMessage(

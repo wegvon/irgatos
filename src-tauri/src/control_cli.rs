@@ -85,7 +85,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 98] = [
+const APP_ACTIONS: [&str; 101] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -150,8 +150,11 @@ const APP_ACTIONS: [&str; 98] = [
     "folders.list",
     "folders.move",
     "notes.list",
+    "notes.search",
     "notes.read",
     "notes.write",
+    "notes.append",
+    "notes.delete",
     "kanban.list",
     "kanban.add",
     "kanban.update",
@@ -186,10 +189,10 @@ const APP_ACTIONS: [&str; 98] = [
     "chat.card",
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
-code.search, browser.*, mail.*, feed.*, secrets.*, tools.* and servers.* are
-the exceptions: they work during any agent turn started in Irgatos. The mail
-actions work in a habit too, so a 24/7 Irgat can watch a mailbox; none of
-them can send.
+code.search, browser.*, mail.*, feed.*, secrets.*, tools.*, servers.* and
+notes.* are the exceptions: they work during any agent turn started in
+Irgatos. The mail and notes actions work in a habit too, so a 24/7 Irgat can
+watch a mailbox and keep its notes; none of the mail actions can send.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -572,13 +575,41 @@ Actions:
   folders.list   {}  Folders in your current project.
   folders.move   {"sessionId":"...","folderId":"..."}
                   Or use "newFolderName":"Research" to create a folder.
-  notes.list     {"limit":30,"offset":0}  Titles and short previews only.
-  notes.read     {"id":"..."}  Full body of one note.
-  notes.write    {"title":"Plan","body":"Markdown","tags":["work"]}
+  notes.list     {"limit":30,"offset":0,"project":"...","tag":"idea","query":"word"}
+                  The newest notes first, pinned ones above the rest: id, slug,
+                  title, a short preview, tags, pinned, the project and
+                  updatedAt. query, tag and project narrow the list. limit is
+                  1-100 (default 30). Works in a habit too, so a 24/7 Irgat
+                  keeps its notes without a window.
+  notes.search   {"query":"fatura","project":"...","tag":"finance","limit":20}
+                  Notes whose title, body or tags match the words, in the same
+                  rows notes.list returns. Turkish letters fold, so sifreler
+                  finds Şifreler. limit is 1-100 (default 20); offset pages
+                  the list. Works in a habit too.
+  notes.read     {"id":"..."} or {"slug":"sifreler"}
+                  Full body of one note, plus assetPaths: the images it shows,
+                  as absolute paths you may open. A chat may hand you
+                  @note/<slug> instead of the ID. Works in a habit too.
+  notes.write    {"title":"Plan","body":"Markdown","tags":["work"],
+                  "project":"<path or name>","pinned":true}
                   Create a note linked to this session and project. Omit title
                   to derive it from the body. Use {"id":"...","body":"..."}
-                  to edit an existing note; title and tags are also optional.
-                  Omitted fields stay unchanged. Reuse --request-id on retries.
+                  to edit an existing note; title, tags, project and pinned are
+                  also optional, and omitted fields stay unchanged. project
+                  takes the project's path, or the name of the project this
+                  chat works in. expectedUpdatedAt refuses the save when the
+                  note changed since you read it, instead of overwriting what
+                  was written. Reuse --request-id on retries: one request ID
+                  writes once. Secrets in title, body or tags are redacted
+                  before they are saved. Works in a habit too.
+  notes.append   {"id":"...","text":"...","heading":"Notlar"}
+                  Add a section to the end of an existing note, atomically,
+                  leaving what is already there untouched. heading is optional.
+                  expectedUpdatedAt refuses the append when the note changed.
+                  Secrets are redacted. Works in a habit too.
+  notes.delete   {"id":"..."}
+                  Delete a note you created. Never one the user wrote by hand:
+                  ask them to delete a personal note. Works in a habit too.
   kanban.list    {}  The user's Kanban boards: columns, cards (id, title,
                   notes preview, labels) and each card's linked session. An
                   Irgat gets every project it works on; add "project" for one.

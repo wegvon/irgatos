@@ -464,9 +464,18 @@ function NoteAssetImage({
   ...props
 }: Omit<MarkdownImageProps, "src" | "node"> & { asset: string }) {
   const [src, setSrc] = useState(() => noteImageSrcCache.get(asset));
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (src) return;
+    // The element may be reused for another asset as the markdown changes;
+    // its src has to follow the prop, not the previous note's image.
+    const known = noteImageSrcCache.get(asset);
+    setFailed(false);
+    if (known) {
+      setSrc(known);
+      return;
+    }
+    setSrc(undefined);
     let cancelled = false;
     void invoke<string>("notes_image_path", { asset })
       .then((path) => {
@@ -474,11 +483,30 @@ function NoteAssetImage({
         noteImageSrcCache.set(asset, next);
         if (!cancelled) setSrc(next);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [asset, src]);
+  }, [asset]);
+
+  if (failed) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-md bg-content/5 px-1.5 py-0.5 text-[11px] text-content/45"
+        data-note-image={asset}
+      >
+        Image unavailable
+      </span>
+    );
+  }
+
+  if (!src) {
+    // Until the path resolves there is nothing worth showing, and an <img>
+    // without a src paints a broken-image glyph.
+    return <span data-note-image={asset} aria-hidden="true" />;
+  }
 
   return (
     <img
@@ -488,6 +516,10 @@ function NoteAssetImage({
       data-note-image={asset}
       draggable={false}
       loading="lazy"
+      onError={(event) => {
+        props.onError?.(event);
+        setFailed(true);
+      }}
     />
   );
 }
@@ -526,10 +558,27 @@ function MarkdownImage({
   return <InboxMedia src={url} alt={alt} />;
 }
 
+/** Set where the document is the user's own, so its task list can be ticked. */
+const InteractiveTasksContext = createContext(false);
+
+function MarkdownTaskInput({
+  type,
+  node: _node,
+  ...props
+}: ComponentProps<"input"> & { node?: unknown }) {
+  const interactive = useContext(InteractiveTasksContext);
+  if (type !== "checkbox" || !interactive) {
+    return <input type={type} {...props} />;
+  }
+  // The box belongs to the note body; the editor writes the tick back as `[x]`.
+  return <input {...props} type="checkbox" disabled={false} onChange={() => {}} />;
+}
+
 const MARKDOWN_COMPONENTS = {
   a: MarkdownLink,
   code: MarkdownCode,
   img: MarkdownImage,
+  input: MarkdownTaskInput,
 } satisfies Components;
 
 /**
@@ -568,6 +617,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   allowRemoteMedia,
   localMedia,
   hardBreaks,
+  interactiveTasks,
 }: {
   text: string;
   streaming?: boolean;
@@ -581,6 +631,8 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   localMedia?: boolean;
   /** Show a newline inside a block as a line break, as a document does (#591). */
   hardBreaks?: boolean;
+  /** A note's own markdown: its task boxes can be ticked by clicking them. */
+  interactiveTasks?: boolean;
 }) {
   const [fileMenu, setFileMenu] = useState<FileLinkMenu | null>(null);
   const [fileActionError, setFileActionError] = useState<string | null>(null);
@@ -677,7 +729,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
     <RemoteMediaContext.Provider value={remoteMedia}>
       <LocalMediaContext.Provider value={!!localMedia}>
         <FileOpenContext.Provider value={fileOpen}>
-          <>
+          <InteractiveTasksContext.Provider value={!!interactiveTasks}>
             <MarkdownFadeContext.Provider value={fading}>
               {/* Streamdown takes no style; a contents box passes the fade timing down. */}
               <div className="contents" style={fadeStyle}>
@@ -714,7 +766,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
                 onDismiss={() => setFileActionError(null)}
               />
             ) : null}
-          </>
+          </InteractiveTasksContext.Provider>
         </FileOpenContext.Provider>
       </LocalMediaContext.Provider>
     </RemoteMediaContext.Provider>

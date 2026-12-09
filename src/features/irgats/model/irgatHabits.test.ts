@@ -520,6 +520,24 @@ describe("look-only habits", () => {
     ).toBe("deny");
   });
 
+  it("lets a look-only habit search the notes, never write them", () => {
+    for (const action of ["notes.list", "notes.search", "notes.read"])
+      expect(READ_ONLY_APP_ACTIONS.has(action)).toBe(true);
+    expect(READ_ONLY_APP_ACTIONS.has("notes.write")).toBe(false);
+    expect(READ_ONLY_APP_ACTIONS.has("notes.append")).toBe(false);
+    expect(READ_ONLY_APP_ACTIONS.has("notes.delete")).toBe(false);
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app notes.search --json '{\"query\":\"fatura\"}'"),
+      ),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app notes.search --json '{}'; notes.delete"),
+      ),
+    ).toBe("deny");
+  });
+
   it("keeps the flag in habits.json and says so in the run", () => {
     const looking = habit({ readOnly: true });
     expect(parseHabits(serializeHabits([looking]))).toEqual([looking]);

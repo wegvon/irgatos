@@ -571,6 +571,7 @@ import {
   ADD_NOTE_TO_CHAT_EVENT,
   appendNoteReference,
   loadNotes,
+  resolveNotePromptAssets,
   type AddNoteToChatRequest,
   type NoteComposerCard,
 } from "../features/notes";
@@ -1722,7 +1723,10 @@ function Workspace({
   );
 
   useEffect(() => {
-    if (!notesEnabled) setNotesViewOpen(false);
+    if (notesEnabled) return;
+    setNotesViewOpen(false);
+    // Turning Notes off must not leave an empty dock behind.
+    undockSurfaceNow("notes");
   }, [notesEnabled]);
 
   useEffect(
@@ -2057,12 +2061,20 @@ function Workspace({
   const dockTerminalAllowed = canOpenDockTerminal(currentViewDock);
   const currentProjectDock = findProjectTerminal(projectTerminals, dockPath);
   const dockVisible = !!currentProjectDock?.open;
+  // Notes docked beside a chat need the same 1-click targets as the overlay.
+  const notesChatTargetsActive = notesViewOpen || dockedSurfaces.has("notes");
   const noteChatTargets = useMemo(() => {
-    if (!notesViewOpen) return [];
+    if (!notesChatTargetsActive) return [];
     return openNoteChatTargets({
       sessions,
       tabs,
       activeTabId,
+      irgats: listIrgats().map((irgat) => ({
+        id: irgat.id,
+        name: irgat.name,
+        sessionId: irgat.sessionId,
+        cwd: irgat.projects[0],
+      })),
       ...(irgatViewId
         ? {
             irgat: {
@@ -2072,7 +2084,13 @@ function Workspace({
           }
         : {}),
     });
-  }, [notesViewOpen, irgatViewId, sessions, tabs, activeTabId]);
+  }, [
+    notesChatTargetsActive,
+    irgatViewId,
+    sessions,
+    tabs,
+    activeTabId,
+  ]);
   const activeTabSessionIds = activeTab ? leafIds(activeTab.layout) : [];
   const activeLinkedWorkItemPanel = activeTab
     ? (linkedWorkItemPanels.get(activeTab.focusedId) ??
@@ -3900,20 +3918,6 @@ function Workspace({
     [closeIrgatView, focusOpenSession],
   );
 
-  useEffect(() => {
-    const onAdd = (event: Event) => {
-      const request = (event as CustomEvent<AddNoteToChatRequest>).detail;
-      if (!request?.card?.id) return;
-      if (
-        request.targetSessionId &&
-        addNoteToOpenChat(request.card, request.targetSessionId)
-      )
-        return;
-      onAddNoteToChat(request.card);
-    };
-    window.addEventListener(ADD_NOTE_TO_CHAT_EVENT, onAdd);
-    return () => window.removeEventListener(ADD_NOTE_TO_CHAT_EVENT, onAdd);
-  }, [addNoteToOpenChat, onAddNoteToChat]);
 
   const replaceBlankPaneWithSession = useCallback((session: Session) =>
                                                     replaceBlankPane(
@@ -4182,6 +4186,63 @@ function Workspace({
     },
     [cancelWorkspaceNavigation, setFleetViewOpen, ensureOpenSession],
   );
+
+  /**
+   * Hands a note to any of the user's Irgats: its chat opens, and the note
+   * lands in the composer with its image paths resolved.
+   */
+  const addNoteToIrgat = useCallback(
+    async (card: NoteComposerCard, irgatId: string) => {
+      await onOpenIrgat(irgatId);
+      const sessionId = findIrgat(irgatId)?.sessionId;
+      if (!sessionId) return false;
+      const text = appendNoteReference("", card.title, card.body);
+      if (!requestInsertIntoChat(sessionId, text)) {
+        setComposerDraft(
+          sessionId,
+          appendComposerInsert(getComposerDraft(sessionId) ?? "", text),
+        );
+      }
+      setComposerFocusToken((token) => token + 1);
+      return true;
+    },
+    [onOpenIrgat],
+  );
+
+  useEffect(() => {
+    const onAdd = (event: Event) => {
+      const request = (event as CustomEvent<AddNoteToChatRequest>).detail;
+      if (!request?.card?.id) return;
+      void (async () => {
+        // An Irgat reads files, so it gets the real path of each image.
+        const card: NoteComposerCard = {
+          ...request.card,
+          body: await resolveNotePromptAssets(request.card.body),
+        };
+        if (
+          request.targetIrgatId &&
+          (await addNoteToIrgat(card, request.targetIrgatId))
+        ) {
+          return;
+        }
+        if (
+          request.targetSessionId &&
+          addNoteToOpenChat(card, request.targetSessionId)
+        ) {
+          return;
+        }
+        // A note picked for an Irgat's chat that has since closed still
+        // belongs to that Irgat, not to a fresh chat.
+        const owner = request.targetSessionId
+          ? irgatForSession(request.targetSessionId)
+          : undefined;
+        if (owner && (await addNoteToIrgat(card, owner.id))) return;
+        onAddNoteToChat(card);
+      })();
+    };
+    window.addEventListener(ADD_NOTE_TO_CHAT_EVENT, onAdd);
+    return () => window.removeEventListener(ADD_NOTE_TO_CHAT_EVENT, onAdd);
+  }, [addNoteToOpenChat, addNoteToIrgat, onAddNoteToChat]);
 
   const onSelectProviderAccount = useCallback(
     (provider: ProviderAccountProvider, accountId: string, sessionId?: string) =>
@@ -10652,6 +10713,7 @@ function Workspace({
                     return notesEnabled ? (
                       <NotesView
                         besideRail
+                        docked
                         cwd={projectCwd}
                         chatTargets={noteChatTargets}
                         recents={recents}

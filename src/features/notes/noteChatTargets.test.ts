@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../sessions/model/session";
 import type { LayoutNode } from "../workspace/model/layout";
-import { noteChatPlacement, openNoteChatTargets } from "./noteChatTargets";
+import {
+  noteChatPlacement,
+  noteChatTargetKey,
+  openNoteChatTargets,
+} from "./noteChatTargets";
 
 type TargetSession = Parameters<
   typeof openNoteChatTargets
@@ -55,12 +59,12 @@ describe("openNoteChatTargets", () => {
       "other",
     ]);
     expect(targets[0]).toEqual({
+      kind: "chat",
       sessionId: "right",
       title: "Fix login",
       harness: "codex",
       model: "GPT-5.5",
       project: "Edefyn",
-      irgat: false,
       current: true,
     });
     expect(targets[1]).toMatchObject({ title: "left", current: false });
@@ -82,12 +86,12 @@ describe("openNoteChatTargets", () => {
       targets.map((target) => [
         target.sessionId,
         target.title,
-        target.irgat,
+        target.kind,
         target.current,
       ]),
     ).toEqual([
-      ["chat", "Captain", true, true],
-      ["tab", "tab", false, false],
+      ["chat", "Captain", "irgat", true],
+      ["tab", "tab", "chat", false],
     ]);
   });
 
@@ -99,7 +103,73 @@ describe("openNoteChatTargets", () => {
       irgat: { sessionId: "chat", name: "  " },
     });
 
-    expect(target).toMatchObject({ title: "New session", irgat: true });
+    expect(target).toMatchObject({ title: "New session", kind: "irgat" });
+  });
+
+  it("lists every Irgat, including the ones with no chat open yet", () => {
+    const targets = openNoteChatTargets({
+      sessions: [],
+      tabs: [],
+      activeTabId: "",
+      irgats: [
+        { id: "boss", name: "Captain", cwd: "/work/Edefyn" },
+        { id: "scout", name: "  ", cwd: "~" },
+      ],
+    });
+
+    expect(targets).toEqual([
+      {
+        kind: "irgat",
+        irgatId: "boss",
+        title: "Captain",
+        project: "Edefyn",
+        current: false,
+      },
+      {
+        kind: "irgat",
+        irgatId: "scout",
+        title: "Irgat",
+        project: null,
+        current: false,
+      },
+    ]);
+    expect(targets.map(noteChatTargetKey)).toEqual(["irgat:boss", "irgat:scout"]);
+  });
+
+  it("hands an Irgat's open chat to the Irgat instead of listing it twice", () => {
+    const targets = openNoteChatTargets({
+      sessions: [session("boss-chat", { title: "claude" })],
+      tabs: [{ id: "t", layout: leaf("boss-chat"), focusedId: "boss-chat" }],
+      activeTabId: "t",
+      irgats: [{ id: "boss", name: "Captain", sessionId: "boss-chat" }],
+    });
+
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toMatchObject({
+      kind: "irgat",
+      irgatId: "boss",
+      sessionId: "boss-chat",
+      title: "Captain",
+      project: "Edefyn",
+      current: true,
+    });
+    expect(noteChatTargetKey(targets[0]!)).toBe("irgat:boss");
+  });
+
+  it("still lists an Irgat whose saved chat is no longer open", () => {
+    const targets = openNoteChatTargets({
+      sessions: [],
+      tabs: [],
+      activeTabId: "",
+      irgats: [{ id: "scout", name: "Scout", sessionId: "gone" }],
+    });
+
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toMatchObject({
+      kind: "irgat",
+      irgatId: "scout",
+      project: null,
+    });
   });
 
   it("skips inbox asks, orchestration workers, editor panes and repeats", () => {
