@@ -132,7 +132,7 @@ it("writes settled turns and habit reports, skipping reactions and failures", as
   const [, report] = invoke.mock.calls.find(([command]) => command === "memory_bear_ingest")!;
   expect(report.messages).toEqual([
     expect.objectContaining({
-      role: "assistant",
+      role: "user",
       content: 'Report from my habit "CI check":\nTwo jobs are red',
     }),
   ]);

@@ -328,16 +328,20 @@ export async function ingestIrgatTurn(args: {
     const reply = args.toolSummary?.trim()
       ? `${args.assistantText.trim()}\n\n(Tools used: ${args.toolSummary.trim()})`
       : args.assistantText.trim();
+    // MemoryBear only queues extraction tasks for `user` messages, so a
+    // standalone habit or wake-up report goes as a `user` entry instead of
+    // being dropped with 0 queued tasks.
+    const hasUser = !!user && !user.startsWith("/");
     await ingestMemoryBear({
       irgatId: args.irgatId,
       irgatName: args.irgatName,
       conversationId: args.sessionId,
-      messages: [
-        ...(user && !user.startsWith("/")
-          ? [{ role: "user" as const, content: user, dialogAt: now }]
-          : []),
-        { role: "assistant", content: reply, dialogAt: now },
-      ],
+      messages: hasUser
+        ? [
+            { role: "user", content: user, dialogAt: now },
+            { role: "assistant", content: reply, dialogAt: now },
+          ]
+        : [{ role: "user", content: reply, dialogAt: now }],
     });
   } catch {
     // Memory is best effort; the chat already has the turn.
