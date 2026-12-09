@@ -10,6 +10,8 @@ import {
   LoaderCircle,
   Mail,
   MessageSquare,
+  PenLine,
+  Plus,
   RefreshCw,
   Search,
   Send,
@@ -18,6 +20,16 @@ import {
   X,
 } from "../../../shared/ui/icons";
 import { recordOutsideActions } from "../../irgats/model/outsideActions";
+import {
+  findIrgat,
+  irgatCanAccessMailbox,
+  irgatForSession,
+  irgatLook,
+  listIrgats,
+  subscribeIrgats,
+} from "../../irgats/model/irgat";
+import { mainIrgatId } from "../../irgats/model/mainIrgat";
+import { addTask } from "../../irgats/model/irgatTasks";
 import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
@@ -31,6 +43,8 @@ import {
   accountLabel,
   GOG_SETUP_STEPS,
   clearLocalMailDraft,
+  composeMailDraft,
+  deleteMailDraft,
   executorAccountsUrl,
   getLocalMailDraft,
   gogSignInCommand,
@@ -47,6 +61,7 @@ import {
   modifyMailThread,
   needsReconnect,
   neighbourOf,
+  replyAllCc,
   restoreRow,
   saveMailDraft,
   saveMailSettings,
@@ -54,6 +69,7 @@ import {
   senderName,
   setLocalMailDraft,
   type MailAccount,
+  type MailDraft,
   type MailFolderId,
   type MailRow,
   type MailSettings,
@@ -69,7 +85,21 @@ export type MailAskRequest = {
   text: string;
   /** A chat already working on this thread; the text goes to it. */
   sessionId?: string;
+  /** The Irgat that should own a new chat about this thread. */
+  irgatId?: string;
 };
+
+/** A mail Fleet or another page asks Mail to open. */
+export type MailOpenTarget = {
+  account: string;
+  threadId?: string;
+  folder?: MailFolderId;
+  /** Changes with every request, so the page jumps once per click. */
+  nonce: number;
+};
+
+/** One Irgat as the mail page picks it. */
+type IrgatChoice = { id: string; name: string };
 
 export type MailChat = {
   title: string;
@@ -95,6 +125,8 @@ type Props = {
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
   onToggleSidebar?: () => void;
+  /** A draft or thread another page asked Mail to open. */
+  openTarget?: MailOpenTarget | null;
 };
 
 const message = (error: unknown) =>
@@ -116,6 +148,31 @@ const UNDO_MS = 8000;
 
 /** Under this width — a docked column, a split pane — one pane at a time. */
 const NARROW_MAIL_WIDTH = 680;
+
+/** The three ways the reply box can answer a thread. */
+type MailReplyMode = "reply" | "replyAll" | "forward";
+
+const REPLY_MODES: readonly MailReplyMode[] = ["reply", "replyAll", "forward"];
+
+const MODE_LABEL: Record<MailReplyMode, string> = {
+  reply: "Reply",
+  replyAll: "Reply All",
+  forward: "Forward",
+};
+
+const MODE_TITLE: Record<MailReplyMode, string> = {
+  reply: "Reply",
+  replyAll: "Reply all",
+  forward: "Forward",
+};
+
+/** What an Irgat reads first about a mail the user filed as its task. */
+function mailTaskNote(thread: MailThread): string {
+  const latest = thread.messages[thread.messages.length - 1];
+  if (!latest) return `Draft: ${thread.subject}`;
+  const gist = latest.body.replace(/\s+/g, " ").trim().slice(0, 160);
+  return `From ${senderName(latest.from)}: ${gist}`;
+}
 
 /** A thread reloaded on focus costs a Gmail call; a docked window focuses a lot. */
 const FOCUS_REFRESH_MS = 15_000;
@@ -145,6 +202,15 @@ let rememberedLabel = "";
 /** "" shows every account. */
 let rememberedAccount = "";
 let rememberedSelection: Selection | null = null;
+/** The Irgat the last new chat was started with; null until one is picked. */
+let rememberedIrgat: string | null = null;
+
+/** The Irgats a mail chat can belong to, as the picker lists them. */
+const irgatChoices = (): IrgatChoice[] =>
+  listIrgats().map((irgat) => ({ id: irgat.id, name: irgatLook(irgat).name }));
+
+/** Asistan when there is one, else the first Irgat, else a quick chat. */
+const defaultIrgatId = () => mainIrgatId() ?? listIrgats()[0]?.id ?? "";
 
 export function MailView({
   besideRail = false,
@@ -155,6 +221,7 @@ export function MailView({
   onOpenSession,
   onClose,
   onToggleSidebar,
+  openTarget = null,
 }: Props) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -184,6 +251,13 @@ export function MailView({
   );
   const [trashNotice, setTrashNotice] = useState<TrashNotice | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** The Irgats a new mail chat may belong to, kept current with the roster. */
+  const [irgats, setIrgats] = useState<IrgatChoice[]>(irgatChoices);
+  const [pickedIrgat, setPickedIrgat] = useState<string>(
+    () => rememberedIrgat ?? defaultIrgatId(),
+  );
+  /** Compose takes the right pane, in place of an open thread. */
+  const [composing, setComposing] = useState(false);
   /** True while the open thread is saving, sending or archiving: the list's
    *  shortcuts would act on a mail the user is still working in. */
   const detailBusyRef = useRef(false);
@@ -233,6 +307,41 @@ export function MailView({
     rememberedAccount = account;
     rememberedSelection = selected;
   }, [folder, label, account, selected]);
+
+  // Starting, renaming or removing an Irgat shows in the picker at once.
+  useEffect(
+    () => subscribeIrgats(() => setIrgats(irgatChoices())),
+    [],
+  );
+
+  useEffect(() => {
+    rememberedIrgat = pickedIrgat;
+  }, [pickedIrgat]);
+
+  // A picked Irgat that was removed gives way to Asistan, or the first one.
+  useEffect(() => {
+    if (pickedIrgat && !irgats.some((irgat) => irgat.id === pickedIrgat))
+      setPickedIrgat(defaultIrgatId());
+  }, [irgats, pickedIrgat]);
+
+  // Fleet's "Open in Mail" jumps straight to its draft or thread.
+  useEffect(() => {
+    if (!openTarget) return;
+    setComposing(false);
+    setEditingSettings(false);
+    setSearch("");
+    setAppliedSearch("");
+    setLabel("");
+    setAccount(openTarget.account);
+    setFolder(
+      openTarget.folder ?? (openTarget.threadId ? "all" : "drafts"),
+    );
+    setSelected(
+      openTarget.threadId
+        ? { account: openTarget.account, id: openTarget.threadId }
+        : null,
+    );
+  }, [openTarget]);
 
   // The labels of the account in view (all accounts' when none is picked).
   useEffect(() => {
@@ -528,6 +637,16 @@ export function MailView({
       {connected ? (
         <div className="flex items-center gap-1 px-2">
           <IconAction
+            label="Compose a new mail"
+            active={composing}
+            onClick={() => {
+              setComposing((open) => !open);
+              setEditingSettings(false);
+            }}
+          >
+            <PenLine className="size-3.5" strokeWidth={1.75} />
+          </IconAction>
+          <IconAction
             label="Refresh"
             onClick={() => void loadAccounts(true)}
             disabled={refreshing}
@@ -755,7 +874,10 @@ export function MailView({
             active={
               thread.id === selected?.id && thread.account === selected.account
             }
-            onSelect={() => setSelected({ account: thread.account, id: thread.id })}
+            onSelect={() => {
+              setComposing(false);
+              setSelected({ account: thread.account, id: thread.id });
+            }}
           />
         ))}
         {hasMore ? (
@@ -779,13 +901,29 @@ export function MailView({
     </div>
   );
 
-  const detail = selected ? (
+  const composeAccount =
+    account || accounts?.[0]?.id || settings.gog.accounts[0]?.id || "";
+  const detail = composing ? (
+    <ComposePane
+      key="compose"
+      accounts={accounts ?? settings.gog.accounts}
+      account={composeAccount}
+      onClose={() => setComposing(false)}
+      onDone={() => {
+        setComposing(false);
+        void loadRef.current();
+      }}
+    />
+  ) : selected ? (
     <ThreadDetail
       key={rowKey(selected.account, selected.id)}
       account={selected.account}
       accountEmail={(accounts?.length ?? 0) > 1 ? emailOf(selected.account) : ""}
       myAddresses={myAddresses}
       threadId={selected.id}
+      irgats={irgats}
+      pickedIrgat={pickedIrgat}
+      onPickIrgat={setPickedIrgat}
       describeChat={describeChat}
       onLoadChat={onLoadChat}
       onAsk={onAsk}
@@ -814,7 +952,7 @@ export function MailView({
     <Shell header={header} rootRef={setRootEl}>
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Docked, one of the two panes fills the column; wider, both do. */}
-        {narrow && selected ? null : list}
+        {narrow && (selected || composing) ? null : list}
         {detail}
       </div>
     </Shell>
@@ -1295,6 +1433,9 @@ function ThreadDetail({
   accountEmail,
   myAddresses,
   threadId,
+  irgats,
+  pickedIrgat,
+  onPickIrgat,
   describeChat,
   onLoadChat,
   onAsk,
@@ -1313,6 +1454,11 @@ function ThreadDetail({
    *  them reads as theirs. */
   myAddresses: string[];
   threadId: string;
+  /** The Irgats a new chat or a task can belong to. */
+  irgats: readonly IrgatChoice[];
+  /** The Irgat a new chat about this thread starts with; "" is a quick chat. */
+  pickedIrgat: string;
+  onPickIrgat: (irgatId: string) => void;
   describeChat: (sessionId: string) => MailChat | undefined;
   onLoadChat: (sessionId: string) => void;
   onAsk: (request: MailAskRequest) => Promise<string>;
@@ -1345,12 +1491,29 @@ function ThreadDetail({
     () => !!getLocalMailDraft(account, threadId)?.askText,
   );
   const [busy, setBusy] = useState<
-    "save" | "send" | "archive" | "ask" | "unread" | null
+    "save" | "send" | "archive" | "ask" | "unread" | "discard" | "task" | null
   >(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   /** The send waits on this: nothing is saved or sent before the user says so. */
   const [confirmSend, setConfirmSend] = useState(false);
+  /** Reply, reply to everyone, or forward the thread. */
+  const [mode, setMode] = useState<MailReplyMode>("reply");
+  const [cc, setCc] = useState("");
+  const [showCc, setShowCc] = useState(false);
+  const [forwardTo, setForwardTo] = useState("");
+  /** A draft-only thread is edited here: its own To, Cc and subject. */
+  const [draftTo, setDraftTo] = useState("");
+  const [draftCc, setDraftCc] = useState("");
+  const [draftSubject, setDraftSubject] = useState("");
+  const [fieldsDirty, setFieldsDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  /** The inline "+ Task" row, and what came of its Add task. */
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [taskIrgat, setTaskIrgat] = useState("");
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskNote, setTaskNote] = useState("");
+  const [taskNotice, setTaskNotice] = useState<string | null>(null);
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
   const onSentRef = useRef(onSent);
@@ -1359,6 +1522,10 @@ function ThreadDetail({
   onBusyRef.current = onBusy;
   const replyDirtyRef = useRef(replyDirty);
   replyDirtyRef.current = replyDirty;
+  const fieldsDirtyRef = useRef(fieldsDirty);
+  fieldsDirtyRef.current = fieldsDirty;
+  const ccRef = useRef(cc);
+  ccRef.current = cc;
   const askEditedRef = useRef(askEdited);
   askEditedRef.current = askEdited;
   /** The newest reload; an answer to an older one is dropped. */
@@ -1373,6 +1540,8 @@ function ThreadDetail({
   const scrolledThread = useRef<string | null>(null);
 
   const draft = thread?.drafts[thread.drafts.length - 1];
+  /** A thread Gmail only holds a draft in: the user writes its lines here. */
+  const draftOnly = !!thread && thread.messages.length === 0 && !!draft;
 
   useEffect(() => {
     mounted.current = true;
@@ -1410,8 +1579,18 @@ function ThreadDetail({
       setChats(sessions);
       setError(null);
       // Never overwrite what the user typed, or the box a send just emptied.
-      if (!replyDirtyRef.current && !keepReply.current)
-        setReply(next.drafts[next.drafts.length - 1]?.body ?? "");
+      if (!replyDirtyRef.current && !keepReply.current) {
+        const newest = next.drafts[next.drafts.length - 1];
+        setReply(newest?.body ?? "");
+        // A draft-only thread is edited in its own To, Cc and subject.
+        if (!fieldsDirtyRef.current) {
+          setDraftTo(newest?.to ?? "");
+          setDraftCc(newest?.cc ?? "");
+          setDraftSubject(newest?.subject ?? "");
+        }
+        // A reply-all an agent saved keeps its copies when it is edited here.
+        if (!ccRef.current.trim() && newest?.cc) setCc(newest.cc);
+      }
       // The agent's box only starts with the standing request when this
       // thread has no chat yet.
       if (!askEditedRef.current)
@@ -1480,21 +1659,48 @@ function ThreadDetail({
     }
   };
 
+  /** Puts `saved` where the thread's drafts are, newest last. */
+  const keepDraft = (saved: MailDraft) =>
+    setThread((current) =>
+      current
+        ? {
+            ...current,
+            drafts: [...current.drafts.filter((d) => d.id !== saved.id), saved],
+          }
+        : current,
+    );
+
+  /** The lines a reply, a reply-all, a forward or a draft edit carries. */
+  const draftOptions = () => {
+    const copied = cc.trim() ? { cc } : {};
+    if (draftOnly)
+      return {
+        ...(draftCc.trim() ? { cc: draftCc } : {}),
+        ...(draft ? { draftId: draft.id } : {}),
+        to: draftTo,
+        subject: draftSubject,
+      };
+    if (mode === "forward") return { ...copied, forwardTo };
+    if (mode === "replyAll") return { ...copied, replyAll: true };
+    return copied;
+  };
+
+  /** Saves the draft, then shows the lines Gmail kept for it. */
   const saveReply = () =>
     run("save", async () => {
-      const saved = await saveMailDraft(account, threadId, reply);
-      setThread((current) =>
-        current
-          ? {
-              ...current,
-              drafts: [
-                ...current.drafts.filter((d) => d.id !== saved.id),
-                saved,
-              ],
-            }
-          : current,
+      const saved = await saveMailDraft(
+        account,
+        threadId,
+        reply,
+        draftOptions(),
       );
+      keepDraft(saved);
       setReplyDirty(false);
+      setFieldsDirty(false);
+      setDraftTo(saved.to ?? "");
+      setDraftCc(saved.cc ?? "");
+      setDraftSubject(saved.subject ?? "");
+      if (!cc.trim() && saved.cc) setCc(saved.cc);
       setNotice("Draft saved to Gmail.");
     });
 
@@ -1508,6 +1714,15 @@ function ThreadDetail({
           .find((m) => !isFromMe(m.from, thread.me, myAddresses))?.from ?? "")
       : "");
 
+  /** Reply All fills the Cc the way Gmail does; the user can still edit it. */
+  const pickMode = (next: MailReplyMode) => {
+    setMode(next);
+    setConfirmSend(false);
+    if (next !== "reply") setShowCc(false);
+    if (next === "replyAll" && thread && !cc.trim())
+      setCc(replyAllCc(thread.messages, thread.me, myAddresses, replyTo));
+  };
+
   /** Asks first: a send cannot be taken back, and nothing is saved yet. */
   const sendReply = () => {
     if (busy || !thread) return;
@@ -1519,13 +1734,14 @@ function ThreadDetail({
       setConfirmSend(false);
       // Whatever is on screen is what goes out.
       const saved =
-        replyDirty || !draft
-          ? await saveMailDraft(account, threadId, reply)
+        replyDirty || fieldsDirty || !draft
+          ? await saveMailDraft(account, threadId, reply, draftOptions())
           : draft;
       await sendMailDraft(account, saved.id);
       keepReply.current = true;
       setReply("");
       setReplyDirty(false);
+      setFieldsDirty(false);
       clearLocalMailDraft(account, threadId);
       try {
         await refresh();
@@ -1538,12 +1754,74 @@ function ThreadDetail({
           at: Date.now(),
           who: "Mail",
           sessionId: "",
-          what: `Sent email reply to ${saved.to}`,
+          what: `Sent email to ${saved.to}`,
           targets: saved.to ? [saved.to] : [],
         },
       ]);
       setNotice(`Sent to ${saved.to}.`);
     });
+
+  /** Withdraws the draft from Gmail: nothing in the mailbox is touched. */
+  const discardDraft = () =>
+    run("discard", async () => {
+      const removing = draft;
+      if (!removing) return;
+      await deleteMailDraft(account, removing.id);
+      setThread((current) =>
+        current
+          ? {
+              ...current,
+              drafts: current.drafts.filter((d) => d.id !== removing.id),
+            }
+          : current,
+      );
+      setReply("");
+      setReplyDirty(false);
+      setFieldsDirty(false);
+      setConfirmDiscard(false);
+      setConfirmSend(false);
+      clearLocalMailDraft(account, threadId);
+      setNotice("Draft discarded.");
+    });
+
+  /** The Irgat that should pick the mail up: this chat's, else Asistan. */
+  const taskOwner = () =>
+    (current ? irgatForSession(current.id)?.id : undefined) ||
+    mainIrgatId() ||
+    irgats[0]?.id ||
+    "";
+
+  const openTask = () => {
+    setTaskIrgat(taskOwner());
+    setTaskTitle(thread?.subject ?? "");
+    setTaskNote(thread ? mailTaskNote(thread) : "");
+    setTaskNotice(null);
+    setTaskOpen(true);
+  };
+
+  /** Files the mail in an Irgat's ledger, so it comes back to it. */
+  const addMailTask = () =>
+    run("task", async () => {
+      if (!thread || !taskIrgat) return;
+      await addTask(taskIrgat, {
+        title: taskTitle.trim() || thread.subject,
+        target: `${account}:${threadId}`,
+        nextStep: taskNote.trim() || `Read the mail thread and answer it`,
+        priority: "normal",
+        ...(current ? { sourceSessionId: current.id } : {}),
+      });
+      const irgat = findIrgat(taskIrgat);
+      setTaskOpen(false);
+      setTaskNotice(
+        `Added to ${irgat ? irgatLook(irgat).name : "the Irgat"}'s tasks.`,
+      );
+    });
+
+  useEffect(() => {
+    if (!taskNotice) return;
+    const timer = window.setTimeout(() => setTaskNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [taskNotice]);
 
   const archive = () =>
     run("archive", async () => {
@@ -1579,6 +1857,33 @@ function ThreadDetail({
     wasBusy.current = currentBusy;
   }, [currentBusy, refresh]);
 
+  /**
+   * The Irgats that may open this thread's mailbox. One without access stays
+   * listed but disabled, so the user sees why and can grant it in its Settings.
+   * A task cares about no mailbox, so its picker offers every Irgat.
+   */
+  const mailIrgats = irgats.map((choice) => {
+    const irgat = findIrgat(choice.id);
+    return {
+      ...choice,
+      allowed:
+        !!irgat &&
+        (irgatCanAccessMailbox(irgat, account) ||
+          (!!accountEmail && irgatCanAccessMailbox(irgat, accountEmail))),
+    };
+  });
+  /** The picked Irgat when it may read this mailbox, else Asistan, else the
+   *  first that may. "" is the quick chat the user asked for, kept as it is. */
+  const askIrgat =
+    pickedIrgat === "" ||
+    mailIrgats.some((choice) => choice.id === pickedIrgat && choice.allowed)
+      ? pickedIrgat
+      : (mailIrgats.find(
+          (choice) => choice.id === mainIrgatId() && choice.allowed,
+        )?.id ??
+        mailIrgats.find((choice) => choice.allowed)?.id ??
+        "");
+
   const ask = async () => {
     // ⌘↩ must not start a second turn behind a working agent.
     if (!thread || busy || currentBusy) return;
@@ -1593,6 +1898,8 @@ function ThreadDetail({
         subject: thread.subject,
         text,
         sessionId: current?.id,
+        // A follow-up stays in the chat it belongs to; a new one is routed.
+        ...(current ? {} : { irgatId: askIrgat || undefined }),
       });
       setChats((ids) => (ids.includes(id) ? ids : [...ids, id]));
       setAskText("");
@@ -1641,6 +1948,17 @@ function ThreadDetail({
             ? "Working…"
             : "Done";
 
+  /** The Irgat the open chat belongs to, so its name shows beside the title. */
+  const chatOwner = current ? irgatForSession(current.id) : undefined;
+  const chatIrgat = chatOwner ? irgatLook(chatOwner).name : "";
+
+  /** Who the send goes to, as the confirmation names it. */
+  const sendTarget = draftOnly
+    ? draftTo || draft?.to || "the address you type"
+    : mode === "forward"
+      ? forwardTo || "the address you type"
+      : draft?.to || senderName(replyTo) || replyTo || "the latest sender";
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-stroke px-4 py-2">
@@ -1665,6 +1983,23 @@ function ThreadDetail({
             </p>
           ) : null}
         </div>
+        {irgats.length ? (
+          <button
+            type="button"
+            aria-label="Add this mail to an Irgat's tasks"
+            aria-expanded={taskOpen}
+            title="Add to Irgat tasks"
+            onClick={() => (taskOpen ? setTaskOpen(false) : openTask())}
+            className={`flex h-7 items-center gap-1 rounded-md px-2 text-[12px] ${
+              taskOpen
+                ? "bg-selection text-content"
+                : "text-content/60 hover:bg-content/5 hover:text-content"
+            }`}
+          >
+            <Plus className="size-3.5" strokeWidth={2} />
+            Task
+          </button>
+        ) : null}
         <IconAction
           label="Reload thread"
           onClick={() => void refresh()}
@@ -1702,6 +2037,80 @@ function ThreadDetail({
           </IconAction>
         </div>
       </div>
+      {/* Boss hands the mail to an Irgat, which picks it up in its own ledger. */}
+      {taskOpen ? (
+        <form
+          aria-label="Add to Irgat tasks"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-stroke bg-content/[0.02] px-4 py-2 text-[12px]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!taskTitle.trim() || busy !== null) return;
+            void addMailTask();
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-content/55">
+              <span className="shrink-0">Irgat</span>
+              <select
+                value={taskIrgat}
+                onChange={(event) => setTaskIrgat(event.target.value)}
+                aria-label="Task owner"
+                className="rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+              >
+                {irgats.map((choice) => (
+                  <option key={choice.id} value={choice.id}>
+                    {choice.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="submit"
+              disabled={!taskTitle.trim() || busy !== null}
+              className="rounded-md bg-content px-3 py-1 font-medium text-background-base disabled:opacity-40"
+            >
+              {busy === "task" ? "Adding…" : "Add task"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTaskOpen(false)}
+              className="rounded-md px-2.5 py-1 text-content/60 hover:bg-content/5 hover:text-content"
+            >
+              Cancel
+            </button>
+          </div>
+          <input
+            value={taskTitle}
+            onChange={(event) => setTaskTitle(event.target.value)}
+            aria-label="Task title"
+            placeholder="Task title"
+            className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] outline-none focus:border-content/40"
+          />
+          <input
+            value={taskNote}
+            onChange={(event) => setTaskNote(event.target.value)}
+            aria-label="Task note"
+            placeholder="What the Irgat should do with this mail"
+            className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] outline-none focus:border-content/40"
+          />
+        </form>
+      ) : null}
+      {taskNotice ? (
+        <p
+          role="status"
+          className="flex shrink-0 items-center gap-2 border-b border-stroke px-4 py-1.5 text-[12px] text-content/70"
+        >
+          <span className="min-w-0 flex-1 truncate">{taskNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setTaskNotice(null)}
+            className="flex size-5 shrink-0 items-center justify-center rounded text-content/50 hover:bg-content/5 hover:text-content"
+          >
+            <X className="size-3" strokeWidth={2} />
+          </button>
+        </p>
+      ) : null}
       {/* An error is read where the mail is, not at the bottom of the box. */}
       {error ? (
         <div
@@ -1771,11 +2180,19 @@ function ThreadDetail({
                     }`}
                   />
                 )}
-                <span className="text-content/60">{chatStatus}</span>
+                <span className="min-w-0 truncate text-content/80">
+                  {current.chat.title}
+                </span>
+                {chatIrgat ? (
+                  <span className="shrink-0 rounded bg-content/10 px-1.5 py-0.5 text-[10.5px] font-medium text-content/70">
+                    {chatIrgat}
+                  </span>
+                ) : null}
+                <span className="shrink-0 text-content/60">{chatStatus}</span>
                 <button
                   type="button"
                   onClick={() => onOpenSession(current.id)}
-                  className="ml-auto text-content/50 hover:text-content"
+                  className="ml-auto shrink-0 text-content/50 hover:text-content"
                 >
                   Open chat
                 </button>
@@ -1841,6 +2258,29 @@ function ThreadDetail({
                 </div>
               ) : null}
             </div>
+          ) : irgats.length ? (
+            <label className="mt-2 flex items-center gap-2 text-[12px] text-content/55">
+              <span className="shrink-0">Irgat</span>
+              <select
+                value={askIrgat}
+                onChange={(event) => onPickIrgat(event.target.value)}
+                aria-label="Irgat for this chat"
+                className="min-w-0 flex-1 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+              >
+                {mailIrgats.map((choice) => (
+                  <option
+                    key={choice.id}
+                    value={choice.id}
+                    disabled={!choice.allowed}
+                  >
+                    {choice.allowed
+                      ? choice.name
+                      : `${choice.name} (no access to this inbox)`}
+                  </option>
+                ))}
+                <option value="">Quick chat (no Irgat)</option>
+              </select>
+            </label>
           ) : null}
           <textarea
             value={askText}
@@ -1881,16 +2321,98 @@ function ThreadDetail({
         </section>
 
         <section className="rounded-md border border-stroke px-3 py-2">
-          <div className="flex items-center gap-2 text-[12px]">
-            <Send className="size-3.5 text-content/50" strokeWidth={1.75} />
-            <span className="font-medium">Reply</span>
-            <span className="min-w-0 flex-1 truncate text-content/45">
-              {draft
-                ? `draft to ${draft.to}`
-                : replyTo
-                  ? `goes to ${senderName(replyTo)}`
-                  : "goes to the latest sender"}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <Send className="size-3.5 shrink-0 text-content/50" strokeWidth={1.75} />
+            <span className="font-medium">{MODE_TITLE[mode]}</span>
+            <div
+              role="group"
+              aria-label="Reply, reply all or forward"
+              className="ml-auto flex items-center rounded-md border border-stroke p-0.5 text-[11px]"
+            >
+              {REPLY_MODES.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={mode === option}
+                  onClick={() => pickMode(option)}
+                  className={`rounded px-2 py-0.5 ${
+                    mode === option
+                      ? "bg-selection text-content"
+                      : "text-content/55 hover:text-content"
+                  }`}
+                >
+                  {MODE_LABEL[option]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mt-2 flex flex-col gap-1.5">
+            {draftOnly ? (
+              <>
+                <DraftField
+                  label="To"
+                  ariaLabel="Draft recipient"
+                  value={draftTo}
+                  placeholder="name@example.com"
+                  onChange={(value) => {
+                    setDraftTo(value);
+                    setFieldsDirty(true);
+                  }}
+                />
+                <DraftField
+                  label="Cc"
+                  ariaLabel="Draft Cc"
+                  value={draftCc}
+                  placeholder="Optional"
+                  onChange={(value) => {
+                    setDraftCc(value);
+                    setFieldsDirty(true);
+                  }}
+                />
+                <DraftField
+                  label="Subject"
+                  ariaLabel="Draft subject"
+                  value={draftSubject}
+                  placeholder="Subject"
+                  onChange={(value) => {
+                    setDraftSubject(value);
+                    setFieldsDirty(true);
+                  }}
+                />
+              </>
+            ) : mode === "forward" ? (
+              <DraftField
+                label="To"
+                ariaLabel="Forward to"
+                value={forwardTo}
+                placeholder="Who receives the forward"
+                onChange={setForwardTo}
+              />
+            ) : (
+              <p className="min-w-0 truncate text-[12px] text-content/55">
+                To:{" "}
+                <span className="text-content/80">
+                  {draft?.to || senderName(replyTo) || replyTo || "the latest sender"}
+                </span>
+              </p>
+            )}
+            {!draftOnly && (showCc || !!cc.trim()) ? (
+              <DraftField
+                label="Cc"
+                ariaLabel="Cc"
+                value={cc}
+                placeholder="Optional"
+                onChange={setCc}
+              />
+            ) : !draftOnly ? (
+              <button
+                type="button"
+                onClick={() => setShowCc(true)}
+                className="self-start text-[11.5px] text-content/45 hover:text-content"
+              >
+                + Cc
+              </button>
+            ) : null}
           </div>
           <textarea
             value={reply}
@@ -1899,7 +2421,11 @@ function ThreadDetail({
               setReplyDirty(true);
             }}
             rows={6}
-            placeholder="Write a reply, or ask an agent to draft one."
+            placeholder={
+              draftOnly
+                ? "Write this mail, or ask an agent to draft one."
+                : "Write a reply, or ask an agent to draft one."
+            }
             aria-label="Reply"
             className="mt-2 w-full resize-y rounded-md border border-stroke bg-transparent px-2 py-1.5 text-[13px] leading-relaxed outline-none focus:border-content/40"
           />
@@ -1913,11 +2439,8 @@ function ThreadDetail({
               className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-amber-500/15 px-2 py-1.5 text-[12px]"
             >
               <span className="min-w-0 flex-1 text-content">
-                Send reply to{" "}
-                <span className="font-medium">
-                  {senderName(replyTo) || replyTo || "the latest sender"}
-                </span>
-                ?
+                Send {mode === "forward" ? "the forward" : "mail"} to{" "}
+                <span className="font-medium">{sendTarget}</span>?
               </span>
               <button
                 type="button"
@@ -1937,10 +2460,51 @@ function ThreadDetail({
               </button>
             </div>
           ) : null}
-          <div className="mt-1.5 flex items-center justify-end gap-2">
+          {confirmDiscard ? (
+            <div
+              role="alertdialog"
+              aria-label="Confirm discard"
+              className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-content/5 px-2 py-1.5 text-[12px]"
+            >
+              <span className="min-w-0 flex-1 text-content/80">
+                Delete this draft from Gmail?
+              </span>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void discardDraft()}
+                className="rounded-md bg-content px-2.5 py-1 font-medium text-background-base disabled:opacity-40"
+              >
+                {busy === "discard" ? "Discarding…" : "Discard draft"}
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => setConfirmDiscard(false)}
+                className="rounded-md px-2.5 py-1 text-content/70 hover:bg-content/5 hover:text-content"
+              >
+                Keep it
+              </button>
+            </div>
+          ) : null}
+          <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2">
+            {draft && !confirmDiscard ? (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => setConfirmDiscard(true)}
+                className="mr-auto rounded-md px-2.5 py-1.5 text-[12px] text-content/50 hover:bg-content/5 hover:text-red-400 disabled:opacity-40"
+              >
+                Discard draft
+              </button>
+            ) : null}
             <button
               type="button"
-              disabled={busy !== null || !reply.trim() || !replyDirty}
+              disabled={
+                busy !== null ||
+                !reply.trim() ||
+                (!replyDirty && !fieldsDirty)
+              }
               onClick={() => void saveReply()}
               className="rounded-md px-3 py-1.5 text-[12px] text-content/70 hover:bg-content/5 hover:text-content disabled:opacity-40"
             >
@@ -1948,7 +2512,11 @@ function ThreadDetail({
             </button>
             <button
               type="button"
-              disabled={busy !== null || !reply.trim()}
+              disabled={
+                busy !== null ||
+                !reply.trim() ||
+                (mode === "forward" && !forwardTo.trim())
+              }
               onClick={sendReply}
               className="flex items-center gap-1.5 rounded-md bg-content px-3 py-1.5 text-[12px] font-medium text-background-base disabled:opacity-40"
             >
@@ -1974,5 +2542,301 @@ function BackRow({ onBack, label }: { onBack: () => void; label: string }) {
       <ChevronLeft className="size-3.5" strokeWidth={1.75} />
       {label}
     </button>
+  );
+}
+
+/** One labelled line of a draft: To, Cc or Subject. */
+function DraftField({
+  label,
+  ariaLabel,
+  value,
+  placeholder,
+  onChange,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-[12px]">
+      <span className="w-14 shrink-0 text-content/55">{label}</span>
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        className="min-w-0 flex-1 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+      />
+    </label>
+  );
+}
+
+/**
+ * A new mail, written here: saved as a Gmail draft, sent only after the user
+ * says so, and discarded with nothing left behind.
+ */
+function ComposePane({
+  accounts,
+  account,
+  onClose,
+  onDone,
+}: {
+  accounts: readonly MailAccount[];
+  /** The account the page is looking at, when it is one. */
+  account: string;
+  onClose: () => void;
+  /** The mail went out or the draft was dropped; the list is read again. */
+  onDone: () => void;
+}) {
+  const [from, setFrom] = useState(account);
+  const [to, setTo] = useState("");
+  const [cc, setCc] = useState("");
+  const [bcc, setBcc] = useState("");
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [saved, setSaved] = useState<MailDraft | null>(null);
+  const [saving, setSaving] = useState<"save" | "send" | "discard" | null>(null);
+  const [confirmSend, setConfirmSend] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const write = async () => {
+    const draft = await composeMailDraft({
+      account: from,
+      to,
+      cc,
+      bcc,
+      subject,
+      body,
+      ...(saved ? { draftId: saved.id } : {}),
+    });
+    setSaved(draft);
+    return draft;
+  };
+
+  const run = async (
+    kind: NonNullable<typeof saving>,
+    work: () => Promise<void>,
+  ) => {
+    setSaving(kind);
+    setError(null);
+    setNotice(null);
+    try {
+      await work();
+    } catch (err: unknown) {
+      setError(message(err));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const saveDraft = () =>
+    run("save", async () => {
+      await write();
+      setNotice("Draft saved to Gmail.");
+    });
+
+  const send = () =>
+    run("send", async () => {
+      setConfirmSend(false);
+      const draft = await write();
+      await sendMailDraft(from, draft.id);
+      recordOutsideActions([
+        {
+          at: Date.now(),
+          who: "Mail",
+          sessionId: "",
+          what: `Sent email to ${to}`,
+          targets: to ? [to] : [],
+        },
+      ]);
+      onDone();
+    });
+
+  const discard = () =>
+    run("discard", async () => {
+      // Only a draft that reached Gmail has anything to delete there.
+      if (saved) await deleteMailDraft(from, saved.id);
+      onClose();
+    });
+
+  const field =
+    "min-w-0 flex-1 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40";
+  const canSend = !!to.trim() && !!body.trim() && !saving;
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b border-stroke px-4 py-2">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Back to the mail list"
+          className="flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[12px] text-content/60 hover:bg-content/5 hover:text-content"
+        >
+          <ChevronLeft className="size-3.5" strokeWidth={1.75} />
+          Back
+        </button>
+        <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold">
+          New mail
+        </h2>
+        {saved ? (
+          <span className="shrink-0 text-[11px] text-content/40">
+            Draft saved
+          </span>
+        ) : null}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <div className="flex flex-col gap-1.5">
+          {accounts.length > 1 ? (
+            <label className="flex items-center gap-2 text-[12px]">
+              <span className="w-14 shrink-0 text-content/55">From</span>
+              <select
+                value={from}
+                onChange={(event) => setFrom(event.target.value)}
+                aria-label="Send from"
+                className={field}
+              >
+                {accounts.map((choice) => (
+                  <option key={choice.id} value={choice.id}>
+                    {accountLabel(choice)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <DraftField
+            label="To"
+            ariaLabel="To"
+            value={to}
+            placeholder="name@example.com"
+            onChange={setTo}
+          />
+          {showCc ? (
+            <DraftField
+              label="Cc"
+              ariaLabel="Cc"
+              value={cc}
+              placeholder="Optional"
+              onChange={setCc}
+            />
+          ) : null}
+          {showBcc ? (
+            <DraftField
+              label="Bcc"
+              ariaLabel="Bcc"
+              value={bcc}
+              placeholder="Optional"
+              onChange={setBcc}
+            />
+          ) : null}
+          <div className="flex items-center gap-3 pl-16 text-[11.5px] text-content/45">
+            {showCc ? null : (
+              <button
+                type="button"
+                onClick={() => setShowCc(true)}
+                className="hover:text-content"
+              >
+                + Cc
+              </button>
+            )}
+            {showBcc ? null : (
+              <button
+                type="button"
+                onClick={() => setShowBcc(true)}
+                className="hover:text-content"
+              >
+                + Bcc
+              </button>
+            )}
+          </div>
+          <DraftField
+            label="Subject"
+            ariaLabel="Subject"
+            value={subject}
+            placeholder="Subject"
+            onChange={setSubject}
+          />
+          <textarea
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            rows={12}
+            placeholder="Write the mail."
+            aria-label="Mail body"
+            className="mt-1 w-full resize-y rounded-md border border-stroke bg-transparent px-2 py-1.5 text-[13px] leading-relaxed outline-none focus:border-content/40"
+          />
+        </div>
+        {error ? (
+          <p role="alert" className="mt-1.5 break-words text-[12px] text-red-400">
+            {error}
+          </p>
+        ) : null}
+        {notice ? (
+          <p className="mt-1.5 text-[12px] text-content/60">{notice}</p>
+        ) : null}
+        {confirmSend ? (
+          <div
+            role="alertdialog"
+            aria-label="Confirm send"
+            className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-amber-500/15 px-2 py-1.5 text-[12px]"
+          >
+            <span className="min-w-0 flex-1 text-content">
+              Send this mail to{" "}
+              <span className="font-medium">{to || "nobody yet"}</span>?
+            </span>
+            <button
+              type="button"
+              disabled={!canSend}
+              onClick={() => void send()}
+              className="rounded-md bg-content px-2.5 py-1 font-medium text-background-base disabled:opacity-40"
+            >
+              {saving === "send" ? "Sending…" : "Confirm send"}
+            </button>
+            <button
+              type="button"
+              disabled={saving !== null}
+              onClick={() => setConfirmSend(false)}
+              className="rounded-md px-2.5 py-1 text-content/70 hover:bg-content/5 hover:text-content"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={saving !== null}
+            onClick={() => void discard()}
+            className="mr-auto rounded-md px-2.5 py-1.5 text-[12px] text-content/50 hover:bg-content/5 hover:text-red-400 disabled:opacity-40"
+          >
+            {saving === "discard"
+              ? "Discarding…"
+              : saved
+                ? "Discard draft"
+                : "Close"}
+          </button>
+          <button
+            type="button"
+            disabled={saving !== null || !to.trim() || !body.trim()}
+            onClick={() => void saveDraft()}
+            className="rounded-md px-3 py-1.5 text-[12px] text-content/70 hover:bg-content/5 hover:text-content disabled:opacity-40"
+          >
+            {saving === "save" ? "Saving…" : "Save draft"}
+          </button>
+          <button
+            type="button"
+            disabled={!canSend}
+            onClick={() => setConfirmSend(true)}
+            className="flex items-center gap-1.5 rounded-md bg-content px-3 py-1.5 text-[12px] font-medium text-background-base disabled:opacity-40"
+          >
+            <Send className="size-3.5" strokeWidth={1.75} />
+            Send…
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -505,12 +505,14 @@ import {
   irgatForSession,
   irgatSessionIds as allIrgatSessionIds,
   irgatLook,
+  irgatMailAccess,
   irgatsSnapshot,
   irgatsView,
   irgatState,
   removeIrgat,
   saveOpenIrgat,
   subscribeIrgats,
+  type IrgatMailAccess,
   type IrgatState,
 } from "../features/irgats/model/irgat";
 import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
@@ -702,8 +704,16 @@ import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
-import { linkMailSession } from "../features/mail/model/mail";
-import type { MailAskRequest, MailChat } from "../features/mail/ui/MailView";
+import {
+  linkMailSession,
+  setSessionMailAccess,
+  syncMailAccess,
+} from "../features/mail/model/mail";
+import type {
+  MailAskRequest,
+  MailChat,
+  MailOpenTarget,
+} from "../features/mail/ui/MailView";
 import {
   inboxComposerCard,
   type InboxItem,
@@ -1082,10 +1092,11 @@ function Workspace({
     () => windowTransfer?.activeTabId ?? resumed?.activeTabId ?? seed.tab.id,
   );
   const [irgatViewId, setIrgatViewId] = useState<string | null>(null);
-  // A Irgat opens with its overview beside the chat until it is hidden.
+  // A Irgat opens with its overview beside the chat until it is hidden, on
+  // the Settings tab: who it is and what it may reach come first.
   const [irgatOverviewOpen, setIrgatOverviewOpen] = useState(true);
   const [irgatOverviewTab, setIrgatOverviewTab] =
-    useState<IrgatOverviewTab>("all");
+    useState<IrgatOverviewTab>("settings");
   // The Irgat whose settings dialog is open; another Irgat's view closes it.
   // A document opened from the chat shows on the overview's Documents tab,
   // the same page the tab opens it on.
@@ -1297,6 +1308,10 @@ function Workspace({
   const [kanbanViewOpen, setKanbanViewOpen] = useState(false);
   const [fleetViewOpen, setFleetViewOpenState] = useState(false);
   const [mailViewOpen, setMailViewOpen] = useState(false);
+  /** A draft or thread Fleet asked Mail to open, with a fresh nonce. */
+  const [mailOpenTarget, setMailOpenTarget] = useState<MailOpenTarget | null>(
+    null,
+  );
   const [ideasViewOpen, setIdeasViewOpen] = useState(false);
   const [feedViewOpen, setFeedViewOpen] = useState(false);
   const [chatViewOpen, setChatViewOpen] = useState(
@@ -1374,6 +1389,19 @@ function Workspace({
   );
   const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
   const irgatRoster = useSyncExternalStore(subscribeIrgats, irgatsView);
+  // Rust enforces each Irgat's mailboxes by session, so every chat it owns
+  // is synced whenever the roster changes. A chat's own turn syncs again
+  // right before it reaches the provider.
+  useEffect(() => {
+    const entries: Record<string, IrgatMailAccess> = {};
+    for (const irgat of irgatRoster) {
+      const access = irgatMailAccess(irgat);
+      for (const sessionId of allIrgatSessionIds(irgat)) {
+        entries[sessionId] = access;
+      }
+    }
+    void syncMailAccess(entries).catch(() => undefined);
+  }, [irgatRoster]);
   const [providerSignInRequest, setProviderSignInRequest] = useState<{
     key: string;
     sessionId: string;
@@ -4131,6 +4159,11 @@ function Workspace({
           },
         }));
       if (!session || request !== irgatViewRequest.current) return;
+      // Another Irgat opens on its Settings; a child chat of the same one
+      // keeps whatever its overview was showing.
+      const switchingIrgat =
+        irgatForSession(irgatViewIdRef.current ?? "")?.id !== irgatId;
+      if (switchingIrgat) setIrgatOverviewTab("settings");
       // What the last Irgat had open over its overview is its own; another
       // Irgat opens on its list.
       if (irgatViewIdRef.current !== session.id) {
@@ -8186,6 +8219,24 @@ function Workspace({
     });
   }, [cancelWorkspaceNavigation, setFleetViewOpen]);
 
+  // A fresh nonce each time, so clicking the same draft twice jumps again.
+  const mailTargetNonce = useRef(0);
+
+  /** Opens Mail straight on a draft or a thread, e.g. from Fleet. */
+  const onOpenMailDraft = useCallback(
+    (target: { account: string; threadId?: string }) => {
+      mailTargetNonce.current += 1;
+      setMailOpenTarget({
+        account: target.account,
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+        folder: target.threadId ? "all" : "drafts",
+        nonce: mailTargetNonce.current,
+      });
+      onOpenMail();
+    },
+    [onOpenMail],
+  );
+
   const onLeaveMail = useCallback(() => {
     setMailViewOpen(false);
   }, []);
@@ -8268,10 +8319,21 @@ function Workspace({
     [ensureOpenSession],
   );
 
+  /** An Irgat's mail chat opens under that Irgat, memory and tasks in reach. */
+  const onOpenMailChat = useCallback(
+    (sessionId: string) => {
+      const irgat = irgatForSession(sessionId);
+      if (irgat) void onOpenIrgat(irgat.id, sessionId);
+      else onOpenFleetSession(sessionId);
+    },
+    [onOpenFleetSession, onOpenIrgat],
+  );
+
   /** Runs a chat about a mail thread while the Mail page stays open; its
-   *  agent may read the thread and save a reply draft, never send. It is an
-   *  ordinary chat on the Chat page, so it needs no project. A follow-up goes
-   *  to the chat already working on the thread. */
+   *  agent may read the thread and save a reply draft, never send. An Irgat's
+   *  chat is one of its own, so it carries its soul, memory and tasks; a
+   *  quick chat is an ordinary chat and needs no project. A follow-up goes to
+   *  the chat already working on the thread. */
   const onAskMail = useCallback(
     async ({
       account,
@@ -8279,6 +8341,7 @@ function Workspace({
       subject,
       text,
       sessionId,
+      irgatId,
     }: MailAskRequest): Promise<string> => {
       const existing = sessionId ? await ensureOpenSession(sessionId) : null;
       if (existing) {
@@ -8287,6 +8350,55 @@ function Workspace({
         if (!onSubmit(existing.id, text, []))
           throw new Error("The message could not be sent. Try again.");
         return existing.id;
+      }
+      const titleOf = (id: string) =>
+        sessionsRef.current.find((entry) => entry.id === id)?.title;
+      const irgatRecord = irgatId ? findIrgat(irgatId) : undefined;
+      const irgatChat = irgatRecord?.id;
+      if (irgatRecord && irgatChat) {
+        // The Irgat's own conversation is the parent its chat inherits from.
+        const parent = await ensureIrgatSession(irgatChat, {
+          home: homeDir,
+          load: ensureOpenSession,
+          create: (path) => newDefaultSession(path),
+          add: (created) => {
+            sessionsRef.current = [...sessionsRef.current, created];
+            setSessions(sessionsRef.current);
+          },
+        });
+        if (!parent) throw new Error("That Irgat is no longer available.");
+        const child = {
+          ...createIrgatChildSession(irgatChat, parent, titleOf),
+          title: `Mail: ${subject}`,
+        };
+        sessionsRef.current = [...sessionsRef.current, child];
+        setSessions(sessionsRef.current);
+        try {
+          await linkMailSession(child.id, account, threadId, subject);
+          // Its own mailboxes, before it can ask for anything.
+          await setSessionMailAccess(child.id, irgatMailAccess(irgatRecord));
+        } catch (error) {
+          // A chat that cannot hear about its thread never starts.
+          await deleteIrgatChildSession(irgatChat, child.id, () =>
+            Promise.resolve(true),
+          ).catch(() => undefined);
+          sessionsRef.current = sessionsRef.current.filter(
+            (entry) => entry.id !== child.id,
+          );
+          setSessions(sessionsRef.current);
+          throw error;
+        }
+        if (!onSubmit(child.id, text, [])) {
+          await deleteIrgatChildSession(irgatChat, child.id, () =>
+            Promise.resolve(true),
+          ).catch(() => undefined);
+          sessionsRef.current = sessionsRef.current.filter(
+            (entry) => entry.id !== child.id,
+          );
+          setSessions(sessionsRef.current);
+          throw new Error("The chat could not start. Try again.");
+        }
+        return child.id;
       }
       const dir = await resolveFreeChatDir();
       const session = {
@@ -10285,6 +10397,7 @@ function Workspace({
                   actions={fleetActions}
                   onClose={onLeaveFleet}
                   onOpenSession={onOpenFleetSession}
+                  onOpenMailDraft={onOpenMailDraft}
                   onApproval={onApproval}
                   onQuestionReply={onQuestionReply}
                   onQuestionInteraction={onQuestionInteraction}
@@ -10584,6 +10697,7 @@ function Workspace({
                         besideRail
                         onClose={close}
                         onOpenSession={onOpenFleetSession}
+                        onOpenMailDraft={onOpenMailDraft}
                         onRetryAgent={onRetryAgent}
                         onNewGoalChat={onNewGoalChat}
                         onOpenGoalChanges={onOpenGoalChanges}
@@ -10619,7 +10733,8 @@ function Workspace({
                         describeChat={describeMailChat}
                         onLoadChat={onLoadMailChat}
                         onAsk={onAskMail}
-                        onOpenSession={onOpenFleetSession}
+                        onOpenSession={onOpenMailChat}
+                        openTarget={mailOpenTarget}
                         onClose={close}
                       />
                     );
@@ -11146,6 +11261,7 @@ function Workspace({
                   onClose={onLeaveFleet}
                   onToggleSidebar={onToggleSidebar}
                   onOpenSession={onOpenFleetSession}
+                  onOpenMailDraft={onOpenMailDraft}
                   onRetryAgent={onRetryAgent}
                   onNewGoalChat={onNewGoalChat}
                   onOpenGoalChanges={onOpenGoalChanges}
@@ -11187,7 +11303,8 @@ function Workspace({
                   describeChat={describeMailChat}
                   onLoadChat={onLoadMailChat}
                   onAsk={onAskMail}
-                  onOpenSession={onOpenFleetSession}
+                  onOpenSession={onOpenMailChat}
+                  openTarget={mailOpenTarget}
                   onClose={onLeaveMail}
                   onToggleSidebar={onToggleSidebar}
                 />

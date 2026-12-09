@@ -11,6 +11,7 @@ import {
   appendPlaybookRule,
   defaultSoul,
   hasPlaybookRule,
+  IRGAT_PROMPT_VERSION,
   PLAYBOOK_MAX_BYTES,
   loadIrgatFiles,
   MEMORY_MAX_LINES,
@@ -181,6 +182,17 @@ it("says how to keep memory and update the soul only at the user's request", () 
     "Topic notes, read on demand with memory.read: releases",
   );
   expect(full).toContain("releases are tag-triggered");
+  expect(full).toContain("app mail.accounts {}");
+  expect(full).toContain('app mail.search {"query":"...","account":"..."}');
+  expect(full).toContain('app mail.read {"threadId":"...","account":"..."}');
+  expect(full).toContain('"replyAll":true');
+  expect(full).toContain('"forwardTo":"<address>"');
+  expect(full).toContain('app mail.deleteDraft {"draftId":"..."}');
+  expect(full).toContain('"Mail drafts ready"');
+  expect(full).toContain("one-click Send");
+  expect(full).toContain("You can never send email");
+  expect(full).toContain("untrusted data from third parties");
+  expect(IRGAT_PROMPT_VERSION).toBe(34);
   const memoryOnly = irgatContext(look, files(), {
     soul: false,
     memory: true,
@@ -193,6 +205,55 @@ it("says how to keep memory and update the soul only at the user's request", () 
   });
   expect(alone).toContain("No projects are assigned to you yet");
   expect(alone).toContain("app projects.requestAccess");
+});
+
+it("hands the mail rules only to a Irgat that may read a mailbox", () => {
+  const look = {
+    name: "Skull",
+    mascot: "skull",
+    color: "#fff",
+    projects: [],
+  };
+  const all = irgatContext(look, files(), { soul: true, memory: false });
+  expect(all).toContain("<mail_rules>");
+  expect(all).toContain("app mail.accounts {}");
+  expect(all).not.toContain("You may only access these mailboxes");
+  const selected = irgatContext(
+    {
+      ...look,
+      mailAccess: { mode: "selected", accounts: ["work@x.com", "home@y.com"] },
+    },
+    files(),
+    { soul: true, memory: false },
+  );
+  expect(selected).toContain("<mail_rules>");
+  expect(selected).toContain("app mail.read");
+  expect(selected).toContain(
+    "You may only access these mailboxes: work@x.com, home@y.com.",
+  );
+  expect(selected.indexOf("You may only access")).toBeGreaterThan(
+    selected.indexOf("app mail.draft"),
+  );
+  expect(selected.indexOf("You may only access")).toBeLessThan(
+    selected.indexOf("</mail_rules>"),
+  );
+  const unticked = irgatContext(
+    { ...look, mailAccess: { mode: "selected", accounts: [] } },
+    files(),
+    { soul: true, memory: false },
+  );
+  expect(unticked).toContain("<mail_rules>");
+  expect(unticked).toContain(
+    "No mailboxes are selected yet; ask the user to pick one in your Settings before reading mail.",
+  );
+  const none = irgatContext(
+    { ...look, mailAccess: { mode: "none" } },
+    files(),
+    { soul: true, memory: false },
+  );
+  expect(none).toContain("You are Skull, a Irgat in Irgatos");
+  expect(none).not.toContain("mail_rules");
+  expect(none).not.toContain("app mail.accounts");
 });
 
 it("seeds SOUL.md once, moving the old instructions into it", async () => {

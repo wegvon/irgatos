@@ -845,6 +845,10 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "tools.run",
   "servers.check",
   "servers.health",
+  // Reading a mailbox writes nothing: a look-only habit may watch for mail.
+  "mail.accounts",
+  "mail.list",
+  "mail.search",
   "mail.read",
   "feed.interests",
   "projects.list",

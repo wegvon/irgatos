@@ -42,6 +42,7 @@ import { useIrgatTaskLists, waitingUserTasks } from "../../irgats/hooks/useTaskL
 import { taskActions } from "../../irgats/model/irgatTasks";
 import { buildMorningBriefing } from "../model/briefing";
 import { MorningBriefingCard, type BriefingJump } from "./MorningBriefingCard";
+import { MailDraftsSection } from "./MailDraftsSection";
 import { loadDutyStatus } from "../../../platform/tauri/duty";
 
 /**
@@ -58,6 +59,8 @@ type Props = {
   onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny") => void;
   onQuestionReply?: (sessionId: string, requestId: number, reply: UserQuestionReply) => void;
   onQuestionInteraction?: (sessionId: string, requestId: number) => void;
+  /** Opens Mail on a draft an Irgat wrote, so the user can read it in place. */
+  onOpenMailDraft?: (target: { account: string; threadId?: string }) => void;
 };
 
 /** Below this, "since you left" is too short to be worth a view of its own. */
@@ -148,6 +151,7 @@ export function HomeView({
   onApproval,
   onQuestionReply,
   onQuestionInteraction,
+  onOpenMailDraft,
 }: Props) {
   const deferrals = useDecisionDeferrals();
   const visible = sessions.filter((session) => !session.ephemeral && !session.inboxAsk);
@@ -291,6 +295,8 @@ export function HomeView({
         />
 
         <ShiftSummary shift={shift} range={range} awayAt={awayAt} onRange={setPicked} />
+
+        <MailDraftsSection now={now} onOpenMail={onOpenMailDraft} />
 
         {waitingTasks.length ? (
           <Section title="Tasks waiting on you">

@@ -328,6 +328,7 @@ import {
   listIrgats,
   irgatForSession,
   irgatLook,
+  irgatMailAccess,
   updateIrgat,
 } from "../../features/irgats/model/irgat";
 import {
@@ -384,6 +385,7 @@ import {
   mailContext,
   markMailHintSent,
   peekMailHint,
+  setSessionMailAccess,
 } from "../../features/mail/model/mail";
 import {
   resolveLinkedWorkItem,
@@ -2470,6 +2472,13 @@ export function submitSessionTurn(
         memoryBearIrgat = undefined;
         recoverEditedResend();
         return;
+      }
+      // Rust holds the mailboxes this chat may reach, for every turn: the
+      // policy its Irgat has now, whatever changed since the last one.
+      const mailOwner =
+        irgatRecord ?? findIrgat(habitRunIrgat(sessionId) ?? "");
+      if (mailOwner) {
+        await setSessionMailAccess(sessionId, irgatMailAccess(mailOwner));
       }
       await sendTurn(sendText);
       if (mailLink) markMailHintSent(sessionId, mailHintProvider);

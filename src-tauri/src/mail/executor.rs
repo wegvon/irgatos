@@ -350,12 +350,21 @@ const full = await Promise.all(
 return { thread, me: (profile && profile.emailAddress) || "", drafts: full };
 "#;
 
+/// A draft of its own (`threadId` absent) or a reply's draft in its thread.
 pub const SAVE_DRAFT: &str = r#"
-const message = { raw: INPUT.raw, threadId: INPUT.threadId };
+const message = { raw: INPUT.raw };
+if (INPUT.threadId) message.threadId = INPUT.threadId;
 const saved = INPUT.draftId
   ? await gmail("users.drafts.update", { userId: "me", id: INPUT.draftId, body: { id: INPUT.draftId, message } })
   : await gmail("users.drafts.create", { userId: "me", body: { message } });
 return gmail("users.drafts.get", { userId: "me", id: saved.id, format: "full" });
+"#;
+
+/// Throws the draft away, unsent. `users.drafts.delete` removes only the
+/// draft: the message it held is not in the mailbox until it is sent.
+pub const DELETE_DRAFT: &str = r#"
+await gmail("users.drafts.delete", { userId: "me", id: INPUT.draftId });
+return true;
 "#;
 
 pub const SEND_DRAFT: &str = r#"
@@ -420,6 +429,25 @@ mod tests {
         assert!(READ.contains("nextPageToken"));
         // One thread failing leaves the rest of the page readable.
         assert!(LIST.contains(".catch("));
+    }
+
+    #[test]
+    fn a_standalone_draft_sends_no_thread_id() {
+        // A Compose or Forward draft has no thread of its own: the message
+        // object must not carry a null threadId for Gmail to reject.
+        assert!(SAVE_DRAFT.contains("if (INPUT.threadId) message.threadId"));
+        assert!(!SAVE_DRAFT.contains("threadId: INPUT.threadId,"));
+        assert!(SAVE_DRAFT.contains("users.drafts.create"));
+        assert!(SAVE_DRAFT.contains("users.drafts.update"));
+    }
+
+    #[test]
+    fn deleting_a_draft_never_deletes_a_message() {
+        assert!(DELETE_DRAFT.contains("users.drafts.delete"));
+        assert!(DELETE_DRAFT.contains("INPUT.draftId"));
+        // No permanent delete of a message, and no send.
+        assert!(!DELETE_DRAFT.contains("users.messages.delete"));
+        assert!(!DELETE_DRAFT.contains("users.drafts.send"));
     }
 
     #[test]

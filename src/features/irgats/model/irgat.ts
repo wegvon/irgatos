@@ -64,6 +64,8 @@ export type Irgat = {
   paused?: boolean;
   /** How it answers its agents' approvals, per kind of step. */
   rules?: IrgatRules;
+  /** Which mailboxes it may read and draft in; every one until it is given a policy. */
+  mailAccess?: IrgatMailAccess;
   /** Says hello in its chat once it is first open; cleared once it has. */
   introduce?: boolean;
   /** Superseded by SOUL.md; only read once, to seed it. */
@@ -74,6 +76,16 @@ export type Irgat = {
    */
   legacyProject?: string;
 };
+
+/**
+ * Which of the user's mailboxes an Irgat may reach. The app enforces it in
+ * Rust, whatever any prompt says, and the Mail page reads it to offer only
+ * Irgats that can open the thread at hand.
+ */
+export type IrgatMailAccess =
+  | { mode: "all" }
+  | { mode: "none" }
+  | { mode: "selected"; accounts: string[] };
 
 const ROSTER_KEY = "irgat:irgat-roster";
 const IRGATS_CHANGED = "irgat:irgats-changed";
@@ -200,6 +212,36 @@ function withAbilities(value: unknown): { abilities?: string[] } {
   return abilities.length ? { abilities } : {};
 }
 
+/**
+ * A mailbox policy as it is kept: a mode the app knows, and each allowed
+ * mailbox once, trimmed. Every mailbox is the absence of a policy, so it is
+ * stored as none rather than as a list that would grow stale.
+ */
+export function parseMailAccess(value: unknown): IrgatMailAccess | undefined {
+  const entry = record(value);
+  const mode =
+    typeof entry.mode === "string" ? entry.mode.trim().toLowerCase() : "";
+  if (mode === "none") return { mode: "none" };
+  if (mode !== "selected") return undefined;
+  const seen = new Set<string>();
+  const accounts: string[] = [];
+  for (const account of Array.isArray(entry.accounts) ? entry.accounts : []) {
+    if (typeof account !== "string") continue;
+    const trimmed = account.trim();
+    const key = trimmed.toLowerCase();
+    if (!trimmed || seen.has(key)) continue;
+    seen.add(key);
+    accounts.push(trimmed);
+  }
+  return { mode: "selected", accounts };
+}
+
+function withMailAccess(
+  mailAccess: IrgatMailAccess | undefined,
+): { mailAccess?: IrgatMailAccess } {
+  return mailAccess ? { mailAccess } : {};
+}
+
 function parseIrgat(value: unknown): Irgat | undefined {
   const entry = record(value);
   if (typeof entry.id !== "string" || !/^[A-Za-z0-9-]+$/.test(entry.id))
@@ -245,6 +287,7 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...(entry.useSidebarFolders === true ? { useSidebarFolders: true } : {}),
     ...(entry.paused === true ? { paused: true } : {}),
     ...withRules(parseIrgatRules(entry.rules)),
+    ...withMailAccess(parseMailAccess(entry.mailAccess)),
     ...(entry.introduce === true ? { introduce: true } : {}),
     ...(instructions ? { instructions } : {}),
     ...(legacyProject ? { legacyProject } : {}),
@@ -497,6 +540,38 @@ export function saveIrgatMascot(irgatId: string, mascot: string): void {
   updateIrgat(irgatId, (irgat) => ({ ...irgat, mascot }));
 }
 
+/** The mailbox policy it is under; every mailbox until it is given one. */
+export function irgatMailAccess(
+  irgat: Pick<Irgat, "mailAccess"> | undefined,
+): IrgatMailAccess {
+  return irgat?.mailAccess ?? { mode: "all" };
+}
+
+/** Whether it may read and draft in `account`, by id or by address. */
+export function irgatCanAccessMailbox(
+  irgat: Pick<Irgat, "mailAccess"> | undefined,
+  account: string,
+): boolean {
+  const access = irgatMailAccess(irgat);
+  if (access.mode === "all") return true;
+  if (access.mode === "none") return false;
+  const key = account.trim().toLowerCase();
+  return (
+    !!key && access.accounts.some((allowed) => allowed.toLowerCase() === key)
+  );
+}
+
+/** Sets which mailboxes it may reach; Rust enforces it on its next turn. */
+export function saveIrgatMailAccess(
+  irgatId: string,
+  mailAccess: IrgatMailAccess,
+): void {
+  updateIrgat(irgatId, ({ mailAccess: _, ...irgat }) => ({
+    ...irgat,
+    ...withMailAccess(parseMailAccess(mailAccess)),
+  }));
+}
+
 export function addIrgatProject(irgatId: string, path: string): void {
   updateIrgat(irgatId, (irgat) => ({
     ...irgat,
@@ -566,6 +641,8 @@ export type IrgatLook = {
   projects: IrgatProject[];
   /** What it says it can do, for the catalog the others pick from. */
   abilities?: string[];
+  /** Which mailboxes it may reach; every one until it is given a policy. */
+  mailAccess?: IrgatMailAccess;
 };
 
 /** How a Irgat looks, and the projects it works on by their rail labels. */
@@ -580,6 +657,7 @@ export function irgatLook(irgat: Irgat): IrgatLook {
       name: resolveTabGroupLabel(projectKey(path), labels, projectName(path)),
     })),
     ...(irgat.abilities?.length ? { abilities: [...irgat.abilities] } : {}),
+    ...(irgat.mailAccess ? { mailAccess: irgat.mailAccess } : {}),
   };
 }
 

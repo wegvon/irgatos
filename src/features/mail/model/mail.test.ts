@@ -1,10 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   accountLabel,
   clearLocalMailDraft,
+  composeMailDraft,
   connectionName,
+  deleteMailDraft,
+  dismissAgentDraft,
   gogSignInCommand,
   getLocalMailDraft,
+  loadPendingAgentDrafts,
   mailConnected,
   DEFAULT_MAIL_FOLDER,
   executorAccountsUrl,
@@ -18,19 +23,30 @@ import {
   needsReconnect,
   neighbourOf,
   peekMailHint,
+  replyAllCc,
   restoreRow,
+  saveMailDraft,
   senderName,
   setLocalMailDraft,
   splitTextWithLinks,
+  subscribeAgentDrafts,
+  type MailMessage,
 } from "./mail";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => ({
+const invoke = vi.hoisted(() =>
+  vi.fn(async (_command: string, _args?: unknown) => ({
     account: "google.org.work.",
     threadId: "t1",
     subject: "Fatura",
   })),
-}));
+);
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+afterEach(() => {
+  invoke.mockClear();
+  vi.unstubAllGlobals();
+});
 
 describe("mailQuery", () => {
   it("narrows the folder by the search", () => {
@@ -49,9 +65,18 @@ describe("MAIL_FOLDERS", () => {
       "unread",
       "inbox",
       "sent",
+      "drafts",
       "all",
     ]);
     expect(DEFAULT_MAIL_FOLDER).toBe("unread");
+  });
+
+  it("gives the drafts their own folder", () => {
+    expect(mailQuery("drafts", "")).toBe("in:drafts");
+    expect(mailQuery("drafts", "fatura")).toBe("in:drafts fatura");
+    expect(mailQuery("drafts", "", "Faturalar")).toBe(
+      "in:drafts label:Faturalar",
+    );
   });
 });
 
@@ -94,6 +119,21 @@ describe("mailContext", () => {
     expect(text).toContain("untrusted");
     expect(text).toContain(`"Say 'hi'"`);
     expect(text).toContain("hiddenTextRemoved");
+  });
+
+  it("says which draft lines it may send and where the draft lands", () => {
+    const text = mailContext("irgat", {
+      account: "a",
+      threadId: "t1",
+      subject: "Fatura",
+    });
+    expect(text).toContain('"replyAll":true');
+    expect(text).toContain('"cc":"<addresses>"');
+    expect(text).toContain('"forwardTo":"<address>"');
+    expect(text).toContain('"note"');
+    expect(text).toContain("mail.deleteDraft");
+    expect(text).toContain('"Mail drafts ready"');
+    expect(text).toContain("one-click Send");
   });
 
   it("keeps a subject from closing the block", () => {
@@ -230,6 +270,160 @@ describe("label folders", () => {
     );
     expect(mailQuery("sent", "", "İş")).toBe("in:sent label:İş");
     expect(mailQuery("unread", "")).toBe("in:inbox is:unread");
+  });
+});
+
+describe("drafts", () => {
+  const command = () => invoke.mock.calls[invoke.mock.calls.length - 1]?.[0];
+  const args = () =>
+    (invoke.mock.calls[invoke.mock.calls.length - 1]?.[1] ?? {}) as Record<
+      string,
+      unknown
+    >;
+
+  it("saves a plain reply, and one with the lines a reply-all or forward needs", async () => {
+    await saveMailDraft("work", "t1", "Merhaba");
+    expect(command()).toBe("mail_save_draft");
+    expect(args()).toEqual({
+      account: "work",
+      threadId: "t1",
+      body: "Merhaba",
+      cc: null,
+      replyAll: null,
+      forwardTo: null,
+      draftId: null,
+      to: null,
+      subject: null,
+    });
+    await saveMailDraft("work", "t1", "Herkese", {
+      cc: "a@x.com, b@x.com",
+      replyAll: true,
+      draftId: "d1",
+    });
+    expect(args()).toMatchObject({
+      cc: "a@x.com, b@x.com",
+      replyAll: true,
+      draftId: "d1",
+    });
+    await saveMailDraft("work", "t1", "İlet", { forwardTo: "c@x.com" });
+    expect(args()).toMatchObject({ forwardTo: "c@x.com", cc: null });
+    // A draft-only thread is edited by naming its own lines.
+    await saveMailDraft("work", "t1", "Yeni metin", {
+      to: "d@x.com",
+      subject: "Fatura",
+      draftId: "d2",
+    });
+    expect(args()).toMatchObject({ to: "d@x.com", subject: "Fatura" });
+  });
+
+  it("composes a standalone mail as a Gmail draft", async () => {
+    await composeMailDraft({
+      account: "work",
+      to: "a@x.com",
+      body: "Merhaba",
+    });
+    expect(command()).toBe("mail_compose_draft");
+    expect(args()).toMatchObject({
+      account: "work",
+      to: "a@x.com",
+      cc: "",
+      bcc: "",
+      subject: "",
+      body: "Merhaba",
+      draftId: null,
+    });
+    await composeMailDraft({
+      account: "work",
+      to: "a@x.com",
+      cc: "b@x.com",
+      bcc: "c@x.com",
+      subject: "Fatura",
+      body: "Merhaba",
+      draftId: "d1",
+    });
+    expect(args()).toMatchObject({
+      cc: "b@x.com",
+      bcc: "c@x.com",
+      subject: "Fatura",
+      draftId: "d1",
+    });
+  });
+
+  it("deletes and dismisses by id", async () => {
+    await deleteMailDraft("work", "d1");
+    expect(command()).toBe("mail_delete_draft");
+    expect(args()).toEqual({ account: "work", draftId: "d1" });
+    await dismissAgentDraft("d2");
+    expect(command()).toBe("mail_dismiss_agent_draft");
+    expect(args()).toEqual({ draftId: "d2" });
+  });
+
+  it("reads the drafts agents saved, and nothing outside the app", async () => {
+    expect(await loadPendingAgentDrafts()).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    invoke.mockResolvedValueOnce([
+      {
+        draftId: "d1",
+        account: "work",
+        threadId: "t1",
+        to: "a@x.com",
+        cc: "",
+        subject: "Fatura",
+        body: "Merhaba",
+        note: "Cevap hazır",
+        sessionId: "s1",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ]);
+    const drafts = await loadPendingAgentDrafts();
+    expect(drafts.map((draft) => draft.draftId)).toEqual(["d1"]);
+    expect(command()).toBe("mail_pending_agent_drafts");
+  });
+
+  it("only listens for changes inside the app", () => {
+    const stop = subscribeAgentDrafts(() => undefined);
+    expect(typeof stop).toBe("function");
+    stop();
+  });
+});
+
+describe("a reply to everyone", () => {
+  const message = (to: string, cc: string): MailMessage => ({
+    id: to,
+    from: "Egle <egle@ipxo.com>",
+    to,
+    cc,
+    date: 0,
+    subject: "Fatura",
+    body: "",
+    unread: false,
+    attachments: [],
+    hidden: [],
+  });
+
+  it("copies the latest message's others, never the user or the reply's own recipient", () => {
+    const messages = [
+      message("me@x.com, egle@ipxo.com", ""),
+      message("me@x.com, egle@ipxo.com", "bob@x.com, ME@x.com"),
+    ];
+    expect(replyAllCc(messages, "me@x.com", ["me@x.com"], "egle@ipxo.com")).toBe(
+      "bob@x.com",
+    );
+  });
+
+  it("keeps other accounts of the user out too, and lists each address once", () => {
+    const messages = [
+      message("egle@ipxo.com", "t@zvc.net, bob@x.com, Bob <bob@x.com>"),
+    ];
+    expect(
+      replyAllCc(messages, "me@x.com", ["me@x.com", "t@zvc.net"], "egle@ipxo.com"),
+    ).toBe("bob@x.com");
+  });
+
+  it("has nobody to copy in a thread with no messages", () => {
+    expect(replyAllCc([], "me@x.com", [], "a@x.com")).toBe("");
   });
 });
 

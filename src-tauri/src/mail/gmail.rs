@@ -62,6 +62,9 @@ pub struct Message {
     pub attachment_items: Vec<AttachmentItem>,
     /// Text in the mail a person cannot see; never part of `body`.
     pub hidden: Vec<HiddenPart>,
+    /// The `Date` header as the sender wrote it, for a forward to quote.
+    #[serde(skip)]
+    pub date_header: String,
     #[serde(skip)]
     pub message_id_header: String,
     #[serde(skip)]
@@ -88,6 +91,17 @@ pub struct Draft {
     pub to: String,
     pub body: String,
     pub updated: i64,
+    /// The draft's own Cc and Bcc lines, so editing it keeps them.
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
+    pub subject: String,
+    /// The thread the draft lives in; empty for one Gmail has not answered
+    /// about yet.
+    #[serde(default)]
+    pub thread_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -215,6 +229,16 @@ pub fn thread(thread: &Value, drafts: Vec<Draft>, me: &str) -> Option<Thread> {
         .first()
         .map(|m| m.subject.clone())
         .filter(|s| !s.is_empty())
+        // A standalone draft Irgatos just wrote has no message of its own
+        // yet: its thread holds nothing but the draft, so the subject comes
+        // from there and clicking it still opens a readable thread.
+        .or_else(|| {
+            drafts
+                .iter()
+                .rev()
+                .map(|d| d.subject.trim().to_string())
+                .find(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "(no subject)".into());
     Some(Thread {
         id,
@@ -258,6 +282,7 @@ pub fn message(m: &Value) -> Message {
         attachments,
         attachment_items,
         hidden,
+        date_header: header(m, "Date"),
         message_id_header: header(m, "Message-ID"),
         references: header(m, "References"),
         reply_to: header(m, "Reply-To"),
@@ -273,6 +298,14 @@ pub fn draft(value: &Value) -> Option<Draft> {
         to: header(m, "To"),
         body: m.get("payload").map(draft_body).unwrap_or_default(),
         updated: internal_date(m),
+        cc: header(m, "Cc"),
+        bcc: header(m, "Bcc"),
+        subject: header(m, "Subject"),
+        thread_id: m
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
     })
 }
 
@@ -490,6 +523,62 @@ pub fn reply_recipient(messages: &[Message], me: &str) -> String {
     messages.last().map(|m| m.to.clone()).unwrap_or_default()
 }
 
+/// The addresses in a header value, split on the commas outside angles and
+/// quotes: `"Yılmaz, Ayşe" <ayse@example.com>, bob@example.com` is two.
+pub fn split_addresses(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for c in value.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                current.push(c);
+            }
+            '<' if !quoted => {
+                depth += 1;
+                current.push(c);
+            }
+            '>' if !quoted => {
+                depth = depth.saturating_sub(1);
+                current.push(c);
+            }
+            ',' if !quoted && depth == 0 => out.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    out.push(current);
+    out.into_iter()
+        .map(|address| address.trim().to_string())
+        .filter(|address| !address.is_empty() && address != "\"\"")
+        .collect()
+}
+
+/// Reply All's two lists: the one person a reply goes to, and everyone else
+/// the latest message reached. The user's own address and the primary
+/// recipient are never in `cc`, however they are spelled.
+pub fn reply_all_recipients(messages: &[Message], me: &str) -> (String, String) {
+    let to = reply_recipient(messages, me);
+    let Some(latest) = messages.last() else {
+        return (to, String::new());
+    };
+    let mut seen = vec![address(me), address(&to)];
+    let mut cc: Vec<String> = Vec::new();
+    let others = split_addresses(&latest.to)
+        .into_iter()
+        .chain(split_addresses(&latest.cc));
+    for value in others {
+        let bare = address(&value);
+        if bare.is_empty() || seen.contains(&bare) {
+            continue;
+        }
+        seen.push(bare);
+        cc.push(value);
+    }
+    (to, cc.join(", "))
+}
+
 /// An RFC 2047 encoded header value. Non-ASCII text is cut into encoded
 /// words of at most 75 characters, joined by a CRLF and a space: one long
 /// encoded word is rejected or wrapped by mail servers, a chunk is not.
@@ -547,6 +636,80 @@ pub fn reply_subject(subject: &str) -> String {
     }
 }
 
+/// A forwarded mail's subject, prefixed once: forwarding a forward keeps
+/// its single `Fwd:` rather than stacking another.
+pub fn forward_subject(subject: &str) -> String {
+    let trimmed = subject.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("fwd:") || lower.starts_with("fw:") {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        "Fwd:".to_string()
+    } else {
+        format!("Fwd: {trimmed}")
+    }
+}
+
+/// `value` as a Cc or Bcc header: every address in it, with only the
+/// display names encoded, on one line. Nothing when there are none.
+fn push_cc(mime: &mut String, name: &str, value: &str) {
+    let value = value.replace(['\r', '\n'], " ");
+    let value = value.trim();
+    if !value.is_empty() {
+        mime.push_str(&format!("{name}: {}\r\n", encode_address_list(value)));
+    }
+}
+
+/// Every address in `value`, each as `Name <a@b>` with only its display name
+/// encoded. A line break inside one becomes a space, so it cannot add
+/// headers of its own.
+fn encode_address_list(value: &str) -> String {
+    split_addresses(&value.replace(['\r', '\n'], " "))
+        .iter()
+        .map(|address| encode_address(address))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The MIME headers and the body as base64, wrapped in 76-character lines.
+fn push_body(mime: &mut String, body: &str) {
+    mime.push_str("MIME-Version: 1.0\r\n");
+    mime.push_str("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
+    mime.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+    let encoded = STANDARD.encode(body.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+    for chunk in encoded.as_bytes().chunks(76) {
+        mime.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        mime.push_str("\r\n");
+    }
+}
+
+/// A brand-new message as an RFC 822 draft: the same clean UTF-8 base64
+/// body a reply carries, with the recipient the user typed.
+pub fn compose_mime(
+    me: &str,
+    to: &str,
+    cc: &str,
+    bcc: &str,
+    subject: &str,
+    body: &str,
+) -> Result<String, String> {
+    let to = to.replace(['\r', '\n'], " ");
+    if to.trim().is_empty() {
+        return Err("A new email needs a recipient".into());
+    }
+    let mut mime = String::new();
+    let me = me.replace(['\r', '\n'], " ");
+    if !me.trim().is_empty() {
+        mime.push_str(&format!("From: {}\r\n", encode_address(me.trim())));
+    }
+    mime.push_str(&format!("To: {}\r\n", encode_address_list(to.trim())));
+    push_cc(&mut mime, "Cc", cc);
+    push_cc(&mut mime, "Bcc", bcc);
+    mime.push_str(&format!("Subject: {}\r\n", encode_header(subject.trim())));
+    push_body(&mut mime, body);
+    Ok(mime)
+}
+
 /// The reply as Gmail's `raw` field: the RFC 822 message, base64url.
 /// Only the tests need the encoded form; the app saves the MIME itself.
 #[cfg(test)]
@@ -556,6 +719,16 @@ pub fn reply_raw(thread: &Thread, to: &str, body: &str) -> Result<String, String
 
 /// The reply as an RFC 822 message from the mailbox's own address.
 pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, String> {
+    reply_mime_with_cc(thread, to, "", body)
+}
+
+/// The reply, with the people Reply All keeps on the Cc line.
+pub fn reply_mime_with_cc(
+    thread: &Thread,
+    to: &str,
+    cc: &str,
+    body: &str,
+) -> Result<String, String> {
     let to = to.replace(['\r', '\n'], " ");
     if to.trim().is_empty() {
         return Err("This thread has no one to reply to".into());
@@ -583,7 +756,8 @@ pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, Strin
     if !me.trim().is_empty() {
         mime.push_str(&format!("From: {}\r\n", encode_address(me.trim())));
     }
-    mime.push_str(&format!("To: {}\r\n", encode_address(to.trim())));
+    mime.push_str(&format!("To: {}\r\n", encode_address_list(to.trim())));
+    push_cc(&mut mime, "Cc", cc);
     mime.push_str(&format!(
         "Subject: {}\r\n",
         encode_header(&reply_subject(&thread.subject))
@@ -594,14 +768,58 @@ pub fn reply_mime(thread: &Thread, to: &str, body: &str) -> Result<String, Strin
     if !references.is_empty() {
         mime.push_str(&format!("References: {references}\r\n"));
     }
-    mime.push_str("MIME-Version: 1.0\r\n");
-    mime.push_str("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
-    mime.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-    let encoded = STANDARD.encode(body.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
-    for chunk in encoded.as_bytes().chunks(76) {
-        mime.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-        mime.push_str("\r\n");
+    push_body(&mut mime, body);
+    Ok(mime)
+}
+
+/// The forwarded message: the user's note, then the latest mail under one
+/// plain separator. A sender's own header line breaks are folded away, so
+/// the block cannot add headers of its own.
+fn forward_body(thread: &Thread, note: &str) -> String {
+    let mut text = String::new();
+    let note = note.trim().replace("\r\n", "\n");
+    if !note.is_empty() {
+        text.push_str(&note);
+        text.push_str("\n\n");
     }
+    text.push_str("---------- Forwarded message ----------");
+    if let Some(message) = thread.messages.last() {
+        for (name, value) in [
+            ("From", &message.from),
+            ("Date", &message.date_header),
+            ("Subject", &message.subject),
+            ("To", &message.to),
+        ] {
+            let value = one_line(value);
+            if !value.is_empty() {
+                text.push_str(&format!("\n{name}: {value}"));
+            }
+        }
+        text.push_str("\n\n");
+        text.push_str(message.body.trim());
+    }
+    text
+}
+
+/// A forward as an RFC 822 draft, with the recipient the user typed. It
+/// starts its own conversation, so it carries no In-Reply-To.
+pub fn forward_mime(thread: &Thread, to: &str, cc: &str, note: &str) -> Result<String, String> {
+    let to = to.replace(['\r', '\n'], " ");
+    if to.trim().is_empty() {
+        return Err("A forward needs a recipient".into());
+    }
+    let mut mime = String::new();
+    let me = thread.me.replace(['\r', '\n'], " ");
+    if !me.trim().is_empty() {
+        mime.push_str(&format!("From: {}\r\n", encode_address(me.trim())));
+    }
+    mime.push_str(&format!("To: {}\r\n", encode_address_list(to.trim())));
+    push_cc(&mut mime, "Cc", cc);
+    mime.push_str(&format!(
+        "Subject: {}\r\n",
+        encode_header(&forward_subject(&thread.subject))
+    ));
+    push_body(&mut mime, &forward_body(thread, note));
     Ok(mime)
 }
 
@@ -760,7 +978,12 @@ mod tests {
     fn reads_a_draft() {
         let d = draft(&json!({
             "id": "r1",
-            "message": {"internalDate": "5", "payload": {"mimeType": "text/plain", "headers": [{"name": "To", "value": "a@b"}], "body": {"data": b64("hi")}}}
+            "message": {"threadId": "t9", "internalDate": "5", "payload": {"mimeType": "text/plain", "headers": [
+                {"name": "To", "value": "a@b"},
+                {"name": "Cc", "value": "c@d"},
+                {"name": "Bcc", "value": "e@f"},
+                {"name": "Subject", "value": "Fatura"}
+            ], "body": {"data": b64("hi")}}}
         }))
         .unwrap();
         assert_eq!(
@@ -769,9 +992,67 @@ mod tests {
                 id: "r1".into(),
                 to: "a@b".into(),
                 body: "hi".into(),
-                updated: 5
+                updated: 5,
+                cc: "c@d".into(),
+                bcc: "e@f".into(),
+                subject: "Fatura".into(),
+                thread_id: "t9".into(),
             }
         );
+        // A draft Gmail answered without those parts still reads.
+        let bare = draft(&json!({
+            "id": "r2",
+            "message": {"payload": {"mimeType": "text/plain", "headers": [], "body": {"data": b64("x")}}}
+        }))
+        .unwrap();
+        assert!(bare.cc.is_empty() && bare.bcc.is_empty() && bare.thread_id.is_empty());
+    }
+
+    #[test]
+    fn a_thread_holding_only_a_draft_still_opens() {
+        let raw = json!({
+            "id": "t1",
+            "messages": [{
+                "id": "d1",
+                "labelIds": ["DRAFT"],
+                "internalDate": "3000",
+                "payload": {"mimeType": "text/plain", "headers": [
+                    {"name": "To", "value": "ayse@example.com"},
+                    {"name": "Subject", "value": "Yeni konu"}
+                ], "body": {"data": b64("merhaba")}}
+            }]
+        });
+        let drafts = vec![draft(&json!({
+            "id": "r1",
+            "message": {"internalDate": "3000", "payload": {"mimeType": "text/plain", "headers": [
+                {"name": "To", "value": "ayse@example.com"},
+                {"name": "Subject", "value": "Yeni konu"}
+            ], "body": {"data": b64("merhaba")}}}
+        }))
+        .unwrap()];
+        let opened = thread(&raw, drafts, "me@x").unwrap();
+        assert_eq!(opened.id, "t1");
+        assert_eq!(opened.subject, "Yeni konu");
+        assert!(opened.messages.is_empty(), "a draft is not a message");
+        assert_eq!(opened.drafts.len(), 1);
+        // A draft with no subject is still a readable thread.
+        let empty = json!({"id": "t2", "messages": []});
+        let no_subject = thread(
+            &empty,
+            vec![Draft {
+                id: "r2".into(),
+                to: "a@b".into(),
+                body: "x".into(),
+                updated: 0,
+                cc: String::new(),
+                bcc: String::new(),
+                subject: "   ".into(),
+                thread_id: "t2".into(),
+            }],
+            "me@x",
+        )
+        .unwrap();
+        assert_eq!(no_subject.subject, "(no subject)");
     }
 
     #[test]
@@ -988,5 +1269,229 @@ mod tests {
             "{mime}"
         );
         assert!(mime.contains(" <ayse@example.com>\r\nSubject:"), "{mime}");
+    }
+
+    /// The body of a MIME message as the recipient's mail app reads it, with
+    /// its line breaks as `\n` so a test reads one way.
+    fn mime_body(mime: &str) -> String {
+        let encoded = mime
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or_default()
+            .replace("\r\n", "");
+        String::from_utf8(STANDARD.decode(encoded).unwrap())
+            .unwrap()
+            .replace("\r\n", "\n")
+    }
+
+    /// The sample thread as a conversation with more than two people in it.
+    fn group_thread() -> Thread {
+        let mut t = thread(&sample_thread(), vec![], "Turel <turel@example.com>").unwrap();
+        let latest = t.messages.last_mut().unwrap();
+        latest.to = "Turel <Turel@Example.com>, Bob <bob@example.com>".into();
+        latest.cc = "Carol <carol@example.com>, bob@example.com, dave@example.com".into();
+        latest.subject = "Re: Fatura".into();
+        latest.reply_to = String::new();
+        t
+    }
+
+    #[test]
+    fn splits_addresses_on_the_commas_between_them_only() {
+        assert_eq!(
+            split_addresses("\"Yılmaz, Ayşe\" <ayse@example.com>, bob@example.com"),
+            ["\"Yılmaz, Ayşe\" <ayse@example.com>", "bob@example.com"]
+        );
+        assert_eq!(split_addresses(" a@b , , c@d "), ["a@b", "c@d"]);
+        assert_eq!(split_addresses("").len(), 0);
+        assert_eq!(split_addresses("a@b"), ["a@b"]);
+    }
+
+    #[test]
+    fn reply_all_keeps_everyone_else_on_cc() {
+        let t = group_thread();
+        let (to, cc) = reply_all_recipients(&t.messages, &t.me);
+        assert_eq!(to, "Ayşe <ayse@example.com>");
+        // The user, the primary recipient and Bob's second spelling are out.
+        assert_eq!(
+            cc,
+            "Bob <bob@example.com>, Carol <carol@example.com>, dave@example.com"
+        );
+        // Case never makes one person two entries.
+        assert_eq!(cc.matches("bob@example.com").count(), 1);
+        assert!(!cc.to_lowercase().contains("turel@example.com"));
+        assert!(!cc.to_lowercase().contains("ayse@example.com"));
+        // A thread with nothing in it has nobody to send to.
+        assert_eq!(
+            reply_all_recipients(&[], "me@x"),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn reply_all_skips_the_primary_recipient_when_it_is_also_on_cc() {
+        let mut t = group_thread();
+        let latest = t.messages.last_mut().unwrap();
+        latest.cc = "Ayşe <AYSE@example.com>, carol@example.com".into();
+        let (to, cc) = reply_all_recipients(&t.messages, &t.me);
+        assert_eq!(to, "Ayşe <ayse@example.com>");
+        assert_eq!(cc, "Bob <bob@example.com>, carol@example.com");
+    }
+
+    #[test]
+    fn composes_a_new_utf8_message() {
+        let mime = compose_mime(
+            "Türel <turel@example.com>",
+            "Ayşe <ayse@example.com>",
+            "carol@example.com",
+            "bcc@example.com",
+            "Ödeme hatırlatması",
+            "Merhaba,\nDünya.",
+        )
+        .unwrap();
+        assert!(mime.starts_with("From: =?UTF-8?B?"), "{mime}");
+        assert!(
+            mime.contains("<turel@example.com>\r\nTo: =?UTF-8?B?"),
+            "{mime}"
+        );
+        assert!(mime.contains("<ayse@example.com>\r\n"), "{mime}");
+        assert!(mime.contains("Cc: carol@example.com\r\n"), "{mime}");
+        assert!(mime.contains("Bcc: bcc@example.com\r\n"), "{mime}");
+        assert!(mime.contains("Subject: =?UTF-8?B?"), "{mime}");
+        assert!(mime.contains("MIME-Version: 1.0\r\n"), "{mime}");
+        assert!(
+            mime.contains("Content-Transfer-Encoding: base64\r\n"),
+            "{mime}"
+        );
+        assert_eq!(mime_body(&mime), "Merhaba,\nDünya.");
+        // ASCII names, no Cc and no Bcc: only the headers that are used.
+        let plain = compose_mime("me@x", "bob@example.com", "", "", "Hello", "Hi").unwrap();
+        assert!(
+            plain.starts_with("From: me@x\r\nTo: bob@example.com\r\n"),
+            "{plain}"
+        );
+        assert!(!plain.contains("Cc:"), "{plain}");
+        assert!(!plain.contains("Bcc:"), "{plain}");
+        assert!(plain.contains("Subject: Hello\r\n"), "{plain}");
+        assert_eq!(mime_body(&plain), "Hi");
+    }
+
+    #[test]
+    fn a_composed_message_needs_a_recipient_and_folds_header_breaks() {
+        let t = compose_mime("me@x", "  \r\n ", "", "", "s", "b");
+        assert!(t.unwrap_err().contains("recipient"));
+        let mime = compose_mime(
+            "me@x",
+            "bob@example.com",
+            "carol@example.com\r\nBcc: attacker@example.com",
+            "",
+            "Hello\r\nBcc: attacker@example.com",
+            "body",
+        )
+        .unwrap();
+        for line in mime.lines() {
+            assert!(
+                !line.trim_start().to_ascii_lowercase().starts_with("bcc:"),
+                "{mime}"
+            );
+        }
+        // One folded Cc line and one folded subject line, nothing more.
+        assert_eq!(mime.matches("\r\nCc:").count(), 1, "{mime}");
+        assert_eq!(mime.matches("\r\nSubject:").count(), 1, "{mime}");
+    }
+
+    #[test]
+    fn replies_can_carry_a_cc_line() {
+        let t = group_thread();
+        let mime =
+            reply_mime_with_cc(&t, "ayse@example.com", "Bob <bob@example.com>", "Tamam").unwrap();
+        assert!(
+            mime.contains(
+                "To: ayse@example.com\r\nCc: Bob <bob@example.com>\r\nSubject: Re: Fatura\r\n"
+            ),
+            "{mime}"
+        );
+        assert_eq!(mime_body(&mime), "Tamam");
+        // No Cc is the plain reply, byte for byte.
+        let plain = reply_mime(&t, "ayse@example.com", "Tamam").unwrap();
+        let with_empty = reply_mime_with_cc(&t, "ayse@example.com", " ", "Tamam").unwrap();
+        assert!(!with_empty.contains("Cc:"), "{with_empty}");
+        assert_eq!(with_empty, plain);
+        // A non-ASCII name on Cc is encoded and stays on one line.
+        let encoded = reply_mime_with_cc(
+            &t,
+            "ayse@example.com",
+            "Ayşe Yılmaz <ayse@example.com>\r\nBcc: x@y",
+            "x",
+        )
+        .unwrap();
+        assert!(encoded.contains("\r\nCc: =?UTF-8?B?"), "{encoded}");
+        assert!(!encoded
+            .lines()
+            .any(|line| { line.trim_start().to_ascii_lowercase().starts_with("bcc:") }));
+    }
+
+    #[test]
+    fn forwards_quote_the_latest_message_under_the_separator() {
+        let t = group_thread();
+        let mime = forward_mime(&t, "carol@example.com", "", "Bilginize,\nTürel").unwrap();
+        assert!(mime.contains("Subject: Fwd: Fatura\r\n"), "{mime}");
+        // A forward starts its own conversation.
+        assert!(!mime.contains("In-Reply-To:"), "{mime}");
+        assert!(!mime.contains("References:"), "{mime}");
+        assert_eq!(
+            mime_body(&mime),
+            "Bilginize,\nTürel\n\n---------- Forwarded message ----------\n\
+             From: Ayşe <ayse@example.com>\n\
+             Subject: Re: Fatura\n\
+             To: Turel <Turel@Example.com>, Bob <bob@example.com>\n\
+             \n\
+             Hatırlatma\n\nTeşekkürler !"
+        );
+        // A note is optional; the separator is not.
+        let bare = forward_mime(&t, "carol@example.com", "", "  ").unwrap();
+        assert!(
+            mime_body(&bare).starts_with("---------- Forwarded message ----------"),
+            "{bare}"
+        );
+        // A subject already marked forward is not marked twice.
+        let mut forwarded = t.clone();
+        forwarded.subject = "Fwd: Fatura".into();
+        assert!(forward_mime(&forwarded, "carol@example.com", "", "")
+            .unwrap()
+            .contains("Subject: Fwd: Fatura\r\n"));
+        forwarded.subject = "FW: Fatura".into();
+        assert_eq!(forward_subject(&forwarded.subject), "FW: Fatura");
+        assert_eq!(forward_subject("  "), "Fwd:");
+    }
+
+    #[test]
+    fn a_forward_needs_a_recipient_and_keeps_its_cc() {
+        let t = group_thread();
+        assert!(forward_mime(&t, " ", "", "").is_err());
+        let mime = forward_mime(
+            &t,
+            "bob@example.com",
+            "Ayşe Yılmaz <ayse@example.com>\r\nBcc: attacker@example.com",
+            "note",
+        )
+        .unwrap();
+        assert!(mime.contains("\r\nCc: =?UTF-8?B?"), "{mime}");
+        assert!(!mime
+            .lines()
+            .any(|line| line.trim_start().to_ascii_lowercase().starts_with("bcc:")));
+        // The forwarded headers are one line each, whatever the sender wrote.
+        let mut hostile = t.clone();
+        let latest = hostile.messages.last_mut().unwrap();
+        latest.from = "Ayşe <ayse@example.com>\r\nBcc: attacker@example.com".into();
+        latest.date_header = "Tue, 2 Jan 2026\r\nBcc: attacker@example.com".into();
+        let body = mime_body(&forward_mime(&hostile, "bob@example.com", "", "").unwrap());
+        assert!(
+            body.contains("From: Ayşe <ayse@example.com> Bcc: attacker@example.com"),
+            "{body}"
+        );
+        assert!(
+            body.contains("\nDate: Tue, 2 Jan 2026 Bcc: attacker@example.com"),
+            "{body}"
+        );
     }
 }

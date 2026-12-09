@@ -140,6 +140,8 @@ type Props = {
   /** Picks a goal's stopped chat back up. */
   onResumeGoalSession?: (sessionId: string, cause: "interrupted" | "limit") => void;
   onResumeGoalAtReset?: (sessionId: string, enabled: boolean) => void;
+  /** Opens Mail on a draft an Irgat wrote, from Home's mail drafts. */
+  onOpenMailDraft?: (target: { account: string; threadId?: string }) => void;
 };
 
 export type FleetRowActions = {
@@ -257,6 +259,7 @@ export function FleetView({
   orchestrationRuns,
   onResumeGoalSession,
   onResumeGoalAtReset,
+  onOpenMailDraft,
 }: Props) {
   const now = useMinuteClock();
   const [mode, setModeState] = useState<FleetMode>(() =>
@@ -512,6 +515,7 @@ export function FleetView({
           onApproval={onApproval}
           onQuestionReply={onQuestionReply}
           onQuestionInteraction={onQuestionInteraction}
+          onOpenMailDraft={onOpenMailDraft}
         />
       ) : agentsMode ? (
         <AgentTreeView

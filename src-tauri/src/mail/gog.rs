@@ -499,12 +499,14 @@ impl Gog {
             .ok_or_else(|| "Gmail did not return the draft".into())
     }
 
-    /// Saves `mime` (an RFC 822 message) as the thread's draft, replacing
-    /// `draft_id` when given, and returns the saved draft.
+    /// Saves `mime` (an RFC 822 message) as a draft, replacing `draft_id`
+    /// when given, and returns the saved draft. `thread_id` is the thread a
+    /// reply belongs to; None is a standalone draft of its own, which is
+    /// what Compose and Forward write.
     pub fn save_draft(
         &self,
         account: &str,
-        thread_id: &str,
+        thread_id: Option<&str>,
         draft_id: Option<&str>,
         mime: &str,
     ) -> Result<Value, String> {
@@ -516,28 +518,17 @@ impl Gog {
         file.write_all(mime.as_bytes()).map_err(|e| e.to_string())?;
         file.flush().map_err(|e| e.to_string())?;
         let path = file.path().to_string_lossy().into_owned();
-        let mut args = vec!["gmail", "drafts"];
-        match draft_id {
-            Some(id) => args.extend([
-                "update",
-                "--raw-file",
-                path.as_str(),
-                "--thread-id",
-                thread_id,
-                "--",
-                id,
-            ]),
-            None => args.extend([
-                "create",
-                "--raw-file",
-                path.as_str(),
-                "--thread-id",
-                thread_id,
-            ]),
-        }
+        let args = save_args(&path, thread_id, draft_id);
         let saved = self.run(Some(account), &args, false)?;
         let id = draft_id_or(&saved, draft_id).ok_or("Gmail did not return the draft")?;
         self.draft(account, &id)
+    }
+
+    /// Deletes a draft Gmail holds. Never a message: only the draft the user
+    /// asked to throw away leaves the mailbox, unsent.
+    pub fn delete_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
+        self.run(Some(account), &delete_args(draft_id), false)?;
+        Ok(())
     }
 
     pub fn send_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
@@ -659,6 +650,40 @@ fn draft_id_or(saved: &Value, fallback: Option<&str>) -> Option<String> {
     draft_id(saved).or_else(|| fallback.map(str::to_string))
 }
 
+/// The `gog gmail drafts` arguments that save the MIME file at `path`:
+/// update when `draft_id` names one, create otherwise, and `--thread-id`
+/// only for a draft that belongs to a thread. A standalone draft — one
+/// Compose or Forward wrote — carries no thread of its own.
+fn save_args<'a>(
+    path: &'a str,
+    thread_id: Option<&'a str>,
+    draft_id: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut args = vec![
+        "gmail",
+        "drafts",
+        if draft_id.is_some() {
+            "update"
+        } else {
+            "create"
+        },
+        "--raw-file",
+        path,
+    ];
+    if let Some(thread_id) = thread_id.map(str::trim).filter(|id| !id.is_empty()) {
+        args.extend(["--thread-id", thread_id]);
+    }
+    if let Some(draft_id) = draft_id {
+        args.extend(["--", draft_id]);
+    }
+    args
+}
+
+/// The `gog gmail drafts delete` arguments for one draft.
+fn delete_args(draft_id: &str) -> Vec<&str> {
+    vec!["gmail", "drafts", "delete", "--", draft_id]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +784,72 @@ mod tests {
             Some("r2")
         );
         assert_eq!(draft_id_or(&json!({}), Some("old")).as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_standalone_draft_carries_no_thread_id() {
+        // Compose and Forward: `gog gmail drafts create --raw-file <path>`.
+        assert_eq!(
+            save_args("/tmp/m.eml", None, None),
+            ["gmail", "drafts", "create", "--raw-file", "/tmp/m.eml"]
+        );
+        // An empty thread id is no thread id at all.
+        assert_eq!(
+            save_args("/tmp/m.eml", Some("  "), None),
+            ["gmail", "drafts", "create", "--raw-file", "/tmp/m.eml"]
+        );
+        // A reply belongs to its thread.
+        assert_eq!(
+            save_args("/tmp/m.eml", Some("t1"), None),
+            [
+                "gmail",
+                "drafts",
+                "create",
+                "--raw-file",
+                "/tmp/m.eml",
+                "--thread-id",
+                "t1"
+            ]
+        );
+        // Editing the draft the thread already has.
+        assert_eq!(
+            save_args("/tmp/m.eml", Some("t1"), Some("r1")),
+            [
+                "gmail",
+                "drafts",
+                "update",
+                "--raw-file",
+                "/tmp/m.eml",
+                "--thread-id",
+                "t1",
+                "--",
+                "r1"
+            ]
+        );
+        // Editing a standalone draft keeps it standalone.
+        assert_eq!(
+            save_args("/tmp/m.eml", None, Some("r1")),
+            [
+                "gmail",
+                "drafts",
+                "update",
+                "--raw-file",
+                "/tmp/m.eml",
+                "--",
+                "r1"
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_a_draft_names_exactly_one_draft() {
+        assert_eq!(delete_args("r1"), ["gmail", "drafts", "delete", "--", "r1"]);
+        // The id is the only value after `--`, so a flag-shaped one is a
+        // value and not a new option.
+        assert_eq!(
+            delete_args("--thread-id"),
+            ["gmail", "drafts", "delete", "--", "--thread-id"]
+        );
     }
 
     #[test]

@@ -27,6 +27,7 @@ import {
   habitScheduleLabel,
   nextHabitRunAt,
   appCliAction,
+  READ_ONLY_APP_ACTIONS,
   readOnlyStepDecision,
   readOnlyUnsupported,
   serializeHabits,
@@ -500,6 +501,23 @@ describe("look-only habits", () => {
     );
     expect(readOnlyUnsupported("fx")).toContain("fx does not");
     expect(readOnlyUnsupported("claude")).toBeNull();
+  });
+
+  it("lets a look-only habit watch a mailbox, never write to it", () => {
+    for (const action of ["mail.accounts", "mail.list", "mail.search", "mail.read"])
+      expect(READ_ONLY_APP_ACTIONS.has(action)).toBe(true);
+    expect(READ_ONLY_APP_ACTIONS.has("mail.draft")).toBe(false);
+    expect(READ_ONLY_APP_ACTIONS.has("mail.deleteDraft")).toBe(false);
+    expect(READ_ONLY_APP_ACTIONS.has("mail.send")).toBe(false);
+    expect(
+      readOnlyStepDecision(step("execute", "irgatos app mail.search --json '{\"query\":\"from:boss\"}'")),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("execute", "irgatos app mail.accounts --json '{}'")),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(step("execute", "irgatos app mail.search --json '{}'; rm -rf x")),
+    ).toBe("deny");
   });
 
   it("keeps the flag in habits.json and says so in the run", () => {

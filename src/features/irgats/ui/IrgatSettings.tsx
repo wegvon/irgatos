@@ -44,6 +44,7 @@ import {
 } from "../model/irgatRules";
 import { memoryLines } from "../model/irgatMemory";
 import { ConfirmConversationReset } from "./ConfirmReset";
+import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
 
@@ -206,6 +207,14 @@ export function IrgatSettings({
       />
       <SettingGroup>
         <IrgatProjects irgatId={irgatId} projects={agent.projects} />
+      </SettingGroup>
+
+      <GroupHeading
+        title="Mail access"
+        description="Which mailboxes this Irgat can read and prepare drafts in. It can never send without your approval."
+      />
+      <SettingGroup>
+        <IrgatMailAccess irgatId={irgatId} />
       </SettingGroup>
 
       <GroupHeading title="Sessions it starts" />
