@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Block, Session } from "../../sessions/model/session";
 import { newSession } from "../../sessions/model/session";
 import { createIrgat, findIrgat, saveIrgatSessionId } from "./irgat";
+import { markGroupSeat, unmarkGroupSeat } from "./irgatGroupSeats";
 import {
   irgatRulesFor,
   normalizePreapproved,
@@ -142,4 +143,13 @@ it("never answers a command that sends a message, whatever the rule", () => {
       step("execute", "gog gmail send --to a@example.com"),
     ),
   ).toBe("ask");
+});
+
+it("applies an Irgat's rules in the seats it speaks from in a group room", () => {
+  const irgat = createIrgat();
+  saveIrgatRules(irgat.id, { execute: "allow" });
+  markGroupSeat("seat-9", { groupId: "g", irgatId: irgat.id });
+  expect(irgatRulesFor({ id: "seat-9" })).toEqual({ execute: "allow" });
+  unmarkGroupSeat("seat-9");
+  expect(irgatRulesFor({ id: "seat-9" })).toBeUndefined();
 });

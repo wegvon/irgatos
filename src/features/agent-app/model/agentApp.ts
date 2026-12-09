@@ -256,6 +256,12 @@ export type AgentAppHost = {
   isHabitRun?(sessionId: string): boolean;
   /** A look-only habit's run, which may only read. */
   isReadOnlyRun?(sessionId: string): boolean;
+  /**
+   * A one-turn seat an Irgat speaks from in a group room. It acts as the
+   * Irgat, interactively, but cannot wait for reports: they go to the
+   * Irgat's own chat.
+   */
+  isGroupSeat?(sessionId: string): boolean;
   /** Puts a card in the Irgat's chat, or holds it for a habit run's report. */
   postCard?(sourceSessionId: string, card: IrgatCard): void;
   habits?: {
@@ -449,7 +455,7 @@ function completionRecipient(
   const requested = input.notifyOnComplete;
   if (requested !== undefined && typeof requested !== "boolean")
     throw new Error("notifyOnComplete must be a boolean");
-  const isIrgat = host.isIrgat(source.id);
+  const isIrgat = speaksAsIrgat(source, host);
   if (!(requested ?? (defaultForIrgat && isIrgat && !input.draft)))
     return undefined;
   if (!isIrgat)
@@ -458,7 +464,7 @@ function completionRecipient(
     );
   if (input.draft === true)
     throw new Error("An unsent draft cannot send a completion notification");
-  return source.id;
+  return reportTarget(source, host);
 }
 
 function optionalString(
@@ -706,7 +712,7 @@ function startLaunch(
     }),
     runtimeMode: runtimeMode as Session["runtimeMode"],
     // A Irgat delegates work without navigating the user out of their chat.
-    reveal: host.isIrgat(source.id) ? false : reveal,
+    reveal: speaksAsIrgat(source, host) ? false : reveal,
     workspaceMode,
     ...(workspaceMode === "current" && currentWorktree
       ? { worktreeCwd: currentWorktree }
@@ -727,7 +733,7 @@ async function handleSoul(
   input: Record<string, unknown>,
   host: AgentAppHost,
 ): Promise<unknown> {
-  const irgatId = host.isIrgat(source.id)
+  const irgatId = speaksAsIrgat(source, host)
     ? host.irgatOf?.(source.id)?.id
     : undefined;
   if (!irgatId)
@@ -986,7 +992,7 @@ async function handleLiveFile(
     }
     case "state.update":
     case "playbook.update": {
-      if (kind === "playbook" && !host.isIrgat(source.id))
+      if (kind === "playbook" && !speaksAsIrgat(source, host))
         throw new Error(
           "Only a Irgat's own conversation can change its playbook, and only when the user asks for or approves the change",
         );
@@ -1371,7 +1377,7 @@ async function handleArtifacts(
   input: Record<string, unknown>,
   host: AgentAppHost,
 ): Promise<unknown> {
-  if (!(host.isIrgat(source.id) || host.isHabitRun?.(source.id)))
+  if (!(speaksAsIrgat(source, host) || host.isHabitRun?.(source.id)))
     throw new Error("Only a Irgat can create or read artifacts");
   if (!host.artifact) throw new Error("Artifacts are unavailable");
   if (action === "artifacts.list") {
@@ -1503,7 +1509,12 @@ export async function handleAgentApp(
   }
   if (action === "projects.list" || action === "projects.requestAccess") {
     const irgat = host.irgatOf?.(source.id);
-    if (!irgat || !host.isIrgat(source.id))
+    // A group seat may look; asking for access happens in the Irgat's own chat.
+    if (
+      !irgat ||
+      !(host.isIrgat(source.id) ||
+        (action === "projects.list" && host.isGroupSeat?.(source.id)))
+    )
       throw new Error("Project access requests are only available in a Irgat chat");
     const projects = host.projects?.() ?? [];
     if (action === "projects.list")
@@ -1524,7 +1535,7 @@ export async function handleAgentApp(
       note: "The user must approve in the chat. End your turn and wait; do not access the project or substitute provider-native subagents. After approval Irgatos will continue your request." };
   }
   if (action === "irgats.list" || action === "irgats.send") {
-    const self = host.isIrgat(source.id) ? host.irgatOf?.(source.id) : undefined;
+    const self = speaksAsIrgat(source, host) ? host.irgatOf?.(source.id) : undefined;
     if (!self || !host.irgats || !host.messageIrgat)
       throw new Error("Only a Irgat's chat can message other Irgats");
     const contacts = host.irgats();
@@ -1559,7 +1570,7 @@ export async function handleAgentApp(
       target.id,
       message,
       `app-${source.id}-${requestId}`,
-      source.id,
+      reportTarget(source, host),
     );
     return {
       irgatId: target.id,
@@ -1567,11 +1578,13 @@ export async function handleAgentApp(
       submitted: true,
       ...result,
       notifyOnComplete: true,
-      note: `${target.name} answers in its own chat. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
+      note: host.isGroupSeat?.(source.id)
+        ? `${target.name} answers in its own chat, and its reply reaches your own Irgat chat, not this room: tell the user you asked ${target.name} and where the answer will be.`
+        : `${target.name} answers in its own chat. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
     };
   }
   if (action === "irgats.abilities") {
-    const self = host.isIrgat(source.id) ? host.irgatOf?.(source.id) : undefined;
+    const self = speaksAsIrgat(source, host) ? host.irgatOf?.(source.id) : undefined;
     if (!self) throw new Error("Only a Irgat's chat can set its abilities");
     if (!Array.isArray(input.abilities))
       throw new Error("abilities must be a list of short phrases");
@@ -1724,14 +1737,14 @@ export async function handleAgentApp(
   if (action === "chat.card") {
     if (
       !host.postCard ||
-      !(host.isIrgat(source.id) || host.isHabitRun?.(source.id))
+      !(speaksAsIrgat(source, host) || host.isHabitRun?.(source.id))
     )
       throw new Error("Only a Irgat can put cards in its chat");
     const card = parseCard(input);
     host.postCard(source.id, card);
     return {
       posted: card.type,
-      note: host.isIrgat(source.id)
+      note: speaksAsIrgat(source, host)
         ? "It shows under your reply once you finish it; keep your words in the reply too."
         : "It goes out with your report, after its text; if you stay quiet, it is dropped.",
     };
@@ -1842,7 +1855,8 @@ export async function handleAgentApp(
       if (
         target.orchestrationLeadId ||
         host.isIrgat(id) ||
-        host.isHabitRun?.(id)
+        host.isHabitRun?.(id) ||
+        host.isGroupSeat?.(id)
       )
         throw new Error("Only regular project sessions can be managed here");
       if (action === "sessions.stop") {
@@ -1891,7 +1905,7 @@ export async function handleAgentApp(
         placement === "tab"
           ? undefined
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
-            (host.isIrgat(source.id) ? undefined : source.id));
+            (speaksAsIrgat(source, host) ? undefined : source.id));
       const requestedId = `app-${source.id}-${requestId}`;
       // The machine that runs a remote session names it, so the ID it
       // returns is the one to read, follow up and report on.
@@ -2110,4 +2124,18 @@ export function addRedlineNotes(
     }
   }
   return added;
+}
+
+/**
+ * Speaks as an Irgat with the user present: its own chat, or a seat it
+ * speaks from in a group room.
+ */
+function speaksAsIrgat(source: Session, host: AgentAppHost): boolean {
+  return host.isIrgat(source.id) || !!host.isGroupSeat?.(source.id);
+}
+
+/** Where a report for this session lands: a group seat's in its Irgat's own chat. */
+function reportTarget(source: Session, host: AgentAppHost): string {
+  if (!host.isGroupSeat?.(source.id)) return source.id;
+  return host.irgatOf?.(source.id)?.sessionIds?.[0] ?? source.id;
 }

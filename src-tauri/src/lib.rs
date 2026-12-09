@@ -39,6 +39,7 @@ mod inbox_media;
 mod irgat;
 #[cfg(target_os = "macos")]
 mod irgat_chat;
+mod irgat_groups;
 #[cfg(target_os = "macos")]
 mod island;
 mod irgat_transcript;
@@ -670,6 +671,7 @@ pub fn run() {
             mail::mail_thread_sessions,
             mail::mail_sync_access,
             mail::mail_set_session_access,
+            mail::mail_remove_session_access,
             cursor_store::cursor_tool_calls,
             cursor_store::cursor_subagent_runs,
             harness::harness_resolve_cursor,
@@ -914,6 +916,11 @@ pub fn run() {
             irgat_chat::irgat_chat_switch,
             #[cfg(target_os = "macos")]
             irgat_chat::irgat_menu_bar_set_visible,
+            irgat_groups::irgat_groups_load,
+            irgat_groups::irgat_groups_save,
+            irgat_groups::irgat_group_transcript_load,
+            irgat_groups::irgat_group_transcript_save,
+            irgat_groups::irgat_group_delete,
             window_transfer::stage_window_transfer,
             window_transfer::take_window_transfer,
             chat_background::save_chat_background,

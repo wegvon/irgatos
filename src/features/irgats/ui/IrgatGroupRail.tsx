@@ -18,6 +18,8 @@ export type IrgatGroupRailProps = {
   activeId?: string;
   /** Rooms with a member replying now. */
   busy?: ReadonlySet<string>;
+  /** Rooms whose speaker waits on the user: an approval or a question. */
+  waiting?: ReadonlySet<string>;
   onOpen: (groupId: string) => void;
   onDelete: (groupId: string) => void;
 };
@@ -50,7 +52,13 @@ export function GroupMascots({
 }
 
 /** The user's group rooms, under their Irgats on the rail. */
-export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupRailProps) {
+export function IrgatGroupRail({
+  activeId,
+  busy,
+  waiting,
+  onOpen,
+  onDelete,
+}: IrgatGroupRailProps) {
   const groups = useSyncExternalStore(subscribeIrgatGroups, irgatGroupsView);
   const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const rows = useMemo(() => {
@@ -72,6 +80,7 @@ export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupR
         {rows.map(({ group, name, members }) => {
           const selected = group.id === activeId;
           const working = !!busy?.has(group.id);
+          const needsYou = !!waiting?.has(group.id);
           const memberNames = members.map((member) => member.name).join(", ");
           return (
             <div
@@ -93,10 +102,14 @@ export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupR
             >
               <button
                 type="button"
-                title={[name, memberNames, working ? "Replying" : ""]
+                title={[
+                  name,
+                  memberNames,
+                  needsYou ? "Waiting for you" : working ? "Replying" : "",
+                ]
                   .filter(Boolean)
                   .join("\n")}
-                aria-label={`${name} group chat, ${members.length} members${working ? ", replying" : ""}`}
+                aria-label={`${name} group chat, ${members.length} members${needsYou ? ", waiting for you" : working ? ", replying" : ""}`}
                 aria-current={selected ? "true" : undefined}
                 className="flex min-w-0 flex-1 cursor-default items-center gap-2 text-left transition-[padding] duration-150 motion-reduce:transition-none group-hover:pr-6 group-has-[:focus-visible]:pr-6"
               >
@@ -114,6 +127,13 @@ export function IrgatGroupRail({ activeId, busy, onOpen, onDelete }: IrgatGroupR
                     {name}
                   </span>
                 )}
+                {needsYou ? (
+                  <span
+                    data-group-needs-you
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full bg-amber-500"
+                  />
+                ) : null}
               </button>
               <button
                 type="button"

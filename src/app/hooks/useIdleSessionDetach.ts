@@ -17,7 +17,7 @@ import {
 } from "../../features/workspace/model/layout";
 import { forgetHarnessSession } from "../../integrations/harness/core/registry";
 import { isIrgatSession } from "../../features/irgats/model/irgat";
-import { isHabitRun } from "../../features/irgats/model/irgatHabits";
+import { isHiddenRun } from "../../features/irgats/model/irgatHabits";
 
 import { isFreeChatCwd } from "../../features/freechat/model/freeChatPath";
 
@@ -72,7 +72,7 @@ export function useIdleSessionDetach({
         session.inboxAsk ||
         isFreeChatCwd(session.cwd) ||
         isIrgatSession(session.id) ||
-        isHabitRun(session.id)
+        isHiddenRun(session.id)
       )
         visibleIds.add(session.id);
     }

@@ -18,7 +18,7 @@ import { getCachedRateLimits } from "../../providers/model/rateLimitsCache";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import { usageShares } from "../../quotas/model/irgatUsageShare";
 import { sessionDisplayTitle, type Session } from "../../sessions/model/session";
-import { fleetRequests, snoozedRequests } from "../model/fleet";
+import { fleetRequests, hiddenFromFleet, snoozedRequests } from "../model/fleet";
 import {
   addWidget,
   removeWidget,
@@ -154,7 +154,7 @@ export function HomeView({
   onOpenMailDraft,
 }: Props) {
   const deferrals = useDecisionDeferrals();
-  const visible = sessions.filter((session) => !session.ephemeral && !session.inboxAsk);
+  const visible = sessions.filter((session) => !hiddenFromFleet(session));
   const waiting = visible.flatMap((session) => {
     const requests = fleetRequests(session);
     // A snoozed request waits in Fleet › Sessions, not on Home.

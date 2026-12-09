@@ -17,9 +17,10 @@ import { adhdRulesContext } from "../../adhd/model/adhdRules";
 import { findIrgat, irgatLook } from "./irgat";
 import type { IrgatFiles } from "./irgatFiles";
 import {
+  cacheSoulRole,
+  cachedSoulRole,
   cleanGroupReply,
   groupTurnPrompt,
-  soulRole,
   type GroupRosterEntry,
   type GroupTurnReason,
 } from "./irgatGroupContext";
@@ -31,6 +32,7 @@ import {
 import { irgatPass, routeGroupMessage } from "./irgatGroupRouting";
 import {
   appendIrgatGroupMessage,
+  ensureIrgatGroupsLoaded,
   findIrgatGroup,
   groupMembers,
   irgatGroupName,
@@ -41,16 +43,62 @@ import {
 } from "./irgatGroups";
 import { irgatReaction } from "./irgatReaction";
 
-/** A seat's reply: its last words since the prompt, streaming or final. */
+/** Where the seat's current turn starts: its latest user block. */
+function turnStart(seat: Pick<Session, "blocks">): number {
+  for (let i = seat.blocks.length - 1; i >= 0; i--)
+    if (seat.blocks[i].role === "user") return i;
+  return -1;
+}
+
+/**
+ * A seat's reply: everything it wrote since the prompt, streaming or final,
+ * so words before a tool call are kept along with the answer after it.
+ */
 export function seatReply(seat: Pick<Session, "blocks"> | undefined): string {
   if (!seat) return "";
-  for (let i = seat.blocks.length - 1; i >= 0; i--) {
-    const block = seat.blocks[i];
-    if (block.role === "user") break;
-    if (block.role === "assistant" && !block.tool && block.text.trim())
-      return block.text;
-  }
-  return "";
+  return seat.blocks
+    .slice(turnStart(seat) + 1)
+    .filter(
+      (block) => block.role === "assistant" && !block.tool && block.text.trim(),
+    )
+    .map((block) => block.text.trim())
+    .join("\n\n");
+}
+
+/** What a seat leaves besides its words, kept on the room's message. */
+export type SeatExtras = Pick<
+  IrgatGroupMessage,
+  "artifactCards" | "irgatCards" | "activity"
+>;
+
+const ACTIVITY_NAMES = 3;
+
+/** The cards a seat's turn posted and a line on the steps it took. */
+export function seatExtras(seat: Pick<Session, "blocks"> | undefined): SeatExtras {
+  if (!seat) return {};
+  const start = turnStart(seat);
+  const prompt = start >= 0 ? seat.blocks[start] : undefined;
+  const steps = seat.blocks.slice(start + 1).filter((block) => block.tool);
+  const names = [
+    ...new Set(
+      steps.flatMap((block) => {
+        const name = block.tool?.intent || block.tool?.title || block.tool?.kind;
+        return name ? [name.trim()] : [];
+      }),
+    ),
+  ];
+  const activity = steps.length
+    ? `${steps.length} step${steps.length === 1 ? "" : "s"}${
+        names.length
+          ? `: ${names.slice(0, ACTIVITY_NAMES).join(", ")}${names.length > ACTIVITY_NAMES ? ", …" : ""}`
+          : ""
+      }`
+    : undefined;
+  return {
+    ...(prompt?.artifactCards?.length ? { artifactCards: prompt.artifactCards } : {}),
+    ...(prompt?.irgatCards?.length ? { irgatCards: prompt.irgatCards } : {}),
+    ...(activity ? { activity } : {}),
+  };
 }
 
 /** The hidden session one member's turn runs in. */
@@ -62,8 +110,15 @@ export type GroupSeat = { seatId: string; harness: HarnessId; model: string };
  * never touched and a room survives restarts with nothing to rebind.
  */
 export type IrgatGroupHost = {
-  /** A hidden session for one turn, with the member's provider and model. */
-  openSeat(irgatId: string, title: string): Promise<GroupSeat | undefined>;
+  /**
+   * A hidden session for one turn, with the member's provider and model,
+   * marked as the member's seat in the room.
+   */
+  openSeat(
+    irgatId: string,
+    title: string,
+    seat: { groupId: string; query: string },
+  ): Promise<GroupSeat | undefined>;
   files(irgatId: string): Promise<IrgatFiles>;
   /** Sends the turn and resolves once it settles. */
   run(
@@ -73,6 +128,8 @@ export type IrgatGroupHost = {
   ): Promise<ControlOutcome>;
   /** The seat's final reply text. */
   reply(seatId: string): string;
+  /** The cards and steps the seat's turn left, read before it closes. */
+  extras?(seatId: string): SeatExtras;
   stop(seatId: string): Promise<void>;
   /** Stops the seat if it is still busy, then deletes it. */
   close(seatId: string): Promise<void>;
@@ -84,8 +141,10 @@ type Turn = {
   irgatId: string;
   reason: GroupTurnReason;
   attachments: Attachment[];
-  /** Follow-ups a reply hands out are one hop deep, so a room never loops. */
-  depth: number;
+  /** The user message this turn answers, directly or down a hand-off. */
+  round: string;
+  /** Handed out by a reply or asked for by the user, not a round speaker. */
+  followUp: boolean;
   /** Nobody named this member: it may stay quiet with <pass>. */
   mayPass?: boolean;
   /** The room's stop count when queued; a stop since then cancels the turn. */
@@ -118,24 +177,35 @@ type Room = {
   /** The turn being run again after a stall; its cut reply is not posted. */
   retrying?: Turn;
   current?: Turn;
+  /** The turn the user skipped; its cut reply is posted, the room moves on. */
+  skipped?: Turn;
   /** Bumped by each stop. */
   generation: number;
   loop?: Promise<void>;
-  /** Follow-ups handed out per round, by the user message that started it. */
-  followUps: Map<string, number>;
+  /** Hand-offs given per round, by the user message that started it. */
+  hops: Map<string, { count: number; edges: Set<string> }>;
+  /** The room was deleted: nothing more is posted to it. */
+  gone?: boolean;
 };
 
 const IDLE: GroupRunState = { queue: [] };
 
-/** Follow-ups one round may hand out, whatever the replies mention. */
-export const MAX_FOLLOW_UPS_PER_ROUND = 3;
+/**
+ * Follow-ups one user message may lead to, whatever the replies mention: a
+ * question can go Server Hop → Infra → Server Hop, but never on and on.
+ */
+export const MAX_FOLLOW_UPS_PER_ROUND = 4;
 
-function roundOf(turn: Turn, messages: readonly IrgatGroupMessage[]): string {
-  if (turn.reason.kind === "round") return turn.reason.messageId;
-  const index = messages.findIndex((m) => m.id === turn.reason.messageId);
+/** The user message a message belongs to: its own round, or the one before it. */
+function roundOfMessage(
+  messageId: string,
+  messages: readonly IrgatGroupMessage[],
+): string {
+  const index = messages.findIndex((m) => m.id === messageId);
+  if (index >= 0 && messages[index].round) return messages[index].round!;
   for (let i = index; i >= 0; i--)
     if (messages[i].role === "user") return messages[i].id;
-  return turn.reason.messageId;
+  return messageId;
 }
 
 /** A member already answered (not passed) the round that starts at `round`. */
@@ -145,16 +215,25 @@ export function repliedInRound(
 ): boolean {
   const start = messages.findIndex((message) => message.id === round);
   if (start < 0) return false;
+  // Older replies carry no round: they belong to the user message above them.
+  let positional = true;
   for (const message of messages.slice(start + 1)) {
-    if (message.role === "user") return false;
-    if (message.role === "irgat" && !message.passed) return true;
+    if (
+      message.role === "irgat" &&
+      !message.passed &&
+      (message.round ? message.round === round : positional)
+    )
+      return true;
+    if (message.role === "user") positional = false;
   }
   return false;
 }
 
 /**
  * Runs a room's turns one member at a time, so each reads the replies before
- * it. A message the user sends mid-round waits for the round to finish.
+ * it. A message the user sends mid-round is posted at once and answered once
+ * the round before it is done; members still finishing that round do not
+ * see it yet.
  */
 export class IrgatGroupRunner {
   private rooms = new Map<string, Room>();
@@ -207,6 +286,7 @@ export class IrgatGroupRunner {
       id: irgat.id,
       name: irgatLook(irgat).name,
     }));
+    void this.warm(groupId);
     const named = mentionedMembers(text, members).length > 0;
     let speakers = resolveGroupSpeakers({ text, members, picked });
     let mayPass = false;
@@ -217,6 +297,7 @@ export class IrgatGroupRunner {
         irgats.map((irgat) => ({
           id: irgat.id,
           name: irgatLook(irgat).name,
+          role: cachedSoulRole(irgat.id),
           abilities: irgat.abilities,
           projects: irgat.projects,
         })),
@@ -239,7 +320,8 @@ export class IrgatGroupRunner {
         irgatId,
         reason: { kind: "round", messageId: message.id },
         attachments,
-        depth: 0,
+        round: message.id,
+        followUp: false,
         ...(mayPass ? { mayPass } : {}),
       })),
     );
@@ -253,15 +335,60 @@ export class IrgatGroupRunner {
     messageId: string,
     kind: "handoff" | "review",
   ): void {
+    const round = roundOfMessage(messageId, loadIrgatGroupMessages(groupId));
     this.enqueue(groupId, [
-      { irgatId, reason: { kind, messageId }, attachments: [], depth: 1 },
+      {
+        irgatId,
+        reason: { kind, messageId },
+        attachments: [],
+        round,
+        followUp: true,
+      },
     ]);
   }
 
-  /** Stops the reply in progress and drops the members still waiting. */
+  /**
+   * Reads the members' SOUL.md roles ahead of time, so routing a message
+   * knows who is who before any of them has spoken.
+   */
+  async warm(groupId: string): Promise<void> {
+    const group = findIrgatGroup(groupId);
+    if (!group) return;
+    const host = this.host();
+    await Promise.all(
+      group.memberIds.map((id) =>
+        host
+          .files(id)
+          .then((files) => void cacheSoulRole(id, files.soul))
+          .catch(() => undefined),
+      ),
+    );
+  }
+
+  /**
+   * Stops the reply in progress and drops the rest of its round. Messages
+   * the user sent meanwhile still get their replies.
+   */
   async stop(groupId: string): Promise<void> {
     const room = this.rooms.get(groupId);
     if (!room) return;
+    room.generation++;
+    const round = room.current?.round;
+    room.queue = round
+      ? room.queue
+          .filter((turn) => turn.round !== round)
+          .map((turn) => ({ ...turn, generation: room.generation }))
+      : [];
+    this.publish(groupId);
+    const seat = room.speaking?.seatId;
+    if (seat) await this.host().stop(seat).catch(() => undefined);
+  }
+
+  /** The room was deleted: stops it and posts nothing more to it. */
+  async forget(groupId: string): Promise<void> {
+    const room = this.rooms.get(groupId);
+    if (!room) return;
+    room.gone = true;
     room.generation++;
     room.queue = [];
     this.publish(groupId);
@@ -327,27 +454,32 @@ export class IrgatGroupRunner {
   async retry(groupId: string): Promise<void> {
     const room = this.rooms.get(groupId);
     const seat = room?.speaking?.seatId;
-    if (!room || !seat || !room.current) return;
+    if (!room || !seat || !room.current || room.retrying) return;
     room.retrying = room.current;
     room.hold = undefined;
     this.publish(groupId);
     await this.host().stop(seat).catch(() => undefined);
   }
 
-  /** Stops the reply in progress and lets the next member speak. */
+  /**
+   * Stops the reply in progress and lets the next member speak, also before
+   * its seat has opened.
+   */
   async skip(groupId: string): Promise<void> {
     const room = this.rooms.get(groupId);
-    const seat = room?.speaking?.seatId;
-    if (!room || !seat) return;
+    if (!room?.current) return;
+    room.skipped = room.current;
+    room.retrying = undefined;
     room.hold = undefined;
     this.publish(groupId);
-    await this.host().stop(seat).catch(() => undefined);
+    const seat = room.speaking?.seatId;
+    if (seat) await this.host().stop(seat).catch(() => undefined);
   }
 
   private room(groupId: string): Room {
     let room = this.rooms.get(groupId);
     if (!room) {
-      room = { queue: [], generation: 0, followUps: new Map() };
+      room = { queue: [], generation: 0, hops: new Map() };
       this.rooms.set(groupId, room);
     }
     return room;
@@ -388,21 +520,25 @@ export class IrgatGroupRunner {
       try {
         await this.runTurn(groupId, room, turn);
       } catch (error) {
-        appendIrgatGroupMessage(groupId, {
-          role: "notice",
-          ...speakerFields(turn.irgatId),
-          text: "",
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (!room.gone)
+          appendIrgatGroupMessage(groupId, {
+            role: "notice",
+            ...speakerFields(turn.irgatId),
+            text: "",
+            error: error instanceof Error ? error.message : String(error),
+          });
       }
       room.speaking = undefined;
       room.current = undefined;
+      room.skipped = undefined;
       room.dispatchedAt = undefined;
       room.hold = undefined;
     }
   }
 
   private async runTurn(groupId: string, room: Room, turn: Turn) {
+    // Its words are read in full before a member answers, never a part.
+    await ensureIrgatGroupsLoaded(groupId);
     const group = findIrgatGroup(groupId);
     const irgat = findIrgat(turn.irgatId);
     if (!group || !irgat || !group.memberIds.includes(irgat.id)) return;
@@ -414,7 +550,9 @@ export class IrgatGroupRunner {
     const roster: GroupRosterEntry[] = members.map((member, index) => ({
       id: member.id,
       name: irgatLook(member).name,
-      role: soulRole(files[index]?.soul),
+      role: files[index]
+        ? cacheSoulRole(member.id, files[index].soul)
+        : cachedSoulRole(member.id),
     }));
     const selfIndex = members.findIndex((member) => member.id === irgat.id);
     const self = roster[selfIndex];
@@ -422,14 +560,22 @@ export class IrgatGroupRunner {
     const look = irgatLook(irgat);
     if (!selfFiles)
       throw new Error(`${look.name} could not read its SOUL.md and MEMORY.md.`);
-    const messages = loadIrgatGroupMessages(groupId);
-    const round = roundOf(turn, messages);
+    const round = turn.round;
+    // Messages the user sent after this round wait for it to finish; the
+    // members still answering it do not read them yet.
+    const later = new Set(
+      room.queue.filter((next) => next.round !== round).map((next) => next.round),
+    );
+    const messages = loadIrgatGroupMessages(groupId).filter(
+      (message) => !(message.role === "user" && later.has(message.id)),
+    );
     const nameOf = new Map(roster.map((entry) => [entry.id, entry.name]));
     const after = room.queue
-      .filter((next) => roundOf(next, messages) === round && next.depth === 0)
+      .filter((next) => next.round === round && !next.followUp)
       .flatMap((next) => nameOf.get(next.irgatId) ?? []);
     const roomName = irgatGroupName(group);
-    const stopped = () => turn.generation !== room.generation;
+    const stopped = () =>
+      room.gone || turn.generation !== room.generation || room.skipped === turn;
     // The last member of a round where nobody has answered yet must answer,
     // so a room never leaves the user with silence.
     const answeredThisRound = repliedInRound(messages, round);
@@ -455,10 +601,15 @@ export class IrgatGroupRunner {
       ? `${turnPrompt}\n\n${adhdRulesContext()}`
       : turnPrompt;
     if (stopped()) return;
-    const seat = await host.openSeat(irgat.id, `${roomName} · ${look.name}`);
+    const asked = messages.find((message) => message.id === round);
+    const seat = await host.openSeat(irgat.id, `${roomName} · ${look.name}`, {
+      groupId,
+      query: asked?.text ?? "",
+    });
     if (!seat) throw new Error(`${look.name} could not start a reply.`);
     let outcome: ControlOutcome = { status: "cancelled", text: "" };
     let reply = "";
+    let extras: SeatExtras = {};
     try {
       if (stopped()) return;
       room.speaking = { irgatId: irgat.id, seatId: seat.seatId };
@@ -467,9 +618,11 @@ export class IrgatGroupRunner {
       // /operator gives the turn the app access the Irgat has in its own chat.
       outcome = await host.run(seat.seatId, `/operator ${prompt}`, turn.attachments);
       reply = cleanGroupReply(host.reply(seat.seatId) || outcome.text, look.name);
+      extras = host.extras?.(seat.seatId) ?? {};
     } finally {
       await host.close(seat.seatId).catch(() => undefined);
     }
+    if (room.gone) return;
     if (room.retrying === turn) {
       room.retrying = undefined;
       if (!stopped()) room.queue.unshift(turn);
@@ -495,6 +648,7 @@ export class IrgatGroupRunner {
         model: seat.model,
         text: "",
         passed,
+        round,
         ...(turn.reason.kind === "round" ? {} : { trigger: turn.reason }),
       });
       host.onReply?.(groupId, quiet);
@@ -514,34 +668,58 @@ export class IrgatGroupRunner {
       harness: seat.harness,
       model: seat.model,
       text: reaction ? "" : reply,
+      round,
       ...(reaction ? { reaction } : {}),
       ...(turn.reason.kind === "round" ? {} : { trigger: turn.reason }),
       ...(handoffs.length ? { handoffs } : {}),
+      ...extras,
       ...(cut ? { error: "Stopped before it finished." } : {}),
     });
     host.onReply?.(groupId, message);
-    if (cut || !group.autoHandoff || turn.depth > 0) return;
-    const used = room.followUps.get(round) ?? 0;
+    if (cut || !group.autoHandoff) return;
+    const followUps = this.followUps(room, turn, handoffs, message.id);
+    if (!followUps.length) return;
+    room.queue.unshift(...followUps);
+    this.publish(groupId);
+  }
+
+  /**
+   * The turns a reply's @mentions hand out, within the round's budget. A
+   * member never hands to itself, and the same hand-off (A to B) happens
+   * once a round, so A → B → A is fine but A → B → A → B stops.
+   */
+  private followUps(
+    room: Room,
+    turn: Turn,
+    handoffs: readonly string[],
+    messageId: string,
+  ): Turn[] {
+    const hops = room.hops.get(turn.round) ?? { count: 0, edges: new Set() };
     // A member still to speak this round reads the mention when it does.
     const waiting = new Set(
       room.queue
-        .filter((next) => roundOf(next, messages) === round)
+        .filter((next) => next.round === turn.round)
         .map((next) => next.irgatId),
     );
-    const followUps = handoffs
-      .filter((id) => !waiting.has(id))
-      .slice(0, Math.max(0, MAX_FOLLOW_UPS_PER_ROUND - used))
-      .map<Turn>((irgatId) => ({
+    const turns: Turn[] = [];
+    for (const irgatId of handoffs) {
+      if (hops.count >= MAX_FOLLOW_UPS_PER_ROUND) break;
+      const edge = `${turn.irgatId}>${irgatId}`;
+      if (irgatId === turn.irgatId || waiting.has(irgatId) || hops.edges.has(edge))
+        continue;
+      hops.edges.add(edge);
+      hops.count++;
+      turns.push({
         irgatId,
-        reason: { kind: "handoff", messageId: message.id },
+        reason: { kind: "handoff", messageId },
         attachments: [],
-        depth: 1,
+        round: turn.round,
+        followUp: true,
         generation: turn.generation,
-      }));
-    if (!followUps.length) return;
-    room.followUps.set(round, used + followUps.length);
-    room.queue.unshift(...followUps);
-    this.publish(groupId);
+      });
+    }
+    room.hops.set(turn.round, hops);
+    return turns;
   }
 
   private publish(groupId: string): void {

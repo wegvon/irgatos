@@ -47,6 +47,27 @@ export function soulRole(soul: string | undefined): string | undefined {
     : text;
 }
 
+const roles = new Map<string, string>();
+
+/**
+ * Reads a member's role from its SOUL.md and keeps it, so routing, which
+ * cannot wait for files, knows who is who.
+ */
+export function cacheSoulRole(
+  irgatId: string,
+  soul: string | undefined,
+): string | undefined {
+  const role = soulRole(soul);
+  if (role) roles.set(irgatId, role);
+  else roles.delete(irgatId);
+  return role;
+}
+
+/** The role last read from a member's SOUL.md, if any. */
+export function cachedSoulRole(irgatId: string): string | undefined {
+  return roles.get(irgatId);
+}
+
 function clip(text: string, max = LINE_MAX_CHARS): string {
   const trimmed = text.trim();
   return trimmed.length > max
@@ -150,7 +171,7 @@ When it is your turn:
 - Keep to your part; the others cover theirs.
 - To hand a question to another member, address them with their @handle; they may get a follow-up turn. Do not @mention members otherwise.
 - Never write lines for other members or the user, and do not start your reply with your own label.
-- Stay in this conversation: answer inline, and do not start sessions or save artifacts from this room unless the user asks you to.
+- Stay in this conversation: answer inline, and do not start sessions from this room unless the user asks you to. A document or visual you save with app artifacts.write shows as a card under your reply here.
 </group_room>`;
 }
 
@@ -244,7 +265,12 @@ export function groupTurnPrompt({
     .slice(start)
     .flatMap((message) => transcriptLine(message, self.id) ?? []);
   const context = [
-    irgatContext(look, files, { soul: true, memory: true, state: true }),
+    irgatContext(look, files, {
+      soul: true,
+      memory: true,
+      state: true,
+      group: true,
+    }),
     groupRoomBlock({ room, self, roster }),
   ];
   if (earlier.lines.length)
@@ -266,4 +292,19 @@ export function cleanGroupReply(text: string, name: string): string {
   return text
     .replace(new RegExp(`^\\s*\\[Irgat:\\s*${escaped}(?:\\s*\\(you\\))?\\]\\s*`, "i"), "")
     .trim();
+}
+
+/**
+ * What the app adds to a seat's turn, put ahead of its closing <your_turn>
+ * so the turn still ends on what the member is asked to do.
+ */
+export function placeGroupTurnContext(
+  text: string,
+  context: readonly string[],
+): string {
+  if (!context.length) return text;
+  const block = context.join("\n\n");
+  const at = text.lastIndexOf("<your_turn>");
+  if (at < 0) return `${text}\n\n${block}`;
+  return `${text.slice(0, at)}${block}\n\n${text.slice(at)}`;
 }

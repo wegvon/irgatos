@@ -7,6 +7,7 @@ import {
 import { sendsMessage } from "../../sessions/model/outboundSend";
 import type { Block } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
+import { groupSeatOf } from "./irgatGroupSeats";
 import {
   IrgatFileConflict,
   irgatContext,
@@ -1321,6 +1322,19 @@ export function habitRunIrgat(sessionId: string): string | undefined {
 export function clearHabitRun(sessionId: string): void {
   runs.delete(sessionId);
   readOnlyRuns.delete(sessionId);
+}
+
+/**
+ * A hidden run of an Irgat: a habit's, or a seat it speaks from in a group
+ * room. It stays off the sidebar, is never kept and never announces itself.
+ */
+export function isHiddenRun(sessionId: string): boolean {
+  return runs.has(sessionId) || !!groupSeatOf(sessionId);
+}
+
+/** The Irgat a hidden run works for. */
+export function hiddenRunIrgat(sessionId: string): string | undefined {
+  return runs.get(sessionId) ?? groupSeatOf(sessionId)?.irgatId;
 }
 
 /**

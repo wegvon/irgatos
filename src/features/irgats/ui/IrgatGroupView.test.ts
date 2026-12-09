@@ -99,6 +99,7 @@ function fakeRunner(state: GroupRunState = { queue: [] }) {
     stop: vi.fn(async () => undefined),
     retry: vi.fn(async () => undefined),
     skip: vi.fn(async () => undefined),
+    warm: vi.fn(async () => undefined),
   };
   return runner;
 }
@@ -572,5 +573,89 @@ describe("the status bar", () => {
       seat(),
     );
     expect(q("[data-group-status]")).toBeNull();
+  });
+});
+
+describe("Group Chat 2.0", () => {
+  it("does not stop the round when Escape is pressed while typing", async () => {
+    const { group, idOf } = setup();
+    const runner = fakeRunner({ speaking: { irgatId: idOf("Architect") }, queue: [] });
+    await render(group.id, runner);
+    type("half a thought");
+    act(() => {
+      field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(runner.stop).not.toHaveBeenCalled();
+    // With an empty composer, Escape stops the round as before.
+    type("");
+    act(() => {
+      field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(runner.stop).toHaveBeenCalledWith(group.id);
+  });
+
+  it("renames the room inline and clears its chat after a second click", async () => {
+    const { group } = setup();
+    appendIrgatGroupMessage(group.id, { role: "user", text: "hello" });
+    await render(group.id, fakeRunner());
+    act(() => q<HTMLButtonElement>('button[title="Rename this group"]')!.click());
+    const input = q<HTMLInputElement>('input[aria-label="Group name"]')!;
+    act(() => {
+      input.value = "Ops room";
+      input.blur();
+    });
+    expect(findIrgatGroup(group.id)?.name).toBe("Ops room");
+
+    act(() => q<HTMLButtonElement>("[data-clear-chat]")!.click());
+    expect(container.textContent).toContain("hello");
+    act(() => q<HTMLButtonElement>("[data-confirm-clear]")!.click());
+    expect(container.textContent).not.toContain("hello");
+  });
+
+  it("shows what an approval would do, and keeps cards a member left", async () => {
+    const { group, idOf } = setup();
+    appendIrgatGroupMessage(group.id, { role: "user", text: "go" });
+    appendIrgatGroupMessage(group.id, {
+      role: "irgat",
+      irgatId: idOf("Security"),
+      name: "Security",
+      text: "Report saved.",
+      artifactCards: [{ id: "doc-1", kind: "document", title: "Audit report" }],
+      activity: "2 steps: Read a file, Run tests",
+    });
+    const runner = fakeRunner({
+      speaking: { irgatId: idOf("Architect"), seatId: "seat-1" },
+      queue: [],
+    });
+    const onOpenArtifact = vi.fn();
+    await render(
+      group.id,
+      runner,
+      {
+        id: "seat-1",
+        harness: "claude",
+        model: "sonnet",
+        cwd: "/code/app",
+        busy: true,
+        blocks: [
+          { id: "u", role: "user", text: "prompt" },
+          { id: "a", role: "assistant", text: "Checking the disk first." },
+          {
+            id: "t",
+            role: "tool",
+            text: "Run a command",
+            tool: { kind: "execute", preview: { kind: "shell", query: "rm -rf /var/log/old" } },
+            approval: { requestId: 4 },
+          },
+        ],
+      } as unknown as Session,
+      { onOpenArtifact },
+    );
+    const approval = q("[data-group-approval]")!;
+    expect(approval.textContent).toContain("rm -rf /var/log/old");
+    expect(q("[data-group-activity]")!.textContent).toBe("2 steps: Read a file, Run tests");
+    const card = q<HTMLButtonElement>('[data-artifact-card="doc-1"]')!;
+    act(() => card.click());
+    expect(onOpenArtifact).toHaveBeenCalledWith(idOf("Security"), "doc-1");
   });
 });

@@ -75,6 +75,7 @@ export function memberFit(message: string, member: RoutingMember): number {
   const asked = [...new Set(words(message))];
   if (!asked.length) return 0;
   const own = new Set([
+    ...words(member.name),
     ...(member.abilities ?? []).flatMap(words),
     ...words(member.role ?? ""),
     ...(member.projects ?? []).flatMap((path) =>

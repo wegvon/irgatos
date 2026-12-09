@@ -8,14 +8,16 @@ import {
 import { findIrgat } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import {
-  clearHabitRun,
-  markHabitRun,
-} from "../../features/irgats/model/irgatHabits";
+  markGroupSeat,
+  unmarkGroupSeat,
+} from "../../features/irgats/model/irgatGroupSeats";
 import {
   IrgatGroupRunner,
+  seatExtras,
   seatReply,
   type IrgatGroupHost,
 } from "../../features/irgats/model/irgatGroupRunner";
+import { removeSessionMailAccess } from "../../features/mail/model/mail";
 import type { IrgatGroupMessage } from "../../features/irgats/model/irgatGroups";
 
 export type IrgatGroupChatHost = {
@@ -38,12 +40,13 @@ export type IrgatGroupChatHost = {
 
 /**
  * One member's turn runs in a hidden seat with the member's provider, model
- * and permissions. It is registered as that Irgat's hidden run, the way a
- * habit's is, so it stays off the sidebar and its app CLI acts as the Irgat.
+ * and permissions. It is registered as that Irgat's group seat, so it stays
+ * off the sidebar while its memory, approval rules and app CLI act as the
+ * Irgat's, as in its own chat.
  */
 export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
   return {
-    openSeat: async (irgatId, title) => {
+    openSeat: async (irgatId, title, room) => {
       const own = await host.memberSession(irgatId);
       if (!own || !findIrgat(irgatId)) return undefined;
       const seat: Session = {
@@ -60,7 +63,7 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
           ? { providerAccountId: own.providerAccountId }
           : {}),
       };
-      markHabitRun(seat.id, irgatId);
+      markGroupSeat(seat.id, { ...room, irgatId });
       host.add(seat);
       return { seatId: seat.id, harness: seat.harness, model: seat.model };
     },
@@ -68,12 +71,16 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
     run: (seatId, prompt, attachments) => host.run(seatId, prompt, attachments),
     reply: (seatId) =>
       seatReply(host.sessions().find((session) => session.id === seatId)),
+    extras: (seatId) =>
+      seatExtras(host.sessions().find((session) => session.id === seatId)),
     stop: (seatId) => host.stop(seatId),
     close: async (seatId) => {
       try {
         await host.remove(seatId);
       } finally {
-        clearHabitRun(seatId);
+        unmarkGroupSeat(seatId);
+        // A seat's mailbox policy goes with it, so seats never pile up there.
+        await removeSessionMailAccess(seatId).catch(() => undefined);
       }
     },
     onReply: (groupId, message) => host.onReply?.(groupId, message),

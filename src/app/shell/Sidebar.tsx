@@ -229,7 +229,7 @@ import {
   useRailIrgatsPinned,
 } from "../../features/settings/model/displayPrefs";
 import type { PickerIrgats } from "../../features/projects/ui/SearchableProjectPicker";
-import { isHabitRun } from "../../features/irgats/model/irgatHabits";
+import { isHiddenRun } from "../../features/irgats/model/irgatHabits";
 import {
   IrgatContextMenu,
   type IrgatRailProps,
@@ -771,7 +771,7 @@ function SidebarComponent({
       !isIrgatSession(session.id) &&
       !hiddenFromSidebar(session, roster) &&
       !("ephemeral" in session && session.ephemeral) &&
-      !isHabitRun(session.id) &&
+      !isHiddenRun(session.id) &&
       !session.orchestrationLeadId &&
       inWorktreeFocus(session, focusedWorktree),
   );

@@ -150,7 +150,10 @@ import {
 } from "../features/kanban/model/kanban";
 import { ensureGeneralBoard, GENERAL_BOARD } from "../features/kanban/model/generalBoard";
 import { liveSessionStatus } from "../features/kanban/model/cardSession";
-import { countNeedsYou } from "../features/fleet/model/fleet";
+import {
+  countNeedsYou,
+  waitsInGroupRoom,
+} from "../features/fleet/model/fleet";
 import { useDecisionDeferrals } from "../features/notifications/hooks/useDecisionDeferrals";
 import {
   deskSessionsChanged,
@@ -535,6 +538,7 @@ import {
 } from "./hooks/useIrgatGroupChat";
 import {
   useActiveIrgatGroups,
+  useWaitingIrgatGroups,
   useIrgatGroupRun,
 } from "../features/irgats/hooks/useIrgatGroup";
 import {
@@ -542,15 +546,17 @@ import {
   irgatGroupName,
   irgatGroupOfView,
   irgatGroupViewKey,
+  pruneIrgatGroupMembers,
   removeIrgatGroup,
 } from "../features/irgats/model/irgatGroups";
+import { groupSeatOf } from "../features/irgats/model/irgatGroupSeats";
 import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
 import { useLightpandaAutostart } from "./hooks/useLightpandaAutostart";
 import { useCuaDriverAutoUpdate } from "./hooks/useCuaDriverAutoUpdate";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
 import {
   dropRelays,
-  isHabitRun,
+  isHiddenRun,
   relayApproval,
 } from "../features/irgats/model/irgatHabits";
 import { setLiveHost } from "../features/voice/live/liveHost";
@@ -2076,7 +2082,8 @@ function Workspace({
         sessionId: irgat.sessionId,
         cwd: irgat.projects[0],
       })),
-      ...(irgatViewId
+      // A group room has no chat of its own to hand a note to.
+      ...(irgatViewId && !irgatGroupOfView(irgatViewId)
         ? {
             irgat: {
               sessionId: irgatViewId,
@@ -2366,9 +2373,13 @@ function Workspace({
   activeSessionIdRef.current = activeSessionId;
 
   // Sessions that belong in the UI: a habit's hidden run is not one of them,
-  // and asks through its Irgat's chat rather than on its own.
+  // and asks through its Irgat's chat rather than on its own. A group seat
+  // waiting on the user is, or its room would freeze unseen.
   const promptableSessions = useMemo(
-    () => sessions.filter((session) => !session.ephemeral),
+    () =>
+      sessions.filter(
+        (session) => !session.ephemeral || waitsInGroupRoom(session),
+      ),
     [sessions],
   );
   // Runs on other machines count too, whether or not their tab is open here.
@@ -2451,7 +2462,13 @@ function Workspace({
     () =>
       hiddenApprovalNotices(
         irgatViewId
-          ? promptableSessions.filter((session) => session.id !== irgatViewId)
+          ? promptableSessions.filter(
+              (session) =>
+                session.id !== irgatViewId &&
+                // The open room shows its seat's request itself.
+                groupSeatOf(session.id)?.groupId !==
+                  irgatGroupOfView(irgatViewId),
+            )
           : promptableSessions,
         irgatCovers ? "" : activeTabId,
         tabs,
@@ -4336,6 +4353,10 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setKanbanViewOpen(false);
+      // Like an Irgat, the room covers Fleet, Mail, Ideas, Feed and Settings.
+      setFleetViewOpen(false);
+      setSettingsOpen(false);
+      setFilePickerOpen(false);
       const key = irgatGroupViewKey(groupId);
       irgatViewIdRef.current = key;
       saveOpenIrgat(undefined);
@@ -4344,7 +4365,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [cancelWorkspaceNavigation],
+    [cancelWorkspaceNavigation, setFleetViewOpen],
   );
 
   /** A new Irgat opens straight away, ready to be told what it works on. */
@@ -4983,6 +5004,7 @@ function Workspace({
         if (!removed) return;
       }
       removeIrgat(irgatId);
+      pruneIrgatGroupMembers();
       if (lastIrgatIdRef.current === irgatId) lastIrgatIdRef.current = undefined;
     },
     [closeIrgatView, onRemoveHistorySession],
@@ -7405,6 +7427,7 @@ function Workspace({
   });
   useIrgatGroupWatch(irgatGroups, sessions, () => sessionsRef.current);
   const activeIrgatGroups = useActiveIrgatGroups(irgatGroups);
+  const waitingIrgatGroups = useWaitingIrgatGroups(irgatGroups);
   const openIrgatGroupId = irgatGroupOfView(irgatViewId);
   const openIrgatGroupRun = useIrgatGroupRun(irgatGroups, openIrgatGroupId ?? "");
   const openIrgatGroupSeatId = openIrgatGroupRun.speaking?.seatId;
@@ -7421,7 +7444,7 @@ function Workspace({
         { title: "Irgatos", kind: "warning" },
       );
       if (!confirmed) return;
-      await irgatGroups.stop(groupId);
+      await irgatGroups.forget(groupId);
       if (irgatViewIdRef.current === irgatGroupViewKey(groupId))
         closeIrgatView();
       removeIrgatGroup(groupId);
@@ -7681,9 +7704,21 @@ function Workspace({
         void onOpenIrgat(irgat.id, sessionId);
         return;
       }
+      // A group seat waiting on the user is answered in its room.
+      const seat = groupSeatOf(sessionId);
+      if (seat) {
+        onOpenIrgatGroup(seat.groupId);
+        return;
+      }
       onOpenApprovalSession(sessionId);
     },
-    [onOpenApprovalSession, onOpenIrgat, onSelectRemoteSession, setFleetViewOpen],
+    [
+      onOpenApprovalSession,
+      onOpenIrgat,
+      onOpenIrgatGroup,
+      onSelectRemoteSession,
+      setFleetViewOpen,
+    ],
   );
 
   // Agents tree Retry: a fresh session in the failed one's project and model.
@@ -10100,7 +10135,7 @@ function Workspace({
     projectAlertsFromSessions(
       // Rows the project's list leaves out cannot be opened from it.
       promptableSessions.filter(
-        (session) => !hiddenFromSidebar(session) && !isHabitRun(session.id),
+        (session) => !hiddenFromSidebar(session) && !isHiddenRun(session.id),
       ),
       {
         needsYou: sessionNeedsInput,
@@ -10250,12 +10285,14 @@ function Workspace({
     () => ({
       activeId: openIrgatGroupId,
       busy: activeIrgatGroups,
+      waiting: waitingIrgatGroups,
       onOpen: onOpenIrgatGroup,
       onDelete: onDeleteRailIrgatGroup,
     }),
     [
       openIrgatGroupId,
       activeIrgatGroups,
+      waitingIrgatGroups,
       onOpenIrgatGroup,
       onDeleteRailIrgatGroup,
     ],
@@ -11239,6 +11276,11 @@ function Workspace({
                                   onQuestionReply={onQuestionReply}
                                   onQuestionInteraction={onQuestionInteraction}
                                   onOpenFile={onOpenFile}
+                                  onOpenArtifact={(irgatId, artifactId) =>
+                                    void onOpenIrgat(irgatId).then(() =>
+                                      onOpenIrgatArtifact("", artifactId),
+                                    )
+                                  }
                                 />
                               </div>
                             ) : null}
