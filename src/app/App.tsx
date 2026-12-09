@@ -462,6 +462,10 @@ import {
   registerCompletionGateController,
   runCheckCommand,
 } from "../features/sessions/model/completionGate";
+import {
+  createAutoReviewController,
+  registerAutoReviewController,
+} from "../features/code-pipeline/model/autoReview";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
 import {
@@ -518,6 +522,7 @@ import {
 } from "../features/irgats/model/irgat";
 import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
 import { useIrgatTasks } from "./hooks/useIrgatTasks";
+import { useCodePipelineWatcher } from "./hooks/useCodePipelineWatcher";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { registerMainIrgatAsk } from "../features/irgats/model/mainIrgatAsk";
 import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
@@ -1859,6 +1864,20 @@ function Workspace({
     registerCompletionGateController(completionGate);
     return () => registerCompletionGateController(null);
   }, [completionGate]);
+
+  const autoReview = useRef(
+    createAutoReviewController({
+      submitPatch: (sessionId, prompt) => {
+        completionGateSubmitRef.current(sessionId, prompt, [], {
+          autoReviewBounce: true,
+        });
+      },
+    }),
+  ).current;
+  useEffect(() => {
+    registerAutoReviewController(autoReview);
+    return () => registerAutoReviewController(null);
+  }, [autoReview]);
 
   useEffect(() => {
     for (const project of recents) {
@@ -5863,6 +5882,7 @@ function Workspace({
           dismissNoticesForContinuedSession,
           editedResends,
           completionGate,
+          autoReview,
           removingSessionIds,
           removingWorktreePaths,
           switchingWorktrees,
@@ -5878,7 +5898,7 @@ function Workspace({
         attachments,
         options,
       ),
-    [applyProjectLocationChange, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, flushHarnessEvents, isWorkspaceSwitching],
+    [applyProjectLocationChange, autoReview, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, flushHarnessEvents, isWorkspaceSwitching],
   );
   submitAfterProjectSyncRef.current = submitSession;
   completionGateSubmitRef.current = submitSession;
@@ -6093,6 +6113,11 @@ function Workspace({
   };
   useIrgatHabits(irgatRunHost);
   useIrgatTasks(irgatRunHost);
+  const pipelineProjectPaths = useMemo(
+    () => recents.map((item) => item.path).filter(Boolean),
+    [recents],
+  );
+  useCodePipelineWatcher(irgatRunHost, pipelineProjectPaths);
 
   const automationSessionReservations = useRef(new Set<string>());
   const heldAutomationRuns = useRef(
@@ -10514,6 +10539,8 @@ function Workspace({
                   actions={fleetActions}
                   onClose={onLeaveFleet}
                   onOpenSession={onOpenFleetSession}
+                  projects={pipelineProjectPaths}
+                  onOpenPipelineSettings={() => openSettings("code-pipeline")}
                   onOpenMailDraft={onOpenMailDraft}
                   onApproval={onApproval}
                   onQuestionReply={onQuestionReply}
@@ -10818,6 +10845,8 @@ function Workspace({
                         besideRail
                         onClose={close}
                         onOpenSession={onOpenFleetSession}
+                        projects={pipelineProjectPaths}
+                        onOpenPipelineSettings={() => openSettings("code-pipeline")}
                         onOpenMailDraft={onOpenMailDraft}
                         onRetryAgent={onRetryAgent}
                         onNewGoalChat={onNewGoalChat}
@@ -11383,6 +11412,8 @@ function Workspace({
                   onClose={onLeaveFleet}
                   onToggleSidebar={onToggleSidebar}
                   onOpenSession={onOpenFleetSession}
+                  projects={pipelineProjectPaths}
+                  onOpenPipelineSettings={() => openSettings("code-pipeline")}
                   onOpenMailDraft={onOpenMailDraft}
                   onRetryAgent={onRetryAgent}
                   onNewGoalChat={onNewGoalChat}

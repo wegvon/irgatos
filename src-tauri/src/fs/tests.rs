@@ -3317,3 +3317,61 @@ fn git_branches_lists_remote_only_branch() {
     );
     assert_eq!(git_head_branch(&repo.0).as_deref(), Some("feature"));
 }
+
+#[test]
+fn parses_github_trigger_comments_for_issues_and_prs() {
+    let issue_json = r#"[
+        {
+            "id": 101,
+            "html_url": "https://github.com/acme/web/issues/42#issuecomment-101",
+            "issue_url": "https://api.github.com/repos/acme/web/issues/42",
+            "user": {"login": "turel"},
+            "body": "/irgat fix login timeout",
+            "created_at": "2026-12-09T12:00:00Z",
+            "updated_at": "2026-12-09T12:00:00Z"
+        },
+        {
+            "id": 102,
+            "html_url": "https://github.com/acme/web/pull/77#issuecomment-102",
+            "issue_url": "https://api.github.com/repos/acme/web/issues/77",
+            "user": {"login": "turel"},
+            "body": "/irgat review",
+            "created_at": "2026-12-09T12:05:00Z",
+            "updated_at": "2026-12-09T12:06:00Z"
+        }
+    ]"#;
+    let parsed = parse_github_rest_comments(issue_json, "acme/web", "issue", "ic").unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].id, "ic:101");
+    assert_eq!(parsed[0].kind, "issue");
+    assert_eq!(parsed[0].number, 42);
+    assert_eq!(parsed[0].author, "turel");
+    assert_eq!(parsed[1].id, "ic:102");
+    assert_eq!(parsed[1].kind, "pr");
+    assert_eq!(parsed[1].number, 77);
+}
+
+#[test]
+fn worktree_review_diff_includes_committed_uncommitted_and_untracked() {
+    let repo = tmp("review-diff");
+    if !init_git_commit(&repo.0, &[("a.txt", "one\n")]) {
+        return;
+    }
+    if git_create_branch_for(&repo.0, "irgat/test-fix").is_err() {
+        return;
+    }
+    std::fs::write(repo.0.join("a.txt"), "one\ntwo\n").unwrap();
+    if !git(&repo.0, &["add", "a.txt"]) || !git(&repo.0, &["commit", "-m", "commit change"]) {
+        return;
+    }
+    std::fs::write(repo.0.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(repo.0.join("new.txt"), "hello\n").unwrap();
+
+    let diff = git_worktree_review_diff_for(&repo.0).unwrap();
+    assert_eq!(diff.head, "irgat/test-fix");
+    assert!(diff.changed_files.contains(&"a.txt".to_string()));
+    assert!(diff.changed_files.contains(&"new.txt".to_string()));
+    assert!(diff.patch.contains("+three"));
+    assert!(diff.patch.contains("+hello"));
+    assert!(!diff.truncated);
+}

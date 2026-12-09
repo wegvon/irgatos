@@ -28,6 +28,10 @@ import { notifyGitChanged } from "../../../platform/tauri/fs";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
+import {
+  noteAutoReviewUserTurn,
+  triggerAutoReviewAfterTurn,
+} from "../../code-pipeline/model/autoReview";
 import { withStandingPrompt } from "../../sessions/model/standingPrompt";
 import {
   applyRemoteSessionSync,
@@ -1038,6 +1042,14 @@ function ConnectedRemoteSession({
       options?.intent === "plan" || options?.intent === "build"
         ? options.intent
         : "default";
+    if (!asDraft) {
+      const bounce = Boolean(
+        (options as { autoReviewBounce?: boolean } | undefined)?.autoReviewBounce,
+      );
+      lastAutoReviewBounceRef.current = bounce;
+      lastTurnIntentRef.current = intent;
+      if (!bounce) noteAutoReviewUserTurn(shell.id);
+    }
     const turn = optimisticTurn(
       text,
       attachments,
@@ -1335,6 +1347,49 @@ function ConnectedRemoteSession({
   };
   const saveDraft = (text: string, attachments: Attachment[]) =>
     submit(text, attachments, undefined, true);
+  const wasBusyRef = useRef(false);
+  const lastAutoReviewBounceRef = useRef(false);
+  const lastTurnIntentRef = useRef<"default" | "plan" | "build">("default");
+  useEffect(() => {
+    const prevBusy = wasBusyRef.current;
+    wasBusyRef.current = busy;
+    if (!prevBusy || busy) return;
+    const bounce = lastAutoReviewBounceRef.current;
+    const intent = lastTurnIntentRef.current;
+    lastAutoReviewBounceRef.current = false;
+    const snapshotBlocks = snapshot?.session.blocks ?? [];
+    const lastBlock = snapshotBlocks[snapshotBlocks.length - 1];
+    const interrupted =
+      snapshot?.status === "interrupted" || lastBlock?.notice === "interrupt";
+    const errored = lastBlock?.notice === "error";
+    if (
+      interrupted ||
+      errored ||
+      intent === "plan" ||
+      session.ephemeral ||
+      session.inboxAsk
+    ) {
+      return;
+    }
+    void triggerAutoReviewAfterTurn({
+      sessionId: shell.id,
+      turn: Date.now(),
+      projectCwd: session.cwd,
+      workCwd: session.worktreeCwd ?? session.cwd,
+      title: session.title,
+      bounce,
+    });
+  }, [
+    busy,
+    session.cwd,
+    session.ephemeral,
+    session.inboxAsk,
+    session.title,
+    session.worktreeCwd,
+    shell.id,
+    snapshot,
+  ]);
+
   // Registered again on every render, so the actions always see this one.
   useEffect(
     () => registerRemoteSessionActions(shell.id, {

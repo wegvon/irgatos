@@ -32,6 +32,7 @@ export type SettingsSectionId =
   | "secrets"
   | "skills"
   | "irgats"
+  | "code-pipeline"
   | "inbox"
   | "worktrees"
   | "archive";
@@ -174,6 +175,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "The resident agent beside your tabs, and which projects have one.",
     keywords: "irgat resident agent mascot claim project title bar",
+  },
+  {
+    id: "code-pipeline",
+    group: "agents",
+    label: "Code Pipeline",
+    description:
+      "Write, verify, cross-model review, auto-patch, open PRs, and merge with one click — plus zero-CI GitHub /irgat triggers.",
+    keywords:
+      "code pipeline review patch pr pull request merge github action irgat builder reviewer auto",
   },
   {
     id: "inbox",
@@ -321,6 +331,40 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Your irgats",
     keywords:
       "irgat reset soul name projects sessions sidebar visibility hidden show",
+  },
+  {
+    id: "code-pipeline-models",
+    section: "code-pipeline",
+    label: "Code Pipeline models",
+    keywords:
+      "builder reviewer patcher cross model harness claude antigravity vibe",
+  },
+  {
+    id: "code-pipeline-delivery",
+    section: "code-pipeline",
+    label: "Auto PR & 1-click merge",
+    keywords:
+      "pull request pr commit push squash merge rebase rounds verification",
+  },
+  {
+    id: "code-pipeline-project-defaults",
+    section: "code-pipeline",
+    label: "Per-project Auto Review defaults",
+    keywords:
+      "auto review chat project default on off pill remote normal sohbet",
+  },
+  {
+    id: "code-pipeline-github",
+    section: "code-pipeline",
+    label: "GitHub /irgat comment trigger",
+    keywords:
+      "github action comment trigger irgat poll allowed authors zero ci",
+  },
+  {
+    id: "code-pipeline-quick-launch",
+    section: "code-pipeline",
+    label: "Quick launch pipeline",
+    keywords: "start run pipeline task quick launch",
   },
   {
     id: "irgat-agent-browser",

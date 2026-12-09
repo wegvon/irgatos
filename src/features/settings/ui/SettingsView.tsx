@@ -102,6 +102,7 @@ import { MacToolsSettings } from "./MacToolsSettings";
 import { LightpandaSettings } from "./LightpandaSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { AgentQuotaSettings } from "./AgentQuotaSettings";
+import { CodePipelineSettings } from "../../code-pipeline/ui/CodePipelineSettings";
 import { InboxProviderMark } from "../../inbox/ui/InboxProviderMark";
 import { RemoveProjectDialog } from "../../projects/ui/RemoveProjectDialog";
 import { WindowControls } from "../../../app/shell/WindowControls";
@@ -739,6 +740,9 @@ export function SettingsView({
               {section === "keybindings" ? <KeybindingsPage /> : null}
               {section === "diagnostics" ? <DiagnosticsSettings /> : null}
               {section === "irgats" ? <IrgatsPage /> : null}
+              {section === "code-pipeline" ? (
+                <CodePipelineSettings cwd={cwd} recents={recents} />
+              ) : null}
               {section === "mcp" ? (
                 <McpSettings cwd={cwd} recents={recents} />
               ) : null}

@@ -95,6 +95,11 @@ import {
   decisionKey,
   formatClock,
 } from "../../notifications/model/decisionUrgency";
+import { PipelineFleetSection } from "../../code-pipeline/ui/PipelineFleetSection";
+import {
+  loadPipelineRuns,
+  subscribePipelineRuns,
+} from "../../code-pipeline/model/pipelineStore";
 
 type Props = {
   /** Every open session across all projects. */
@@ -140,6 +145,9 @@ type Props = {
   /** Picks a goal's stopped chat back up. */
   onResumeGoalSession?: (sessionId: string, cause: "interrupted" | "limit") => void;
   onResumeGoalAtReset?: (sessionId: string, enabled: boolean) => void;
+  /** Local project paths for launching Code Pipelines from Fleet. */
+  projects?: readonly string[];
+  onOpenPipelineSettings?: () => void;
   /** Opens Mail on a draft an Irgat wrote, from Home's mail drafts. */
   onOpenMailDraft?: (target: { account: string; threadId?: string }) => void;
 };
@@ -259,6 +267,8 @@ export function FleetView({
   orchestrationRuns,
   onResumeGoalSession,
   onResumeGoalAtReset,
+  projects,
+  onOpenPipelineSettings,
   onOpenMailDraft,
 }: Props) {
   const now = useMinuteClock();
@@ -365,6 +375,11 @@ export function FleetView({
     );
   };
   const outside = useOutsideClaudeSessions();
+  const pipelineRuns = useSyncExternalStore(
+    subscribePipelineRuns,
+    loadPipelineRuns,
+    loadPipelineRuns,
+  );
   const shownOutside = useMemo(
     () => filterOutsideClaudeSessions(outside, query),
     [outside, query],
@@ -373,7 +388,8 @@ export function FleetView({
     fleet.total === 0 &&
     habitApprovals.length === 0 &&
     waitingTasks.length === 0 &&
-    outside.length === 0;
+    outside.length === 0 &&
+    pipelineRuns.length === 0;
 
   const renderRow = (entry: FleetEntry) => (
     <FleetRow
@@ -596,6 +612,14 @@ export function FleetView({
                 : "mx-auto flex w-full max-w-4xl flex-col gap-5 px-3 py-4 sm:px-6 sm:py-6"
             }
           >
+            {!filtering ? (
+              <PipelineFleetSection
+                projects={projects}
+                compact={sidebar}
+                onOpenSession={onOpenSession}
+                onOpenSettings={onOpenPipelineSettings}
+              />
+            ) : null}
             {FLEET_BUCKETS.map((bucket) => {
               const entries =
                 bucket === "needsYou"

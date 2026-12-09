@@ -41,11 +41,14 @@ const HOST_COMMANDS = new Set([
   "git_commit_file_diff",
   "git_staged_context",
   "git_range_context",
+  "git_worktree_review_diff",
+  "git_github_repo",
   "git_branches",
   "git_checkout",
   "git_create_branch",
   "git_stash",
   "git_worktrees",
+  "check_command_run",
   "search_project",
 ]);
 /** Arguments that hold paths; everything else is passed through untouched. */

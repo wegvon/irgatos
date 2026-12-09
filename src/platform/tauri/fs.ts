@@ -465,6 +465,90 @@ export function gitRangeContext(cwd: string): Promise<GitRangeContext> {
   return invoke<GitRangeContext>("git_range_context", { cwd });
 }
 
+export type GitWorktreeReviewDiff = {
+  base: string;
+  head: string;
+  summary: string;
+  patch: string;
+  changedFiles: string[];
+  truncated: boolean;
+};
+
+export function gitWorktreeReviewDiff(cwd: string): Promise<GitWorktreeReviewDiff> {
+  return invoke<GitWorktreeReviewDiff>("git_worktree_review_diff", { cwd });
+}
+
+export function gitGithubRepo(cwd: string): Promise<string> {
+  return invoke<string>("git_github_repo", { cwd });
+}
+
+export type WorkspaceCheckResult = {
+  status: "passed" | "failed" | "timedOut" | "cancelled" | "error";
+  exitCode: number | null;
+  output: string;
+  truncated: number;
+  durationMs: number;
+};
+
+export function runWorkspaceCheckCommand(
+  cwd: string,
+  command: string,
+  timeoutMs: number,
+  runId?: string,
+): Promise<WorkspaceCheckResult> {
+  return invoke<WorkspaceCheckResult>("check_command_run", {
+    cwd,
+    command,
+    timeoutMs,
+    ...(runId ? { runId } : {}),
+  });
+}
+
+export type GitHubTriggerComment = {
+  id: string;
+  repo: string;
+  kind: "issue" | "pr";
+  number: number;
+  url: string;
+  author: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export function gitGithubViewer(): Promise<string> {
+  return invokeLocal<string>("git_github_viewer");
+}
+
+export function gitGithubRecentComments(
+  cwd: string,
+  repo: string,
+  since?: string,
+): Promise<GitHubTriggerComment[]> {
+  const localCwd = isRemotePath(cwd) ? "~" : cwd;
+  return invokeLocal<GitHubTriggerComment[]>("git_github_recent_comments", {
+    cwd: localCwd,
+    repo,
+    since: since ?? null,
+  });
+}
+
+export function gitGithubPrCreateForRepo(
+  repo: string,
+  title: string,
+  body: string,
+  base: string,
+  head: string,
+): Promise<string> {
+  return invokeLocal<string>("git_github_pr_create_for_repo", {
+    repo,
+    title,
+    body,
+    base,
+    head,
+  });
+}
+
 export type GitPr = {
   number: number;
   title: string;

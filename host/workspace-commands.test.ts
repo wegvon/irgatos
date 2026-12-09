@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { HostStore } from "./store";
-import { WorkspaceCommands } from "./workspace-commands";
+import { WorkspaceCommands, parseGithubRepoUrl } from "./workspace-commands";
 
 const cleanups: Array<() => void> = [];
 afterEach(() =>
@@ -366,4 +366,57 @@ it("locks both projects when a linked worktree is also opened as its own project
   const both = [main.id, linked.id].sort();
   expect(locked).toEqual([both, both]);
   expect(locked.flat()).not.toContain(unrelated.id);
+});
+
+it("parses SSH and HTTPS GitHub remote URLs cleanly", () => {
+  expect(parseGithubRepoUrl("git@github.com:turel/irgatos.git")).toBe("turel/irgatos");
+  expect(parseGithubRepoUrl("ssh://git@github.com/turel/irgatos.git")).toBe("turel/irgatos");
+  expect(parseGithubRepoUrl("https://github.com/turel/irgatos.git")).toBe("turel/irgatos");
+  expect(parseGithubRepoUrl("https://token@github.com/turel/irgatos")).toBe("turel/irgatos");
+  expect(parseGithubRepoUrl("https://gitlab.com/turel/irgatos.git")).toBeNull();
+});
+
+it("runs git_github_repo, git_worktree_review_diff, and check_command_run on a host repo", async () => {
+  const { commands, repo } = fixture();
+  const project = repo("remote-app");
+  project.git("remote", "add", "origin", "git@github.com:turel/remote-app.git");
+  project.git("checkout", "-b", "irgat/fix-remote");
+  project.write("chosen.txt", "updated\n");
+  project.write("added.ts", "export const b = 3;\n");
+
+  const slug = await commands.run("git_github_repo", { cwd: project.cwd });
+  expect(slug).toBe("turel/remote-app");
+
+  const diff = (await commands.run("git_worktree_review_diff", { cwd: project.cwd })) as {
+    base: string;
+    head: string;
+    changedFiles: string[];
+    patch: string;
+    truncated: boolean;
+  };
+  expect(diff.base).toBe("main");
+  expect(diff.head).toBe("irgat/fix-remote");
+  expect(diff.changedFiles).toContain("chosen.txt");
+  expect(diff.changedFiles).toContain("added.ts");
+  expect(diff.patch).toContain("+updated");
+  expect(diff.patch).toContain("+export const b = 3;");
+  expect(diff.truncated).toBe(false);
+
+  const okCheck = (await commands.run("check_command_run", {
+    cwd: project.cwd,
+    command: "echo remote-ok",
+    timeoutMs: 10_000,
+  })) as { status: string; exitCode: number | null; output: string };
+  expect(okCheck.status).toBe("passed");
+  expect(okCheck.exitCode).toBe(0);
+  expect(okCheck.output).toContain("remote-ok");
+
+  const failCheck = (await commands.run("check_command_run", {
+    cwd: project.cwd,
+    command: "echo boom >&2 && exit 1",
+    timeoutMs: 10_000,
+  })) as { status: string; exitCode: number | null; output: string };
+  expect(failCheck.status).toBe("failed");
+  expect(failCheck.exitCode).toBe(1);
+  expect(failCheck.output).toContain("boom");
 });
