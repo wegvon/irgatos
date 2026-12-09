@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { irgatLook, listIrgats } from "../model/irgat";
 import {
   loadTasks,
@@ -72,24 +72,30 @@ export function waitingUserTasks(
     .sort((a, b) => Date.parse(a.task.updatedAt) - Date.parse(b.task.updatedAt));
 }
 
-/** Fleet's view of every Irgat's waiting_user tasks; nothing else asks for attention. */
-export function useWaitingUserTasks(): WaitingUserTask[] {
-  const [entries, setEntries] = useState<WaitingUserTask[]>([]);
+/** One Irgat's whole ledger, with who it belongs to. */
+export type IrgatTaskList = Omit<WaitingUserTask, "task"> & {
+  paused?: boolean;
+  tasks: readonly IrgatTask[];
+};
+
+/** Every Irgat's ledger, read again on writes, on focus and every half minute. */
+export function useIrgatTaskLists(): IrgatTaskList[] {
+  const [lists, setLists] = useState<IrgatTaskList[]>([]);
   useEffect(() => {
     let live = true;
     const refresh = async () => {
-      const lists = await Promise.all(
+      const next = await Promise.all(
         listIrgats().map(async (irgat) => ({
           irgatId: irgat.id,
           ...(irgat.sessionId ? { irgatSessionId: irgat.sessionId } : {}),
           irgatName: irgatLook(irgat).name,
           color: irgat.color,
+          ...(irgat.paused ? { paused: true } : {}),
           tasks: await loadTasks(irgat.id).catch(() => [] as IrgatTask[]),
         })),
       );
       if (!live) return;
-      const next = waitingUserTasks(lists);
-      setEntries((current) =>
+      setLists((current) =>
         JSON.stringify(current) === JSON.stringify(next) ? current : next,
       );
     };
@@ -106,5 +112,11 @@ export function useWaitingUserTasks(): WaitingUserTask[] {
       window.clearInterval(timer);
     };
   }, []);
-  return entries;
+  return lists;
+}
+
+/** Fleet's view of every Irgat's waiting_user tasks; nothing else asks for attention. */
+export function useWaitingUserTasks(): WaitingUserTask[] {
+  const lists = useIrgatTaskLists();
+  return useMemo(() => waitingUserTasks(lists), [lists]);
 }

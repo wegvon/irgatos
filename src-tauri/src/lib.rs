@@ -23,6 +23,7 @@ mod dev_environment;
 mod devin_config;
 mod devin_usage;
 mod diagnostics;
+mod duty;
 mod external_claude;
 mod external_editor;
 mod feed;
@@ -314,6 +315,7 @@ pub fn run() {
             harness::sweep_unclaimed_kept(app.handle());
             session_store::init(app.handle())?;
             automations::init(app.handle());
+            duty::init(app.handle());
             control::init(app.handle())?;
             secrets::init(app.handle());
             handoff_transcript::clear();
@@ -363,6 +365,7 @@ pub fn run() {
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
             diagnostics::app_diagnostics,
+            duty::duty_status,
             local_engine::local_engine_status,
             local_engine::local_engine_set_enabled,
             local_engine::local_engine_request,
