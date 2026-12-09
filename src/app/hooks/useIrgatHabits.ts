@@ -63,6 +63,7 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
+import { subscribeDutyTick } from "../../platform/tauri/duty";
 
 const RATE_LIMIT_PROVIDERS = new Set(["claude", "codex", "opencode", "devin", "cursor"]);
 function rateLimitProvider(harness: string): harness is RateLimitProvider {
@@ -567,6 +568,8 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
     void tick();
     const timer = window.setInterval(() => void tick(), TICK_MS);
     const stopChecks = subscribeCheckHabitsNow(() => void tick());
+    // Hidden windows throttle the timer above; the native heartbeat does not.
+    const stopDuty = subscribeDutyTick(() => void tick());
     // A resumed Irgat's waiting habits run now, not at the next minute.
     const pausedIds = () =>
       new Set(listIrgats().filter(({ paused }) => paused).map(({ id }) => id));
@@ -594,6 +597,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       window.clearInterval(timer);
       for (const wake of wakes.values()) window.clearTimeout(wake);
       stopChecks();
+      stopDuty();
       stopPauses();
       stopHolds();
       if ((window as OwnedWindow)[OWNER] === owner)

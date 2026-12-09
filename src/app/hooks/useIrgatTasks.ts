@@ -41,6 +41,7 @@ import {
   type HiddenRunSource,
   type IrgatHabitHost,
 } from "./useIrgatHabits";
+import { subscribeDutyTick } from "../../platform/tauri/duty";
 
 export const TASKS_TICK_MS = 30_000;
 /**
@@ -233,6 +234,8 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
     const onFocus = () => void tick();
     window.addEventListener("focus", onFocus);
     const stopTasks = subscribeIrgatTasks(() => void tick());
+    // Hidden windows throttle the timer above; the native heartbeat does not.
+    const stopDuty = subscribeDutyTick(() => void tick());
     // A resumed Irgat's due tasks wake now, not at the next tick.
     const pausedIds = () =>
       new Set(listIrgats().filter(({ paused }) => paused).map(({ id }) => id));
@@ -248,6 +251,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       window.clearTimeout(graceTimer);
       window.removeEventListener("focus", onFocus);
       stopTasks();
+      stopDuty();
       stopPauses();
       if ((window as OwnedWindow)[OWNER] === owner) delete (window as OwnedWindow)[OWNER];
     };

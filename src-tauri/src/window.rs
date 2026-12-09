@@ -205,10 +205,25 @@ pub fn hide_window(window: WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|err| err.to_string())
 }
 
+/// macOS keeps the app in the Dock after its last window closes, so that
+/// window is hidden rather than destroyed: its page, and the habit and task
+/// schedulers running in it, stay alive overnight. A Dock click (`Reopen`)
+/// brings it back and Cmd+Q still quits.
+fn close_hides_window(is_mac: bool, label: &str, other_workspace_windows: usize) -> bool {
+    is_mac && is_workspace_window(label) && other_workspace_windows == 0
+}
+
 /// Finish an idle close. `destroy` skips CloseRequested so the JS handler
 /// does not loop; `close` would fire it again.
 #[tauri::command]
-pub fn destroy_window(window: WebviewWindow) -> Result<(), String> {
+pub fn destroy_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let others = workspace_windows(&app)
+        .iter()
+        .filter(|other| other.label() != window.label())
+        .count();
+    if close_hides_window(cfg!(target_os = "macos"), window.label(), others) {
+        return window.hide().map_err(|err| err.to_string());
+    }
     window.destroy().map_err(|err| err.to_string())
 }
 
@@ -640,6 +655,25 @@ mod tests {
         assert!(!is_workspace_window("irgat-chat-second"));
         assert!(!is_workspace_window(QUICK_COMPOSER_LABEL));
         assert!(!is_workspace_window(QUICK_COMPOSER_GIT_LABEL));
+    }
+
+    #[test]
+    fn closing_the_last_workspace_window_on_macos_hides_it() {
+        assert!(close_hides_window(true, "main", 0));
+        assert!(close_hides_window(true, "window-3", 0));
+    }
+
+    #[test]
+    fn closing_a_workspace_window_with_others_open_destroys_it() {
+        assert!(!close_hides_window(true, "main", 1));
+        assert!(!close_hides_window(true, "window-3", 2));
+    }
+
+    #[test]
+    fn closing_without_a_dock_or_a_floating_panel_destroys_it() {
+        assert!(!close_hides_window(false, "main", 0));
+        assert!(!close_hides_window(true, QUICK_COMPOSER_LABEL, 0));
+        assert!(!close_hides_window(true, "irgat-chat-first", 0));
     }
 
     #[test]

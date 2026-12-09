@@ -62,6 +62,22 @@ vi.mock("../../features/sessions/model/completionGate", async (original) => ({
   runCheckCommand: (...args: unknown[]) => runCheck(...args),
 }));
 
+const { dutyListeners } = vi.hoisted(() => ({
+  dutyListeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...(await original<object>()),
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    const handlers = dutyListeners.get(name) ?? new Set();
+    handlers.add(handler);
+    dutyListeners.set(name, handlers);
+    return () => handlers.delete(handler);
+  }),
+}));
+function fireDutyTick() {
+  for (const handler of dutyListeners.get("irgat:duty-tick") ?? []) handler({ payload: Date.now() });
+}
+
 const { useIrgatHabits } = await import("./useIrgatHabits");
 const { approveHabit } = await import(
   "../../features/irgats/model/habitGuards"
@@ -624,4 +640,21 @@ it("stops a run the user asks to stop and records it as stopped", async () => {
     await act(async () => hold.resolve());
     vi.useRealTimers();
   }
+});
+
+it("checks for due habits on every native duty tick, even when timers are throttled", async () => {
+  const host = setup("CI is red on main since #712.");
+  stored[0].nextRunAt = Date.now() + 3_600_000;
+  fileVersion++;
+  await vi.waitFor(() => expect(dutyListeners.get("irgat:duty-tick")?.size).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  host.run.mockClear();
+  // 03:00 arrives while the window sits hidden and its interval is throttled.
+  stored = stored.map((habit) => ({ ...habit, nextRunAt: Date.now() - 1_000 }));
+  fileVersion++;
+  fireDutyTick();
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(1));
+  act(() => root.unmount());
+  expect(dutyListeners.get("irgat:duty-tick")?.size ?? 0).toBe(0);
+  root = createRoot(document.createElement("div"));
 });

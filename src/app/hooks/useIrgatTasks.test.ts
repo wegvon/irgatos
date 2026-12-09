@@ -53,6 +53,22 @@ vi.mock("../../features/irgats/model/memoryBear", async (original) => ({
   ingestIrgatTurn: ingest,
 }));
 
+const { dutyListeners } = vi.hoisted(() => ({
+  dutyListeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...(await original<object>()),
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    const handlers = dutyListeners.get(name) ?? new Set();
+    handlers.add(handler);
+    dutyListeners.set(name, handlers);
+    return () => handlers.delete(handler);
+  }),
+}));
+function fireDutyTick() {
+  for (const handler of dutyListeners.get("irgat:duty-tick") ?? []) handler({ payload: Date.now() });
+}
+
 const { useIrgatTasks } = await import("./useIrgatTasks");
 const { TASK_WAKE_ATTEMPTS_MAX } = await import("../../features/irgats/model/irgatTasks");
 
@@ -189,4 +205,21 @@ it("hands a task that keeps waking without progress to the user instead of loopi
   expect(host.run).not.toHaveBeenCalled();
   expect(stored[0].lastNote).toContain("VM still booting");
   expect(host.post.mock.calls[0][2]).toContain("waiting on you");
+});
+
+it("checks for due wake-ups on every native duty tick, even when timers are throttled", async () => {
+  stored = [task({ wakeAt: at(3_600_000) })];
+  const host = makeHost("The SSL certificate renewed.");
+  mount(host);
+  await vi.waitFor(() => expect(dutyListeners.get("irgat:duty-tick")?.size).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(host.run).not.toHaveBeenCalled();
+  // The wake-up time passes while the window sits hidden: no focus, no file change.
+  stored = [task({ wakeAt: at(-1_000) })];
+  fileVersion++;
+  fireDutyTick();
+  await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(1));
+  act(() => root.unmount());
+  expect(dutyListeners.get("irgat:duty-tick")?.size ?? 0).toBe(0);
+  root = createRoot(document.createElement("div"));
 });

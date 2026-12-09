@@ -57,6 +57,11 @@ it("shows what waits, what works, what was done outside and what everyone keeps 
   expect(text).toContain("new PR in penduses");
   expect(text).toContain("Speak Turkish");
   expect(text).toContain("No widgets yet");
+  const briefing = container.querySelector("[data-home-briefing]")!;
+  expect(briefing.textContent).toContain("No routine checks ran");
+  expect(briefing.textContent).toContain("1 approval or question");
+  // Outside the app there is no native heartbeat to vouch for.
+  expect(briefing.querySelector("[data-briefing-duty]")).toBeNull();
   const row = [...container.querySelectorAll("button")].find((b) => b.textContent === "Open chat")!;
   act(() => row.click());
   expect(open).toHaveBeenCalledWith("ask");

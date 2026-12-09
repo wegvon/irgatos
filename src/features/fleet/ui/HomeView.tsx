@@ -37,8 +37,11 @@ import { buildShift, lastUserMessageAt, noteWaiting, type LaneOf } from "../mode
 import { ShiftSummary, ShiftTimeline, ShiftTools, type ShiftRange } from "./ShiftPanel";
 import { WaitingCard, type WaitingItem } from "./WaitingCard";
 import { TaskAttentionCard } from "./TaskAttentionCard";
-import { useWaitingUserTasks } from "../../irgats/hooks/useTaskLedger";
+import { useIrgatTaskLists, waitingUserTasks } from "../../irgats/hooks/useTaskLedger";
 import { taskActions } from "../../irgats/model/irgatTasks";
+import { buildMorningBriefing } from "../model/briefing";
+import { MorningBriefingCard, type BriefingJump } from "./MorningBriefingCard";
+import { loadDutyStatus } from "../../../platform/tauri/duty";
 
 /**
  * Home: what needs the user, what the Irgats are doing, what got done, and
@@ -179,8 +182,8 @@ export function HomeView({
   }, [sessions, now]);
   const [picked, setPicked] = useState<ShiftRange>();
   const range: ShiftRange = picked === "away" && awayAt == null ? "12h" : picked ?? (awayAt != null ? "away" : "12h");
+  const from = range === "away" && awayAt != null ? awayAt : now - (range === "24h" ? 24 : 12) * 60 * 60_000;
   const shift = useMemo(() => {
-    const from = range === "away" && awayAt != null ? awayAt : now - (range === "24h" ? 24 : 12) * 60 * 60_000;
     return buildShift(visible, {
       from,
       to: now,
@@ -189,7 +192,8 @@ export function HomeView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, now, range, awayAt, waitingItems]);
-  const waitingTasks = useWaitingUserTasks();
+  const taskLists = useIrgatTaskLists();
+  const waitingTasks = useMemo(() => waitingUserTasks(taskLists), [taskLists]);
   const waitingCount = waiting.length + waitingTasks.length;
   const working = visible.filter((session) => session.busy);
   const finished = visible.filter((session) => unseenFinishedIds.has(session.id) && !session.busy);
@@ -214,6 +218,48 @@ export function HomeView({
     .filter(({ habit }) => habit.enabled && habit.nextRunAt > now && habit.schedule.scheduleKind !== "event")
     .sort((a, b) => a.habit.nextRunAt - b.habit.nextRunAt)
     .slice(0, 4);
+  const briefing = useMemo(
+    () =>
+      buildMorningBriefing({
+        habits: habits.flatMap(({ irgatId, habit }) => {
+          const irgat = findIrgat(irgatId);
+          if (!irgat) return [];
+          return [
+            {
+              irgatId,
+              irgatName: irgatLook(irgat).name,
+              ...(irgat.sessionId ? { irgatSessionId: irgat.sessionId } : {}),
+              ...(irgat.paused ? { paused: true } : {}),
+              habit,
+            },
+          ];
+        }),
+        tasks: taskLists,
+        pendingRequests: waiting.length,
+        from,
+        now,
+      }),
+    [habits, taskLists, waiting.length, from, now],
+  );
+  const [dutyActive, setDutyActive] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void loadDutyStatus().then((status) => {
+      if (live) setDutyActive(!!status?.active);
+    });
+    return () => {
+      live = false;
+    };
+  }, [now]);
+  const jumpTo = (target: BriefingJump) => {
+    const section = document.querySelector<HTMLElement>(
+      target === "tasks" ? "[data-home-tasks]" : "[data-home-waiting]",
+    );
+    if (!section) return;
+    section.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Focus shows where it landed without a highlight of its own.
+    section.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  };
   const widgets = useSyncExternalStore(subscribeWidgets, widgetsSnapshot, () => []);
   const team = useSyncExternalStore(subscribeTeamMemory, loadTeamMemory, () => "");
   const teamFacts = memoryLines(team).filter((fact) => !fact.struck);
@@ -228,6 +274,14 @@ export function HomeView({
             ? `${waitingCount ? `${waitingCount} ${waitingCount === 1 ? "thing waits" : "things wait"} on you` : "Nothing waits on you"} · ${working.length} ${working.length === 1 ? "agent" : "agents"} working`
             : "All caught up."}
         </p>
+
+        <MorningBriefingCard
+          briefing={briefing}
+          now={now}
+          dutyActive={dutyActive}
+          onOpenSession={onOpenSession}
+          onJump={jumpTo}
+        />
 
         <ShiftSummary shift={shift} range={range} awayAt={awayAt} onRange={setPicked} />
 
