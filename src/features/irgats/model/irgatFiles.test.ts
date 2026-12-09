@@ -545,13 +545,10 @@ it("splits the board from the ledger, so no work is filed in both", () => {
   expect(context).toContain('"dueAt" (Unix milliseconds)');
   expect(context).toContain('"checklist":[{"text":"..."}]');
   expect(context).toContain("leave kanban.delete to the user");
-  // The ledger is the wake-ups only, and says so.
+  // The ledger has rules of its own, and the board says it is not the ledger.
   expect(context).toContain("<tasks_rules>");
-  expect(context).toContain("a timed 24/7 wake-up, a follow-up you promised");
-  expect(context).toContain("It is your own reminder list, not a second board");
-  // Neither block repeats the other's job.
+  expect(context).toContain("You keep a task ledger that survives restarts");
   expect(context).toContain("The board is not your task ledger");
-  expect(context).not.toContain("whenever you take on work with more than one step");
   expect(context).not.toContain(
     "The user follows all work, across every project, on the Kanban board, not in sessions",
   );

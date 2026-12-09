@@ -211,6 +211,42 @@ function write(target: Disk, command: string, args: Record<string, unknown>): vo
 }
 
 /**
+ * Writes a room's transcript as it is when its turn in the queue comes. When
+ * disk refuses it as too large, the oldest half goes rather than the newest
+ * line, as in localStorage.
+ */
+function writeTranscript(
+  target: Disk,
+  groupId: string,
+  transcript: Transcript,
+): void {
+  target.pending++;
+  writes = writes
+    .then(async () => {
+      for (;;) {
+        try {
+          await invoke("irgat_group_transcript_save", {
+            groupId,
+            messages: transcript.messages,
+          });
+          return;
+        } catch (error) {
+          if (transcript.messages.length <= 1) throw error;
+          transcript.messages = transcript.messages.slice(
+            Math.floor(transcript.messages.length / 2),
+          );
+          transcript.version++;
+          changed();
+        }
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      target.pending--;
+    });
+}
+
+/**
  * Moves rooms kept by an older version from localStorage to disk, once. The
  * list is written last and the browser copies go only after, so a failed
  * move is tried again on the next launch and nothing is lost.
@@ -302,10 +338,7 @@ async function loadTranscript(
         ...transcript.messages,
       ].slice(-GROUP_TRANSCRIPT_LIMIT);
       transcript.dirty = false;
-      write(target, "irgat_group_transcript_save", {
-        groupId,
-        messages: transcript.messages,
-      });
+      writeTranscript(target, groupId, transcript);
     } else transcript.messages = messages;
   } catch {
     // Unreadable: the room starts empty rather than blocking.
@@ -536,8 +569,7 @@ function saveMessages(groupId: string, messages: IrgatGroupMessage[]): void {
     const transcript = transcriptOf(target, groupId);
     transcript.messages = kept;
     transcript.version++;
-    if (transcript.loaded)
-      write(target, "irgat_group_transcript_save", { groupId, messages: kept });
+    if (transcript.loaded) writeTranscript(target, groupId, transcript);
     else transcript.dirty = true;
     changed();
     return;

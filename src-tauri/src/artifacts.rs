@@ -177,6 +177,9 @@ pub fn artifacts_upsert(
     // Reuse the content store while keeping the public artifact contract free
     // of note-specific tags and slugs. The category cannot be reclassified.
     let note = NoteUpsert {
+        pinned: None,
+        expected_updated_at: None,
+        clear_source_cwd: false,
         id: artifact.id,
         title: artifact.title,
         body: artifact.body,
@@ -337,6 +340,9 @@ mod tests {
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
         let note = NoteUpsert {
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
             id: "artifact-html".into(),
             title: "Chart".into(),
             body: "<p>hi</p>".into(),
@@ -369,6 +375,9 @@ mod tests {
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
         let note = NoteUpsert {
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
             id: "artifact-1".into(),
             title: "PR report".into(),
             body: "# Report".into(),
@@ -401,6 +410,9 @@ mod tests {
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
         let content = NoteUpsert {
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
             id: "remove".into(),
             title: "Report".into(),
             body: "Full report".into(),

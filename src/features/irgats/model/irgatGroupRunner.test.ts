@@ -619,3 +619,21 @@ it("reads a seat's cards from its prompt and sums up its steps", () => {
   });
   expect(seatExtras(undefined)).toEqual({});
 });
+
+it("reads members' roles once, not on every message", async () => {
+  const { group, byId, all } = room(["Architect", "Security"]);
+  const fake = fakeHost(byId, () => "ok");
+  let reads = 0;
+  const files = fake.host.files;
+  fake.host.files = (id) => {
+    reads++;
+    return files(id);
+  };
+  const runner = new IrgatGroupRunner(() => fake.host);
+  await runner.warm(group.id);
+  const warmed = reads;
+  runner.send(group.id, "hi", [], all);
+  await runner.idle(group.id);
+  // Only the turns themselves read files after the room warmed up.
+  expect(reads - warmed).toBe(2 * 2);
+});

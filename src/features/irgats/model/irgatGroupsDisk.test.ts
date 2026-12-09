@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = new Map<string, unknown>();
+let maxSaved = Infinity;
 const calls: string[] = [];
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -17,6 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         return disk.has(key) ? disk.get(key) : null;
       }
       case "irgat_group_transcript_save":
+        if ((args.messages as unknown[]).length > maxSaved) throw new Error("too large");
         disk.set(`t:${args.groupId}`, args.messages);
         return;
       case "irgat_group_delete":
@@ -32,6 +34,7 @@ beforeEach(() => {
   vi.resetModules();
   disk.clear();
   calls.length = 0;
+  maxSaved = Infinity;
   stored = new Map([["irgat:irgat-roster", "[]"]]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -107,4 +110,18 @@ it("drops deleted Irgats from every room's members", async () => {
   expect(groups.findIrgatGroup("g4")?.memberIds).toEqual(["a", "b"]);
   await settle();
   expect(disk.get("groups")).toMatchObject([{ id: "g4", memberIds: ["a", "b"] }]);
+});
+
+it("lets the oldest half go when disk refuses a transcript, never the newest line", async () => {
+  disk.set("groups", [{ id: "g5", memberIds: ["a", "b"], mode: "round", autoHandoff: true, createdAt: 1 }]);
+  disk.set("t:g5", [1, 2, 3, 4, 5].map((n) => ({ id: `m${n}`, role: "user", text: `line ${n}`, at: n })));
+  const groups = await import("./irgatGroups");
+  await groups.ensureIrgatGroupsLoaded("g5");
+  maxSaved = 4;
+  groups.appendIrgatGroupMessage("g5", { role: "user", text: "newest" });
+  await settle();
+  await settle();
+  const saved = (disk.get("t:g5") as { text: string }[]).map((m) => m.text);
+  expect(saved).toEqual(["line 4", "line 5", "newest"]);
+  expect(groups.loadIrgatGroupMessages("g5").map((m) => m.text)).toEqual(saved);
 });

@@ -742,6 +742,9 @@ async function handleSoul(
     const files = await host.agentFiles(irgatId);
     return { file: "SOUL.md", text: files.soul, hash: files.soulHash };
   }
+  // A group seat may read its soul; changing it stays with its own chat.
+  if (!host.isIrgat(source.id))
+    throw new Error("Only a Irgat's own conversation can change its soul");
   if (typeof input.text !== "string" || input.text.length > 240_000)
     throw new Error("text must be a string under 240000 characters");
   const expectedHash = requiredString(input.expectedHash, "expectedHash", 128);
@@ -992,7 +995,7 @@ async function handleLiveFile(
     }
     case "state.update":
     case "playbook.update": {
-      if (kind === "playbook" && !speaksAsIrgat(source, host))
+      if (kind === "playbook" && !host.isIrgat(source.id))
         throw new Error(
           "Only a Irgat's own conversation can change its playbook, and only when the user asks for or approves the change",
         );
