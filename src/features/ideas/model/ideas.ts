@@ -59,7 +59,19 @@ export type IdeaCard = {
   dueAt: number | null;
   createdAt: number;
   updatedAt: number;
+  /** Where it came from; null reads as typed by hand. */
+  sourceType: IdeaSourceType | null;
+  sourceUrl: string | null;
+  sourceAuthor: string | null;
+  /** The Irgat looking into it, and the chat it does so in. */
+  assignedIrgatId: string | null;
+  sessionId: string | null;
+  /** Off the board, still recoverable. */
+  archived: boolean;
 };
+
+export const IDEA_SOURCE_TYPES = ["manual", "feed", "mail", "note", "agent"] as const;
+export type IdeaSourceType = (typeof IDEA_SOURCE_TYPES)[number];
 
 export type IdeaList = { id: string; title: string; cards: IdeaCard[] };
 
@@ -73,10 +85,21 @@ export type IdeaBoard = {
 
 export type IdeasState = { boards: IdeaBoard[] };
 
+/** Left out, a link stays as it is; "" clears it. */
+export type IdeaLinksInput = {
+  sourceType?: string;
+  sourceUrl?: string;
+  sourceAuthor?: string;
+  assignedIrgatId?: string;
+  sessionId?: string;
+  archived?: boolean;
+};
+
 export type IdeaCardInput = Pick<
   IdeaCard,
   "id" | "title" | "description" | "labelIds" | "project" | "tasks" | "dueAt"
->;
+> &
+  IdeaLinksInput;
 
 export type IdeaSearchHit = {
   cardId: string;
@@ -270,6 +293,142 @@ export function withCardRemoved(state: IdeasState, cardId: string): IdeasState {
   };
 }
 
+/** `card` with `input` over it, the way the backend saves it. */
+export function applyInput(card: IdeaCard, input: IdeaCardInput): IdeaCard {
+  const link = <K extends keyof IdeaLinksInput>(key: K, current: string | null) => {
+    const value = input[key];
+    if (value === undefined) return current;
+    return typeof value === "string" && value.trim() ? value.trim() : null;
+  };
+  return {
+    ...card,
+    title: input.title,
+    description: input.description,
+    labelIds: input.labelIds,
+    project: input.project,
+    tasks: input.tasks,
+    dueAt: input.dueAt,
+    sourceType: link("sourceType", card.sourceType) as IdeaSourceType | null,
+    sourceUrl: link("sourceUrl", card.sourceUrl),
+    sourceAuthor: link("sourceAuthor", card.sourceAuthor),
+    assignedIrgatId: link("assignedIrgatId", card.assignedIrgatId),
+    sessionId: link("sessionId", card.sessionId),
+    archived: input.archived ?? card.archived,
+  };
+}
+
+/** Only web links open from a card. */
+export function safeSourceUrl(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sourceHost(url: string): string {
+  try {
+    return new URL(url).host.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+/** The idea as Markdown, for a note, a board card or a chat. */
+export function ideaMarkdown(card: IdeaCard, board?: IdeaBoard): string {
+  const parts: string[] = [];
+  if (card.description.trim()) parts.push(card.description.trim());
+  if (card.tasks.length)
+    parts.push(
+      card.tasks.map((task) => `- [${task.done ? "x" : " "}] ${task.text}`).join("\n"),
+    );
+  const labels = board
+    ? card.labelIds
+        .map((id) => board.labels.find((label) => label.id === id)?.name)
+        .filter(Boolean)
+    : [];
+  const facts = [
+    card.sourceUrl ? `Source: ${card.sourceUrl}` : "",
+    card.sourceAuthor ? `By: ${card.sourceAuthor}` : "",
+    labels.length ? `Labels: ${labels.join(", ")}` : "",
+    card.project ? `Project: ${card.project}` : "",
+  ].filter(Boolean);
+  if (facts.length) parts.push(facts.join("\n"));
+  return parts.join("\n\n");
+}
+
+/** The first message of an Irgat chat that looks into an idea. */
+export function researchPrompt(card: IdeaCard, board?: IdeaBoard): string {
+  const body = ideaMarkdown(card, board);
+  return [
+    `Look into this idea for me: "${card.title}".`,
+    body ? `\n${body}\n` : "",
+    "Find out what it would take, what already exists and whether it is worth doing. " +
+      "Keep the answer short and plain, and end with the one next step you would take.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * Where a dropped card lands among all of the list's cards, or null when it
+ * did not move. `slot` counts the cards shown under `filter`, without the
+ * dragged one.
+ */
+export function dropIndex(
+  cards: readonly IdeaCard[],
+  cardId: string,
+  slot: number,
+  filter: IdeaFilter,
+  sameList: boolean,
+): number | null {
+  const others = cards.filter((card) => card.id !== cardId);
+  const shown = others.filter((card) => matchesFilter(card, filter));
+  if (sameList) {
+    const origin = cards
+      .filter((card) => card.id === cardId || matchesFilter(card, filter))
+      .findIndex((card) => card.id === cardId);
+    if (origin === slot) return null;
+  }
+  const before = shown[slot];
+  const index = before ? others.findIndex((card) => card.id === before.id) : others.length;
+  if (sameList && cards.findIndex((card) => card.id === cardId) === index) return null;
+  return index;
+}
+
+/** `filter` without labels or a project the board no longer has. */
+export function sanitizeFilter(filter: IdeaFilter, board: IdeaBoard): IdeaFilter {
+  const labelIds = filter.labelIds.filter((id) =>
+    board.labels.some((label) => label.id === id),
+  );
+  const project =
+    filter.project === "" ||
+    filter.project === "none" ||
+    boardProjects(board).includes(filter.project)
+      ? filter.project
+      : "";
+  return labelIds.length === filter.labelIds.length && project === filter.project
+    ? filter
+    : { ...filter, labelIds, project };
+}
+
+export type IdeaUndo =
+  | { kind: "delete"; card: IdeaCard; index: number }
+  | { kind: "archive"; card: IdeaCard }
+  /** `card` is the card before it moved, `index` where it was. */
+  | { kind: "move"; card: IdeaCard; index: number };
+
+export const undoLabel = (undo: IdeaUndo) =>
+  undo.kind === "delete"
+    ? "Idea deleted."
+    : undo.kind === "archive"
+      ? undo.card.archived
+        ? "Idea restored."
+        : "Idea archived."
+      : "Idea moved.";
+
 export const cardInput = (card: IdeaCard): IdeaCardInput => ({
   id: card.id,
   title: card.title,
@@ -315,16 +474,19 @@ export type IdeaFilter = {
   labelIds: string[];
   /** "" for every card, "none" for cards without a project, else a path. */
   project: string;
+  /** Show the archived ideas instead of the board's. */
+  archived?: boolean;
 };
 
 export const EMPTY_FILTER: IdeaFilter = { labelIds: [], project: "" };
 
 export function filterActive(filter: IdeaFilter): boolean {
-  return filter.labelIds.length > 0 || filter.project !== "";
+  return filter.labelIds.length > 0 || filter.project !== "" || Boolean(filter.archived);
 }
 
-/** Cards with every chosen label, in the chosen project. */
+/** Cards with every chosen label, in the chosen project, archived or not. */
 export function matchesFilter(card: IdeaCard, filter: IdeaFilter): boolean {
+  if (Boolean(card.archived) !== Boolean(filter.archived)) return false;
   if (!filter.labelIds.every((id) => card.labelIds.includes(id))) return false;
   if (filter.project === "none") return card.project === null;
   if (filter.project) return card.project === filter.project;

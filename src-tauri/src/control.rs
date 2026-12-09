@@ -234,7 +234,7 @@ fn request_grant(
 /// and `browser.*`, which work in the browser of the turn's own window, and
 /// `secrets.*`, which never hand a value to the agent, and `tools.*` and
 /// `servers.*`, which only read with the user's own command-line tools.
-/// `notes.*` and `kanban.*` answer in Rust too, against SQLite: a 24/7
+/// `notes.*`, `kanban.*` and `ideas.*` answer in Rust too, against SQLite: a 24/7
 /// background or habit run has no window to wait on, so neither may ever be
 /// relayed to one — and neither needs a checkout, which is what lets an ops
 /// Irgat with no project keep the board.
@@ -589,7 +589,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 || crate::secrets::AGENT_ACTIONS.contains(&action)
                 || crate::mac_tools::AGENT_ACTIONS.contains(&action)
                 || crate::notes::AGENT_ACTIONS.contains(&action)
-                || crate::kanban::AGENT_ACTIONS.contains(&action))
+                || crate::kanban::AGENT_ACTIONS.contains(&action)
+                || crate::ideas::AGENT_ACTIONS.contains(&action))
         {
             let (session, cwd, window) = {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
@@ -623,6 +624,15 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 )?
             } else if action.starts_with("kanban.") {
                 crate::kanban::agent_action(
+                    app,
+                    &session,
+                    &cwd,
+                    &request.request_id,
+                    action,
+                    &request.input,
+                )?
+            } else if action.starts_with("ideas.") {
+                crate::ideas::agent_action(
                     app,
                     &session,
                     &cwd,

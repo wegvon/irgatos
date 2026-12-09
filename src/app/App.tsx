@@ -8632,8 +8632,8 @@ function Workspace({
     [ensureOpenSession, onOpenIrgat],
   );
 
-  /** Feed → Irgat: a new chat of that Irgat, opened, with the post as its first message. */
-  const onFeedAskIrgat = useCallback(
+  /** An idea or feed post looked into by an Irgat: a child chat of its own, opened. */
+  const onResearchIdea = useCallback(
     async (irgatId: string, title: string, prompt: string) => {
       if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
       const irgat = findIrgat(irgatId);
@@ -8661,9 +8661,13 @@ function Workspace({
       }
       await onOpenIrgat(irgatId, chat.id);
       await submitSessionRef.current(chat.id, prompt, []);
+      return chat.id;
     },
     [ensureOpenSession, onOpenIrgat],
   );
+
+  /** Feed → Irgat: reuses the same Irgat child-chat launcher. */
+  const onFeedAskIrgat = onResearchIdea;
 
   const onSessionBoard = useCallback(
     async (sessionId: string) => {
@@ -10898,10 +10902,13 @@ function Workspace({
                     return (
                       <IdeasView
                         besideRail
+                        docked
                         recents={recents}
                         onOpenSettings={() =>
                           openSettings("providers", "semantic-search-service")
                         }
+                        onResearchIdea={onResearchIdea}
+                        onOpenSession={onOpenMailChat}
                         onClose={close}
                       />
                     );
@@ -11475,6 +11482,8 @@ function Workspace({
                   onOpenSettings={() =>
                     openSettings("providers", "semantic-search-service")
                   }
+                  onResearchIdea={onResearchIdea}
+                  onOpenSession={onOpenMailChat}
                   onClose={onLeaveIdeas}
                   onToggleSidebar={onToggleSidebar}
                 />

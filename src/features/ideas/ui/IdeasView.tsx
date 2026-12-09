@@ -24,10 +24,21 @@ import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
 import type { RecentProject } from "../../projects/model/recents";
+import { listIrgats } from "../../irgats/model/irgat";
+import { addTask } from "../../irgats/model/irgatTasks";
+import {
+  boardDisplayName,
+  createKanbanCard,
+  listKanbanBoards,
+  loadKanbanBoard,
+} from "../../kanban/model/kanban";
+import { upsertNote } from "../../notes";
 import {
   EMPTY_FILTER,
   LABEL_STYLES,
+  applyInput,
   boardProjects,
+  cardInput,
   createBoard,
   createCard,
   createList,
@@ -35,9 +46,11 @@ import {
   deleteCard,
   deleteLabel,
   deleteList,
+  dropIndex,
   dueState,
   filterActive,
   findCard,
+  ideaMarkdown,
   loadIdeas,
   matchesFilter,
   moveCard,
@@ -47,11 +60,16 @@ import {
   projectLabel,
   renameBoard,
   renameList,
+  researchPrompt,
   restoreCard,
+  safeSourceUrl,
+  sanitizeFilter,
   saveLabel,
   searchIdeas,
+  sourceHost,
   subscribeIdeas,
   taskProgress,
+  undoLabel,
   updateCard,
   withCardMoved,
   withCardRemoved,
@@ -64,21 +82,28 @@ import {
   type IdeaLabel,
   type IdeaList,
   type IdeaSearchResult,
+  type IdeaUndo,
   type IdeasState,
 } from "../model/ideas";
-import { IdeaCardDialog } from "./IdeaCardDialog";
+import { IdeaCardDialog, type IdeaBridges } from "./IdeaCardDialog";
 import { useIdeaDrag, type IdeaDrag, type IdeaDropSlot } from "./useIdeaDrag";
 
 type Props = {
   besideRail?: boolean;
   compactRail?: boolean;
+  /** Docked beside the workspace: no title bar of its own, narrow-friendly. */
+  docked?: boolean;
   recents: RecentProject[];
   onOpenSettings?: () => void;
   onClose: () => void;
   onToggleSidebar?: () => void;
+  /** Starts an Irgat chat seeded with `prompt`; resolves to its session id. */
+  onResearchIdea?: (irgatId: string, title: string, prompt: string) => Promise<string>;
+  onOpenSession?: (sessionId: string) => void;
 };
 
 const BOARD_KEY = "irgat:ideas-board";
+const UNDO_MAX = 20;
 
 function rememberedBoard(): string | null {
   try {
@@ -99,15 +124,35 @@ function rememberBoard(id: string) {
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-type Undo = { card: IdeaCard; index: number };
+const typingIn = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || Boolean(target.closest("input, textarea, select")));
+
+/** `state` with `card` put back at `index` of its list. */
+function withCardInserted(state: IdeasState, card: IdeaCard, index: number): IdeasState {
+  return {
+    boards: state.boards.map((board) => ({
+      ...board,
+      lists: board.lists.map((list) => {
+        if (list.id !== card.listId || list.cards.some((c) => c.id === card.id)) return list;
+        const cards = [...list.cards];
+        cards.splice(Math.min(index, cards.length), 0, card);
+        return { ...list, cards };
+      }),
+    })),
+  };
+}
 
 export function IdeasView({
   besideRail,
   compactRail,
+  docked = false,
   recents,
   onOpenSettings,
   onClose,
   onToggleSidebar,
+  onResearchIdea,
+  onOpenSession,
 }: Props) {
   const [state, setState] = useState<IdeasState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -115,20 +160,27 @@ export function IdeasView({
   const [filter, setFilter] = useState<IdeaFilter>(EMPTY_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
-  const [undo, setUndo] = useState<Undo | null>(null);
+  const [undos, setUndos] = useState<IdeaUndo[]>([]);
+  const [toast, setToast] = useState<IdeaUndo | null>(null);
   const [addingList, setAddingList] = useState(false);
   const boardRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const openCardRef = useRef(openCardId);
   openCardRef.current = openCardId;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const loadSeq = useRef(0);
+  const saveSeq = useRef(new Map<string, number>());
 
+  /** Loads everything; an older load never lands over a newer one or a local edit. */
   const reload = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setState(await loadIdeas());
-      setError(null);
+      const next = await loadIdeas();
+      if (seq === loadSeq.current) setState(next);
     } catch (err: unknown) {
-      setError(message(err));
+      if (seq === loadSeq.current) setError(message(err));
     }
   }, []);
 
@@ -140,10 +192,15 @@ export function IdeasView({
   /** Applies a change on screen at once, then saves it; a failure reloads. */
   const apply = useCallback(
     async (local: ((s: IdeasState) => IdeasState) | null, save: () => Promise<unknown>) => {
-      if (local) setState((current) => (current ? local(current) : current));
+      if (local) {
+        // A load already on its way predates this edit.
+        loadSeq.current += 1;
+        setState((current) => (current ? local(current) : current));
+      }
       try {
         await save();
       } catch (err: unknown) {
+        // The reload below keeps this message: it only ever sets errors.
         setError(message(err));
         await reload();
       }
@@ -151,10 +208,58 @@ export function IdeasView({
     [reload],
   );
 
+  const pushUndo = useCallback((undo: IdeaUndo) => {
+    setUndos((stack) => [...stack.slice(-(UNDO_MAX - 1)), undo]);
+    setToast(undo);
+  }, []);
+
+  const runUndo = useCallback(
+    (undo: IdeaUndo) => {
+      setToast(null);
+      setUndos((stack) => stack.filter((entry) => entry !== undo));
+      if (undo.kind === "delete") {
+        void apply(
+          (s) => withCardInserted(s, undo.card, undo.index),
+          () => restoreCard(undo.card, undo.index),
+        );
+      } else if (undo.kind === "archive") {
+        void apply(
+          (s) => withCardReplaced(s, undo.card),
+          () => updateCard({ ...cardInput(undo.card), archived: undo.card.archived }),
+        );
+      } else {
+        const { card, index } = undo;
+        void apply(
+          (s) => withCardReplaced(withCardMoved(s, card.id, card.listId, index), card),
+          async () => {
+            await moveCard(card.id, card.listId, index);
+            // Another board took its labels; they come back with it.
+            if (card.labelIds.length) await updateCard(cardInput(card));
+          },
+        );
+      }
+    },
+    [apply],
+  );
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!viewOwnsKey(event, "ideas")) return;
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!viewOwnsKey(event, "ideas") || event.defaultPrevented) return;
+      if (
+        event.key.toLowerCase() === "z" &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
+        // Text fields keep their own undo.
+        if (typingIn(event.target)) return;
+        const last = undos[undos.length - 1];
+        if (!last) return;
+        event.preventDefault();
+        runUndo(last);
+        return;
+      }
+      if (event.key !== "Escape" || docked) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [role=dialog]")) return;
       if (openCardRef.current) return;
@@ -163,18 +268,23 @@ export function IdeasView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [undos, runUndo, docked]);
 
   useEffect(() => {
-    if (!undo) return;
-    const timer = window.setTimeout(() => setUndo(null), 8000);
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 8000);
     return () => window.clearTimeout(timer);
-  }, [undo]);
+  }, [toast]);
 
   const board: IdeaBoard | null = useMemo(() => {
     if (!state || state.boards.length === 0) return null;
     return state.boards.find((b) => b.id === boardId) ?? state.boards[0];
   }, [state, boardId]);
+
+  // A label, project or board that went away takes its filter with it.
+  useEffect(() => {
+    if (board) setFilter((current) => sanitizeFilter(current, board));
+  }, [board]);
 
   const selectBoard = useCallback((id: string) => {
     setBoardId(id);
@@ -193,6 +303,20 @@ export function IdeasView({
     [state, board?.id, selectBoard],
   );
 
+  /** Moves a card and keeps an undo for it. */
+  const moveTo = useCallback(
+    (cardId: string, listId: string, index: number) => {
+      const found = stateRef.current && findCard(stateRef.current, cardId);
+      if (!found) return;
+      pushUndo({ kind: "move", card: found.card, index: found.index });
+      void apply(
+        (s) => withCardMoved(s, cardId, listId, index),
+        () => moveCard(cardId, listId, index),
+      );
+    },
+    [apply, pushUndo],
+  );
+
   const onDrop = useCallback(
     (cardId: string, slot: IdeaDropSlot) => {
       if (!state || !board) return;
@@ -200,17 +324,10 @@ export function IdeasView({
       const found = findCard(state, cardId);
       if (!list || !found) return;
       // The slot counts shown cards; the backend counts all of the list's cards.
-      const shown = list.cards.filter((c) => c.id !== cardId && matchesFilter(c, filter));
-      const before = shown[slot.index];
-      const others = list.cards.filter((c) => c.id !== cardId);
-      const index = before ? others.findIndex((c) => c.id === before.id) : others.length;
-      if (found.list.id === list.id && found.index === index) return;
-      void apply(
-        (s) => withCardMoved(s, cardId, list.id, index),
-        () => moveCard(cardId, list.id, index),
-      );
+      const index = dropIndex(list.cards, cardId, slot.index, filter, found.list.id === list.id);
+      if (index !== null) moveTo(cardId, list.id, index);
     },
-    [state, board, filter, apply],
+    [state, board, filter, moveTo],
   );
 
   const { drag, onCardPointerDown, consumeClick } = useIdeaDrag({ boardRef, onDrop });
@@ -233,6 +350,12 @@ export function IdeasView({
         dueAt: null,
         createdAt: now,
         updatedAt: now,
+        sourceType: null,
+        sourceUrl: null,
+        sourceAuthor: null,
+        assignedIrgatId: null,
+        sessionId: null,
+        archived: false,
       };
       await apply(
         (s) => ({
@@ -243,27 +366,31 @@ export function IdeasView({
             ),
           })),
         }),
-        () => createCard(list.id, card),
+        () => createCard(list.id, cardInput(card)),
       );
     },
     [board, filter.project, apply],
   );
 
+  /** Saves the newest edit; an older save answering late never undoes it. */
   const saveCard = useCallback(
     (input: IdeaCardInput) => {
-      if (!state) return;
-      const found = findCard(state, input.id);
-      if (!found) return;
-      const next: IdeaCard = { ...found.card, ...input, updatedAt: Date.now() };
+      const seq = (saveSeq.current.get(input.id) ?? 0) + 1;
+      saveSeq.current.set(input.id, seq);
       void apply(
-        (s) => withCardReplaced(s, next),
+        (s) => {
+          const found = findCard(s, input.id);
+          if (!found) return s;
+          return withCardReplaced(s, { ...applyInput(found.card, input), updatedAt: Date.now() });
+        },
         async () => {
           const saved = await updateCard(input);
-          setState((s) => (s ? withCardReplaced(s, saved) : s));
+          if (saveSeq.current.get(input.id) === seq)
+            setState((s) => (s ? withCardReplaced(s, saved) : s));
         },
       );
     },
-    [state, apply],
+    [apply],
   );
 
   const removeCard = useCallback(
@@ -272,10 +399,21 @@ export function IdeasView({
       const found = findCard(state, cardId);
       if (!found) return;
       setOpenCardId(null);
-      setUndo({ card: found.card, index: found.index });
+      pushUndo({ kind: "delete", card: found.card, index: found.index });
       void apply((s) => withCardRemoved(s, cardId), () => deleteCard(cardId));
     },
-    [state, apply],
+    [state, apply, pushUndo],
+  );
+
+  const archiveCard = useCallback(
+    (cardId: string, archived: boolean) => {
+      const found = stateRef.current && findCard(stateRef.current, cardId);
+      if (!found) return;
+      if (archived) setOpenCardId(null);
+      pushUndo({ kind: "archive", card: found.card });
+      saveCard({ ...cardInput(found.card), archived });
+    },
+    [pushUndo, saveCard],
   );
 
   const onSaveLabel = useCallback(
@@ -293,7 +431,80 @@ export function IdeasView({
     [board, reload],
   );
 
-  const header = (
+  const irgats = useMemo(
+    () => listIrgats().map((irgat) => ({ id: irgat.id, name: irgat.name?.trim() || "Irgat" })),
+    [],
+  );
+
+  const bridgesFor = (cardId: string): IdeaBridges => {
+    const current = () => {
+      const found = stateRef.current && findCard(stateRef.current, cardId);
+      if (!found) throw new Error("This idea no longer exists.");
+      return found;
+    };
+    const irgatName = (id: string) => irgats.find((irgat) => irgat.id === id)?.name ?? "Irgat";
+    return {
+      irgats,
+      onResearch: onResearchIdea
+        ? async (irgatId) => {
+            const { card, board: home } = current();
+            const sessionId = await onResearchIdea(
+              irgatId,
+              `Idea: ${card.title}`,
+              researchPrompt(card, home),
+            );
+            saveCard({ ...cardInput(current().card), assignedIrgatId: irgatId, sessionId });
+            return `${irgatName(irgatId)} is looking into it.`;
+          }
+        : undefined,
+      onOpenChat: onOpenSession,
+      loadKanbanBoards: async () =>
+        (await listKanbanBoards()).map((b) => ({
+          project: b.project,
+          title: boardDisplayName(b.project, b.title),
+        })),
+      onPromote: async (project) => {
+        const { card, board: home } = current();
+        const target = await loadKanbanBoard(project);
+        const column = target.columns[0];
+        if (!column) throw new Error("That board has no columns yet.");
+        await createKanbanCard(column.id, {
+          id: crypto.randomUUID(),
+          title: card.title,
+          notes: ideaMarkdown(card, home),
+          labels: [],
+        });
+        return `Added to ${boardDisplayName(target.project, target.title)}.`;
+      },
+      onIrgatTask: async (irgatId) => {
+        const { card, board: home } = current();
+        await addTask(irgatId, {
+          title: card.title,
+          target: card.sourceUrl ?? `Idea: ${card.title}`,
+          nextStep: ideaMarkdown(card, home) || null,
+          priority: "normal",
+        });
+        return `Added to ${irgatName(irgatId)}'s tasks.`;
+      },
+      onSaveNote: async () => {
+        const { card, board: home } = current();
+        await upsertNote({
+          id: crypto.randomUUID(),
+          title: card.title,
+          body: ideaMarkdown(card, home),
+          tags: ["idea"],
+          ...(card.project ? { sourceCwd: card.project } : {}),
+        });
+        return "Saved as a note.";
+      },
+    };
+  };
+
+  const search = state ? (
+    <IdeaSearch state={state} docked={docked} onOpen={openCard} onOpenSettings={onOpenSettings} />
+  ) : null;
+
+  const header = docked ? null : (
     <div
       className="flex h-10 shrink-0 select-none items-center border-b border-stroke"
       data-tauri-drag-region="deep"
@@ -307,13 +518,7 @@ export function IdeasView({
         <Idea className="size-3.5 shrink-0 text-content/45" strokeWidth={1.75} />
         <span className="min-w-0 truncate text-content">Ideas</span>
       </div>
-      {state ? (
-        <IdeaSearch
-          state={state}
-          onOpen={openCard}
-          onOpenSettings={onOpenSettings}
-        />
-      ) : null}
+      {search}
       {IS_MAC ? null : <WindowControls />}
     </div>
   );
@@ -334,9 +539,11 @@ export function IdeasView({
 
   return (
     <Shell header={header}>
+      {docked ? <div className="flex shrink-0 border-b border-stroke p-1.5">{search}</div> : null}
       <BoardBar
         state={state}
         board={board}
+        compact={docked}
         filterOn={filterActive(filter)}
         filterOpen={filterOpen}
         onToggleFilter={() => setFilterOpen((open) => !open)}
@@ -350,12 +557,7 @@ export function IdeasView({
           });
         }}
         onRename={(title) => void apply(null, () => renameBoard(board.id, title))}
-        onDelete={() =>
-          void apply(null, async () => {
-            await deleteBoard(board.id);
-            await reload();
-          })
-        }
+        onDelete={() => void apply(null, () => deleteBoard(board.id))}
       />
       {filterOpen ? (
         <FilterBar
@@ -365,8 +567,11 @@ export function IdeasView({
           onChange={setFilter}
         />
       ) : null}
-      {error ? (
-        <div className="flex shrink-0 items-center gap-2 border-b border-stroke bg-red-500/10 px-3 py-1.5 text-[12px] text-red-600 dark:text-red-300">
+      {error && !openFound ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-2 border-b border-stroke bg-red-500/10 px-3 py-1.5 text-[12px] text-red-600 dark:text-red-300"
+        >
           <span className="min-w-0 flex-1">{error}</span>
           <button
             type="button"
@@ -390,6 +595,7 @@ export function IdeasView({
               board={board}
               filter={filter}
               drag={drag}
+              irgats={irgats}
               first={listIndex === 0}
               last={listIndex === board.lists.length - 1}
               onAdd={(text) => addIdea(list, text)}
@@ -434,6 +640,8 @@ export function IdeasView({
               <InlineInput
                 placeholder="List name"
                 onSubmit={(title) => {
+                  // Closed at once, or the blur that follows adds it twice.
+                  setAddingList(false);
                   const id = newIdeaId();
                   void apply(
                     (s) => ({
@@ -469,22 +677,16 @@ export function IdeasView({
               width: drag.width,
             }}
           >
-            <CardFace card={dragged} board={board} overlay />
+            <CardFace card={dragged} board={board} irgats={irgats} overlay />
           </div>
         ) : null}
-        {undo ? (
+        {toast ? (
           <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-stroke bg-background-base px-3 py-2 text-[12px] shadow-lg">
-            <span className="text-content/70">Idea deleted.</span>
+            <span className="text-content/70">{undoLabel(toast)}</span>
             <button
               type="button"
-              onClick={() => {
-                const { card, index } = undo;
-                setUndo(null);
-                void apply(null, async () => {
-                  await restoreCard(card, index);
-                  await reload();
-                });
-              }}
+              title="Undo (⌘Z)"
+              onClick={() => runUndo(toast)}
               className="font-medium text-accent hover:underline"
             >
               Undo
@@ -495,26 +697,25 @@ export function IdeasView({
       {openFound ? (
         <IdeaCardDialog
           key={openFound.card.id}
+          state={state}
           board={openFound.board}
           card={openFound.card}
           recents={recents}
+          error={error}
+          onDismissError={() => setError(null)}
+          bridges={bridgesFor(openFound.card.id)}
           onSave={saveCard}
           onMove={(listId) => {
-            const target = openFound.board.lists.find((l) => l.id === listId);
-            if (!target || listId === openFound.list.id) return;
-            void apply(
-              (s) => withCardMoved(s, openFound.card.id, listId, target.cards.length),
-              () => moveCard(openFound.card.id, listId, target.cards.length),
-            );
+            if (listId === openFound.list.id) return;
+            const target = state.boards
+              .flatMap((b) => b.lists)
+              .find((l) => l.id === listId);
+            if (target) moveTo(openFound.card.id, listId, target.cards.length);
           }}
+          onArchive={(archived) => archiveCard(openFound.card.id, archived)}
           onDelete={() => removeCard(openFound.card.id)}
           onSaveLabel={onSaveLabel}
-          onDeleteLabel={(id) =>
-            void apply(null, async () => {
-              await deleteLabel(id);
-              await reload();
-            })
-          }
+          onDeleteLabel={(id) => void apply(null, () => deleteLabel(id))}
           onClose={() => setOpenCardId(null)}
         />
       ) : null}
@@ -541,6 +742,7 @@ function Shell({ header, children }: { header: React.ReactNode; children: React.
 function BoardBar({
   state,
   board,
+  compact,
   filterOn,
   filterOpen,
   onToggleFilter,
@@ -551,6 +753,7 @@ function BoardBar({
 }: {
   state: IdeasState;
   board: IdeaBoard;
+  compact: boolean;
   filterOn: boolean;
   filterOpen: boolean;
   onToggleFilter: () => void;
@@ -560,7 +763,10 @@ function BoardBar({
   onDelete: () => void;
 }) {
   const [mode, setMode] = useState<"idle" | "new" | "rename" | "menu" | "confirm">("idle");
-  const count = board.lists.reduce((sum, list) => sum + list.cards.length, 0);
+  const count = board.lists.reduce(
+    (sum, list) => sum + list.cards.filter((card) => !card.archived).length,
+    0,
+  );
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-stroke px-2 py-1.5">
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label="Boards">
@@ -620,9 +826,11 @@ function BoardBar({
           </button>
         )}
       </div>
-      <span className="shrink-0 px-1 text-[11px] tabular-nums text-content/40">
-        {count} {count === 1 ? "idea" : "ideas"}
-      </span>
+      {compact ? null : (
+        <span className="shrink-0 px-1 text-[11px] tabular-nums text-content/40">
+          {count} {count === 1 ? "idea" : "ideas"}
+        </span>
+      )}
       <button
         type="button"
         title="Filter"
@@ -748,6 +956,18 @@ function FilterBar({
       {board.labels.length === 0 ? (
         <span className="text-content/40">Labels you create on ideas show up here.</span>
       ) : null}
+      <button
+        type="button"
+        aria-pressed={Boolean(filter.archived)}
+        onClick={() => onChange({ ...filter, archived: !filter.archived })}
+        className={`rounded-md px-2 py-0.5 text-[11.5px] ${
+          filter.archived
+            ? "bg-selection text-content ring-1 ring-content/40"
+            : "text-content/55 hover:bg-content/8 hover:text-content"
+        }`}
+      >
+        Archived
+      </button>
       {filterActive(filter) ? (
         <button
           type="button"
@@ -768,6 +988,7 @@ function ListColumn({
   board,
   filter,
   drag,
+  irgats,
   first,
   last,
   canDelete,
@@ -782,6 +1003,7 @@ function ListColumn({
   board: IdeaBoard;
   filter: IdeaFilter;
   drag: IdeaDrag | null;
+  irgats: { id: string; name: string }[];
   first: boolean;
   last: boolean;
   canDelete: boolean;
@@ -799,6 +1021,7 @@ function ListColumn({
   const [adding, setAdding] = useState(false);
   const [mode, setMode] = useState<"idle" | "rename" | "menu" | "confirm">("idle");
   const shown = list.cards.filter((card) => matchesFilter(card, filter));
+  const live = list.cards.filter((card) => !card.archived).length;
   const visible = drag ? shown.filter((card) => card.id !== drag.cardId) : shown;
   const placeholderAt = drag?.slot.listId === list.id ? drag.slot.index : -1;
 
@@ -832,7 +1055,7 @@ function ListColumn({
           </h2>
         )}
         <span className="shrink-0 text-[11px] tabular-nums text-content/40">
-          {filterActive(filter) ? `${shown.length}/${list.cards.length}` : list.cards.length}
+          {filterActive(filter) ? `${shown.length}/${live}` : live}
         </span>
         <div className="relative shrink-0">
           <button
@@ -940,7 +1163,7 @@ function ListColumn({
               }}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <CardFace card={card} board={board} />
+              <CardFace card={card} board={board} irgats={irgats} />
             </div>
           </div>
         ))}
@@ -989,19 +1212,30 @@ const DUE_STYLES = {
 function CardFace({
   card,
   board,
+  irgats,
   overlay = false,
 }: {
   card: IdeaCard;
   board: IdeaBoard;
+  irgats: { id: string; name: string }[];
   overlay?: boolean;
 }) {
+  const sourceUrl = safeSourceUrl(card.sourceUrl);
+  const irgat = card.assignedIrgatId
+    ? (irgats.find((i) => i.id === card.assignedIrgatId)?.name ?? "Irgat")
+    : null;
   const labels = card.labelIds
     .map((id) => board.labels.find((label) => label.id === id))
     .filter((label): label is IdeaLabel => Boolean(label));
   const progress = taskProgress(card);
   const due = dueState(card.dueAt, Date.now());
   const hasMeta =
-    card.project || progress.total || card.dueAt !== null || card.description.trim();
+    card.project ||
+    progress.total ||
+    card.dueAt !== null ||
+    card.description.trim() ||
+    sourceUrl ||
+    irgat;
   return (
     <div
       className={`flex cursor-grab select-none flex-col gap-1.5 rounded-lg border bg-background-base px-2.5 py-2 ${
@@ -1030,6 +1264,19 @@ function CardFace({
           {card.project ? (
             <span className="max-w-[10rem] truncate rounded bg-content/[0.06] px-1.5 py-px" title={card.project}>
               {projectLabel(card.project)}
+            </span>
+          ) : null}
+          {sourceUrl ? (
+            <span className="max-w-[8rem] truncate" title={sourceUrl}>
+              ↗ {sourceHost(sourceUrl)}
+            </span>
+          ) : null}
+          {irgat ? (
+            <span
+              className="max-w-[8rem] truncate rounded bg-accent/10 px-1.5 py-px text-accent"
+              title={card.sessionId ? `${irgat} has a chat on this` : `${irgat} is on it`}
+            >
+              {irgat}
             </span>
           ) : null}
           {card.description.trim() ? (
@@ -1066,10 +1313,12 @@ function CardFace({
 
 function IdeaSearch({
   state,
+  docked,
   onOpen,
   onOpenSettings,
 }: {
   state: IdeasState;
+  docked: boolean;
   onOpen: (cardId: string) => void;
   onOpenSettings?: () => void;
 }) {
@@ -1146,7 +1395,11 @@ function IdeaSearch({
   };
 
   return (
-    <div ref={boxRef} className="relative mr-2 w-72 shrink-0" data-no-drag>
+    <div
+      ref={boxRef}
+      className={`relative min-w-0 ${docked ? "w-full" : "mr-2 w-72 shrink"}`}
+      data-no-drag
+    >
       <div className="flex h-7 items-center gap-1.5 rounded-md border border-stroke px-2 focus-within:border-content/40">
         {busy ? (
           <LoaderCircle className="size-3.5 shrink-0 animate-spin text-content/40" />
@@ -1167,7 +1420,11 @@ function IdeaSearch({
         />
       </div>
       {open && query.trim() && result ? (
-        <div className="absolute right-0 top-8 z-40 flex max-h-[60vh] w-[26rem] flex-col overflow-hidden rounded-lg border border-stroke bg-background-base shadow-xl">
+        <div
+          className={`absolute top-8 z-40 flex max-h-[60vh] flex-col overflow-hidden rounded-lg border border-stroke bg-background-base shadow-xl ${
+            docked ? "inset-x-0" : "right-0 w-[min(26rem,calc(100vw-1.5rem))]"
+          }`}
+        >
           <ul className="min-h-0 flex-1 overflow-y-auto p-1" role="listbox" aria-label="Matching ideas">
             {hits.length === 0 ? (
               <li className="px-2 py-3 text-[12px] text-content/45">No matching ideas.</li>
@@ -1317,7 +1574,9 @@ function Menu({ onClose, children }: { onClose: () => void; children: React.Reac
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
-      if (!ref.current?.contains(event.target as Node)) onClose();
+      // The wrapper holds the toggle too: its own click toggles, or the menu
+      // would close here and open again on the same click.
+      if (!ref.current?.parentElement?.contains(event.target as Node)) onClose();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

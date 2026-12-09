@@ -891,6 +891,15 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "kanban.update",
   "kanban.move",
   "kanban.done",
+  // Ideas are filed, kept and moved the same way; archiving and deleting stay
+  // the user's call.
+  "ideas.boards",
+  "ideas.list",
+  "ideas.search",
+  "ideas.read",
+  "ideas.add",
+  "ideas.update",
+  "ideas.move",
   "artifacts.list",
   "artifacts.read",
   "soul.read",

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  EMPTY_FILTER,
+  applyInput,
   boardProjects,
+  cardInput,
+  dropIndex,
+  ideaMarkdown,
+  safeSourceUrl,
+  sanitizeFilter,
   dateInputValue,
   dropIndexAt,
   dropListAt,
@@ -29,6 +36,12 @@ const card = (id: string, listId: string, extra: Partial<IdeaCard> = {}): IdeaCa
   dueAt: null,
   createdAt: 0,
   updatedAt: 0,
+  sourceType: null,
+  sourceUrl: null,
+  sourceAuthor: null,
+  assignedIrgatId: null,
+  sessionId: null,
+  archived: false,
   ...extra,
 });
 
@@ -146,5 +159,67 @@ describe("ideas board helpers", () => {
     expect(dropListAt(lists, 106)).toBe("b");
     expect(dropListAt(lists, 500)).toBe("b");
     expect(dropListAt([], 5)).toBeNull();
+  });
+});
+
+describe("idea links, drops and filters", () => {
+  it("keeps links an input leaves out and clears the ones it empties", () => {
+    const before = card("a", "inbox", { sourceUrl: "https://x.test/p", sessionId: "s1" });
+    const kept = applyInput(before, { ...cardInput(before), title: "New" });
+    expect(kept).toMatchObject({ title: "New", sourceUrl: "https://x.test/p", sessionId: "s1" });
+    const cleared = applyInput(before, { ...cardInput(before), sourceUrl: "", archived: true });
+    expect(cleared.sourceUrl).toBeNull();
+    expect(cleared.archived).toBe(true);
+  });
+
+  it("opens only web links", () => {
+    expect(safeSourceUrl("https://example.com/a")).toBe("https://example.com/a");
+    expect(safeSourceUrl("javascript:alert(1)")).toBeNull();
+    expect(safeSourceUrl("not a url")).toBeNull();
+  });
+
+  it("drops in place as no move, even with hidden cards around", () => {
+    const cards = [
+      card("a", "l"),
+      card("b", "l", { labelIds: ["x"] }),
+      card("c", "l"),
+      card("d", "l", { labelIds: ["x"] }),
+    ];
+    const filter = { ...EMPTY_FILTER, labelIds: ["x"] };
+    // Shown: b, d. Dragging b back to its own slot is no move.
+    expect(dropIndex(cards, "b", 0, filter, true)).toBeNull();
+    // Below d: the end of the list.
+    expect(dropIndex(cards, "b", 1, filter, true)).toBe(3);
+    // Into another list, before its first shown card.
+    expect(dropIndex(cards, "z", 1, filter, false)).toBe(3);
+    expect(dropIndex(cards, "a", 0, EMPTY_FILTER, true)).toBeNull();
+  });
+
+  it("hides archived ideas unless the filter asks for them", () => {
+    const archived = card("a", "l", { archived: true });
+    expect(matchesFilter(archived, EMPTY_FILTER)).toBe(false);
+    expect(matchesFilter(archived, { ...EMPTY_FILTER, archived: true })).toBe(true);
+  });
+
+  it("drops filters on labels or projects the board no longer has", () => {
+    const board = state().boards[0];
+    const filter = { labelIds: ["l1", "gone"], project: "/old/project" };
+    expect(sanitizeFilter(filter, board)).toEqual({ labelIds: ["l1"], project: "" });
+    const fine = { labelIds: ["l1"], project: "none" };
+    expect(sanitizeFilter(fine, board)).toBe(fine);
+  });
+
+  it("writes the idea out as Markdown with its checklist and source", () => {
+    const board = state().boards[0];
+    const text = ideaMarkdown(
+      card("a", "inbox", {
+        description: "Why",
+        labelIds: ["l1"],
+        tasks: [{ id: "t", text: "Sketch", done: true }],
+        sourceUrl: "https://x.test/p",
+      }),
+      board,
+    );
+    expect(text).toBe("Why\n\n- [x] Sketch\n\nSource: https://x.test/p\nLabels: app");
   });
 });

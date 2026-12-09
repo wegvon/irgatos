@@ -195,6 +195,7 @@ it("says how to keep memory and update the soul only at the user's request", () 
   expect(IRGAT_PROMPT_VERSION).toBe(36);
   expect(full).toContain("<feed_rules>");
   expect(full).toContain('app feed.mark {"ids":["..."]');
+  expect(full).toContain("<ideas_rules>");
   const memoryOnly = irgatContext(look, files(), {
     soul: false,
     memory: true,

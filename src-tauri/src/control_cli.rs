@@ -85,7 +85,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 104] = [
+const APP_ACTIONS: [&str; 112] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -163,6 +163,14 @@ const APP_ACTIONS: [&str; 104] = [
     "kanban.move",
     "kanban.done",
     "kanban.delete",
+    "ideas.boards",
+    "ideas.list",
+    "ideas.search",
+    "ideas.read",
+    "ideas.add",
+    "ideas.update",
+    "ideas.move",
+    "ideas.archive",
     "redline.add",
     "artifacts.list",
     "artifacts.read",
@@ -193,10 +201,10 @@ const APP_ACTIONS: [&str; 104] = [
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
 code.search, browser.*, mail.*, feed.*, secrets.*, tools.*, servers.*,
-notes.* and kanban.* are the exceptions: they work during any agent turn
-started in Irgatos. The mail, notes and kanban actions work in a habit too — a
-24/7 Irgat with no project can watch a mailbox, keep its notes and keep the
-board — and none of the mail actions can send.
+notes.*, kanban.* and ideas.* are the exceptions: they work during any agent
+turn started in Irgatos. The mail, notes, kanban and ideas actions work in a
+habit too — a 24/7 Irgat with no project can watch a mailbox, keep its notes,
+keep the board and file ideas — and none of the mail actions can send.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -676,6 +684,42 @@ Actions:
                   stays recoverable. A card you filed is deleted for good only
                   with "permanent":true; never a card the user wrote by hand.
                   Works in a habit too.
+  ideas.boards   {}  Every Ideas board with its lists (id, title, cardCount,
+                  archivedCount) and labels. Ideas are the user's loose ideas,
+                  apart from the Kanban board of work. Works in a habit too.
+  ideas.list     {"board":"Ideas","list":"Inbox","label":"ui","project":"...",
+                  "irgat":"asistan","archived":false,"limit":50}
+                  Ideas, newest position order: id, title, preview, board,
+                  list, labels, project, checklist progress, sourceType,
+                  sourceUrl, assignedIrgatId, sessionId. Every filter is
+                  optional; names match without case. archived:true lists only
+                  archived ideas. limit is 1-200. Works in a habit too.
+  ideas.search   {"query":"dark mode","limit":20}
+                  Ideas matching the words, fused with meaning when Semantic
+                  search is on, in the rows ideas.list returns plus score and
+                  semanticOnly. Works in a habit too.
+  ideas.read     {"id":"..."}  One idea in full: description, every checklist
+                  item, labels, source and the linked Irgat and chat.
+  ideas.add      {"title":"Dark mode for mail","description":"Markdown",
+                  "board":"Ideas","list":"Inbox","labels":["ui"],
+                  "project":"<path>","tasks":["Sketch it"],"sourceType":"feed",
+                  "sourceUrl":"https://...","sourceAuthor":"...",
+                  "assignedIrgatId":"asistan","requestId":"feed-123"}
+                  File an idea, once per requestId (or --request-id): a retry
+                  returns the idea already filed. board and list default to
+                  the first ones; a label the board lacks is created.
+                  sourceType is manual, feed, mail, note or agent (default
+                  agent). Secrets are redacted before saving. Works in a habit.
+  ideas.update   {"id":"...","title":"...","description":"...","labels":[],
+                  "tasks":[{"text":"...","done":true}],"project":"",
+                  "sourceUrl":"","assignedIrgatId":"","sessionId":"..."}
+                  Omitted fields stay unchanged; "" clears a link or the
+                  project. Secrets are redacted. Works in a habit too.
+  ideas.move     {"id":"...","list":"Exploring","board":"Ideas","index":0}
+                  Move an idea to another list, or another board (it leaves
+                  its labels behind there). Works in a habit too.
+  ideas.archive  {"id":"...","archived":true}  Archive an idea, or restore it
+                  with archived:false. Ideas are never deleted by agents.
   redline.add    {"target":"Plan “Webhooks”","notes":[{"kind":"change",
                   "severity":"Major","quote":"retry forever","note":"..."}]}
                   Leave review notes on a plan or document in the project's
@@ -1287,6 +1331,13 @@ mod tests {
         );
         assert!(app_help().contains("notes.read"));
         assert!(app_help().contains("notes.write"));
+        for action in crate::ideas::AGENT_ACTIONS {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", r#"{"id":"i1"}"#]), true),
+                Ok(Parsed::Call(_, _, _))
+            ));
+            assert!(app_help().contains(action));
+        }
         for action in [
             "worktrees.list",
             "worktrees.create",

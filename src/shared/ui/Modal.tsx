@@ -63,6 +63,9 @@ export function ModalPanel({
         event.defaultPrevented ||
         (event.target instanceof Element &&
           event.target.closest("[data-dialog-popover]")) ||
+        // A field editing in place cancels its own edit on Escape first.
+        (event.target instanceof Element &&
+          event.target.closest("[data-escape-local]")) ||
         // A popover open from its controls takes Escape first.
         document.querySelector("[data-dialog-popover]")
       )

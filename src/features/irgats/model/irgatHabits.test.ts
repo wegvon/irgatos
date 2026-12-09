@@ -576,6 +576,33 @@ describe("look-only habits", () => {
     ).toBe("deny");
   });
 
+  it("lets a look-only habit file and keep ideas, never archive them", () => {
+    for (const action of [
+      "ideas.boards",
+      "ideas.list",
+      "ideas.search",
+      "ideas.read",
+      "ideas.add",
+      "ideas.update",
+      "ideas.move",
+    ])
+      expect(READ_ONLY_APP_ACTIONS.has(action)).toBe(true);
+    expect(READ_ONLY_APP_ACTIONS.has("ideas.archive")).toBe(false);
+    expect(
+      readOnlyStepDecision(
+        step(
+          "execute",
+          "irgatos app ideas.add --json '{\"title\":\"Dark mode\",\"sourceType\":\"feed\"}'",
+        ),
+      ),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app ideas.archive --json '{\"id\":\"i1\"}'"),
+      ),
+    ).toBe("deny");
+  });
+
   it("keeps the flag in habits.json and says so in the run", () => {
     const looking = habit({ readOnly: true });
     expect(parseHabits(serializeHabits([looking]))).toEqual([looking]);
