@@ -85,7 +85,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 89] = [
+const APP_ACTIONS: [&str; 94] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -174,6 +174,11 @@ const APP_ACTIONS: [&str; 89] = [
     "habits.update",
     "habits.run",
     "habits.remove",
+    "tasks.list",
+    "tasks.add",
+    "tasks.update",
+    "tasks.done",
+    "tasks.cancel",
     "chat.card",
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
@@ -650,6 +655,29 @@ Actions:
                   "schedule":{...},"enabled":false}  Change or pause one.
   habits.run     {"id":"..."}  Run one within a minute, to try it out.
   habits.remove  {"id":"..."}
+  tasks.list     {"status":"open"}  Irgat or its habit and task runs. Your
+                  task ledger, which survives restarts: multi-step work,
+                  timed follow-ups and decisions waiting on the user. status
+                  is open (the default: active and waiting ones), all, or one
+                  of active, waiting_time, waiting_user, waiting_session,
+                  done, failed, cancelled.
+  tasks.add      {"title":"Check SSL renewal on web-1","status":"waiting_time",
+                  "priority":"normal","target":"web-1","nextStep":"...",
+                  "wakeAt":"2h","waitingOnSessionId":"..."}
+                  Open a task. wakeAt is an ISO-8601 time or a span from now
+                  (30m, 2h, 1d, 1h30m); a task with wakeAt waits on the clock
+                  and waitingOnSessionId waits for that session to stop.
+                  Irgatos wakes you in a hidden run when either is due, even
+                  after a restart. priority is low, normal, high or urgent.
+                  waiting_user puts it in Fleet's Needs you for the user.
+  tasks.update   {"id":"...","status":"...","priority":"...","nextStep":"...",
+                  "lastNote":"...","wakeAt":"20m","waitingOnSessionId":"..."}
+                  Record progress or the next wait. Setting wakeAt or
+                  waitingOnSessionId alone also sets its waiting status.
+  tasks.done     {"id":"...","note":"what came of it"}
+  tasks.cancel   {"id":"...","note":"why it is dropped"}
+                  Secrets in titles and notes are redacted; at most 100
+                  tasks are kept, oldest closed ones pruned first.
   chat.card      Irgat or habit only. Post a card to the Irgat's chat:
                   {"type":"pr","repo":"owner/repo","number":123,"note":"..."}
                   {"type":"session","sessionId":"...","note":"..."}
@@ -1147,6 +1175,20 @@ mod tests {
                 Ok(Parsed::Call(_, _, _))
             ));
             assert!(app_help().contains(action));
+        }
+        for action in [
+            "tasks.list",
+            "tasks.add",
+            "tasks.update",
+            "tasks.done",
+            "tasks.cancel",
+        ] {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", r#"{"id":"t1"}"#]), true),
+                Ok(Parsed::Call(_, _, _))
+            ));
+            assert!(app_help().contains(action));
+            assert!(parse_args_for(&args(&[action]), false).is_err());
         }
         assert!(app_help().contains(r#""kind":"document""#));
         assert!(app_help().contains("Artifacts are separate from Notes"));

@@ -868,6 +868,12 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "memory.replace",
   "memory.remove",
   "habits.list",
+  // Its own ledger, like its memory: a look-only run may open a follow-up.
+  "tasks.list",
+  "tasks.add",
+  "tasks.update",
+  "tasks.done",
+  "tasks.cancel",
   "chat.card",
 ]);
 

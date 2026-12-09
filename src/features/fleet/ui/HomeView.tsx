@@ -36,6 +36,9 @@ import { projectName } from "../../../shared/lib/paths";
 import { buildShift, lastUserMessageAt, noteWaiting, type LaneOf } from "../model/shift";
 import { ShiftSummary, ShiftTimeline, ShiftTools, type ShiftRange } from "./ShiftPanel";
 import { WaitingCard, type WaitingItem } from "./WaitingCard";
+import { TaskAttentionCard } from "./TaskAttentionCard";
+import { useWaitingUserTasks } from "../../irgats/hooks/useTaskLedger";
+import { taskActions } from "../../irgats/model/irgatTasks";
 
 /**
  * Home: what needs the user, what the Irgats are doing, what got done, and
@@ -186,6 +189,8 @@ export function HomeView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, now, range, awayAt, waitingItems]);
+  const waitingTasks = useWaitingUserTasks();
+  const waitingCount = waiting.length + waitingTasks.length;
   const working = visible.filter((session) => session.busy);
   const finished = visible.filter((session) => unseenFinishedIds.has(session.id) && !session.busy);
   const irgats = listIrgats();
@@ -219,12 +224,33 @@ export function HomeView({
     <div data-fleet-home tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-none outline-none">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-5 py-5">
         <p className="text-[14px] text-content">
-          {waiting.length || working.length
-            ? `${waiting.length ? `${waiting.length} ${waiting.length === 1 ? "thing waits" : "things wait"} on you` : "Nothing waits on you"} · ${working.length} ${working.length === 1 ? "agent" : "agents"} working`
+          {waitingCount || working.length
+            ? `${waitingCount ? `${waitingCount} ${waitingCount === 1 ? "thing waits" : "things wait"} on you` : "Nothing waits on you"} · ${working.length} ${working.length === 1 ? "agent" : "agents"} working`
             : "All caught up."}
         </p>
 
         <ShiftSummary shift={shift} range={range} awayAt={awayAt} onRange={setPicked} />
+
+        {waitingTasks.length ? (
+          <Section title="Tasks waiting on you">
+            <ul className="grid gap-1.5 md:grid-cols-2" data-home-tasks>
+              {waitingTasks.map((entry) => (
+                <li key={`${entry.irgatId}:${entry.task.id}`}>
+                  <TaskAttentionCard
+                    entry={entry}
+                    now={now}
+                    onOpen={
+                      entry.irgatSessionId
+                        ? () => onOpenSession(entry.irgatSessionId!)
+                        : undefined
+                    }
+                    onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </Section>
+        ) : null}
 
         <div className={waitingItems.length ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" : "flex flex-col"}>
           <ShiftTimeline shift={shift} onOpenSession={onOpenSession} />

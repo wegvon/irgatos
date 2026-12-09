@@ -136,12 +136,14 @@ it("names only the open tab, with its count, and switches tabs", async () => {
     "closed",
     "closed",
     "closed",
+    "closed",
   ]);
   expect(tabs().map((tab) => tab.getAttribute("aria-label"))).toEqual([
     "All",
     "Sessions",
     "Documents",
     "Habits",
+    "Tasks",
     "Changes",
     "Artifacts",
     "Agents",
@@ -165,7 +167,7 @@ const changes = (totals: unknown) => ({
 
 it("always offers a Changes tab and keeps its view mounted once opened", async () => {
   await render("sessions", vi.fn(), changes(null));
-  expect(tabs()[4].getAttribute("aria-label")).toBe("Changes");
+  expect(tabs()[5].getAttribute("aria-label")).toBe("Changes");
   expect(container.querySelector("[data-changes-view]")).toBeNull();
   const onTabChange = vi.fn();
   await render(
@@ -173,11 +175,11 @@ it("always offers a Changes tab and keeps its view mounted once opened", async (
     onTabChange,
     changes({ files: 3, additions: 12, deletions: 4 }),
   );
-  expect(tabs()[4].textContent).toBe("Changes3");
+  expect(tabs()[5].textContent).toBe("Changes3");
   expect(container.querySelector("[data-changes-view]")).not.toBeNull();
   // Another tab keeps the view mounted, hidden, so a commit draft survives.
   await render("sessions", onTabChange, changes(null));
-  expect(tabs()[4].getAttribute("aria-label")).toBe("Changes");
+  expect(tabs()[5].getAttribute("aria-label")).toBe("Changes");
   expect(
     container.querySelector("[data-changes-view]")!.closest("[hidden]"),
   ).not.toBeNull();
@@ -185,20 +187,20 @@ it("always offers a Changes tab and keeps its view mounted once opened", async (
 
 it("dots the folded Changes icon while there are changes", async () => {
   await render("sessions", vi.fn(), changes(null));
-  expect(tabs()[4].querySelector("[data-changes-dot]")).toBeNull();
+  expect(tabs()[5].querySelector("[data-changes-dot]")).toBeNull();
   await render(
     "sessions",
     vi.fn(),
     changes({ files: 2, additions: 3, deletions: 1 }),
   );
-  expect(tabs()[4].querySelector("[data-changes-dot]")).not.toBeNull();
+  expect(tabs()[5].querySelector("[data-changes-dot]")).not.toBeNull();
   // Open, the tab names its count instead.
   await render(
     "changes",
     vi.fn(),
     changes({ files: 2, additions: 3, deletions: 1 }),
   );
-  expect(tabs()[4].querySelector("[data-changes-dot]")).toBeNull();
+  expect(tabs()[5].querySelector("[data-changes-dot]")).toBeNull();
 });
 
 it("lists every session it started, newest first", async () => {

@@ -513,7 +513,8 @@ import {
   subscribeIrgats,
   type IrgatState,
 } from "../features/irgats/model/irgat";
-import { useIrgatHabits } from "./hooks/useIrgatHabits";
+import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
+import { useIrgatTasks } from "./hooks/useIrgatTasks";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { registerMainIrgatAsk } from "../features/irgats/model/mainIrgatAsk";
 import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
@@ -5909,7 +5910,8 @@ function Workspace({
   useLightpandaAutostart();
   useCuaDriverAutoUpdate();
   useHabitWebhooks();
-  useIrgatHabits({
+  // Habits and task wake-ups run the same way: a hidden run per job.
+  const irgatRunHost: IrgatHabitHost = {
     sessions: () => sessionsRef.current,
     open: async (id) => (await ensureOpenSession(id)) ?? undefined,
     add: (session) => {
@@ -5984,7 +5986,9 @@ function Workspace({
       const run = sessionsRef.current.find((session) => session.id === runId);
       if (run) respondSessionApproval(run.harness, run.id, requestId, decision);
     },
-  });
+  };
+  useIrgatHabits(irgatRunHost);
+  useIrgatTasks(irgatRunHost);
 
   const automationSessionReservations = useRef(new Set<string>());
   const heldAutomationRuns = useRef(

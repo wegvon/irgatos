@@ -50,6 +50,12 @@ import {
 } from "../../files/ui/ExplorerMenu";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { RequestCard } from "./RequestCard";
+import { filterWaitingTasks, TaskAttentionCard } from "./TaskAttentionCard";
+import {
+  useWaitingUserTasks,
+  type WaitingUserTask,
+} from "../../irgats/hooks/useTaskLedger";
+import { taskActions } from "../../irgats/model/irgatTasks";
 import { FleetSnoozeButton } from "./FleetSnoozeButton";
 import { snoozeUntilText, unsnoozeEntry } from "../model/fleetSnooze";
 import { GoalsView } from "../../goals/ui/GoalsView";
@@ -336,13 +342,36 @@ export function FleetView({
     () => filterHabitApprovals(habitApprovals, query),
     [habitApprovals, query],
   );
+  // Only tasks handed to the user ask for attention; scheduled and active ones stay quiet.
+  const waitingTasks = useWaitingUserTasks();
+  const shownTasks = useMemo(
+    () => filterWaitingTasks(waitingTasks, query),
+    [waitingTasks, query],
+  );
+  const renderTask = (entry: WaitingUserTask) => (
+    <li key={`task:${entry.irgatId}:${entry.task.id}`}>
+      <TaskAttentionCard
+        entry={entry}
+        now={now}
+        onOpen={
+          entry.irgatSessionId
+            ? () => onOpenSession(entry.irgatSessionId!)
+            : undefined
+        }
+        onDone={() => void taskActions(entry.irgatId).done(entry.task.id)}
+      />
+    </li>
+  );
   const outside = useOutsideClaudeSessions();
   const shownOutside = useMemo(
     () => filterOutsideClaudeSessions(outside, query),
     [outside, query],
   );
   const empty =
-    fleet.total === 0 && habitApprovals.length === 0 && outside.length === 0;
+    fleet.total === 0 &&
+    habitApprovals.length === 0 &&
+    waitingTasks.length === 0 &&
+    outside.length === 0;
 
   const renderRow = (entry: FleetEntry) => (
     <FleetRow
@@ -502,8 +531,9 @@ export function FleetView({
           now={now}
           focusGoalId={focusGoalId}
           attention={
-            shownHabits.length ? (
+            shownHabits.length || shownTasks.length ? (
               <ul className="flex flex-col gap-1.5">
+                {shownTasks.map(renderTask)}
                 {shownHabits.map((approval) => (
                   <li key={`habit:${approval.irgatId}:${approval.habit.id}`}>
                     <HabitApprovalCard
@@ -539,6 +569,7 @@ export function FleetView({
       ) : filtering &&
         shown.total === 0 &&
         shownHabits.length === 0 &&
+        shownTasks.length === 0 &&
         shownOutside.length === 0 ? (
         <FleetMessage
           title="No sessions match"
@@ -568,7 +599,8 @@ export function FleetView({
                   ? shown.needsYou.filter((entry) => !entry.snoozed)
                   : shown[bucket];
               const habits = bucket === "needsYou" ? shownHabits : [];
-              const count = entries.length + habits.length;
+              const tasks = bucket === "needsYou" ? shownTasks : [];
+              const count = entries.length + habits.length + tasks.length;
               if (filtering && count === 0) return null;
               const open = filtering || !collapsed.has(bucket);
               return (
@@ -627,6 +659,7 @@ export function FleetView({
                       </p>
                     ) : (
                       <ul className="flex flex-col gap-1.5">
+                        {tasks.map(renderTask)}
                         {habits.map((approval) => (
                           <li
                             key={`habit:${approval.irgatId}:${approval.habit.id}`}

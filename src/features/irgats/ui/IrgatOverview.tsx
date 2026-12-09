@@ -11,6 +11,7 @@ import { IconButton } from "../../../app/shell/TitleBar";
 import {
   Activity,
   Artifacts,
+  CheckCircle,
   CheckList,
   Clock,
   DashboardSquare,
@@ -46,6 +47,9 @@ import {
   showMoreInSection,
 } from "../model/overviewSections";
 import { HabitPage } from "./HabitPage";
+import { IrgatTasksList } from "./IrgatTasks";
+import { useTaskLedger } from "../hooks/useTaskLedger";
+import { isOpenTask } from "../model/irgatTasks";
 import { NewHabitPage } from "./NewHabitPage";
 import {
   MemoryPage,
@@ -98,6 +102,7 @@ export type IrgatOverviewTab =
   | "sessions"
   | "agents"
   | "habits"
+  | "tasks"
   | "documents"
   | "artifacts"
   | "changes"
@@ -108,6 +113,7 @@ const TABS: { id: IrgatOverviewTab; label: string; icon: typeof Clock }[] = [
   { id: "sessions", label: "Sessions", icon: MessageMultiple },
   { id: "documents", label: "Documents", icon: File },
   { id: "habits", label: "Habits", icon: Clock },
+  { id: "tasks", label: "Tasks", icon: CheckCircle },
   { id: "changes", label: "Changes", icon: FileDiff },
   { id: "artifacts", label: "Artifacts", icon: Artifacts },
   { id: "agents", label: "Agents", icon: FolderTree },
@@ -231,6 +237,7 @@ export function IrgatOverview({
     () => findIrgat(irgatId)?.paused === true,
   );
   const files = useIrgatFiles(irgatId, state.status);
+  const ledger = useTaskLedger(irgatId);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<SessionSidebarFilters>(
@@ -412,6 +419,7 @@ export function IrgatOverview({
     sessions: launches.length,
     agents: undefined,
     habits: habits?.length,
+    tasks: ledger.tasks?.filter(isOpenTask).length,
     documents: documents.length,
     artifacts: artifacts.artifacts.length,
     changes: changes?.totals?.files,
@@ -635,6 +643,8 @@ export function IrgatOverview({
                 </EmptyState>
               }
             />
+          ) : tab === "tasks" ? (
+            <IrgatTasksList irgatId={irgatId} name={agent.name} tasks={ledger.tasks} />
           ) : tab !== "documents" ? null : (
             <>
               <IrgatFileRows files={files} onOpen={(kind) => push({ kind })} />
