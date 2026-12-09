@@ -112,6 +112,9 @@ export async function sendToIdeas(brief: FeedBrief): Promise<string> {
     project: null,
     tasks: [],
     dueAt: null,
+    sourceType: "feed",
+    sourceUrl: brief.url || undefined,
+    sourceAuthor: brief.from || undefined,
   });
   return board.title;
 }

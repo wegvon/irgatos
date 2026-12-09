@@ -8702,7 +8702,12 @@ function Workspace({
   );
 
   /** Feed → Irgat: reuses the same Irgat child-chat launcher. */
-  const onFeedAskIrgat = onResearchIdea;
+  const onFeedAskIrgat = useCallback(
+    async (irgatId: string, title: string, prompt: string) => {
+      await onResearchIdea(irgatId, title, prompt);
+    },
+    [onResearchIdea],
+  );
 
   const onSessionBoard = useCallback(
     async (sessionId: string) => {

@@ -102,9 +102,15 @@ describe("feed bridges", () => {
     expect(await sendToIdeas(brief)).toBe("Ideas");
     expect(calls.boards).toHaveLength(1);
     expect(calls.lists).toHaveLength(1);
-    const [listId, card] = calls.ideas[0] as [string, { description: string }];
+    const [listId, card] = calls.ideas[0] as [
+      string,
+      { description: string; sourceType?: string; sourceUrl?: string; sourceAuthor?: string },
+    ];
     expect(listId).toBe((calls.lists[0] as string[])[1]);
     expect(card.description).toContain("Source: https://x.com/amy/status/1");
+    expect(card.sourceType).toBe("feed");
+    expect(card.sourceUrl).toBe("https://x.com/amy/status/1");
+    expect(card.sourceAuthor).toBe("Amy on X");
 
     expect(await sendToBoard(brief, "irgat-1")).toBe("General");
     expect(calls.kanban[0]).toEqual([
