@@ -935,12 +935,13 @@ const COSTLY_COMMAND = new RegExp(
 );
 
 const SAFE_PIPE_FILTER =
-  /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk)\b/i;
+  /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
 
 const READ_ONLY_REMOTE_SEGMENT = new RegExp(
   [
     String.raw`^(?:cd\s+[^\s;&|<>]+|echo\b.*|printf\b.*|true)$`,
     String.raw`^(?:df|du|free|uptime|uname|hostname|date|nproc|lscpu|lsblk|findmnt|swapon|ps|who|w|last|stat|ls|cat|head|tail|wc|grep|egrep|fgrep|rg|awk|sort|uniq|cut|tr|jq|readlink|realpath|which|id|whoami)\b`,
+    String.raw`^sed\b(?!.*(?:(?:^|\s)-[a-zA-Z]*i|--in-place))`,
     String.raw`^top\s+.*-b.*-n\s*1\b`,
     String.raw`^(?:ss|ip\s+(?:addr|a|route|r|link))\b`,
     String.raw`^docker\s+(?:ps|images|info|version|inspect|logs|stats\s+--no-stream|system\s+df|network\s+ls|volume\s+ls)\b`,
