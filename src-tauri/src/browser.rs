@@ -1551,6 +1551,8 @@ mod tests {
         let app = Url::parse("http://localhost:1420").unwrap();
         for value in [
             "https://example.com",
+            "http://example.com/",
+            "http://100.64.237.24:8088/",
             "http://localhost:3000",
             "http://127.0.0.1:8080/a",
             "http://[::1]:5173/a",
