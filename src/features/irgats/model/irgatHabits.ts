@@ -901,11 +901,7 @@ export function readOnlyStepDecision(block: Block): "allow" | "deny" {
   if (kind === "read" || kind === "search" || kind === "tasks" || kind === "fetch")
     return "allow";
   if (kind === "execute" || kind === "shell") {
-    const preview = block.tool?.preview;
-    const command =
-      preview?.kind === "shell" && preview.title
-        ? preview.title
-        : block.tool?.title || block.text;
+    const command = stepCommand(block);
     if (isReadOnlySshCommand(command)) return "allow";
     if (SHELL_CHAINING.test(command.replace(HARMLESS_REDIRECT, ""))) return "deny";
     const action = appCliAction(command);
@@ -936,6 +932,18 @@ const COSTLY_COMMAND = new RegExp(
 
 const SAFE_PIPE_FILTER =
   /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
+
+/**
+ * The command with its quoted text blanked out. Quoted arguments are data —
+ * the JSON an app CLI call carries, an echo's words — so nothing a command
+ * only mentions may be read as something it runs.
+ */
+function unquoted(command: string): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""');
+}
+
+/** `ssh` where a command starts, never one named inside a quoted argument. */
+const SSH_COMMAND = /(?:^|[;&|])\s*(?:sudo\s+)?ssh\b/i;
 
 const READ_ONLY_REMOTE_SEGMENT = new RegExp(
   [
@@ -1005,6 +1013,43 @@ export function isReadOnlySshCommand(command: string): boolean {
 }
 
 /**
+ * The one command a step runs. A permission block may hold the command in its
+ * title and in its text both, so it is taken from the first that has it rather
+ * than from both put together.
+ */
+function stepCommand(block: Block): string {
+  const preview = block.tool?.preview;
+  const command =
+    preview?.kind === "shell" && preview.title
+      ? preview.title
+      : block.tool?.title?.trim() || block.text.trim();
+  // The desktop labels a shell step "Bash: <command>" in its permission block.
+  return command.replace(/^Bash:\s*/i, "").trim();
+}
+
+/**
+ * The app action a command makes when it makes just one, and nothing else:
+ * quietened error output and pipes into read-only filters are all that may
+ * ride along. Its JSON is the call's data, so what it says there — `ssh`, a
+ * file it names — is not what the shell runs.
+ */
+function soleAppCliAction(command: string): string | undefined {
+  const action = appCliAction(command);
+  if (!action || action === "mail.send") return undefined;
+  const [first, ...pipes] = unquoted(command)
+    .replace(HARMLESS_REDIRECT, "")
+    .split("|");
+  if (/[;&<>`\n\r]|\$\(/.test(first)) return undefined;
+  if (
+    pipes.some(
+      (part) => /[;&<>`\n\r]|\$\(/.test(part) || !SAFE_PIPE_FILTER.test(part.trim()),
+    )
+  )
+    return undefined;
+  return action;
+}
+
+/**
  * How an unattended run with full access answers a step its agent asks
  * about: costly ones go to the user, the rest go ahead. Read-only SSH
  * inspections (`df`, `free`, `docker compose ps`, `zpool status`…) run
@@ -1013,13 +1058,12 @@ export function isReadOnlySshCommand(command: string): boolean {
 export function habitStepDecision(block: Block): "allow" | "ask" {
   const kind = block.tool?.kind;
   if (kind === "execute" || kind === "shell" || !kind || kind === "other") {
-    const preview = block.tool?.preview;
-    const command =
-      preview?.kind === "shell" && preview.title
-        ? preview.title
-        : `${block.tool?.title ?? ""} ${block.text}`;
+    const command = stepCommand(block);
+    // Its own ledger, kept with the app CLI and nothing chained to it.
+    if (soleAppCliAction(command)) return "allow";
     if (COSTLY_COMMAND.test(command)) return "ask";
-    if (/\bssh\b/i.test(command)) return isReadOnlySshCommand(command) ? "allow" : "ask";
+    if (SSH_COMMAND.test(unquoted(command)))
+      return isReadOnlySshCommand(command) ? "allow" : "ask";
     return "allow";
   }
   return "allow";
@@ -1198,7 +1242,11 @@ export type ApprovalRelay = {
 };
 
 const relays = new Map<number, ApprovalRelay>();
-let nextRelayId = 1_000_000_000;
+/**
+ * Each launch starts somewhere of its own, so an approval the chat still shows
+ * from before a restart cannot answer for the one it is asked about now.
+ */
+let nextRelayId = 1_000_000_000 + (Date.now() % 1_000_000_000);
 
 export function relayApproval(relay: ApprovalRelay): number {
   const id = nextRelayId++;

@@ -3737,8 +3737,12 @@ export function answerApproval(
   // An approval a habit's hidden run asked for, put to the user in the
   // Irgat's chat: answer the run, and settle the question in the chat.
   if (isIrgatSession(sessionId)) {
+    // The one still waiting; an older one the chat keeps may share its id.
     const asked = session.blocks.find(
-      (block) => block.irgatHabit && block.approval?.requestId === requestId,
+      (block) =>
+        block.irgatHabit &&
+        block.approval?.requestId === requestId &&
+        !block.approval.decided,
     );
     if (asked) {
       const relay = takeRelayedApproval(sessionId, requestId);
@@ -3749,7 +3753,7 @@ export function answerApproval(
         respondSessionApproval(run.harness, run.id, relay.requestId, decision);
       decideIrgatBlockRef.current(
         sessionId,
-        asked.id,
+        relay?.blockId ?? asked.id,
         relay && run ? (decision === "deny" ? "deny" : "allow") : "cancelled",
       );
       return;

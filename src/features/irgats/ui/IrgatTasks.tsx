@@ -88,6 +88,11 @@ function TaskRow({
 }) {
   const open = isOpenTask(task);
   const detail = taskDetail(task, now);
+  const [expanded, setExpanded] = useState(false);
+  // The whole of what the task says, for the row opened up.
+  const target = task.target?.trim();
+  const nextStep = task.nextStep?.trim();
+  const lastNote = task.lastNote?.trim();
   return (
     <li
       data-irgat-task={task.id}
@@ -100,13 +105,24 @@ function TaskRow({
       />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span
-            className={`truncate text-[12px] leading-5 ${
-              open ? "text-content/85" : "text-content/45 line-through decoration-content/25"
-            }`}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide task detail" : "Show task detail"}
+            onClick={() => setExpanded((shown) => !shown)}
+            className="min-w-0 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
           >
-            {task.title}
-          </span>
+            <span
+              title={task.title}
+              className={`block text-[12px] leading-5 ${
+                expanded ? "whitespace-pre-wrap break-words" : "truncate"
+              } ${
+                open ? "text-content/85" : "text-content/45 line-through decoration-content/25"
+              }`}
+            >
+              {task.title}
+            </span>
+          </button>
           {task.priority === "high" || task.priority === "urgent" ? (
             <span
               className={`shrink-0 rounded px-1 text-[10px] leading-4 ${
@@ -124,7 +140,22 @@ function TaskRow({
             </span>
           ) : null}
         </span>
-        {detail ? (
+        {expanded ? (
+          <span
+            data-task-detail
+            className="flex flex-col gap-0.5 pt-1 text-[11px] leading-4 text-content/60"
+          >
+            {target ? (
+              <span className="whitespace-pre-wrap break-words">{target}</span>
+            ) : null}
+            {nextStep ? (
+              <span className="whitespace-pre-wrap break-words">{nextStep}</span>
+            ) : null}
+            {lastNote ? (
+              <span className="whitespace-pre-wrap break-words">{lastNote}</span>
+            ) : null}
+          </span>
+        ) : detail ? (
           <span className="truncate text-[11px] leading-4 text-content/40" title={detail}>
             {detail}
           </span>

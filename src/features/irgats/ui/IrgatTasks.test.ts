@@ -92,3 +92,29 @@ it("shows how tasks work when there are none", () => {
   render([]);
   expect(container.textContent).toContain("Ops keeps its multi-step work");
 });
+
+it("opens a task's whole description where it sits", () => {
+  const lastNote = "The old key expires Friday; staging uses the same one.\nAsk before removing it.";
+  render([
+    task({
+      id: "a",
+      title: "Rotate the deploy key on the bastion",
+      target: "bastion 185.98.60.15",
+      nextStep: "ssh -J bastion ubuntu@185.98.60.15 'tail -n 20 ~/.ssh/authorized_keys'",
+      lastNote,
+    }),
+  ]);
+  const row = container.querySelector('[data-irgat-task="a"]')!;
+  expect(row.querySelector("[data-task-detail]")).toBeNull();
+  // The title is readable on hover whether the row is open or not.
+  expect(row.querySelector('[title="Rotate the deploy key on the bastion"]')).not.toBeNull();
+
+  act(() => row.querySelector<HTMLButtonElement>('[aria-label="Show task detail"]')!.click());
+  const detail = row.querySelector("[data-task-detail]")!;
+  expect(detail.textContent).toContain("bastion 185.98.60.15");
+  expect(detail.textContent).toContain("tail -n 20 ~/.ssh/authorized_keys");
+  expect(detail.textContent).toContain(lastNote);
+
+  act(() => row.querySelector<HTMLButtonElement>('[aria-label="Hide task detail"]')!.click());
+  expect(row.querySelector("[data-task-detail]")).toBeNull();
+});

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Block } from "../../sessions/model/session";
 import {
   HABIT_RUNS_KEPT,
@@ -237,6 +237,28 @@ it("routes an answer in the Irgat's chat back to the run that asked", () => {
   relayApproval({ irgatId: "irgat", runId: "run", requestId: 8, blockId: "c" });
   expect(dropRelays("run").map((relay) => relay.blockId)).toEqual(["c"]);
   expect(isRelayed("run", 8)).toBe(false);
+});
+
+it("starts relay ids where the launch's clock is, so a restart cannot reuse one", async () => {
+  const seed = (time: Date) =>
+    1_000_000_000 + (time.getTime() % 1_000_000_000);
+  const asked = { irgatId: "irgat", runId: "run", requestId: 7, blockId: "b" };
+  vi.useFakeTimers();
+  try {
+    const first = new Date(2026, 9, 5, 9, 0);
+    vi.setSystemTime(first);
+    vi.resetModules();
+    const before = await import("./irgatHabits");
+    expect(before.relayApproval(asked)).toBe(seed(first));
+    // A relaunch: a chat saved before it may show that id already answered.
+    const restart = new Date(2026, 9, 5, 9, 0, 3);
+    vi.setSystemTime(restart);
+    vi.resetModules();
+    const after = await import("./irgatHabits");
+    expect(after.relayApproval(asked)).toBe(seed(restart));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps a short history of runs, newest first", () => {
@@ -526,5 +548,53 @@ describe("an unattended run's costly steps", () => {
     expect(
       readOnlyStepDecision(step("ssh -J bastion ubuntu@185.98.60.15 'sudo systemctl restart nginx'")),
     ).toBe("deny");
+  });
+
+  it("takes the command once, and reads ssh only where a command starts", async () => {
+    const { habitStepDecision } = await import("./irgatHabits");
+    const step = (title: string, kind = "execute") =>
+      ({ id: "b", role: "tool", text: "", tool: { kind, title } }) as never;
+    const inspection = "ssh -J bastion ubuntu@185.98.60.15 'df -h /; free -h'";
+    // A Claude Code permission block holds the command in its title and its text.
+    expect(
+      habitStepDecision({
+        id: "b",
+        role: "approval",
+        text: inspection,
+        tool: { kind: "execute", title: inspection },
+        approval: { requestId: 1 },
+      } as never),
+    ).toBe("allow");
+    // "Bash: " labels the step; it is not part of the command.
+    expect(habitStepDecision(step(`Bash: ${inspection}`))).toBe("allow");
+
+    // The ledger's own call goes through whatever its JSON says.
+    const cli = "/Applications/Irgatos.app/Contents/MacOS/irgat app";
+    for (const fine of [
+      `${cli} tasks.done --json '{"id":"t1","note":"SSH check ok, rm -rf not run"}' 2>&1 | tail -3`,
+      `${cli} tasks.add --json '{"title":"Watch the deploy","wakeAt":"2h"}' 2>/dev/null`,
+    ])
+      expect(habitStepDecision(step(fine)), fine).toBe("allow");
+    // Sending mail, or another command chained after the call, still asks.
+    for (const costly of [
+      `${cli} mail.send --json '{}'`,
+      `${cli} tasks.done --json '{"id":"t1"}' && git push`,
+    ])
+      expect(habitStepDecision(step(costly)), costly).toBe("ask");
+
+    // Words in quotes are data; a command that starts with ssh is not.
+    expect(habitStepDecision(step('echo "ssh prod reboot"'))).toBe("allow");
+    expect(habitStepDecision(step("ssh prod reboot"))).toBe("ask");
+  });
+
+  it("finds the command behind a label, in capitals, and after a separator", async () => {
+    const { habitStepDecision } = await import("./irgatHabits");
+    const step = (title: string, kind = "execute") =>
+      ({ id: "b", role: "tool", text: "", tool: { kind, title } }) as never;
+    // A look-only run reads the command the same way an unattended one does.
+    expect(
+      readOnlyStepDecision(step("Bash: ssh -J bastion ubuntu@185.98.60.15 'df -h /'")),
+    ).toBe("allow");
+    expect(habitStepDecision(step("  SSH prod reboot"))).toBe("ask");
   });
 });

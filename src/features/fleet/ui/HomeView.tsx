@@ -5,6 +5,7 @@ import {
   irgatLook,
   listIrgats,
 } from "../../irgats/model/irgat";
+import { subscribeIrgatFiles } from "../../irgats/model/irgatFiles";
 import { habitScheduleLabel, loadHabits, type Habit } from "../../irgats/model/irgatHabits";
 import { loadOutsideActions } from "../../irgats/model/outsideActions";
 import {
@@ -201,15 +202,21 @@ export function HomeView({
   const [habits, setHabits] = useState<{ irgatId: string; habit: Habit }[]>([]);
   useEffect(() => {
     let live = true;
-    void Promise.all(
-      irgats.map(async (irgat) =>
-        (await loadHabits(irgat.id).catch(() => [] as Habit[])).map((habit) => ({ irgatId: irgat.id, habit })),
-      ),
-    ).then((lists) => {
-      if (live) setHabits(lists.flat());
-    });
+    const load = () => {
+      void Promise.all(
+        irgats.map(async (irgat) =>
+          (await loadHabits(irgat.id).catch(() => [] as Habit[])).map((habit) => ({ irgatId: irgat.id, habit })),
+        ),
+      ).then((lists) => {
+        if (live) setHabits(lists.flat());
+      });
+    };
+    load();
+    // Starting, editing or finishing a habit shows here at once, not a minute later.
+    const stop = subscribeIrgatFiles(load);
     return () => {
       live = false;
+      stop();
     };
     // Habits are read again each minute with the clock.
     // eslint-disable-next-line react-hooks/exhaustive-deps
