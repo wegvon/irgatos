@@ -213,7 +213,7 @@ function write(target: Disk, command: string, args: Record<string, unknown>): vo
 /**
  * Writes a room's transcript as it is when its turn in the queue comes. When
  * disk refuses it as too large, the oldest half goes rather than the newest
- * line, as in localStorage.
+ * line, as in localStorage. Any other failure changes nothing.
  */
 function writeTranscript(
   target: Disk,
@@ -231,7 +231,13 @@ function writeTranscript(
           });
           return;
         } catch (error) {
-          if (transcript.messages.length <= 1) throw error;
+          // Only Rust's size refusal costs history; any other failure keeps
+          // the room as it is, and the last good copy stays on disk.
+          if (
+            transcript.messages.length <= 1 ||
+            !/too large to save/i.test(String(error))
+          )
+            throw error;
           transcript.messages = transcript.messages.slice(
             Math.floor(transcript.messages.length / 2),
           );

@@ -503,9 +503,17 @@ function NoteAssetImage({
   }
 
   if (!src) {
-    // Until the path resolves there is nothing worth showing, and an <img>
-    // without a src paints a broken-image glyph.
-    return <span data-note-image={asset} aria-hidden="true" />;
+    // Until the path resolves there is nothing worth showing, and a visible
+    // <img> without a src paints a broken-image glyph: keep it for screen
+    // readers only, with its alt text.
+    return (
+      <img
+        data-note-image={asset}
+        alt={alt ?? ""}
+        {...(props.title ? { title: props.title } : {})}
+        className="sr-only"
+      />
+    );
   }
 
   return (
