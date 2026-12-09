@@ -1,15 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Clock, GitPullRequest, MessageSquare } from "../../../shared/ui/icons";
+import { Clock, File, GitPullRequest, MessageSquare } from "../../../shared/ui/icons";
 import {
   cardSession,
   declinedHabitCards,
   declineHabitCard,
+  dismissedPlaybookCards,
+  dismissPlaybookCard,
   openCardSession,
   subscribeCardSessions,
   type IrgatCard,
 } from "../model/irgatCards";
-import { subscribeIrgatFiles } from "../model/irgatFiles";
+import {
+  appendPlaybookRule,
+  editIrgatFile,
+  FILE_PATH,
+  hasPlaybookRule,
+  readAgentFile,
+  subscribeIrgatFiles,
+} from "../model/irgatFiles";
 import {
   habitScheduleLabel,
   HABITS_MAX,
@@ -24,7 +33,8 @@ const CARD =
 
 /**
  * The cards a Irgat put under its reply with `app chat.card`: a PR, a
- * session, replies to tap, or a habit to start. Each shows its state as it
+ * session, replies to tap, a habit to start, or a rule to save to its
+ * PLAYBOOK.md. Each shows its state as it
  * is now, not as it was when it was posted.
  */
 export function IrgatChatCards({
@@ -55,6 +65,8 @@ export function IrgatChatCards({
             return <ChoicesCard key={key} options={card.options} onReply={onReply} />;
           case "habit":
             return <HabitCard key={key} cardKey={key} card={card} irgatId={irgatId} />;
+          case "playbook_rule":
+            return <PlaybookRuleCard key={key} cardKey={key} card={card} irgatId={irgatId} />;
         }
       })}
     </div>
@@ -252,6 +264,109 @@ function HabitCard({
             className="rounded-md bg-content/10 px-2.5 py-0.5 text-[11.5px] text-content/70 hover:bg-content/20"
           >
             No thanks
+          </button>
+        </span>
+      ) : null}
+      {error ? <span className="text-[11.5px] text-red-400">{error}</span> : null}
+    </div>
+  );
+}
+
+type RuleState = "loading" | "open" | "saved" | "dismissed";
+
+function PlaybookRuleCard({
+  card,
+  cardKey,
+  irgatId,
+}: {
+  card: Extract<IrgatCard, { type: "playbook_rule" }>;
+  cardKey: string;
+  irgatId?: string;
+}) {
+  const [state, setState] = useState<RuleState>(() =>
+    dismissedPlaybookCards().has(cardKey) ? "dismissed" : irgatId ? "loading" : "open",
+  );
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!irgatId) return;
+    let live = true;
+    // Saved from here, another window or by hand: the file says so.
+    const check = () =>
+      readAgentFile(irgatId, FILE_PATH.playbook)
+        .then(({ text }) => {
+          if (!live) return;
+          if (hasPlaybookRule(text ?? "", card.section, card.rule)) setState("saved");
+          else setState((current) => (current === "loading" ? "open" : current));
+        })
+        .catch(() => live && setState((current) => (current === "loading" ? "open" : current)));
+    void check();
+    const stop = subscribeIrgatFiles(() => void check());
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [irgatId, card.section, card.rule]);
+
+  const save = async () => {
+    if (!irgatId || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await editIrgatFile(irgatId, "playbook", (current) =>
+        appendPlaybookRule(current, card.section, card.rule),
+      );
+      setState("saved");
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === "string"
+            ? reason
+            : "Could not save to PLAYBOOK.md.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-irgat-card="playbook_rule" data-rule-state={state} className={CARD}>
+      <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-content/90">
+        <File aria-hidden className="size-3.5 shrink-0 text-content/55" />
+        <span className="min-w-0 flex-1 truncate">{card.title}</span>
+        <span className="shrink-0 text-[11px] text-content/50">Playbook rule</span>
+      </span>
+      <span className="truncate text-[11px] text-content/45">Under “{card.section}”</span>
+      <span className="whitespace-pre-wrap text-[12px] leading-5 text-content/75">{card.rule}</span>
+      {card.reason ? (
+        <span className="text-[11.5px] leading-5 text-content/50">{card.reason}</span>
+      ) : null}
+      {state === "saved" ? (
+        <span className="text-[11.5px] text-emerald-400">Saved to PLAYBOOK.md</span>
+      ) : state === "dismissed" ? (
+        <span className="text-[11.5px] text-content/45">Not saved</span>
+      ) : state === "open" ? (
+        <span className="mt-1 flex gap-2">
+          <button
+            type="button"
+            disabled={!irgatId || busy}
+            aria-busy={busy || undefined}
+            onClick={() => void save()}
+            className="rounded-md bg-content px-2.5 py-0.5 text-[11.5px] text-background-base hover:bg-content/80 disabled:opacity-50"
+          >
+            Save to Playbook
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              dismissPlaybookCard(cardKey);
+              setState("dismissed");
+            }}
+            className="rounded-md bg-content/10 px-2.5 py-0.5 text-[11.5px] text-content/70 hover:bg-content/20"
+          >
+            Dismiss
           </button>
         </span>
       ) : null}

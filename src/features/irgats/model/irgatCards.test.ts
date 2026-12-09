@@ -69,3 +69,65 @@ it("keeps saved cards that are well formed and drops the rest", () => {
     ]),
   ).toEqual([{ type: "pr", number: 2 }]);
 });
+
+it("checks and redacts a playbook rule card", () => {
+  const card = parseCard({
+    type: "playbook_rule",
+    title: "No  force push",
+    section: "## Güvenlik Kuralları",
+    rule: "- Never force-push to main.\n  Ask first.   \n",
+    reason: "You corrected this twice",
+  });
+  expect(card).toEqual({
+    type: "playbook_rule",
+    title: "No force push",
+    section: "Güvenlik Kuralları",
+    rule: "- Never force-push to main.\n  Ask first.",
+    reason: "You corrected this twice",
+  });
+  const secret = parseCard({
+    type: "playbook_rule",
+    title: "Deploy key",
+    section: "Safety Rules",
+    rule: "Deploy with password: hunter2-secret only from CI",
+  });
+  expect(secret.type === "playbook_rule" && secret.rule).not.toContain("hunter2");
+  expect(secret).not.toHaveProperty("reason");
+  for (const bad of [
+    { type: "playbook_rule", title: "x", section: "S" },
+    { type: "playbook_rule", title: "x", section: "S", rule: "   " },
+    { type: "playbook_rule", title: "x".repeat(101), section: "S", rule: "r" },
+    { type: "playbook_rule", title: "x", section: "s".repeat(81), rule: "r" },
+    { type: "playbook_rule", title: "x", section: "##", rule: "r" },
+    { type: "playbook_rule", title: "x", section: "S", rule: "r".repeat(1_201) },
+    { type: "playbook_rule", title: "x", section: "S", rule: "r", reason: "y".repeat(281) },
+    { type: "playbook_rule", title: "x", section: "S", rule: "r", note: "extra" },
+  ])
+    expect(() => parseCard(bad)).toThrow();
+});
+
+it("keeps saved playbook rule cards, redacted, and drops malformed ones", () => {
+  expect(
+    sanitizeIrgatCards([
+      {
+        type: "playbook_rule",
+        title: "Tokens",
+        section: "Safety Rules",
+        rule: "Use token = abc123xyz789 never",
+        reason: "why",
+      },
+      { type: "playbook_rule", title: "No section", rule: "r" },
+      { type: "playbook_rule", title: "t", section: "S", rule: "r".repeat(1_201) },
+      { type: "playbook_rule", title: "t", section: "S", rule: "r", reason: 5 },
+    ]),
+  ).toEqual([
+    {
+      type: "playbook_rule",
+      title: "Tokens",
+      section: "Safety Rules",
+      rule: expect.not.stringContaining("abc123xyz789"),
+      reason: "why",
+    },
+    { type: "playbook_rule", title: "t", section: "S", rule: "r" },
+  ]);
+});
