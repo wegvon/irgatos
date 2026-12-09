@@ -168,7 +168,7 @@ describe("AgentMarkdown note images", () => {
     expect(markup).toContain(
       'data-note-image="/note-assets/note-1/123-diagram.png"',
     );
-    expect(markup).toContain('alt="Diagram"');
+    expect(markup).toContain('aria-label="Diagram"');
   });
 });
 

@@ -242,6 +242,12 @@ pub fn ideas_load(app: AppHandle, store: State<'_, SessionStore>) -> Result<Idea
 
 static INDEXED_ONCE: AtomicBool = AtomicBool::new(false);
 
+/// Embeds every idea again, for when Semantic search was just turned on.
+pub(crate) fn refresh_index(app: &AppHandle) {
+    INDEXED_ONCE.store(true, Ordering::SeqCst);
+    reindex(app);
+}
+
 #[tauri::command(async)]
 pub fn ideas_board_create(
     app: AppHandle,

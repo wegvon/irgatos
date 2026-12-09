@@ -497,7 +497,9 @@ export function matchesFilter(card: IdeaCard, filter: IdeaFilter): boolean {
 export function boardProjects(board: IdeaBoard): string[] {
   const projects = new Set<string>();
   for (const list of board.lists) {
-    for (const card of list.cards) if (card.project) projects.add(card.project);
+    // Archived ideas are hidden, so their projects would filter to nothing.
+    for (const card of list.cards)
+      if (card.project && !card.archived) projects.add(card.project);
   }
   return [...projects].sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)));
 }
