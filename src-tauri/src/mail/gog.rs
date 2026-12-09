@@ -171,6 +171,7 @@ pub fn parse_accounts(listed: &Value) -> Vec<Account> {
         accounts.push(Account {
             id: email.clone(),
             email,
+            provider: "gmail".into(),
         });
     }
     accounts.sort_by_key(|a| a.email.to_lowercase());

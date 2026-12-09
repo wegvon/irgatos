@@ -709,6 +709,7 @@ import {
   setSessionMailAccess,
   syncMailAccess,
 } from "../features/mail/model/mail";
+import { useMailUnread } from "../features/mail/hooks/useMailUnread";
 import type {
   MailAskRequest,
   MailChat,
@@ -7714,6 +7715,8 @@ function Workspace({
   } = useInboxActivity(recents, sidebarCwd, sidebarHistory, {
     onAppeared: onInboxAppeared,
   });
+  // Mail's own badge, counted calmly in the background while it is closed.
+  const mailUnreadCount = useMailUnread();
   linkedSessionUpdatesRef.current = linkedSessionUpdates;
   const inboxRelatedSessions = useMemo(() => {
     const byId = new Map<string, SessionSummary>();
@@ -10452,6 +10455,7 @@ function Workspace({
               onToggleProjectRail={onToggleProjectRail}
               unseenFinishedIds={unseenFinishedIds}
               inboxUnseen={inboxUnseen}
+              mailUnreadCount={mailUnreadCount}
               linkedSessionUpdateIds={linkedSessionUpdateIds}
               settingsOpen={settingsOpen}
               settingsSection={settingsSection}

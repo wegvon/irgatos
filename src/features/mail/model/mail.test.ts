@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  accountDisplayName,
   accountLabel,
   clearLocalMailDraft,
   composeMailDraft,
@@ -9,6 +10,7 @@ import {
   dismissAgentDraft,
   gogSignInCommand,
   getLocalMailDraft,
+  loadMailUnreadSummary,
   loadPendingAgentDrafts,
   mailConnected,
   DEFAULT_MAIL_FOLDER,
@@ -16,6 +18,7 @@ import {
   isDeleteShortcut,
   isFromMe,
   labelQuery,
+  listImapAccounts,
   MAIL_FOLDERS,
   mailContext,
   mailQuery,
@@ -23,13 +26,17 @@ import {
   needsReconnect,
   neighbourOf,
   peekMailHint,
+  removeImapAccount,
   replyAllCc,
   restoreRow,
+  saveImapAccount,
   saveMailDraft,
   senderName,
   setLocalMailDraft,
   splitTextWithLinks,
   subscribeAgentDrafts,
+  testImapAccount,
+  type ImapAccountInput,
   type MailMessage,
 } from "./mail";
 
@@ -234,6 +241,33 @@ describe("gog connection", () => {
     expect(mailConnected(null)).toBe(false);
   });
 
+  it("counts an IMAP-only mail setup as connected", () => {
+    const mailbox = {
+      id: "imap:support@serverhop.net",
+      label: "Server Hop Support",
+      email: "support@serverhop.net",
+      username: "support@serverhop.net",
+      imapHost: "mail.serverhop.net",
+      imapPort: 993,
+      imapSecurity: "tls" as const,
+      smtpHost: "mail.serverhop.net",
+      smtpPort: 465,
+      smtpSecurity: "tls" as const,
+      smtpUsername: "support@serverhop.net",
+      hasPassword: true,
+    };
+    expect(mailConnected({ ...base, backend: "imap" })).toBe(true);
+    expect(mailConnected({ ...base, backend: "multi" })).toBe(true);
+    // A page that has the mailbox can read it, whatever it calls the backend.
+    expect(mailConnected({ ...base, backend: "", imapAccounts: [mailbox] })).toBe(
+      true,
+    );
+    expect(mailConnected({ ...base, backend: "", imapAccounts: [] })).toBe(
+      false,
+    );
+    expect(mailConnected(undefined)).toBe(false);
+  });
+
   it("knows an expired gog sign-in and how to renew it", () => {
     expect(
       needsReconnect("gog: oauth2: invalid_grant: Token has been expired or revoked."),
@@ -241,6 +275,81 @@ describe("gog connection", () => {
     expect(gogSignInCommand("work@x.com")).toBe(
       "gog auth add work@x.com --services gmail --force-consent",
     );
+  });
+});
+
+describe("IMAP / SMTP mailboxes", () => {
+  const command = () => invoke.mock.calls[invoke.mock.calls.length - 1]?.[0];
+  const args = () =>
+    (invoke.mock.calls[invoke.mock.calls.length - 1]?.[1] ?? {}) as Record<
+      string,
+      unknown
+    >;
+  const input: ImapAccountInput = {
+    label: "Server Hop Support",
+    email: "support@serverhop.net",
+    username: "",
+    imapHost: "mail.serverhop.net",
+    imapPort: 993,
+    imapSecurity: "tls",
+    smtpHost: "mail.serverhop.net",
+    smtpPort: 465,
+    smtpSecurity: "tls",
+    smtpUsername: "",
+    password: "app-password",
+  };
+
+  it("tests, saves, lists and forgets a mailbox", async () => {
+    await testImapAccount(input);
+    expect(command()).toBe("mail_imap_test");
+    expect(args()).toEqual({ account: input });
+    await saveImapAccount(input);
+    expect(command()).toBe("mail_imap_save");
+    expect(args()).toEqual({ account: input });
+    await listImapAccounts();
+    expect(command()).toBe("mail_imap_list");
+    await removeImapAccount("imap:support@serverhop.net");
+    expect(command()).toBe("mail_imap_remove");
+    expect(args()).toEqual({ account: "imap:support@serverhop.net" });
+  });
+
+  it("names an IMAP mailbox apart from a Gmail one", () => {
+    expect(
+      accountDisplayName({
+        id: "imap:support@serverhop.net",
+        email: "support@serverhop.net",
+        provider: "imap",
+      }),
+    ).toBe("support@serverhop.net (IMAP)");
+    expect(
+      accountDisplayName({ id: "work@x.com", email: "work@x.com", provider: "gmail" }),
+    ).toBe("work@x.com");
+    // A record written before providers existed is a Gmail mailbox.
+    expect(accountDisplayName({ id: "work@x.com", email: "work@x.com" })).toBe(
+      "work@x.com",
+    );
+  });
+
+  it("shows no unread badge outside the app", async () => {
+    expect(await loadMailUnreadSummary()).toEqual({ total: 0, byAccount: {} });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("reads the unread count, and stays quiet when Mail cannot answer", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    invoke.mockResolvedValueOnce({
+      total: 7,
+      byAccount: { "imap:support@serverhop.net": 4 },
+    });
+    expect(await loadMailUnreadSummary(true)).toEqual({
+      total: 7,
+      byAccount: { "imap:support@serverhop.net": 4 },
+    });
+    expect(command()).toBe("mail_unread_summary");
+    expect(args()).toEqual({ fresh: true });
+    // Offline or not set up: a calm zero, never an error.
+    invoke.mockRejectedValueOnce("Mail is not set up");
+    expect(await loadMailUnreadSummary()).toEqual({ total: 0, byAccount: {} });
   });
 });
 

@@ -392,6 +392,8 @@ type Props = {
   kanbanActive?: boolean;
   fleetActive?: boolean;
   mailActive?: boolean;
+  /** Unread mail, shown beside the Mail button and on the rail. */
+  mailUnreadCount?: number;
   ideasActive?: boolean;
   feedActive?: boolean;
   /** Sessions waiting on the user, shown as the Fleet badge. */
@@ -519,6 +521,7 @@ function SidebarComponent({
   kanbanActive = false,
   fleetActive = false,
   mailActive = false,
+  mailUnreadCount = 0,
   ideasActive = false,
   feedActive = false,
   fleetNeedsYou = 0,
@@ -1908,6 +1911,7 @@ function SidebarComponent({
               artifactsActive={artifactsActive}
               artifactCount={artifactCount}
               inboxUnseen={inboxUnseen}
+              mailUnreadCount={mailUnreadCount}
             />
           ) : null}
           {!compactRailVisible ? (
@@ -2427,6 +2431,7 @@ function SidebarComponent({
           artifactsActive={artifactsActive}
           onOpenArtifacts={openArtifacts}
           inboxUnseen={inboxUnseen}
+          mailUnreadCount={mailUnreadCount}
           onSelectProject={onSelectProject}
           onOpenProject={onOpenProject}
           onRemoveProject={onRemoveProject}
@@ -2499,6 +2504,7 @@ function SidebarComponent({
           onOpenIdeas={onOpenIdeas}
           onOpenFeed={onOpenFeed}
           mailActive={mailActive}
+          mailUnreadCount={mailUnreadCount}
           ideasActive={ideasActive}
           feedActive={feedActive}
           onOpenArtifacts={openArtifacts}
@@ -2605,6 +2611,7 @@ function SidebarProjectPicker({
   artifactsActive = false,
   artifactCount = 0,
   inboxUnseen = false,
+  mailUnreadCount = 0,
 }: {
   cwd: string;
   recents: RecentProject[];
@@ -2644,6 +2651,8 @@ function SidebarProjectPicker({
   /** Sessions waiting on the user, shown as the Fleet badge. */
   fleetNeedsYou?: number;
   inboxUnseen?: boolean;
+  /** Unread mail, marked beside the Mail button. */
+  mailUnreadCount?: number;
 }) {
   const [inboxMenu, setInboxMenu] = useState<{ x: number; y: number } | null>(
     null,
@@ -2707,8 +2716,21 @@ function SidebarProjectPicker({
           </IconButton>
         ) : null}
         {onOpenMail ? (
-          <IconButton dockKind="mail" label="Mail" active={mailActive} onClick={onOpenMail}>
-            <Mail className="size-3.5" strokeWidth={1.75} />
+          <IconButton
+            dockKind="mail"
+            label={mailUnreadCount > 0 ? `Mail (${mailUnreadCount} unread)` : "Mail"}
+            active={mailActive}
+            onClick={onOpenMail}
+          >
+            <span className="relative">
+              <Mail className="size-3.5" strokeWidth={1.75} />
+              {mailUnreadCount > 0 ? (
+                <span
+                  aria-hidden
+                  className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-accent"
+                />
+              ) : null}
+            </span>
           </IconButton>
         ) : null}
         {onOpenIdeas ? (
@@ -2847,6 +2869,7 @@ function CompactProjectRail({
   kanbanActive = false,
   fleetActive = false,
   mailActive = false,
+  mailUnreadCount = 0,
   ideasActive = false,
   feedActive = false,
   fleetNeedsYou = 0,
@@ -2896,6 +2919,8 @@ function CompactProjectRail({
   kanbanActive?: boolean;
   fleetActive?: boolean;
   mailActive?: boolean;
+  /** Unread mail, marked on the Mail button. */
+  mailUnreadCount?: number;
   ideasActive?: boolean;
   feedActive?: boolean;
   /** Sessions waiting on the user, shown as the Fleet badge. */
@@ -3085,10 +3110,11 @@ function CompactProjectRail({
         ) : null}
         {onOpenMail ? (
           <CompactRailAction
-            label="Mail"
+            label={mailUnreadCount > 0 ? `Mail (${mailUnreadCount} unread)` : "Mail"}
             dockKind="mail"
             icon={Mail}
             active={mailActive}
+            dot={mailUnreadCount > 0}
             onClick={action(mailActive, onOpenMail)}
           />
         ) : null}

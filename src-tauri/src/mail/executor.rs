@@ -11,13 +11,30 @@ use serde_json::{json, Value};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// One Gmail connection in Executor. `id` is its tool prefix, such as
-/// `google.org.work.`, so it is only ever passed back, never shown.
+/// One mailbox Irgatos can read: a Gmail connection in Executor, a Gmail
+/// sign-in in gog, or a mailbox read over IMAP. `id` is what every call names
+/// it by: Executor's tool prefix such as `google.org.work.`, gog's address,
+/// or IMAP's `imap:<address>`, so it is only ever passed back, never shown.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
     pub email: String,
+    /// Which backend reads this mailbox: "gmail" or "imap". Empty in a
+    /// record written before Irgatos read mailboxes itself, which was a
+    /// Gmail one.
+    #[serde(default)]
+    pub provider: String,
+}
+
+impl Account {
+    /// The backend as the page and an Irgat hear it.
+    pub fn provider(&self) -> &str {
+        match self.provider.trim() {
+            "" => "gmail",
+            provider => provider,
+        }
+    }
 }
 
 /// The Gmail connections found last time, so calls skip the catalog search.
@@ -225,6 +242,7 @@ fn parse_accounts(found: &Value) -> Result<Vec<Account>, String> {
         accounts.push(Account {
             id: id.to_string(),
             email,
+            provider: "gmail".into(),
         });
     }
     if accounts.is_empty() {

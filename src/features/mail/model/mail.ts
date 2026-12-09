@@ -2,15 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { IrgatMailAccess } from "../../irgats/model/irgat";
 
-/** Gmail through gog on this Mac (or an older Executor connection); see
- *  src-tauri/src/mail.rs. */
+/** Gmail through gog on this Mac (or an older Executor connection), plus any
+ *  IMAP/SMTP mailbox of the user's own; see src-tauri/src/mail.rs. */
 
 export type MailSettings = {
   /** The older Executor connection, used only until gog is ready. */
   endpoint: string;
   hasKey: boolean;
-  /** What Mail reads through now; "" when nothing is set up. */
-  backend: "gog" | "executor" | "";
+  /** What Mail reads through now: "multi" when Gmail and IMAP mailboxes are
+   *  both set up, "" when nothing is. */
+  backend: "gog" | "executor" | "imap" | "multi" | "";
   gog: {
     /** Where gog is installed; "" when it is not. */
     path: string;
@@ -18,6 +19,59 @@ export type MailSettings = {
     accounts: MailAccount[];
     error?: string | null;
   };
+  /** The IMAP/SMTP mailboxes Mail reads beside Gmail, without passwords. */
+  imapAccounts?: ImapAccountView[];
+};
+
+/** How a mailbox signs in: IMAPS over TLS, or plain IMAP upgraded with
+ *  STARTTLS. `"tls"` is 993 for IMAP and 465 for SMTP, `"starttls"` 143 and
+ *  587. See src-tauri/src/mail/imap_smtp.rs. */
+export type ImapSecurity = "tls" | "starttls";
+
+/** One saved IMAP/SMTP mailbox as Mail shows it: never its password. */
+export type ImapAccountView = {
+  id: string;
+  /** What the user calls it, such as "Server Hop Support". */
+  label: string;
+  email: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ImapSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ImapSecurity;
+  smtpUsername: string;
+  /** Whether the password is in the macOS Keychain. */
+  hasPassword: boolean;
+};
+
+/** What the Mail page sends to test or save a mailbox. A password left out
+ *  or blank keeps the one already in the Keychain. */
+export type ImapAccountInput = {
+  /** The mailbox being edited; absent for a new one. */
+  id?: string;
+  label: string;
+  email: string;
+  username: string;
+  imapHost: string;
+  imapPort?: number;
+  imapSecurity: ImapSecurity;
+  smtpHost: string;
+  smtpPort?: number;
+  smtpSecurity: ImapSecurity;
+  smtpUsername: string;
+  password?: string;
+  smtpPassword?: string;
+};
+
+/** What a test of both servers found: IMAP reads, SMTP sends. */
+export type ImapTestResult = { ok: boolean; folders: number; message: string };
+
+/** What the Mail badge shows: every unread thread, and per account id. */
+export type MailUnreadSummary = {
+  total: number;
+  byAccount: Record<string, number>;
 };
 
 export type MailThreadSummary = {
@@ -92,9 +146,10 @@ export type MailThread = {
   me: string;
 };
 
-/** One Gmail account: with gog `id` is the address, with Executor its
- *  connection's tool prefix. */
-export type MailAccount = { id: string; email: string };
+/** One mailbox: with gog `id` is the address, with Executor its connection's
+ *  tool prefix, and with IMAP `imap:<address>`. `provider` names the backend
+ *  that reads it, "gmail" or "imap". */
+export type MailAccount = { id: string; email: string; provider?: string };
 
 /** A thread in a list, with the account it belongs to. */
 export type MailRow = MailThreadSummary & { account: string };
@@ -181,9 +236,48 @@ export const loadMailLabels = (accounts: string[]) =>
 export const loadMailSettings = (fresh = false) =>
   invoke<MailSettings>("mail_settings", { fresh });
 
-/** Whether Mail can read mail now. */
+/** Whether Mail can read mail now: Gmail through gog or Executor, or any
+ *  IMAP/SMTP mailbox of its own, with or without Gmail beside it. */
 export const mailConnected = (settings: MailSettings | null | undefined) =>
-  !!settings?.backend;
+  !!settings?.backend || (settings?.imapAccounts?.length ?? 0) > 0;
+
+/** The saved IMAP/SMTP mailboxes, without their passwords. */
+export const listImapAccounts = () =>
+  invoke<ImapAccountView[]>("mail_imap_list");
+
+/** Signs in to both servers before the mailbox is saved, so one that can read
+ *  but not send is caught while the form is still open. */
+export const testImapAccount = (account: ImapAccountInput) =>
+  invoke<ImapTestResult>("mail_imap_test", { account });
+
+/** Saves a mailbox, new or edited, and answers what Mail shows now. */
+export const saveImapAccount = (account: ImapAccountInput) =>
+  invoke<MailSettings>("mail_imap_save", { account });
+
+/** Forgets one mailbox and its Keychain passwords. */
+export const removeImapAccount = (account: string) =>
+  invoke<MailSettings>("mail_imap_remove", { account });
+
+const NO_UNREAD: MailUnreadSummary = { total: 0, byAccount: {} };
+
+/** The unread count Mail's badge shows; `fresh` counts again. Nothing is
+ *  thrown: a Mail that is closed, offline or not set up shows no badge. */
+export async function loadMailUnreadSummary(
+  fresh = false,
+): Promise<MailUnreadSummary> {
+  if (!inTauri()) return { ...NO_UNREAD };
+  try {
+    const found = await invoke<MailUnreadSummary>("mail_unread_summary", {
+      fresh,
+    });
+    return {
+      total: Number(found?.total) || 0,
+      byAccount: found?.byAccount ?? {},
+    };
+  } catch {
+    return { ...NO_UNREAD };
+  }
+}
 
 /** The Terminal steps that set gog up for Mail, in order. */
 export const GOG_SETUP_STEPS = [
@@ -654,6 +748,13 @@ export function connectionName(accountId: string): string {
 /** The address, or the connection's name when Executor could not read it. */
 export const accountLabel = (account: MailAccount) =>
   account.email || connectionName(account.id);
+
+/** `accountLabel`, tagged with the backend when that is what tells two
+ *  mailboxes apart: `support@serverhop.net (IMAP)`. */
+export function accountDisplayName(account: MailAccount): string {
+  const label = accountLabel(account);
+  return account.provider === "imap" ? `${label} (IMAP)` : label;
+}
 
 /**
  * Whether Executor says the account's Google sign-in expired or was revoked,

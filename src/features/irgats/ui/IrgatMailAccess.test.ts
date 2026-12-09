@@ -13,10 +13,11 @@ import { IrgatMailAccess } from "./IrgatMailAccess";
 const invoke = vi.hoisted(() =>
   vi.fn(async (command: string) => {
     if (command !== "mail_accounts") return [];
-    return [
+    const accounts: { id: string; email: string; provider?: string }[] = [
       { id: "google.org.work.", email: "work@x.com" },
       { id: "google.org.home.", email: "home@y.com" },
     ];
+    return accounts;
   }),
 );
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -141,5 +142,28 @@ it("lets on no mailbox when the connected ones cannot be read", async () => {
   expect(irgatMailAccess(findIrgat(irgatId))).toEqual({
     mode: "selected",
     accounts: [],
+  });
+});
+
+it("tags each mailbox with the backend that reads it", async () => {
+  saveIrgatMailAccess(irgatId, { mode: "selected", accounts: [] });
+  invoke.mockResolvedValueOnce([
+    { id: "work@x.com", email: "work@x.com", provider: "gmail" },
+    {
+      id: "imap:support@serverhop.net",
+      email: "support@serverhop.net",
+      provider: "imap",
+    },
+  ]);
+  await render();
+  expect(document.body.textContent).toContain("Gmail");
+  expect(document.body.textContent).toContain("IMAP");
+  expect(document.body.textContent).toContain(
+    "Read over IMAP, sent over SMTP.",
+  );
+  await act(async () => switchFor("support@serverhop.net")!.click());
+  expect(irgatMailAccess(findIrgat(irgatId))).toEqual({
+    mode: "selected",
+    accounts: ["imap:support@serverhop.net"],
   });
 });

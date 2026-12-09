@@ -36,9 +36,24 @@ const MODES: { mode: MailAccess["mode"]; label: string; description: string }[] 
 
 /** What a mailbox row says under the address. */
 function mailboxNote(account: MailAccount): string {
+  if (account.provider === "imap") return "Read over IMAP, sent over SMTP.";
   if (account.id === accountLabel(account))
     return "Signed in with Gmail on this Mac.";
   return account.email ? `Through ${connectionName(account.id)}.` : "Connected to Mail.";
+}
+
+/** A quiet tag that tells an IMAP mailbox from a Gmail one at a glance. */
+function ProviderPill({ provider }: { provider: string }) {
+  const label =
+    provider === "imap" ? "IMAP" : provider === "gmail" ? "Gmail" : provider;
+  return (
+    <span
+      data-mail-provider={provider}
+      className="shrink-0 rounded-full border border-stroke px-1.5 text-[10px] leading-4 text-content/45"
+    >
+      {label}
+    </span>
+  );
 }
 
 /**
@@ -166,6 +181,11 @@ export function IrgatMailAccess({ irgatId }: { irgatId: string }) {
               <SwitchRow
                 key={account.id}
                 label={accountLabel(account)}
+                labelSuffix={
+                  account.provider ? (
+                    <ProviderPill provider={account.provider} />
+                  ) : undefined
+                }
                 description={mailboxNote(account)}
                 on={ticked(account)}
                 onChange={(on) => toggle(account, on)}

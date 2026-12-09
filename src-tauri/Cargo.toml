@@ -45,6 +45,12 @@ tokio = { version = "1", features = ["sync", "time"] }
 futures = "0.3"
 regex = "1"
 zeroize = { version = "1", features = ["serde"] }
+# Mail over IMAP and SMTP, with pure-Rust TLS so no OpenSSL headers are needed.
+imap = { version = "3.0.0-alpha.15", default-features = false, features = ["rustls-tls"] }
+# `imap` does not re-export the `LIST` name attributes (`\Sent`, `\Drafts`…).
+imap-proto = "0.16"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls-tls", "rustls-native-certs", "hostname"] }
+mail-parser = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -170,6 +170,8 @@ type Props = {
   onOpenIdeas?: () => void;
   onOpenFeed?: () => void;
   mailActive?: boolean;
+  /** Unread mail, marked on the Mail button. */
+  mailUnreadCount?: number;
   ideasActive?: boolean;
   feedActive?: boolean;
   /** Shows the project's Artifacts panel; absent outside a project. */
@@ -226,6 +228,7 @@ export function ProjectRail({
   onOpenIdeas,
   onOpenFeed,
   mailActive = false,
+  mailUnreadCount = 0,
   ideasActive = false,
   feedActive = false,
   onOpenArtifacts,
@@ -518,10 +521,11 @@ export function ProjectRail({
           ) : null}
           {onOpenMail ? (
             <CompactRailAction
-              label="Mail"
+              label={mailUnreadCount > 0 ? `Mail (${mailUnreadCount} unread)` : "Mail"}
               dockKind="mail"
               icon={Mail}
               active={mailActive}
+              dot={mailUnreadCount > 0}
               onClick={onOpenMail}
             />
           ) : null}

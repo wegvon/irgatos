@@ -40,6 +40,7 @@ import {
   DEFAULT_MAIL_ASK,
   DEFAULT_MAIL_FOLDER,
   MAIL_FOLDERS,
+  accountDisplayName,
   accountLabel,
   GOG_SETUP_STEPS,
   clearLocalMailDraft,
@@ -76,6 +77,8 @@ import {
   type MailThread,
   type MailThreadSummary,
 } from "../model/mail";
+import { refreshMailUnread } from "../hooks/useMailUnread";
+import { ImapAccountsPanel } from "./ImapAccountsPanel";
 import { MailMessageCard } from "./MailMessageCard";
 
 export type MailAskRequest = {
@@ -289,6 +292,9 @@ export function MailView({
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  // Leaving Mail is when its badge should count the mail that arrived.
+  useEffect(() => () => refreshMailUnread(), []);
 
   // A column this narrow shows the list or the open thread, never both.
   useEffect(() => {
@@ -513,6 +519,8 @@ export function MailView({
           ? current.filter((t) => !same(t))
           : current.map((t) => (same(t) ? { ...t, ...change } : t)),
       );
+      // Reading, archiving or replying moves the unread count the badge shows.
+      refreshMailUnread();
     },
     [],
   );
@@ -557,6 +565,7 @@ export function MailView({
       showTrashNotice({ kind: "trashing" });
       try {
         await modifyMailThread(target.account, target.id, "trash");
+        refreshMailUnread();
         if (op === trashOp.current)
           showTrashNotice({
             kind: "trashed",
@@ -594,6 +603,7 @@ export function MailView({
     showTrashNotice({ kind: "restoring" });
     try {
       await modifyMailThread(notice.account, notice.id, "untrash");
+      refreshMailUnread();
       if (row && listKeyRef.current === notice.list)
         setThreads((current) =>
           restoreRow(current, row, notice.index, sameRow),
@@ -768,8 +778,8 @@ export function MailView({
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {expired.has(a.id)
-                    ? `⚠︎ ${accountLabel(a)} (sign in again)`
-                    : accountLabel(a)}
+                    ? `⚠︎ ${accountDisplayName(a)} (sign in again)`
+                    : accountDisplayName(a)}
                 </option>
               ))}
             </select>
@@ -919,6 +929,9 @@ export function MailView({
       key={rowKey(selected.account, selected.id)}
       account={selected.account}
       accountEmail={(accounts?.length ?? 0) > 1 ? emailOf(selected.account) : ""}
+      accountProvider={
+        accounts?.find((a) => a.id === selected.account)?.provider ?? ""
+      }
       myAddresses={myAddresses}
       threadId={selected.id}
       irgats={irgats}
@@ -1182,9 +1195,10 @@ function CommandLine({ command }: { command: string }) {
 }
 
 /**
- * How Mail reaches Gmail: gog on this Mac, set up with three Terminal
- * steps. An Executor connection saved earlier stays usable until gog is
- * ready and can be forgotten here.
+ * How Mail reaches the user's mail: any IMAP/SMTP mailbox of their own, and
+ * Gmail through gog on this Mac, set up with three Terminal steps. Either
+ * alone is enough; both together work too. An Executor connection saved
+ * earlier stays usable until gog is ready and can be forgotten here.
  */
 function ConnectionForm({
   settings,
@@ -1216,13 +1230,27 @@ function ConnectionForm({
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto mt-10 mb-10 flex w-full max-w-lg flex-col gap-4 px-4 text-[13px]">
         <div>
-          <h2 className="text-[15px] font-semibold">Connect Gmail with gog</h2>
+          <h2 className="text-[15px] font-semibold">Mail connections</h2>
           <p className="mt-1 text-[12px] leading-relaxed text-content/55">
-            Irgatos reads and answers Gmail through gog, a small Google tool on
-            this Mac. Your Google sign-ins stay in the Mac's Keychain and mail
-            goes straight between this Mac and Gmail. Every account you sign in
-            shows up here. Agents can only read a thread and save a reply
-            draft; mail is sent only when you press Send.
+            Read any mailbox of your own over IMAP and send through SMTP, or
+            read Gmail through gog, a small Google tool on this Mac. Either one
+            is enough, and both work together. Sign-ins stay in the Mac's
+            Keychain and mail goes straight between this Mac and your provider.
+            Agents can only read a thread and save a reply draft; mail is sent
+            only when you press Send.
+          </p>
+        </div>
+
+        <ImapAccountsPanel
+          accounts={settings.imapAccounts ?? []}
+          onSettingsChanged={onSaved}
+        />
+
+        <div className="mt-2 border-t border-stroke pt-3">
+          <p className="font-medium text-content">Gmail through gog</p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-content/55">
+            Every Google account you sign in to gog shows up here, beside the
+            mailboxes above.
           </p>
         </div>
 
@@ -1431,6 +1459,7 @@ function ThreadRow({
 function ThreadDetail({
   account,
   accountEmail,
+  accountProvider,
   myAddresses,
   threadId,
   irgats,
@@ -1450,6 +1479,8 @@ function ThreadDetail({
   account: string;
   /** Shown above the thread when there are several accounts. */
   accountEmail: string;
+  /** The backend that reads it, so an IMAP mailbox reads apart from Gmail. */
+  accountProvider: string;
   /** Every connected account's address, so mail the user sent from any of
    *  them reads as theirs. */
   myAddresses: string[];
@@ -1979,7 +2010,11 @@ function ThreadDetail({
           </h2>
           {accountEmail ? (
             <p className="truncate text-[11px] text-content/45">
-              {accountEmail}
+              {accountDisplayName({
+                id: account,
+                email: accountEmail,
+                provider: accountProvider,
+              })}
             </p>
           ) : null}
         </div>
@@ -2702,7 +2737,7 @@ function ComposePane({
               >
                 {accounts.map((choice) => (
                   <option key={choice.id} value={choice.id}>
-                    {accountLabel(choice)}
+                    {accountDisplayName(choice)}
                   </option>
                 ))}
               </select>
