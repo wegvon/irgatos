@@ -7,6 +7,8 @@ import {
   IrgatFileConflict,
   editIrgatFile,
   loadIrgatFiles,
+  PLAYBOOK_MAX_BYTES,
+  STATE_MAX_BYTES,
   subscribeIrgatFiles,
   type IrgatFiles,
 } from "../model/irgatFiles";
@@ -89,6 +91,91 @@ export function SoulPage({
         )}
       </div>
     </div>
+  );
+}
+
+/** STATE.md or PLAYBOOK.md as Markdown, editable in place; saved when you leave it. */
+function LiveFilePage({
+  irgatId,
+  agent,
+  files,
+  file,
+  title,
+  hint,
+  placeholder,
+  onBack,
+}: {
+  irgatId: string;
+  agent: IrgatLook;
+  files: IrgatFiles | undefined;
+  file: "state" | "playbook";
+  title: string;
+  hint: string;
+  placeholder: string;
+  onBack?: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-irgat-live-file={file}>
+      <PageHeader title={title} onBack={onBack} />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+        {files ? (
+          <>
+            <p className="px-3 pb-2 pt-1 text-[12px] leading-5 text-content/45">
+              {hint}
+            </p>
+            <FileField
+              key={`${irgatId}:${file}`}
+              irgatId={irgatId}
+              file={file}
+              value={files[file] ?? ""}
+              hash={file === "state" ? files.stateHash : files.playbookHash}
+              label={`${agent.name} ${title.toLowerCase()}`}
+              author={agent.name}
+              placeholder={placeholder}
+              maxBytes={file === "state" ? STATE_MAX_BYTES : PLAYBOOK_MAX_BYTES}
+            />
+          </>
+        ) : (
+          <Empty>Loading…</Empty>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** STATE.md: the live inventory and status the Irgat keeps current. */
+export function StatePage(props: {
+  irgatId: string;
+  agent: IrgatLook;
+  files: IrgatFiles | undefined;
+  onBack?: () => void;
+}) {
+  return (
+    <LiveFilePage
+      {...props}
+      file="state"
+      title="State"
+      hint={`What ${props.agent.name} keeps current as things change: servers, deploys, what runs where. It reads this every few turns.`}
+      placeholder={"## Servers\n- …"}
+    />
+  );
+}
+
+/** PLAYBOOK.md: standard procedures and safety rules the Irgat follows. */
+export function PlaybookPage(props: {
+  irgatId: string;
+  agent: IrgatLook;
+  files: IrgatFiles | undefined;
+  onBack?: () => void;
+}) {
+  return (
+    <LiveFilePage
+      {...props}
+      file="playbook"
+      title="Playbook"
+      hint={`How ${props.agent.name} should do recurring jobs, step by step, and what it must never do. It changes this only when you ask.`}
+      placeholder={"## Deploying\n1. …"}
+    />
   );
 }
 

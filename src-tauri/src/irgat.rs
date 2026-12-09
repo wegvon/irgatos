@@ -9,6 +9,8 @@
 //! └── <irgat id>/
 //!     ├── SOUL.md           who it is; edited by the user or at their request
 //!     ├── MEMORY.md         what it has learned; loads into every turn
+//!     ├── STATE.md          live inventory and status it keeps current
+//!     ├── PLAYBOOK.md       standard procedures; changed at the user's request
 //!     ├── habits.json       what it does on its own, on a schedule
 //!     └── memory/           topic notes read on demand, and archive.md
 //! ```
@@ -32,6 +34,8 @@ const LEGACY_DIR: &str = "agents";
 const INDEX_FILE: &str = "index.json";
 const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
+const STATE_FILE: &str = "STATE.md";
+const PLAYBOOK_FILE: &str = "PLAYBOOK.md";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 /// Larger than anything that would load: the soul and memory both have far
@@ -80,15 +84,30 @@ pub struct AgentFiles {
     pub memory: String,
     pub memory_hash: String,
     pub memory_path: String,
+    /// STATE.md, "" until it is first written.
+    pub state: String,
+    pub state_hash: String,
+    /// PLAYBOOK.md, "" until it is first written.
+    pub playbook: String,
+    pub playbook_hash: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
 
 /// The files the app reads and writes for an agent, relative to its folder:
-/// SOUL.md, MEMORY.md, habits.json, or one `memory/<name>.md`. Nothing nested, nothing
+/// SOUL.md, MEMORY.md, STATE.md, PLAYBOOK.md, habits.json, or one
+/// `memory/<name>.md`. Nothing nested, nothing
 /// hidden, so a path from the agent's CLI can never leave the folder.
 fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
-    if relative == SOUL_FILE || relative == MEMORY_FILE || relative == HABITS_FILE {
+    if [
+        SOUL_FILE,
+        MEMORY_FILE,
+        STATE_FILE,
+        PLAYBOOK_FILE,
+        HABITS_FILE,
+    ]
+    .contains(&relative)
+    {
         return Ok(dir.join(relative));
     }
     let name = relative
@@ -219,6 +238,8 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
     let soul = read_optional(&dir.join(SOUL_FILE))?;
     let memory_path = dir.join(MEMORY_FILE);
     let memory = read_optional(&memory_path)?.unwrap_or_default();
+    let state = read_optional(&dir.join(STATE_FILE))?.unwrap_or_default();
+    let playbook = read_optional(&dir.join(PLAYBOOK_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: irgat.to_string(),
         soul_hash: content_hash(soul.as_deref().unwrap_or("")),
@@ -226,6 +247,10 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
         memory_hash: content_hash(&memory),
         memory,
         memory_path: memory_path.to_string_lossy().into_owned(),
+        state_hash: content_hash(&state),
+        state,
+        playbook_hash: content_hash(&playbook),
+        playbook,
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })
@@ -488,6 +513,46 @@ mod tests {
     }
 
     #[test]
+    fn state_and_playbook_load_empty_until_written_and_save_over_their_hash() {
+        let root = temp_root();
+        let fresh = load(&root, "s", None).unwrap();
+        assert_eq!(fresh.state, "");
+        assert_eq!(fresh.playbook, "");
+        assert_eq!(fresh.state_hash, content_hash(""));
+        assert_eq!(fresh.playbook_hash, content_hash(""));
+        assert!(!Path::new(&fresh.dir).join(STATE_FILE).exists());
+        for (file, missing_hash) in [
+            (STATE_FILE, fresh.state_hash.clone()),
+            (PLAYBOOK_FILE, fresh.playbook_hash.clone()),
+        ] {
+            let missing = read(&root, "s", None, file).unwrap();
+            assert_eq!(missing.text, None);
+            assert_eq!(missing.hash, missing_hash);
+            let hash = save(
+                &root,
+                "s",
+                None,
+                file,
+                "## Servers\n- web-1",
+                Some(&missing_hash),
+            )
+            .unwrap();
+            assert_eq!(
+                save(&root, "s", None, file, "stale", Some(&missing_hash)),
+                Err(CONFLICT.into())
+            );
+            let saved = read(&root, "s", None, file).unwrap();
+            assert_eq!(saved.text.as_deref(), Some("## Servers\n- web-1"));
+            assert_eq!(saved.hash, hash);
+        }
+        let loaded = load(&root, "s", None).unwrap();
+        assert_eq!(loaded.state, "## Servers\n- web-1");
+        assert_eq!(loaded.playbook_hash, content_hash("## Servers\n- web-1"));
+        assert!(loaded.topics.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reads_and_writes_topics_inside_the_folder_only() {
         let root = temp_root();
         save(&root, "m", None, "memory/releases.md", "# Releases", None).unwrap();
@@ -504,6 +569,8 @@ mod tests {
             "memory/a/b.md",
             "memory/.hidden.md",
             "notes.md",
+            "state.md",
+            "memory/STATE.md/../x.md",
         ] {
             assert!(save(&root, "m", None, path, "x", None).is_err(), "{path}");
         }

@@ -16,12 +16,12 @@ import { contextRatio } from "../../sessions/model/contextUsage";
 export const ROTATE_RATIO = 0.8;
 
 /** Recent exchanges carried word for word. */
-const VERBATIM_EXCHANGES = 2;
+const VERBATIM_EXCHANGES = 4;
 const VERBATIM_USER_CHARS = 2_000;
 const VERBATIM_REPLY_CHARS = 3_000;
 /** Earlier exchanges carried as one line each, newest kept. */
 const LINE_CHARS = 280;
-const EARLIER_CHARS = 3_000;
+const EARLIER_CHARS = 5_000;
 
 export type RotationReason = "context";
 

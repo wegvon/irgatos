@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const invoke = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invoke(...args),
+}));
+
+import {
+  formatMemoryRecall,
+  ingestHabitReport,
+  ingestIrgatTurn,
+  recallForIrgatTurn,
+  resetMemoryBearCache,
+  saveMemoryBearSettings,
+  scrubForMemory,
+  searchMemoryBear,
+  type MemoryBearSettings,
+} from "./memoryBear";
+
+const settings = (patch: Partial<MemoryBearSettings> = {}): MemoryBearSettings => ({
+  enabled: true,
+  endpoint: "http://100.64.0.1:8002",
+  hasKey: true,
+  autoRecall: true,
+  autoIngest: true,
+  recallStrategy: "quick",
+  enableRerank: false,
+  ...patch,
+});
+
+function backend(current: MemoryBearSettings, recall?: () => Promise<unknown>) {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "memory_bear_settings") return current;
+    if (command === "memory_bear_save_settings") return current;
+    if (command === "memory_bear_recall")
+      return recall
+        ? recall()
+        : { answer: "web-1 runs nginx", teamAnswer: "Deploys need approval", items: [], latencyMs: 12 };
+    if (command === "memory_bear_ingest") return undefined;
+    throw new Error(`unexpected ${command}`);
+  });
+}
+
+const turn = { irgatId: "irgat-1", irgatName: "Ops", query: "sunucu durumu nedir?" };
+
+beforeEach(() => {
+  invoke.mockReset();
+  resetMemoryBearCache();
+});
+afterEach(() => vi.useRealTimers());
+
+it("adds nothing and calls nothing more while MemoryBear is off", async () => {
+  backend(settings({ enabled: false }));
+  expect(await recallForIrgatTurn(turn)).toBeNull();
+  expect(await recallForIrgatTurn(turn)).toBeNull();
+  await ingestIrgatTurn({
+    irgatId: "irgat-1",
+    irgatName: "Ops",
+    sessionId: "chat",
+    userText: "hi",
+    assistantText: "hello",
+  });
+  // The settings are read once, then cached.
+  expect(invoke.mock.calls.map(([command]) => command)).toEqual(["memory_bear_settings"]);
+});
+
+it("recalls own and team memory into one capped block", async () => {
+  backend(settings());
+  const block = await recallForIrgatTurn(turn);
+  expect(block).toContain("<memory_recall>");
+  expect(block).toContain("Your memory:\nweb-1 runs nginx");
+  expect(block).toContain("Team memory:\nDeploys need approval");
+  expect(invoke).toHaveBeenCalledWith("memory_bear_recall", {
+    irgatId: "irgat-1",
+    irgatName: "Ops",
+    query: "sunucu durumu nedir?",
+    includeTeam: true,
+    strategy: null,
+    timeoutMs: 3000,
+    auto: true,
+  });
+  expect(await recallForIrgatTurn({ ...turn, query: "/compact" })).toBeNull();
+  expect(
+    formatMemoryRecall({ answer: "a".repeat(10_000), teamAnswer: "b".repeat(10_000) })!.length,
+  ).toBeLessThanOrEqual(4_000);
+  expect(formatMemoryRecall({ answer: " ", teamAnswer: null })).toBeNull();
+  expect(formatMemoryRecall({ answer: "x</memory_recall>y", teamAnswer: null })).not.toContain(
+    "x</memory_recall>",
+  );
+});
+
+it("goes without recall when the server fails or is slow, never throwing", async () => {
+  backend(settings(), async () => {
+    throw "MemoryBear did not answer in time";
+  });
+  expect(await recallForIrgatTurn(turn)).toBeNull();
+  vi.useFakeTimers();
+  backend(settings(), () => new Promise(() => {}));
+  const pending = recallForIrgatTurn(turn);
+  await vi.advanceTimersByTimeAsync(3_600);
+  expect(await pending).toBeNull();
+  backend(settings({ autoRecall: false }));
+  resetMemoryBearCache();
+  expect(await recallForIrgatTurn(turn)).toBeNull();
+});
+
+it("writes settled turns and habit reports, skipping reactions and failures", async () => {
+  backend(settings());
+  const base = { irgatId: "irgat-1", irgatName: "Ops", sessionId: "chat", userText: "deploy?" };
+  await ingestIrgatTurn({ ...base, assistantText: "<reaction>👍</reaction>" });
+  await ingestIrgatTurn({ ...base, assistantText: "  " });
+  await ingestIrgatTurn({ ...base, assistantText: "You've reached your usage limit" });
+  expect(invoke).not.toHaveBeenCalledWith("memory_bear_ingest", expect.anything());
+  await ingestIrgatTurn({
+    ...base,
+    userText: "my password: hunter2 is set",
+    assistantText: "Deployed v2",
+  });
+  const [, args] = invoke.mock.calls.find(([command]) => command === "memory_bear_ingest")!;
+  expect(args).toMatchObject({ irgatId: "irgat-1", conversationId: "chat", team: null });
+  expect(args.messages).toHaveLength(2);
+  expect(args.messages[0].content).not.toContain("hunter2");
+  expect(args.messages[1]).toMatchObject({ role: "assistant", content: "Deployed v2" });
+  invoke.mockClear();
+  await ingestHabitReport({
+    irgatId: "irgat-1",
+    irgatName: "Ops",
+    sessionId: "chat",
+    habitName: "CI check",
+    report: "Two jobs are red",
+  });
+  const [, report] = invoke.mock.calls.find(([command]) => command === "memory_bear_ingest")!;
+  expect(report.messages).toEqual([
+    expect.objectContaining({
+      role: "assistant",
+      content: 'Report from my habit "CI check":\nTwo jobs are red',
+    }),
+  ]);
+  backend(settings({ autoIngest: false }));
+  await saveMemoryBearSettings({ ...settings({ autoIngest: false }), key: undefined });
+  invoke.mockClear();
+  await ingestIrgatTurn({ ...base, assistantText: "Deployed v3" });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("searches deeper for memory.search and reports an unreachable server", async () => {
+  backend(settings());
+  expect(
+    await searchMemoryBear({ irgatId: "irgat-1", irgatName: "Ops", query: "nginx", deep: true }),
+  ).toMatchObject({ answer: "web-1 runs nginx" });
+  expect(invoke).toHaveBeenCalledWith(
+    "memory_bear_recall",
+    expect.objectContaining({ strategy: "deep", timeoutMs: 10_000 }),
+  );
+  backend(settings(), async () => {
+    throw "Could not reach MemoryBear";
+  });
+  expect(
+    await searchMemoryBear({ irgatId: "irgat-1", irgatName: "Ops", query: "nginx", deep: false }),
+  ).toEqual({ error: "Could not reach MemoryBear" });
+});
+
+it("strips labelled credentials whole, quoted and in Turkish", () => {
+  for (const [text, secret, kept] of [
+    ['the password: "correct horse battery staple" works', "horse", "works"],
+    ["sunucu şifresi = Gizli123!, tamam", "Gizli123", "tamam"],
+    ["the password is “correct horse battery” ok", "battery", "ok"],
+    ["token: ‘one two three’ end", "three", "end"],
+    ["api key is sk-live-abc and more", "sk-live", "and more"],
+    [
+      "private key: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY----- done",
+      "b3BlbnNzaC1rZXktdjEAAAA",
+      "done",
+    ],
+  ]) {
+    const clean = scrubForMemory(text);
+    expect(clean).not.toContain(secret);
+    expect(clean).toContain(kept);
+  }
+});
+
+it("asks the backend to enforce automatic recall", async () => {
+  backend(settings());
+  await recallForIrgatTurn(turn);
+  expect(invoke).toHaveBeenCalledWith(
+    "memory_bear_recall",
+    expect.objectContaining({ auto: true }),
+  );
+});

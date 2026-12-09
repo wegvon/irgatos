@@ -4,12 +4,14 @@ import {
   addMemoryEntry,
   archiveMemoryEntries,
   fitMemoryBudget,
+  foldText,
   memoryEntry,
   memoryLines,
   withLineEdited,
   withoutLine,
   redactSecrets,
   removeMemoryEntry,
+  sameStem,
   searchMemory,
   sinceDate,
   supersedeMemoryEntry,
@@ -189,4 +191,33 @@ it("rewords a fact in place, keeping its until", () => {
     "a calm sailor\n- 2026-10-01 · beta is open · until 2026-11-01\n",
   );
   expect(() => withLineEdited(text, 0, "  ", "2026-10-04")).toThrow("empty");
+});
+
+it("folds Turkish letters and matches words by their stem", () => {
+  expect(foldText("İstanbul'da Şirketin Ağı ÖZEL çünkü ılık")).toBe(
+    "istanbul'da sirketin agi ozel cunku ilik",
+  );
+  expect(sameStem("sunucu", "sunucumuz")).toBe(true);
+  expect(sameStem("kurulum", "kurulumu")).toBe(true);
+  expect(sameStem("kitap", "kitabi")).toBe(true);
+  expect(sameStem("test", "tesla")).toBe(false);
+  expect(sameStem("sun", "sunucu")).toBe(false);
+  const files = [
+    {
+      file: "MEMORY.md",
+      text: [
+        "- 2026-10-01 · Sunucumuzun kurulumu Ansible ile yapılıyor",
+        "- 2026-10-02 · Şifre yöneticisi 1Password",
+        "- 2026-10-03 · Deploys go through Fly",
+      ].join("\n"),
+    },
+    { file: "STATE.md", text: "## Sunucular\n- web-1: çalışıyor" },
+  ];
+  expect(searchMemory(files, "sunucu kurulum").map((hit) => hit.line)).toEqual([
+    "- 2026-10-01 · Sunucumuzun kurulumu Ansible ile yapılıyor",
+    "## Sunucular",
+  ]);
+  expect(searchMemory(files, "sifre yoneticisi")[0].line).toContain("1Password");
+  expect(searchMemory(files, "calisiyor")[0]).toMatchObject({ file: "STATE.md" });
+  expect(searchMemory(files, "deployed")[0].line).toContain("Fly");
 });

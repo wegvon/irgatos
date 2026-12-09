@@ -7,6 +7,7 @@ import {
   Plus,
   Trash2,
 } from "../../../shared/ui/icons";
+import { MemoryBearSettings } from "../../irgats/ui/MemoryBearSettings";
 import {
   connectMachine,
   disconnectMachine,
@@ -685,6 +686,9 @@ export function ConnectionsSettings() {
           </button>
         </form>
       </details>
+      <div className="border-t border-stroke pt-5">
+        <MemoryBearSettings />
+      </div>
     </div>
   );
 }

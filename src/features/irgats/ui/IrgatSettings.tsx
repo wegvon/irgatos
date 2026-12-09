@@ -9,7 +9,13 @@ import { isImeComposition } from "../../../shared/lib/keyboard";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { Popover } from "../../../shared/ui/Popover";
 import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
-import { ChevronRight, Sparkles, StickyNote } from "../../../shared/ui/icons";
+import {
+  Activity,
+  CheckList,
+  ChevronRight,
+  Sparkles,
+  StickyNote,
+} from "../../../shared/ui/icons";
 import type { HarnessId, RuntimeMode } from "../../sessions/model/session";
 import { AccessPicker } from "../../sessions/ui/AccessPicker";
 import { ModelPicker, ModelSettingRows } from "../../sessions/ui/ModelPicker";
@@ -42,7 +48,7 @@ import { IrgatProjects } from "./IrgatProjects";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
 
 /** The pages its settings open over themselves in the overview. */
-export type IrgatSettingsPage = "soul" | "memory";
+export type IrgatSettingsPage = "soul" | "memory" | "state" | "playbook";
 
 /** How the Irgat's conversation runs, which its settings read and change. */
 export type IrgatSettingsControls = {
@@ -179,6 +185,18 @@ export function IrgatSettings({
           label="Memory"
           description={memorySummary(files)}
           onClick={() => onOpenPage("memory")}
+        />
+        <PageLink
+          icon={Activity}
+          label="State"
+          description="Live inventory and status it keeps current."
+          onClick={() => onOpenPage("state")}
+        />
+        <PageLink
+          icon={CheckList}
+          label="Playbook"
+          description="Procedures and safety rules it follows."
+          onClick={() => onOpenPage("playbook")}
         />
       </SettingGroup>
 

@@ -812,7 +812,7 @@ export function habitRunPrompt(
               : ""
       }.`
     : " This is its first run.";
-  return `${irgatContext(look, files, { soul: true, memory: true })}
+  return `${irgatContext(look, files, { soul: true, memory: true, state: true })}
 
 <habit_run>
 You are running one of your habits on your own; the user did not just message you, and they will not see this run. It is ${new Date(now).toLocaleString()}.${lastRun}
@@ -862,6 +862,8 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "soul.read",
   "memory.read",
   "memory.search",
+  "state.read",
+  "playbook.read",
   "memory.add",
   "memory.replace",
   "memory.remove",

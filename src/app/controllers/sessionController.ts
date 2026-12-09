@@ -340,6 +340,11 @@ import {
   editIrgatFile,
 } from "../../features/irgats/model/irgatFiles";
 import {
+  ingestIrgatTurn,
+  recallForIrgatTurn,
+} from "../../features/irgats/model/memoryBear";
+import { contextRatio } from "../../features/sessions/model/contextUsage";
+import {
   claimMacToolsHint,
   installedMacTools,
   macToolsContext,
@@ -2036,6 +2041,8 @@ export function submitSessionTurn(
       return;
     }
     let buildSucceeded = false;
+    // The Irgat whose MemoryBear memory this turn is written into once it settles.
+    let memoryBearIrgat: { id: string; name: string } | undefined;
     try {
       const prepared = await prepareAttachments(attachments);
       // A Claude, Antigravity or Vibe chat runs in the desktop's local engine
@@ -2258,6 +2265,25 @@ export function submitSessionTurn(
       // is handed them once, and memory again only when it changes.
       const irgatRecord = irgat ? irgatForSession(sessionId) : undefined;
       const agentLook = irgatRecord ? irgatLook(irgatRecord) : undefined;
+      // Long-term recall runs while the turn is put together; a slow or
+      // offline MemoryBear costs at most its short timeout and adds nothing.
+      const recallsMemory =
+        !!irgatRecord &&
+        !!agentLook &&
+        !rawCommand &&
+        !proposalDraft &&
+        !options?.internal &&
+        !options?.irgatSessionCompletion;
+      const memoryRecall =
+        recallsMemory && irgatRecord && agentLook
+          ? recallForIrgatTurn({
+              irgatId: irgatRecord.id,
+              irgatName: agentLook.name,
+              query: promptText,
+            })
+          : Promise.resolve(null);
+      if (recallsMemory && irgatRecord && agentLook)
+        memoryBearIrgat = { id: irgatRecord.id, name: agentLook.name };
       const agentFiles = irgatRecord
         ? await loadIrgatFiles(irgatRecord.id).catch(() => undefined)
         : undefined;
@@ -2276,7 +2302,9 @@ export function submitSessionTurn(
             .join("|")}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}`,
         };
       const agentPlan = handedFiles
-        ? planAgentContext(sessionId, current.providerSessionId, handedFiles)
+        ? planAgentContext(sessionId, current.providerSessionId, handedFiles, {
+            contextRatio: contextRatio(current.context),
+          })
         : undefined;
       const handAgent = agentPlan ? agentPlan.soul : irgatFirstTurn;
       // What the app adds to the user's message rather than them.
@@ -2311,12 +2339,13 @@ export function submitSessionTurn(
         agentFiles &&
         agentLook &&
         agentPlan &&
-        (agentPlan.soul || agentPlan.memory)
+        (agentPlan.soul || agentPlan.memory || agentPlan.state)
       ) {
-        appContext.push(
-          irgatContext(agentLook, agentFiles, agentPlan, otherIrgats),
-        );
+        const context = irgatContext(agentLook, agentFiles, agentPlan, otherIrgats);
+        if (context) appContext.push(context);
       }
+      const recalled = await memoryRecall;
+      if (recalled) appContext.push(recalled);
       // A command owns its arguments, and a plan proposal has a fixed shape.
       const adhdPlan =
         rawCommand || proposalDraft
@@ -2429,6 +2458,13 @@ export function submitSessionTurn(
       // for something the user pasted. A command must stay first.
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
       else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
+      // Stopped while the turn was being put together (memory recall, files,
+      // the browser page): it must not reach the provider at all.
+      if (turnGen.current.get(sessionId) !== gen) {
+        memoryBearIrgat = undefined;
+        recoverEditedResend();
+        return;
+      }
       await sendTurn(sendText);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
@@ -2463,6 +2499,7 @@ export function submitSessionTurn(
           sessionsRef.current.find((session) => session.id === sessionId)
             ?.providerSessionId ?? current.providerSessionId,
           handedFiles ?? agentFiles,
+          agentPlan,
         );
       }
       acceptEditedResend();
@@ -2597,6 +2634,15 @@ export function submitSessionTurn(
         const irgatReports = takeIrgatReport(sessionId);
         if (finished && !isHabitRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
+        // Remembered in the background; the next turn never waits on it.
+        if (finished && memoryBearIrgat && controlOutcome.status === "completed")
+          void ingestIrgatTurn({
+            irgatId: memoryBearIrgat.id,
+            irgatName: memoryBearIrgat.name,
+            sessionId,
+            userText: promptText,
+            assistantText: lastAssistantTextInTurn(finished),
+          });
       }, 0);
       notifyReviewChanged(sessionId);
       notifyGitChanged(workCwd);

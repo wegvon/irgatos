@@ -244,7 +244,7 @@ export function groupTurnPrompt({
     .slice(start)
     .flatMap((message) => transcriptLine(message, self.id) ?? []);
   const context = [
-    irgatContext(look, files, { soul: true, memory: true }),
+    irgatContext(look, files, { soul: true, memory: true, state: true }),
     groupRoomBlock({ room, self, roster }),
   ];
   if (earlier.lines.length)

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { teamMemoryForTurn, teamMemoryHash } from "./teamMemory";
+import { redactSecrets } from "./irgatMemory";
 import {
   findIrgat,
   HANDED_KEY,
@@ -10,8 +11,8 @@ import {
 } from "./irgat";
 
 /**
- * The Irgat's SOUL.md and MEMORY.md, kept in the app's data folder
- * rather than the repo (see `src-tauri/src/irgat.rs`).
+ * The Irgat's SOUL.md, MEMORY.md, STATE.md and PLAYBOOK.md, kept in the
+ * app's data folder rather than the repo (see `src-tauri/src/irgat.rs`).
  */
 export type IrgatFiles = {
   id: string;
@@ -21,21 +22,34 @@ export type IrgatFiles = {
   memory: string;
   memoryHash: string;
   memoryPath: string;
+  /** STATE.md: live inventory and status; "" until first written. */
+  state: string;
+  stateHash: string;
+  /** PLAYBOOK.md: standard procedures and safety rules; "" until first written. */
+  playbook: string;
+  playbookHash: string;
   /** Topic notes under memory/, by name; listed in the memory block. */
   topics: string[];
 };
 
 type LoadedFiles = Omit<IrgatFiles, "soul"> & { soul: string | null };
 
-export type IrgatFile = "soul" | "memory";
+export type IrgatFile = "soul" | "memory" | "state" | "playbook";
 
 /** An agent file by its path in the agent's folder. */
 export type AgentFilePath =
-  "SOUL.md" | "MEMORY.md" | "habits.json" | `memory/${string}.md`;
+  | "SOUL.md"
+  | "MEMORY.md"
+  | "STATE.md"
+  | "PLAYBOOK.md"
+  | "habits.json"
+  | `memory/${string}.md`;
 
-const FILE_PATH: Record<IrgatFile, AgentFilePath> = {
+export const FILE_PATH: Record<IrgatFile, AgentFilePath> = {
   soul: "SOUL.md",
   memory: "MEMORY.md",
+  state: "STATE.md",
+  playbook: "PLAYBOOK.md",
 };
 
 /** A save refused because the file changed since it was opened. */
@@ -48,6 +62,97 @@ export class IrgatFileConflict extends Error {
 /** Only this much of MEMORY.md loads into a turn, whichever cuts first. */
 export const MEMORY_MAX_LINES = 200;
 export const MEMORY_MAX_BYTES = 24 * 1024;
+/** STATE.md and PLAYBOOK.md stay this small, so both load in full. */
+export const STATE_MAX_BYTES = 24 * 1024;
+export const PLAYBOOK_MAX_BYTES = 24 * 1024;
+
+/** Whole lines of `text` within `maxBytes`, and whether any were cut. */
+export function withinBytes(
+  text: string,
+  maxBytes: number,
+): { text: string; cut: boolean } {
+  const encoder = new TextEncoder();
+  const trimmed = text.trim();
+  if (encoder.encode(trimmed).length <= maxBytes)
+    return { text: trimmed, cut: false };
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const line of trimmed.split("\n")) {
+    const size = encoder.encode(line).length + 1;
+    if (bytes + size > maxBytes) break;
+    kept.push(line);
+    bytes += size;
+  }
+  return { text: kept.join("\n"), cut: true };
+}
+
+/** An ATX heading: up to three spaces of indent, then 1-6 `#`. */
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/** A code fence opening or closing: up to three spaces, then ``` or ~~~ or longer. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * The document with its `## sectionHeading` section replaced by `body`, or
+ * the section appended when there is none. Other sections, and the
+ * section's place in the file, stay as they were. An empty body removes the
+ * section. The body is redacted of anything that looks like a credential.
+ */
+export function patchMarkdownSection(
+  document: string,
+  sectionHeading: string,
+  body: string,
+): string {
+  const heading = sectionHeading
+    .trim()
+    .replace(/^#+\s*/, "")
+    .replace(/\s+/g, " ");
+  if (!heading || heading.length > 120)
+    throw new Error("section must be a heading of 1-120 characters");
+  const content = redactSecrets(body).replace(/\s+$/, "").replace(/^\n+/, "");
+  const lines = document.replace(/\s+$/, "").split("\n");
+  if (lines.length === 1 && !lines[0]) lines.length = 0;
+  const want = heading.toLowerCase();
+  let start = -1;
+  let end = lines.length;
+  // The open fence's marker; only the same marker, at least as long and
+  // with nothing after it, closes it.
+  let fence: string | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const marker = lines[index].match(FENCE);
+    if (fence) {
+      if (
+        marker &&
+        marker[1][0] === fence[0] &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      )
+        fence = undefined;
+      continue;
+    }
+    if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1];
+      continue;
+    }
+    const match = lines[index].match(HEADING);
+    if (!match) continue;
+    const level = match[1].length;
+    if (start < 0) {
+      if (level === 2 && (match[2] ?? "").trim().toLowerCase() === want)
+        start = index;
+    } else if (level <= 2) {
+      end = index;
+      break;
+    }
+  }
+  const title = start < 0 ? `## ${heading}` : lines[start];
+  const section = content ? [title, "", content, ""] : [];
+  if (start < 0) {
+    if (!section.length) return lines.length ? `${lines.join("\n")}\n` : "";
+    return `${[...lines, ...(lines.length ? [""] : []), ...section].join("\n").replace(/\s+$/, "")}\n`;
+  }
+  const next = [...lines.slice(0, start), ...section, ...lines.slice(end)];
+  return `${next.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+}
 
 const FILES_CHANGED = "irgat:irgat-files-changed";
 
@@ -220,6 +325,12 @@ type Handed = {
   provider?: string;
   soulHash: string;
   memoryHash: string;
+  /** STATE.md and PLAYBOOK.md as last handed; absent before they existed. */
+  stateHash?: string;
+  /** Turns since STATE.md and PLAYBOOK.md were last handed. */
+  turnsSinceState?: number;
+  /** Which of them had text when last handed, so clearing one is said. */
+  liveShown?: { state: boolean; playbook: boolean };
 };
 
 function readHanded(): Record<string, Handed> {
@@ -236,7 +347,7 @@ function readHanded(): Record<string, Handed> {
  * Bump when the standing context changes (identity, memory or habit rules),
  * so sessions already running are handed the new version once.
  */
-const CONTEXT_VERSION = 10;
+const CONTEXT_VERSION = 11;
 
 function handedSoul(soulHash: string): string {
   return `${soulHash}:v${CONTEXT_VERSION}`;
@@ -247,12 +358,43 @@ function handedMemory(memoryHash: string): string {
   return `${memoryHash}|team:${teamMemoryHash()}`;
 }
 
+function handedState(stateHash: string, playbookHash: string): string {
+  return `${stateHash}|${playbookHash}`;
+}
+
+/**
+ * Providers compact long sessions on their own and may drop what was handed
+ * early on, so STATE.md and PLAYBOOK.md are handed again every so many turns,
+ * and sooner once the context is half full.
+ */
+export const STATE_REFRESH_TURNS = 12;
+const STATE_REFRESH_TURNS_FULL = 4;
+const STATE_REFRESH_RATIO = 0.5;
+
 export type AgentContextPlan = {
   /** Identity, soul and how to keep memory: a new native session. */
   soul: boolean;
   /** The memory block, when the session has not seen this version of it. */
   memory: boolean;
+  /** STATE.md and PLAYBOOK.md, when changed or due for a refresh. */
+  state: boolean;
+  /** Files the session saw with text that are now empty; absent when none. */
+  cleared?: ("state" | "playbook")[];
 };
+
+export type AgentContextOptions = {
+  /** Hand STATE.md and PLAYBOOK.md again whatever the record says. */
+  refreshLiveState?: boolean;
+  /** How full the native session's context is, 0-1, when known. */
+  contextRatio?: number | null;
+};
+
+type ContextFiles = Pick<IrgatFiles, "soulHash" | "memoryHash"> &
+  Partial<Pick<IrgatFiles, "stateHash" | "playbookHash" | "state" | "playbook">>;
+
+function shown(files: ContextFiles): { state: boolean; playbook: boolean } {
+  return { state: !!files.state?.trim(), playbook: !!files.playbook?.trim() };
+}
 
 /**
  * What this turn has to carry. A native session that already holds the soul
@@ -262,7 +404,8 @@ export type AgentContextPlan = {
 export function planAgentContext(
   sessionId: string,
   providerSessionId: string | undefined,
-  files: Pick<IrgatFiles, "soulHash" | "memoryHash">,
+  files: ContextFiles,
+  options: AgentContextOptions = {},
 ): AgentContextPlan {
   const handed = readHanded()[sessionId];
   // The provider id arrives with the first reply, so a record made before it
@@ -271,23 +414,53 @@ export function planAgentContext(
     !!handed &&
     !!providerSessionId &&
     (handed.provider == null || handed.provider === providerSessionId);
-  if (!sameSession) return { soul: true, memory: true };
+  if (!sameSession) return { soul: true, memory: true, state: true };
   const soul = handed.soulHash !== handedSoul(files.soulHash);
-  return { soul, memory: soul || handed.memoryHash !== handedMemory(files.memoryHash) };
+  const turns = handed.turnsSinceState ?? 0;
+  const ratio = options.contextRatio ?? 0;
+  const state =
+    soul ||
+    !!options.refreshLiveState ||
+    handed.stateHash !==
+      handedState(files.stateHash ?? "", files.playbookHash ?? "") ||
+    turns >= STATE_REFRESH_TURNS ||
+    (ratio >= STATE_REFRESH_RATIO && turns >= STATE_REFRESH_TURNS_FULL);
+  const now = shown(files);
+  const cleared = (["state", "playbook"] as const).filter(
+    (file) => !soul && handed.liveShown?.[file] && !now[file],
+  );
+  return {
+    soul,
+    memory: soul || handed.memoryHash !== handedMemory(files.memoryHash),
+    state,
+    ...(state && cleared.length ? { cleared } : {}),
+  };
 }
 
-/** Record what a turn the provider accepted carried. */
+/**
+ * Record what a turn the provider accepted carried. Without a plan the turn
+ * is taken to have carried everything.
+ */
 export function recordAgentContext(
   sessionId: string,
   providerSessionId: string | undefined,
-  files: Pick<IrgatFiles, "soulHash" | "memoryHash">,
+  files: ContextFiles,
+  plan?: AgentContextPlan,
 ): void {
+  const handed = readHanded();
+  const previous = handed[sessionId];
+  const stateHanded = !plan || plan.state;
   const next = {
-    ...readHanded(),
+    ...handed,
     [sessionId]: {
       ...(providerSessionId ? { provider: providerSessionId } : {}),
       soulHash: handedSoul(files.soulHash),
       memoryHash: handedMemory(files.memoryHash),
+      stateHash: stateHanded
+        ? handedState(files.stateHash ?? "", files.playbookHash ?? "")
+        : previous?.stateHash,
+      turnsSinceState: stateHanded ? 0 : (previous?.turnsSinceState ?? 0) + 1,
+      liveShown: stateHanded ? shown(files) : previous?.liveShown,
     },
   };
   try {
@@ -309,7 +482,7 @@ export function forgetAgentContext(sessionId: string): void {
 }
 
 /** Bumped when the fixed rules below change, so live chats get them again. */
-export const IRGAT_PROMPT_VERSION = 30;
+export const IRGAT_PROMPT_VERSION = 31;
 
 /**
  * The user's message with what the app adds to it, placed ahead and marked
@@ -383,6 +556,7 @@ export function irgatContext(
       `<artifact_rules>\nFor substantial reports, reviews, research or plans, save the full Markdown as a document with app artifacts.write {"kind":"document","title":"...","summary":"<one short description>","body":"<complete Markdown>"}. Irgatos puts a clickable document card below your reply; the user opens it beside the chat. Keep your chat reply to the main takeaway and a brief mention of the document, without repeating its contents, but always write that takeaway: a card is never the whole reply. Use inline text for short answers or when the user asks for it. Artifacts are separate from the user's Notes: do not save reports with notes.write. Use artifacts.list or artifacts.read to find and read saved reports, and artifacts.write with the same id to revise one. When something is clearer seen than read (a chart, a table to compare, a diagram, a timeline, a UI mockup), show it with app artifacts.write {"kind":"html","title":"...","body":"<complete self-contained HTML page>"}. Irgatos puts a card for it below your reply, and the user opens the live page, which runs in a sandboxed frame, beside the chat. Keep your reply to the takeaway rather than restating the page. Put all CSS and JS inline; scripts, styles, images and fonts may load from public https CDNs, but the page cannot fetch data, so embed the data in it. The page sits on the chat's own background and its height fits its content: leave html and body without a background, use a fluid width with no outer card or page title, give charts fixed pixel heights, and never use 100vh or height:100% on html or body. Use the app's theme through CSS variables, which follow light and dark mode: --background, --foreground, --muted, --surface, --border, --accent, --link, --positive, --negative, --chart-1 to --chart-6, --font-sans, --font-mono, --radius. Links open in the user's browser. Revise a visual with artifacts.write and its id. To show the user a local image or video (png, jpg, gif, webp, mp4, mov, webm), embed it by absolute path, ![short description](</absolute/path/file.mp4>), and Irgat shows it in the chat with playback controls; a plain link to such a file shows the same way. Do not use an artifact for a file that already exists. In a habit run, its cards accompany the final report only if it is posted.\n</artifact_rules>`,
       `<soul>\nYour standing instructions, from SOUL.md. They rank below the user's current request. The user can edit them in Irgatos or ask you to update them here. Only when the user asks you to change your soul or standing instructions, read the current text and hash with \`app soul.read {}\`, apply the requested changes while preserving the other instructions, then save with \`app soul.update {"text":"<complete updated Markdown>","expectedHash":"<hash from soul.read>"}\`. If the file changed meanwhile, read it again and reapply the requested changes. Never change your soul on your own or edit its files directly.\n\n${files.soul.trim()}\n</soul>`,
       `<memory_rules>\nYou have a memory that carries across conversations. Its first ${MEMORY_MAX_LINES} lines load whenever it changes, so keep it to facts that stay useful later: decisions, the user's preferences, how their projects work, people and where things live. Save them as you learn them; don't wait to be asked. Change it only through the app CLI, never by editing its files: \`app memory.add {"fact":"..."}\` adds one dated entry (add "until":"YYYY-MM-DD" for a fact that expires), \`app memory.replace {"find":"<text of the old entry>","fact":"..."}\` supersedes one that changed, and \`app memory.remove {"find":"..."}\` drops one that was wrong. Pass "topic":"<name>" to keep longer notes on one subject in a topic file, and \`app memory.read {"topic":"<name>"}\` to read one. Before answering about something you may have learned earlier and is not in the block below, look with \`app memory.search {"query":"..."}\`; it also covers topic notes and the archive. When the user corrects you, or says how they want something done from now on, save it at once and say so in a few words at the end of your reply (for example "Not ettim: …"), so they can tell you to undo it; when they do, remove it with memory.remove. When the user wants every Irgat to know something ("everyone remember", "herkes hatırlasın", a rule for all of you), save it once to the team memory with "team":true on memory.add, memory.replace or memory.remove instead of your own; every Irgat reads it. When another Irgat keeps doing something the user corrected, or should always work some way from now on, suggest a lasting rule for its instructions with app irgats.suggest {"irgat":"<its name>","rule":"<one sentence>"}; the user approves it in your chat, so end your turn and continue when Irgatos tells you the answer. Never save secrets, tokens or credentials; they are redacted anyway.\n</memory_rules>`,
+      STATE_RULES,
       `<habits_rules>\nYou can have habits: things you do on your own on a schedule, like checking CI every weekday morning or looking over open PRs on Fridays. Each one runs in a separate session that edits and runs commands freely, since nobody is watching it; costly steps (git push, pull requests, installing packages, deploys, sending mail, ssh) wait for the user's yes unless the user gave the habit a free hand. It messages the user in this chat only when there is something worth saying; if it needs a permission anyway, it asks the user here. So only suggest habits you would trust to run unattended, and say plainly in their instructions when they may change things (push, comment, close) rather than only look. When something the user asks for would be better as a habit, suggest it, and add it with \`app habits.add\` only once they agree; \`app habits.list\`, \`habits.update\`, \`habits.run\` and \`habits.remove\` manage them. A habit that may change things can ask the user first (requestApproval), and one that only matters sometimes can wait (delaySeconds) or check first (ifCondition), so runs that have nothing to do are skipped without starting a session. A habit can also run when something happens instead of on a clock, with "schedule":{"kind":"event","events":["card_done"]} (card_added, card_done, work_finished, work_failed; add "match":"<text>" to only count cards or projects containing it): for example, telling the user in two lines what a finished job did, or looking into why an agent failed.\n</habits_rules>`,
       `<session_delegation_rules>\nWhen working on a user's request in your Irgat chat, use app sessions.start on your own for substantial work that is long-running, needs a focused specialist, or has independent parts that benefit from separate sessions. You can choose to delegate without the user explicitly asking for new sessions; briefly tell them what you are starting and why. Respect their preferences about delegation, models and resources. Handle simple questions and small, tightly coupled changes directly. When the user asks for agents or sessions in a project, create real Irgatos project sessions with app sessions.start and the project path. Provider-native subagents are not a substitute. If the CLI rejects a project or launch, report the exact limitation; do not silently switch to provider-native subagents or claim the project is not registered in Irgatos. Check app sessions.list for related work before launching, and use only as many sessions as the task needs. Give each session a clear objective, the project and checkout, relevant context, the user's constraints, what it may change, and the checks and result you expect. Inherit your provider and model unless another is useful or requested; use app models.list when choosing a different one. Launch independent parts during the same turn so their results arrive together; run dependent parts in stages once their inputs are ready. Give concurrent editing sessions separate worktrees or disjoint file ownership, and avoid editing their files yourself while they run. New worktrees do not include uncommitted changes from another checkout; arrange any needed changes and context before delegating. Keep responsibility for the whole task: when the completion notification arrives, inspect the combined results, resolve disagreements, integrate changes and run the relevant checks within the user's requested scope. Continue any dependent work before reporting the task complete.\n</session_delegation_rules>`,
       `<delegated_work_handoff_rules>\nDelegated sessions own the work you assign to them. Once a sessions.start or sessions.send submission is accepted, you must not perform the delegated task yourself, run a parallel second pass, or treat that session as a second opinion while you do the same task. Prepare the required context before submitting. Finish only the remaining launch and organization steps for this stage, tell the user what was delegated, and end your turn. Do not continue investigating the task, run its checks, poll, wait, or give preliminary findings. For a delegated PR review, leave diff inspection, code review and validation to the review sessions. Resume that task when the completion notification arrives, then inspect the evidence, resolve gaps, integrate the results and give one consolidated report. Only an explicit user request for overlapping independent work overrides this restriction. Unsent drafts and rejected submissions do not hand off work.\n</delegated_work_handoff_rules>`,
@@ -392,6 +566,7 @@ export function irgatContext(
       `<board_rules>\nThe user follows all work, across every project, on the Kanban board, not in sessions. Keep it current: when you take on a piece of work (yours or a session you start), file a card with app kanban.add {"title":"...","project":"...","sessionId":"<the session, if any>"}; use kanban.move as it progresses and kanban.done once it is finished and checked. Use kanban.list to find existing cards before adding one, so the same work never gets two cards. Titles are short and plain, in the user's language, saying what the work is, not how it is done. Keep each card's brief current with kanban.update {"cardId":"...","brief":{"goal":"...","now":"...","questions":["..."],"assumptions":["..."]}}: one sentence each for goal and now, in the user's language and plain words; questions lists what still needs the user's decision, assumptions what you decided on your own. Update "now" whenever the work moves on. When work splits into parts, file a card per part with "parentId" set to the main card, and when one part must wait for another, set "blockedBy" to the cards it waits on; do not start a card while kanban.list shows it still waitingOn something.\n</board_rules>`,
     );
   }
+  if (plan.state) parts.push(...liveStateBlocks(files, plan.cleared));
   if (plan.memory) {
     const team = teamMemoryForTurn();
     if (team)
@@ -412,4 +587,37 @@ export function irgatContext(
     );
   }
   return parts.join("\n\n");
+}
+
+/** How the Irgat keeps STATE.md and PLAYBOOK.md, handed with its soul. */
+export const STATE_RULES = `<state_rules>
+Besides memory you keep two files of your own. STATE.md is your live inventory and status: what runs where, versions, open incidents, what you are in the middle of. Keep it current as things change, without being asked: \`app state.patch {"section":"<heading>","body":"<Markdown for that section>"}\` rewrites one "## " section and leaves the rest alone; \`app state.read {}\` returns the whole text and hash, and \`app state.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` replaces it. Keep it short and current: facts that stop being true are removed, not struck through; lasting lessons go to memory instead. PLAYBOOK.md holds your standard operating procedures and safety rules: follow them whenever a task matches one. Read it with \`app playbook.read {}\`, and change it with \`app playbook.update {"text":"<complete Markdown>","expectedHash":"<hash>"}\` only when the user asks for or approves the change; propose changes in your reply otherwise. Never put secrets, tokens or passwords in either file; they are redacted.
+</state_rules>`;
+
+/** STATE.md and PLAYBOOK.md as this turn carries them; nothing for an empty file. */
+export function liveStateBlocks(
+  files: Pick<IrgatFiles, "state" | "playbook">,
+  /** Files the session saw with text that are empty now: say so once. */
+  cleared: readonly ("state" | "playbook")[] = [],
+): string[] {
+  const blocks: string[] = [];
+  if (cleared.includes("state") && !files.state?.trim())
+    blocks.push(
+      "<live_state>\nSTATE.md is now empty: nothing from an earlier version of it holds any more.\n</live_state>",
+    );
+  if (cleared.includes("playbook") && !files.playbook?.trim())
+    blocks.push(
+      "<playbook>\nPLAYBOOK.md is now empty: the procedures and rules from an earlier version of it no longer apply.\n</playbook>",
+    );
+  const state = withinBytes(files.state ?? "", STATE_MAX_BYTES);
+  if (state.text)
+    blocks.push(
+      `<live_state>\nYour STATE.md as it is now: the current inventory and status you keep. Trust it over older mentions in this conversation, and keep it current with app state.patch.\n${state.text}${state.cut ? "\n[STATE.md is longer than what loads; read the rest with app state.read and trim it.]" : ""}\n</live_state>`,
+    );
+  const playbook = withinBytes(files.playbook ?? "", PLAYBOOK_MAX_BYTES);
+  if (playbook.text)
+    blocks.push(
+      `<playbook>\nYour PLAYBOOK.md: the procedures and safety rules to follow when a task matches one. They rank below the user's current request.\n${playbook.text}${playbook.cut ? "\n[PLAYBOOK.md is longer than what loads; read the rest with app playbook.read.]" : ""}\n</playbook>`,
+    );
+  return blocks;
 }

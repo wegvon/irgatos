@@ -57,6 +57,7 @@ mod macos_background;
 mod mac_tools;
 mod mail;
 mod mcp;
+mod memory_bear;
 mod menu;
 mod net_guard;
 mod notes;
@@ -581,6 +582,11 @@ pub fn run() {
             skills::list_skills,
             search::search_project,
             search::cancel_project_search,
+            memory_bear::memory_bear_settings,
+            memory_bear::memory_bear_save_settings,
+            memory_bear::memory_bear_test,
+            memory_bear::memory_bear_recall,
+            memory_bear::memory_bear_ingest,
             semantic_index::semantic_index_settings,
             semantic_index::semantic_index_save_settings,
             semantic_index::semantic_index_status,

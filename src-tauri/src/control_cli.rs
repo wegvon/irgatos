@@ -85,7 +85,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 84] = [
+const APP_ACTIONS: [&str; 89] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -164,6 +164,11 @@ const APP_ACTIONS: [&str; 84] = [
     "memory.add",
     "memory.replace",
     "memory.remove",
+    "state.read",
+    "state.update",
+    "state.patch",
+    "playbook.read",
+    "playbook.update",
     "habits.list",
     "habits.add",
     "habits.update",
@@ -584,10 +589,14 @@ Actions:
                   Habit runs and other sessions cannot change a Irgat's soul.
   memory.read    {"topic":"releases"}  Irgat only. Without topic:
                   MEMORY.md, how much of it loads, and the topic names.
-  memory.search  {"query":"release tags","since":"7d"}
-                  Entries across MEMORY.md, topic notes and the archive that
-                  share words with query, best first. since is a date or a
-                  span (24h, 7d, 2w) and keeps dated entries from then on.
+  memory.search  {"query":"release tags","since":"7d","deep":true}
+                  Entries across MEMORY.md, STATE.md, PLAYBOOK.md, topic notes
+                  and the archive that share words with query, best first;
+                  Turkish letters fold (sunucu finds Sunucumuz). since is a
+                  date or a span (24h, 7d, 2w) and keeps dated entries from
+                  then on. With MemoryBear on in Settings it also returns
+                  "memoryBear": what long-term memory recalls (deep searches
+                  harder and takes longer); local hits come back either way.
   memory.add     {"fact":"...","topic":"releases","until":"2026-11-01"}
                   Add one dated entry to MEMORY.md, or to a topic file when
                   topic is set. until is optional, for facts that expire.
@@ -598,6 +607,19 @@ Actions:
                   Strike the one entry containing find through and add fact.
   memory.remove  {"find":"text of the entry","topic":"..."}
                   Delete the one entry containing find, for a wrong entry.
+  state.read     {}  Irgat only. STATE.md, your live inventory and status
+                  (servers, deploys, what is running where), and its hash.
+  state.update   {"text":"<complete Markdown>","expectedHash":"<from state.read>"}
+                  Replace STATE.md. If it changed since state.read, read it
+                  again and reapply your change. Secrets are redacted.
+  state.patch    {"section":"Servers","body":"- web-1: up, v2.3"}
+                  Replace (or add) one ## section heading of STATE.md and leave
+                  the others alone; retried on a concurrent save.
+  playbook.read  {}  Irgat only. PLAYBOOK.md, your standard operating
+                  procedures and safety rules, and its hash.
+  playbook.update {"text":"<complete Markdown>","expectedHash":"<from playbook.read>"}
+                  Only when the user asks for or approves the change. Habit
+                  runs and other sessions cannot change a playbook.
   habits.list    {}  Irgat only. Your habits: what each does, when it runs
                   next, and how its last run went.
   habits.add     {"name":"Morning CI check","instructions":"...",
@@ -1183,5 +1205,31 @@ mod tests {
         assert!(app_help().contains("only when the user asks"));
         assert!(app_help().contains("expectedHash"));
         assert!(app_help().contains("Habit runs and other sessions cannot change"));
+    }
+
+    #[test]
+    fn app_mode_exposes_state_and_playbook_actions() {
+        for (action, input) in [
+            ("state.read", r#"{}"#),
+            (
+                "state.update",
+                r###"{"text":"## Servers\n","expectedHash":"h"}"###,
+            ),
+            ("state.patch", r#"{"section":"Servers","body":"- web-1"}"#),
+            ("playbook.read", r#"{}"#),
+            (
+                "playbook.update",
+                r###"{"text":"# Playbook\n","expectedHash":"h"}"###,
+            ),
+        ] {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", input]), true),
+                Ok(Parsed::Call(parsed_action, parsed_input, _))
+                    if parsed_action == action
+                        && parsed_input == serde_json::from_str::<Value>(input).unwrap()
+            ));
+            assert!(app_help().contains(action));
+        }
+        assert!(app_help().contains("approves the change"));
     }
 }
