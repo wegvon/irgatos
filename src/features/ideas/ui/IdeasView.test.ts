@@ -37,6 +37,12 @@ const card = (id: string, listId: string, title: string, extra: Partial<IdeaCard
   dueAt: null,
   createdAt: 1,
   updatedAt: 1,
+  sourceType: null,
+  sourceUrl: null,
+  sourceAuthor: null,
+  assignedIrgatId: null,
+  sessionId: null,
+  archived: false,
   ...extra,
 });
 
@@ -92,6 +98,7 @@ beforeEach(() => {
       const input = args.card as IdeaCard;
       return { ...card(input.id, "inbox", input.title), ...input, updatedAt: 3 };
     }
+    if (command === "notes_upsert") return { ...(args.note as object), slug: "n" };
     if (command.startsWith("ideas_")) return null;
     if (command.startsWith("plugin:event|")) return 1;
     throw new Error(`Unexpected command: ${command}`);
@@ -260,4 +267,142 @@ it("shows no date until a due date is added", async () => {
   await type(input, "2026-10-20");
   const [update] = writes("ideas_card_update");
   expect((update.card as IdeaCard).dueAt).not.toBeNull();
+});
+
+async function openDialog(id: string) {
+  await act(async () => container.querySelector<HTMLElement>(`[data-idea-card="${id}"]`)!.click());
+  return document.querySelector('[role="dialog"]')!;
+}
+
+const lastUpdate = () => writes("ideas_card_update").at(-1)!.card as IdeaCard;
+
+it("keeps a new title when the dialog closes with other edits pending", async () => {
+  await render();
+  const dialog = await openDialog("c2");
+  await act(async () => button("voice", dialog).click());
+  const title = dialog.querySelector<HTMLTextAreaElement>('[aria-label="Idea title"]')!;
+  await type(title, "Coffee club");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  const saved = lastUpdate();
+  expect(saved.title).toBe("Coffee club");
+  // The label toggled before is not lost by the closing save.
+  expect(saved.labelIds).toEqual(["l1"]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("lets Escape cancel a description edit without closing the dialog", async () => {
+  await render();
+  const dialog = await openDialog("c2");
+  const box = dialog.querySelector<HTMLTextAreaElement>('[aria-label="Description"]')!;
+  await type(box, "half a thought");
+  await press(box, "Escape");
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(box.value).toBe("");
+  expect(writes("ideas_card_update")).toHaveLength(0);
+});
+
+it("keeps a save error on screen, inside the open dialog", async () => {
+  const base = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "ideas_card_update") throw new Error("Disk is full.");
+    return base(command, args);
+  });
+  await render();
+  const dialog = await openDialog("c1");
+  await act(async () =>
+    dialog.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="ship"]')!.click(),
+  );
+  await act(async () => {});
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Disk is full.");
+});
+
+it("adds a list once, even when its field blurs after Enter", async () => {
+  await render();
+  await act(async () => button("Add list", container).click());
+  const input = container.querySelector<HTMLInputElement>('[aria-label="List name"]')!;
+  await type(input, "Later");
+  await press(input, "Enter");
+  await act(async () => input.dispatchEvent(new FocusEvent("blur")));
+  expect(writes("ideas_list_create")).toHaveLength(1);
+});
+
+it("closes the board menu on a second click of its button", async () => {
+  await render();
+  const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Board options"]')!;
+  await act(async () => toggle.click());
+  expect(container.querySelector('[role="menu"]')).not.toBeNull();
+  await act(async () => {
+    toggle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    toggle.click();
+  });
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("drops a label filter once the label is gone", async () => {
+  await render();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!.click());
+  await act(async () => button("voice", container).click());
+  expect(cardIds("inbox")).toEqual(["c1"]);
+  // Deleted elsewhere: the next load no longer has the label.
+  ideas.boards[0].labels = [{ id: "l2", name: "later", color: "red" }];
+  ideas.boards[0].lists[0].cards[0].labelIds = [];
+  const dialog = await openDialog("c1");
+  await act(async () => button("Edit labels", dialog).click());
+  await type(dialog.querySelector<HTMLInputElement>('[aria-label="New label name"]')!, "later");
+  await act(async () => button("Add", dialog).click());
+  await act(async () => {});
+  expect(cardIds("inbox")).toEqual(["c1", "c2"]);
+});
+
+it("archives an idea and brings it back with Cmd+Z", async () => {
+  await render();
+  const dialog = await openDialog("c2");
+  await act(async () => button("Archive", dialog).click());
+  expect(lastUpdate().archived).toBe(true);
+  expect(cardIds("inbox")).toEqual(["c1"]);
+  expect(container.textContent).toContain("Idea archived.");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  });
+  expect(lastUpdate().archived).toBe(false);
+  expect(cardIds("inbox")).toEqual(["c1", "c2"]);
+});
+
+it("commits a typed label name when Done is pressed", async () => {
+  await render();
+  const dialog = await openDialog("c2");
+  await act(async () => button("Edit labels", dialog).click());
+  await type(dialog.querySelector<HTMLInputElement>('[aria-label="New label name"]')!, "later");
+  await act(async () => button("Done", dialog).click());
+  await act(async () => {});
+  expect(writes("ideas_label_save")[0]).toMatchObject({ label: { name: "later" } });
+});
+
+it("hides its own title bar when docked", async () => {
+  await render({ docked: true });
+  expect(container.querySelector("[data-tauri-drag-region]")).toBeNull();
+  expect(container.querySelector('[aria-label="Search ideas"]')).not.toBeNull();
+});
+
+it("saves an idea as a note and starts a research chat", async () => {
+  localStorage.setItem("irgat:irgat-roster", JSON.stringify([{ id: "infra", name: "Infra" }]));
+  const onResearchIdea = vi.fn(async () => "chat-1");
+  await render({ onResearchIdea });
+  const dialog = await openDialog("c1");
+  await act(async () => button("Save as Note", dialog).click());
+  await act(async () => {});
+  const [note] = writes("notes_upsert");
+  expect(note.note).toMatchObject({ title: "Read summaries aloud", tags: ["idea"] });
+  expect((note.note as { body: string }).body).toContain("- [x] try Kahya");
+  expect(dialog.textContent).toContain("Saved as a note.");
+  await act(async () => button("Research with Irgat", dialog).click());
+  await act(async () => button("Infra", dialog).click());
+  await act(async () => {});
+  expect(onResearchIdea).toHaveBeenCalledWith(
+    "infra",
+    "Idea: Read summaries aloud",
+    expect.stringContaining("try Kahya"),
+  );
+  expect(lastUpdate()).toMatchObject({ assignedIrgatId: "infra", sessionId: "chat-1" });
+  expect(dialog.textContent).toContain("Infra is looking into it.");
 });

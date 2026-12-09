@@ -76,9 +76,11 @@ export function useIdeaDrag({
 
   const onCardPointerDown = useCallback(
     (cardId: string, origin: IdeaDropSlot, event: ReactPointerEvent) => {
-      if (event.button !== 0 || dragRef.current) return;
+      if (event.button !== 0) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("[data-no-drag], input, textarea, button")) return;
+      // A drag whose end never arrived (focus left mid-drag) must not linger.
+      cleanup.current?.();
       const element = event.currentTarget as HTMLElement;
       const pointerId = event.pointerId;
       const startX = event.clientX;
@@ -104,8 +106,10 @@ export function useIdeaDrag({
           const rect = scroller.getBoundingClientRect();
           const step = edgeStep(pointer.x, rect.left, rect.right);
           if (step) {
+            const before = scroller.scrollLeft;
             scroller.scrollLeft += step;
-            moved = true;
+            // At the edge nothing scrolls: stop instead of spinning every frame.
+            if (scroller.scrollLeft !== before) moved = true;
           }
         }
         const body = (document.elementsFromPoint?.(pointer.x, pointer.y) ?? []).find(
@@ -116,8 +120,9 @@ export function useIdeaDrag({
           const rect = body.getBoundingClientRect();
           const step = edgeStep(pointer.y, rect.top, rect.bottom);
           if (step) {
+            const before = body.scrollTop;
             body.scrollTop += step;
-            moved = true;
+            if (body.scrollTop !== before) moved = true;
           }
         }
         if (moved) {
@@ -133,6 +138,12 @@ export function useIdeaDrag({
         if (!active) {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD) return;
           active = true;
+          try {
+            // The pointer stays ours even over another window's edge.
+            element.setPointerCapture?.(pointerId);
+          } catch {
+            // Already released: the window listeners still see the drag.
+          }
           setGrabbing(true);
           restoreSelection = suppressTextSelection();
           const rect = element.getBoundingClientRect();
@@ -156,6 +167,7 @@ export function useIdeaDrag({
         if (ev.pointerId === pointerId) stop(true);
       };
       const onCancel = () => stop(false);
+      const onBlur = () => stop(false);
       const onKey = (ev: KeyboardEvent) => {
         if (ev.key !== "Escape" || !active) return;
         ev.preventDefault();
@@ -168,8 +180,14 @@ export function useIdeaDrag({
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
         window.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("blur", onBlur);
         cleanup.current = null;
         if (frame) cancelAnimationFrame(frame);
+        try {
+          if (element.hasPointerCapture?.(pointerId)) element.releasePointerCapture(pointerId);
+        } catch {
+          // The element left the page; nothing is held.
+        }
         const current = dragRef.current;
         update(null);
         if (!active) return;
@@ -184,15 +202,17 @@ export function useIdeaDrag({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
       window.addEventListener("keydown", onKey, true);
+      window.addEventListener("blur", onBlur);
     },
     [boardRef, slotAt],
   );
 
-  /** True right after a drag, so the click that ends it does not open the card. */
-  const consumeClick = useCallback(
-    () => performance.now() < suppressClickUntil.current,
-    [],
-  );
+  /** True once right after a drag, so the click that ends it does not open the card. */
+  const consumeClick = useCallback(() => {
+    if (performance.now() >= suppressClickUntil.current) return false;
+    suppressClickUntil.current = 0;
+    return true;
+  }, []);
 
   return { drag, onCardPointerDown, consumeClick };
 }

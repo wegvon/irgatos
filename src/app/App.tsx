@@ -8632,6 +8632,40 @@ function Workspace({
     [ensureOpenSession, onOpenIrgat],
   );
 
+  /** An idea looked into by an Irgat: a child chat of its own, opened. */
+  const onResearchIdea = useCallback(
+    async (irgatId: string, title: string, prompt: string) => {
+      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
+      const irgat = findIrgat(irgatId);
+      if (!irgat?.sessionId) throw new Error("That Irgat is no longer available");
+      const parent = await ensureOpenSession(irgat.sessionId);
+      if (!parent) throw new Error("That Irgat's chat is no longer available");
+      const chat = {
+        ...createIrgatChildSession(irgatId, parent, (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title,
+        ),
+        title,
+      };
+      sessionsRef.current = [...sessionsRef.current, chat];
+      setSessions(sessionsRef.current);
+      try {
+        await upsertSession(chat);
+      } catch (error) {
+        updateIrgat(irgatId, (current) => ({
+          ...current,
+          childSessionIds: current.childSessionIds?.filter((id) => id !== chat.id),
+        }));
+        sessionsRef.current = sessionsRef.current.filter((session) => session.id !== chat.id);
+        setSessions(sessionsRef.current);
+        throw error;
+      }
+      await onOpenIrgat(irgatId, chat.id);
+      await submitSessionRef.current(chat.id, prompt, []);
+      return chat.id;
+    },
+    [ensureOpenSession, onOpenIrgat],
+  );
+
   const onSessionBoard = useCallback(
     async (sessionId: string) => {
       const showCard = (project: string, cardId: string) => {
@@ -10863,10 +10897,13 @@ function Workspace({
                     return (
                       <IdeasView
                         besideRail
+                        docked
                         recents={recents}
                         onOpenSettings={() =>
                           openSettings("providers", "semantic-search-service")
                         }
+                        onResearchIdea={onResearchIdea}
+                        onOpenSession={onOpenMailChat}
                         onClose={close}
                       />
                     );
@@ -11439,6 +11476,8 @@ function Workspace({
                   onOpenSettings={() =>
                     openSettings("providers", "semantic-search-service")
                   }
+                  onResearchIdea={onResearchIdea}
+                  onOpenSession={onOpenMailChat}
                   onClose={onLeaveIdeas}
                   onToggleSidebar={onToggleSidebar}
                 />

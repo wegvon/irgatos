@@ -62,6 +62,8 @@ type Props = {
   /** Projects with an agent at work, marked like the project rail marks them. */
   busyPaths?: Iterable<string>;
   mode?: "switch" | "move";
+  /** What the button does, for screen readers; defaults by `mode`. */
+  actionLabel?: string;
   className?: string;
   buttonClassName?: string;
   appearance?: "ghost" | "filled";
@@ -88,6 +90,7 @@ export function SearchableProjectPicker({
   busy = false,
   busyPaths,
   mode = "switch",
+  actionLabel,
   className,
   buttonClassName,
   appearance = "ghost",
@@ -124,7 +127,8 @@ export function SearchableProjectPicker({
   const closePicker = () => setOpen(false);
   const openPicker = () => setOpen(true);
 
-  const action = mode === "move" ? "Move note to project" : "Switch project";
+  const action =
+    actionLabel ?? (mode === "move" ? "Move note to project" : "Switch project");
 
   return (
     <div

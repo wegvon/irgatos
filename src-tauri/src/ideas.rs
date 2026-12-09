@@ -5,8 +5,11 @@
 
 use std::collections::HashMap;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::session_store::{now_millis, validate_id, SessionStore};
@@ -26,6 +29,11 @@ const LABELS_PER_BOARD_MAX: usize = 40;
 const LISTS_MAX: usize = 30;
 const BOARDS_MAX: usize = 30;
 const PROJECT_MAX: usize = 4096;
+const URL_MAX: usize = 2048;
+const AUTHOR_MAX: usize = 200;
+/// Where an idea came from: typed by hand, or filed from the Feed, a mail, a
+/// note or by an agent.
+pub(crate) const SOURCE_TYPES: [&str; 5] = ["manual", "feed", "mail", "note", "agent"];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,9 +90,25 @@ pub struct IdeaCard {
     pub due_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// "manual", "feed", "mail", "note" or "agent"; None reads as manual.
+    #[serde(default)]
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_author: Option<String>,
+    /// The Irgat looking into the idea, if any.
+    #[serde(default)]
+    pub assigned_irgat_id: Option<String>,
+    /// The chat that works on the idea, if any.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Archived ideas leave the board but stay recoverable.
+    #[serde(default)]
+    pub archived: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeaCardInput {
     pub id: String,
@@ -99,6 +123,20 @@ pub struct IdeaCardInput {
     pub tasks: Vec<IdeaTask>,
     #[serde(default)]
     pub due_at: Option<i64>,
+    /// For the fields below, None keeps what the card has on an update and
+    /// an empty string clears it.
+    #[serde(default)]
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_author: Option<String>,
+    #[serde(default)]
+    pub assigned_irgat_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,7 +198,31 @@ pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
            updated_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idea_cards_list ON idea_cards (list_id, position);",
-    )
+    )?;
+    add_missing_card_columns(conn)
+}
+
+/// Columns added after the first release, added in place on older databases.
+fn add_missing_card_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let existing: Vec<String> = conn
+        .prepare("PRAGMA table_info(idea_cards)")?
+        .query_map([], |row| row.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, definition) in [
+        ("source_type", "TEXT"),
+        ("source_url", "TEXT"),
+        ("source_author", "TEXT"),
+        ("assigned_irgat_id", "TEXT"),
+        ("session_id", "TEXT"),
+        ("archived", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !existing.iter().any(|column| column == name) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE idea_cards ADD COLUMN {name} {definition}"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 // ---- commands ----------------------------------------------------------
@@ -170,9 +232,15 @@ pub fn ideas_load(app: AppHandle, store: State<'_, SessionStore>) -> Result<Idea
     let mut conn = store.lock_conn()?;
     let state = load_state(&mut conn)?;
     drop(conn);
-    reindex(&app);
+    // Every change reindexes on its own; a load only catches up once per run,
+    // so windows reloading after each change never pile up reindexes.
+    if !INDEXED_ONCE.swap(true, Ordering::SeqCst) {
+        reindex_state(&app, &state);
+    }
     Ok(state)
 }
+
+static INDEXED_ONCE: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command(async)]
 pub fn ideas_board_create(
@@ -298,7 +366,7 @@ pub fn ideas_card_update(
     store: State<'_, SessionStore>,
     card: IdeaCardInput,
 ) -> Result<IdeaCard, String> {
-    let card = update_card(&*store.lock_conn()?, &card, now_millis())?;
+    let card = update_card(&mut *store.lock_conn()?, &card, now_millis())?;
     notify(&app, true);
     Ok(card)
 }
@@ -311,8 +379,9 @@ pub fn ideas_card_move(
     list_id: String,
     index: usize,
 ) -> Result<(), String> {
-    move_card(&mut *store.lock_conn()?, &id, &list_id, index, now_millis())?;
-    notify(&app, false);
+    let crossed = move_card(&mut *store.lock_conn()?, &id, &list_id, index, now_millis())?;
+    // Another board drops the card's labels, which its embedded text carries.
+    notify(&app, crossed);
     Ok(())
 }
 
@@ -347,7 +416,7 @@ pub fn ideas_label_save(
     board_id: String,
     label: IdeaLabel,
 ) -> Result<IdeaLabel, String> {
-    let label = save_label(&*store.lock_conn()?, &board_id, &label, now_millis())?;
+    let label = save_label(&mut *store.lock_conn()?, &board_id, &label, now_millis())?;
     notify(&app, true);
     Ok(label)
 }
@@ -372,46 +441,48 @@ pub async fn ideas_search(
     limit: Option<usize>,
 ) -> Result<IdeaSearchResult, String> {
     let limit = limit.unwrap_or(20).clamp(1, 100);
-    tauri::async_runtime::spawn_blocking(move || {
-        let cards = {
-            let store = app.state::<SessionStore>();
-            let mut conn = store.lock_conn()?;
-            all_cards(&mut conn)?
-        };
-        let query = query.trim();
-        if query.is_empty() {
-            return Ok(IdeaSearchResult {
-                hits: Vec::new(),
-                semantic: "off",
-                note: None,
-            });
-        }
-        let words = word_ranking(&cards, query);
-        let (semantic, ranked, note) = match crate::semantic_index::rank_documents(
-            &app,
-            IDEAS_CORPUS,
-            IDEAS_SCOPE,
-            query,
-            limit * 2,
-        ) {
-            Ok(Some(ranked)) => ("on", ranked, None),
-            Ok(None) => ("off", Vec::new(), None),
-            Err(error) => (
-                "unavailable",
-                Vec::new(),
-                Some(format!(
-                    "Search by meaning is unavailable ({error}); showing word matches only."
-                )),
-            ),
-        };
-        Ok(IdeaSearchResult {
-            hits: fuse(&cards, &words, &ranked, limit),
-            semantic,
-            note,
-        })
+    tauri::async_runtime::spawn_blocking(move || search(&app, &query, limit))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn search(app: &AppHandle, query: &str, limit: usize) -> Result<IdeaSearchResult, String> {
+    let cards = {
+        let store = app.state::<SessionStore>();
+        let mut conn = store.lock_conn()?;
+        all_cards(&mut conn)?
+    };
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(IdeaSearchResult {
+            hits: Vec::new(),
+            semantic: "off",
+            note: None,
+        });
+    }
+    let words = word_ranking(&cards, query);
+    let (semantic, ranked, note) = match crate::semantic_index::rank_documents(
+        app,
+        IDEAS_CORPUS,
+        IDEAS_SCOPE,
+        &scrub_text(app, query),
+        limit * 2,
+    ) {
+        Ok(Some(ranked)) => ("on", ranked, None),
+        Ok(None) => ("off", Vec::new(), None),
+        Err(error) => (
+            "unavailable",
+            Vec::new(),
+            Some(format!(
+                "Search by meaning is unavailable ({error}); showing word matches only."
+            )),
+        ),
+    };
+    Ok(IdeaSearchResult {
+        hits: fuse(&cards, &words, &ranked, limit),
+        semantic,
+        note,
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 // ---- semantic index ----------------------------------------------------
@@ -429,7 +500,25 @@ fn reindex(app: &AppHandle) {
         return;
     };
     drop(conn);
-    crate::semantic_index::sync_documents(app, IDEAS_CORPUS, IDEAS_SCOPE, documents(&state));
+    reindex_state(app, &state);
+}
+
+/// Saved secret values never leave for the embedding endpoint.
+fn reindex_state(app: &AppHandle, state: &IdeasState) {
+    let documents = documents(state)
+        .into_iter()
+        .map(|(id, text)| (id, scrub_text(app, &text)))
+        .collect();
+    crate::semantic_index::sync_documents(app, IDEAS_CORPUS, IDEAS_SCOPE, documents);
+}
+
+fn scrub_text(app: &AppHandle, text: &str) -> String {
+    let mut value = Value::String(text.to_string());
+    crate::secrets::scrub_saved(app, &mut value);
+    match value {
+        Value::String(text) => text,
+        _ => text.to_string(),
+    }
 }
 
 /// The text a card is embedded as: what it says, plus its labels and project.
@@ -477,12 +566,22 @@ fn card_text(card: &IdeaCard, labels: &HashMap<&str, &str>) -> String {
     text
 }
 
-/// Lowercased words of two or more letters, Turkish dotted/dotless i folded.
+/// Lowercased words, Turkish dotted/dotless i folded. Single letters stay:
+/// "X" or "C" can be the whole point of a query.
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
-        .filter(|word| word.chars().count() >= 2)
+        .filter(|word| !word.is_empty())
         .map(fold)
         .collect()
+}
+
+/// A one-letter term matches only a whole word, or "a" would match every card.
+fn term_in(term: &str, haystack: &str, haystack_words: &[String]) -> bool {
+    if term.chars().count() == 1 {
+        haystack_words.iter().any(|word| word == term)
+    } else {
+        haystack.contains(term)
+    }
 }
 
 fn fold(word: &str) -> String {
@@ -499,6 +598,7 @@ fn fold(word: &str) -> String {
 fn word_ranking(cards: &[(IdeaCard, String)], query: &str) -> Vec<(String, f64)> {
     let terms = {
         let mut terms = words(query);
+        terms.sort();
         terms.dedup();
         terms
     };
@@ -510,17 +610,19 @@ fn word_ranking(cards: &[(IdeaCard, String)], query: &str) -> Vec<(String, f64)>
         .iter()
         .filter_map(|(card, text)| {
             let haystack = fold(text);
+            let haystack_words = words(text);
             let title = fold(&card.title);
+            let title_words = words(&card.title);
             let hits = terms
                 .iter()
-                .filter(|term| haystack.contains(term.as_str()))
+                .filter(|term| term_in(term, &haystack, &haystack_words))
                 .count();
             if hits == 0 {
                 return None;
             }
             let in_title = terms
                 .iter()
-                .filter(|term| title.contains(term.as_str()))
+                .filter(|term| term_in(term, &title, &title_words))
                 .count();
             let whole = if haystack.contains(&phrase) { 1.0 } else { 0.0 };
             Some((
@@ -536,7 +638,8 @@ fn word_ranking(cards: &[(IdeaCard, String)], query: &str) -> Vec<(String, f64)>
 }
 
 /// Reciprocal rank fusion of word matches and meaning. Meaning alone is
-/// trusted only above a floor, or every card would match every query.
+/// trusted only above a floor and within a band of the best match, or every
+/// card would match every query and weak neighbours would crowd the top.
 fn fuse(
     cards: &[(IdeaCard, String)],
     words: &[(String, f64)],
@@ -545,10 +648,17 @@ fn fuse(
 ) -> Vec<IdeaSearchHit> {
     const K: f64 = 60.0;
     const MEANING_FLOOR: f32 = 0.35;
+    const MEANING_BAND: f32 = 0.15;
     let known: HashMap<&str, ()> = cards
         .iter()
         .map(|(card, _)| (card.id.as_str(), ()))
         .collect();
+    let best = meaning
+        .iter()
+        .filter(|(id, _)| known.contains_key(id.as_str()))
+        .map(|(_, cosine)| *cosine)
+        .fold(f32::MIN, f32::max);
+    let cutoff = MEANING_FLOOR.max(best - MEANING_BAND);
     let mut scores: HashMap<String, (f64, bool)> = HashMap::new();
     for (rank, (id, _)) in words.iter().enumerate() {
         let entry = scores.entry(id.clone()).or_insert((0.0, false));
@@ -560,7 +670,7 @@ fn fuse(
             continue;
         }
         let matched = scores.get(id).is_some_and(|(_, word)| *word);
-        if !matched && *cosine < MEANING_FLOOR {
+        if !matched && *cosine < cutoff {
             continue;
         }
         let entry = scores.entry(id.clone()).or_insert((0.0, false));
@@ -663,6 +773,94 @@ fn normalize_tasks(tasks: &[IdeaTask]) -> Result<Vec<IdeaTask>, String> {
         });
     }
     Ok(out)
+}
+
+/// Empty means none; anything else must be one of [`SOURCE_TYPES`].
+fn normalize_source_type(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim().to_lowercase();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !SOURCE_TYPES.contains(&value.as_str()) {
+        return Err(format!(
+            "sourceType must be one of {}.",
+            SOURCE_TYPES.join(", ")
+        ));
+    }
+    Ok(Some(value))
+}
+
+/// Only web links, since the card opens them in the browser.
+fn normalize_source_url(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let lower = value.to_lowercase();
+    if value.len() > URL_MAX
+        || value.chars().any(char::is_whitespace)
+        || !(lower.starts_with("https://") || lower.starts_with("http://"))
+    {
+        return Err("sourceUrl must be one http(s) link.".into());
+    }
+    Ok(Some(value.to_string()))
+}
+
+fn normalize_author(value: &str) -> Result<Option<String>, String> {
+    let value = one_line(value, AUTHOR_MAX);
+    Ok((!value.is_empty()).then_some(value))
+}
+
+fn normalize_link(value: &str, what: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    validate_id(value, what)?;
+    Ok(Some(value.to_string()))
+}
+
+/// An input field over what the card has: None keeps it, "" clears it.
+fn merged(
+    input: Option<&str>,
+    existing: &Option<String>,
+    normalize: impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    match input {
+        None => Ok(existing.clone()),
+        Some(value) => normalize(value),
+    }
+}
+
+/// The provenance and links of `input` over `card`'s, normalized.
+fn with_links(card: IdeaCard, input: &IdeaCardInput) -> Result<IdeaCard, String> {
+    Ok(IdeaCard {
+        source_type: merged(
+            input.source_type.as_deref(),
+            &card.source_type,
+            normalize_source_type,
+        )?,
+        source_url: merged(
+            input.source_url.as_deref(),
+            &card.source_url,
+            normalize_source_url,
+        )?,
+        source_author: merged(
+            input.source_author.as_deref(),
+            &card.source_author,
+            normalize_author,
+        )?,
+        assigned_irgat_id: merged(
+            input.assigned_irgat_id.as_deref(),
+            &card.assigned_irgat_id,
+            |v| normalize_link(v, "Irgat"),
+        )?,
+        session_id: merged(input.session_id.as_deref(), &card.session_id, |v| {
+            normalize_link(v, "session")
+        })?,
+        archived: input.archived.unwrap_or(card.archived),
+        ..card
+    })
 }
 
 /// Only labels of the card's own board, once each, in the given order.
@@ -825,7 +1023,8 @@ fn all_cards(conn: &mut Connection) -> Result<Vec<(IdeaCard, String)>, String> {
 }
 
 const CARD_SELECT: &str = "SELECT id, list_id, title, description, label_ids_json, project,
-       tasks_json, due_at, created_at, updated_at FROM idea_cards";
+       tasks_json, due_at, created_at, updated_at, source_type, source_url, source_author,
+       assigned_irgat_id, session_id, archived FROM idea_cards";
 
 fn read_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaCard> {
     let label_ids: String = row.get(4)?;
@@ -841,6 +1040,12 @@ fn read_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdeaCard> {
         due_at: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        source_type: row.get(10)?,
+        source_url: row.get(11)?,
+        source_author: row.get(12)?,
+        assigned_irgat_id: row.get(13)?,
+        session_id: row.get(14)?,
+        archived: row.get::<_, i64>(15)? != 0,
     })
 }
 
@@ -1030,18 +1235,27 @@ pub(crate) fn create_card(
     validate_id(list_id, "list")?;
     let tx = conn.transaction().map_err(sql)?;
     let board_id = list_board(&tx, list_id)?;
-    let card = IdeaCard {
-        id: input.id.clone(),
-        list_id: list_id.to_string(),
-        title: normalize_title(&input.title),
-        description: normalize_description(&input.description)?,
-        label_ids: normalize_label_ids(&tx, &board_id, &input.label_ids)?,
-        project: normalize_project(input.project.as_deref())?,
-        tasks: normalize_tasks(&input.tasks)?,
-        due_at: input.due_at,
-        created_at: now,
-        updated_at: now,
-    };
+    let card = with_links(
+        IdeaCard {
+            id: input.id.clone(),
+            list_id: list_id.to_string(),
+            title: normalize_title(&input.title),
+            description: normalize_description(&input.description)?,
+            label_ids: normalize_label_ids(&tx, &board_id, &input.label_ids)?,
+            project: normalize_project(input.project.as_deref())?,
+            tasks: normalize_tasks(&input.tasks)?,
+            due_at: input.due_at,
+            created_at: now,
+            updated_at: now,
+            source_type: None,
+            source_url: None,
+            source_author: None,
+            assigned_irgat_id: None,
+            session_id: None,
+            archived: false,
+        },
+        input,
+    )?;
     insert_card_row(&tx, &card)?;
     let mut ids = card_ids(&tx, list_id, &card.id).map_err(sql)?;
     let at = index.unwrap_or(ids.len()).min(ids.len());
@@ -1054,8 +1268,9 @@ pub(crate) fn create_card(
 fn insert_card_row(conn: &Connection, card: &IdeaCard) -> Result<(), String> {
     conn.execute(
         "INSERT INTO idea_cards (id, list_id, title, description, label_ids_json, project,
-           tasks_json, due_at, position, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, -1, ?9, ?10)",
+           tasks_json, due_at, position, created_at, updated_at, source_type, source_url,
+           source_author, assigned_irgat_id, session_id, archived)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, -1, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             card.id,
             card.list_id,
@@ -1066,7 +1281,13 @@ fn insert_card_row(conn: &Connection, card: &IdeaCard) -> Result<(), String> {
             to_json(&card.tasks)?,
             card.due_at,
             card.created_at,
-            card.updated_at
+            card.updated_at,
+            card.source_type,
+            card.source_url,
+            card.source_author,
+            card.assigned_irgat_id,
+            card.session_id,
+            card.archived
         ],
     )
     .map_err(|error| match error {
@@ -1081,29 +1302,34 @@ fn insert_card_row(conn: &Connection, card: &IdeaCard) -> Result<(), String> {
 }
 
 pub(crate) fn update_card(
-    conn: &Connection,
+    conn: &mut Connection,
     input: &IdeaCardInput,
     now: i64,
 ) -> Result<IdeaCard, String> {
     validate_id(&input.id, "idea")?;
-    let existing = get_card(conn, &input.id)?;
-    let board_id = list_board(conn, &existing.list_id)?;
-    let next = IdeaCard {
-        title: normalize_title(&input.title),
-        description: normalize_description(&input.description)?,
-        label_ids: normalize_label_ids(conn, &board_id, &input.label_ids)?,
-        project: normalize_project(input.project.as_deref())?,
-        tasks: normalize_tasks(&input.tasks)?,
-        due_at: input.due_at,
-        ..existing.clone()
-    };
+    let tx = conn.transaction().map_err(sql)?;
+    let existing = get_card(&tx, &input.id)?;
+    let board_id = list_board(&tx, &existing.list_id)?;
+    let next = with_links(
+        IdeaCard {
+            title: normalize_title(&input.title),
+            description: normalize_description(&input.description)?,
+            label_ids: normalize_label_ids(&tx, &board_id, &input.label_ids)?,
+            project: normalize_project(input.project.as_deref())?,
+            tasks: normalize_tasks(&input.tasks)?,
+            due_at: input.due_at,
+            ..existing.clone()
+        },
+        input,
+    )?;
     if next == existing {
         return Ok(existing);
     }
-    conn.execute(
+    tx.execute(
         "UPDATE idea_cards SET title = ?1, description = ?2, label_ids_json = ?3, project = ?4,
-           tasks_json = ?5, due_at = ?6, updated_at = ?7
-         WHERE id = ?8",
+           tasks_json = ?5, due_at = ?6, updated_at = ?7, source_type = ?8, source_url = ?9,
+           source_author = ?10, assigned_irgat_id = ?11, session_id = ?12, archived = ?13
+         WHERE id = ?14",
         params![
             next.title,
             next.description,
@@ -1112,20 +1338,29 @@ pub(crate) fn update_card(
             to_json(&next.tasks)?,
             next.due_at,
             now,
+            next.source_type,
+            next.source_url,
+            next.source_author,
+            next.assigned_irgat_id,
+            next.session_id,
+            next.archived,
             next.id
         ],
     )
     .map_err(sql)?;
-    get_card(conn, &input.id)
+    let saved = get_card(&tx, &input.id)?;
+    tx.commit().map_err(sql)?;
+    Ok(saved)
 }
 
+/// Moves a card to `index` of `list_id`; true when it changed board.
 pub(crate) fn move_card(
     conn: &mut Connection,
     id: &str,
     list_id: &str,
     index: usize,
     now: i64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     validate_id(id, "idea")?;
     validate_id(list_id, "list")?;
     let tx = conn.transaction().map_err(sql)?;
@@ -1150,7 +1385,8 @@ pub(crate) fn move_card(
         )
         .map_err(sql)?;
     }
-    tx.commit().map_err(sql)
+    tx.commit().map_err(sql)?;
+    Ok(from_board != to_board)
 }
 
 pub(crate) fn delete_card(conn: &mut Connection, id: &str) -> Result<(), String> {
@@ -1190,6 +1426,14 @@ pub(crate) fn restore_card(
         label_ids: normalize_label_ids(&tx, &board_id, &card.label_ids)?,
         project: normalize_project(card.project.as_deref())?,
         tasks: normalize_tasks(&card.tasks)?,
+        source_type: normalize_source_type(card.source_type.as_deref().unwrap_or(""))?,
+        source_url: normalize_source_url(card.source_url.as_deref().unwrap_or(""))?,
+        source_author: normalize_author(card.source_author.as_deref().unwrap_or(""))?,
+        assigned_irgat_id: normalize_link(
+            card.assigned_irgat_id.as_deref().unwrap_or(""),
+            "Irgat",
+        )?,
+        session_id: normalize_link(card.session_id.as_deref().unwrap_or(""), "session")?,
         ..card.clone()
     };
     insert_card_row(&tx, &card)?;
@@ -1201,7 +1445,7 @@ pub(crate) fn restore_card(
 
 /// Creates or renames/recolors a label on `board_id`.
 pub(crate) fn save_label(
-    conn: &Connection,
+    conn: &mut Connection,
     board_id: &str,
     label: &IdeaLabel,
     now: i64,
@@ -1212,7 +1456,8 @@ pub(crate) fn save_label(
     if !LABEL_COLORS.contains(&label.color.as_str()) {
         return Err("Pick one of the label colors.".into());
     }
-    let owner: Option<String> = conn
+    let tx = conn.transaction().map_err(sql)?;
+    let owner: Option<String> = tx
         .query_row(
             "SELECT board_id FROM idea_labels WHERE id = ?1",
             [&label.id],
@@ -1225,20 +1470,20 @@ pub(crate) fn save_label(
             return Err("This label belongs to another board.".into())
         }
         Some(_) => {
-            conn.execute(
+            tx.execute(
                 "UPDATE idea_labels SET name = ?1, color = ?2 WHERE id = ?3",
                 params![name, label.color, label.id],
             )
             .map_err(sql)?;
         }
         None => {
-            let ids = label_ids(conn, board_id).map_err(sql)?;
+            let ids = label_ids(&tx, board_id).map_err(sql)?;
             if ids.len() >= LABELS_PER_BOARD_MAX {
                 return Err(format!(
                     "A board holds at most {LABELS_PER_BOARD_MAX} labels."
                 ));
             }
-            let exists: bool = conn
+            let exists: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM idea_boards WHERE id = ?1)",
                     [board_id],
@@ -1248,7 +1493,7 @@ pub(crate) fn save_label(
             if !exists {
                 return Err("This board no longer exists.".into());
             }
-            conn.execute(
+            tx.execute(
                 "INSERT INTO idea_labels (id, board_id, name, color, position, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![label.id, board_id, name, label.color, ids.len() as i64, now],
@@ -1256,6 +1501,7 @@ pub(crate) fn save_label(
             .map_err(sql)?;
         }
     }
+    tx.commit().map_err(sql)?;
     Ok(IdeaLabel {
         id: label.id.clone(),
         name,
@@ -1304,6 +1550,611 @@ pub(crate) fn delete_label(conn: &mut Connection, id: &str) -> Result<(), String
     tx.commit().map_err(sql)
 }
 
+// ---- agent actions -----------------------------------------------------
+
+/// The `ideas.*` actions the app answers itself, against SQLite, for any agent
+/// turn started in Irgatos — a 24/7 habit run with no window included.
+pub const AGENT_ACTIONS: [&str; 8] = [
+    "ideas.boards",
+    "ideas.list",
+    "ideas.search",
+    "ideas.read",
+    "ideas.add",
+    "ideas.update",
+    "ideas.move",
+    "ideas.archive",
+];
+
+const AGENT_LIST_DEFAULT: usize = 50;
+const AGENT_LIST_MAX: usize = 200;
+const PREVIEW_MAX: usize = 200;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentListInput {
+    board: Option<String>,
+    list: Option<String>,
+    label: Option<String>,
+    project: Option<String>,
+    irgat: Option<String>,
+    archived: Option<bool>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentSearchInput {
+    query: String,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentReadInput {
+    #[serde(alias = "cardId")]
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AgentTask {
+    Text(String),
+    Item {
+        #[serde(default)]
+        id: Option<String>,
+        text: String,
+        #[serde(default)]
+        done: bool,
+    },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentAddInput {
+    board: Option<String>,
+    list: Option<String>,
+    title: String,
+    description: Option<String>,
+    labels: Option<Vec<String>>,
+    project: Option<String>,
+    tasks: Option<Vec<AgentTask>>,
+    source_type: Option<String>,
+    source_url: Option<String>,
+    source_author: Option<String>,
+    assigned_irgat_id: Option<String>,
+    session_id: Option<String>,
+    request_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentUpdateInput {
+    #[serde(alias = "cardId")]
+    id: String,
+    title: Option<String>,
+    description: Option<String>,
+    labels: Option<Vec<String>>,
+    project: Option<String>,
+    tasks: Option<Vec<AgentTask>>,
+    source_type: Option<String>,
+    source_url: Option<String>,
+    source_author: Option<String>,
+    assigned_irgat_id: Option<String>,
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentMoveInput {
+    #[serde(alias = "cardId")]
+    id: String,
+    board: Option<String>,
+    list: Option<String>,
+    index: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentArchiveInput {
+    #[serde(alias = "cardId")]
+    id: String,
+    archived: Option<bool>,
+}
+
+fn agent_input<T: serde::de::DeserializeOwned>(input: &Value, action: &str) -> Result<T, String> {
+    let input = if input.is_null() {
+        json!({})
+    } else {
+        input.clone()
+    };
+    if !input.is_object() {
+        return Err(format!(
+            "{action} takes a JSON object; see `irgat app --help`."
+        ));
+    }
+    serde_json::from_value(input).map_err(|error| format!("{action}: {error}"))
+}
+
+/// `ideas.*` for the agent of `session_id`. What the agent sends is scrubbed
+/// of saved secret values before it can reach SQLite or the embedding
+/// endpoint, so a title, description or checklist item never stores one.
+pub(crate) fn agent_action(
+    app: &AppHandle,
+    session_id: &str,
+    _cwd: &str,
+    request_id: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    if !AGENT_ACTIONS.contains(&action) {
+        return Err(format!("Unknown ideas action: {action}"));
+    }
+    let mut scrubbed = input.clone();
+    crate::secrets::scrub_saved(app, &mut scrubbed);
+    let store = app
+        .try_state::<SessionStore>()
+        .ok_or_else(|| "The ideas database is not open".to_string())?;
+    if action == "ideas.search" {
+        let input: AgentSearchInput = agent_input(&scrubbed, action)?;
+        let limit = input.limit.unwrap_or(20).clamp(1, 100);
+        let result = search(app, &input.query, limit)?;
+        let state = load_state(&mut *store.lock_conn()?)?;
+        let hits: Vec<Value> = result
+            .hits
+            .iter()
+            .filter_map(|hit| {
+                let (board, list, card) = locate(&state, &hit.card_id)?;
+                let mut row = card_row(board, list, card);
+                row["score"] = json!(hit.score);
+                row["semanticOnly"] = json!(hit.semantic_only);
+                Some(row)
+            })
+            .collect();
+        return Ok(json!({ "hits": hits, "semantic": result.semantic, "note": result.note }));
+    }
+    let (value, changed) = {
+        let mut conn = store.lock_conn()?;
+        agent_dispatch(
+            &mut conn,
+            session_id,
+            request_id,
+            action,
+            &scrubbed,
+            now_millis(),
+        )?
+    };
+    if changed {
+        notify(app, true);
+    }
+    Ok(value)
+}
+
+/// Every action but search, on a connection: the answer and whether ideas
+/// changed.
+fn agent_dispatch(
+    conn: &mut Connection,
+    session_id: &str,
+    request_id: &str,
+    action: &str,
+    input: &Value,
+    now: i64,
+) -> Result<(Value, bool), String> {
+    match action {
+        "ideas.boards" => {
+            let _: AgentListInput = agent_input(&json!({}), action)?;
+            let state = load_state(conn)?;
+            let boards: Vec<Value> = state.boards.iter().map(board_row).collect();
+            Ok((json!({ "boards": boards }), false))
+        }
+        "ideas.list" => {
+            let input: AgentListInput = agent_input(input, action)?;
+            Ok((list_cards(&load_state(conn)?, &input)?, false))
+        }
+        "ideas.read" => {
+            let input: AgentReadInput = agent_input(input, action)?;
+            Ok((read_value(conn, input.id.trim())?, false))
+        }
+        "ideas.add" => {
+            let input: AgentAddInput = agent_input(input, action)?;
+            agent_add(conn, session_id, request_id, input, now)
+        }
+        "ideas.update" => {
+            let input: AgentUpdateInput = agent_input(input, action)?;
+            agent_update(conn, input, now)
+        }
+        "ideas.move" => {
+            let input: AgentMoveInput = agent_input(input, action)?;
+            let card = get_card(conn, input.id.trim())?;
+            let state = load_state(conn)?;
+            let (from, _, _) = locate(&state, &card.id)
+                .ok_or_else(|| "This idea no longer exists.".to_string())?;
+            let board = match input.board.as_deref() {
+                Some(name) => find_board(&state, Some(name))?,
+                None => from,
+            };
+            let list = match input.list.as_deref() {
+                Some(name) => find_list(board, Some(name))?,
+                None if board.id != from.id => find_list(board, None)?,
+                None => return Err("Name the list to move the idea to.".into()),
+            };
+            let list_id = list.id.clone();
+            move_card(
+                conn,
+                &card.id,
+                &list_id,
+                input.index.unwrap_or(usize::MAX),
+                now,
+            )?;
+            Ok((read_value(conn, &card.id)?, true))
+        }
+        "ideas.archive" => {
+            let input: AgentArchiveInput = agent_input(input, action)?;
+            let card = get_card(conn, input.id.trim())?;
+            let archived = input.archived.unwrap_or(true);
+            let next = IdeaCardInput {
+                archived: Some(archived),
+                ..input_of(&card)
+            };
+            let saved = update_card(conn, &next, now)?;
+            Ok((read_value(conn, &saved.id)?, saved != card))
+        }
+        _ => Err(format!("Unknown ideas action: {action}")),
+    }
+}
+
+fn agent_add(
+    conn: &mut Connection,
+    session_id: &str,
+    request_id: &str,
+    input: AgentAddInput,
+    now: i64,
+) -> Result<(Value, bool), String> {
+    if input.title.trim().is_empty() {
+        return Err("Give the idea a title.".into());
+    }
+    let request = input
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(request_id);
+    let id = agent_card_id(session_id, request);
+    // A retried request finds the idea it already filed.
+    if get_card(conn, &id).is_ok() {
+        return Ok((read_value(conn, &id)?, false));
+    }
+    let state = load_state(conn)?;
+    let board = find_board(&state, input.board.as_deref())?.clone();
+    let list_id = find_list(&board, input.list.as_deref())?.id.clone();
+    let label_ids = label_ids_for(
+        conn,
+        &board,
+        input.labels.as_deref().unwrap_or_default(),
+        now,
+    )?;
+    let card = IdeaCardInput {
+        id: id.clone(),
+        title: input.title,
+        description: input.description.unwrap_or_default(),
+        label_ids,
+        project: input.project,
+        tasks: agent_tasks(input.tasks.unwrap_or_default()),
+        due_at: None,
+        source_type: Some(input.source_type.unwrap_or_else(|| "agent".into())),
+        source_url: input.source_url,
+        source_author: input.source_author,
+        assigned_irgat_id: input.assigned_irgat_id,
+        session_id: input.session_id,
+        archived: None,
+    };
+    create_card(conn, &list_id, &card, None, now)?;
+    Ok((read_value(conn, &id)?, true))
+}
+
+fn agent_update(
+    conn: &mut Connection,
+    input: AgentUpdateInput,
+    now: i64,
+) -> Result<(Value, bool), String> {
+    let card = get_card(conn, input.id.trim())?;
+    let label_ids = match input.labels.as_deref() {
+        Some(names) => {
+            let state = load_state(conn)?;
+            let (board, _, _) = locate(&state, &card.id)
+                .ok_or_else(|| "This idea no longer exists.".to_string())?;
+            let board = board.clone();
+            label_ids_for(conn, &board, names, now)?
+        }
+        None => card.label_ids.clone(),
+    };
+    let base = input_of(&card);
+    let next = IdeaCardInput {
+        title: input.title.unwrap_or(base.title.clone()),
+        description: input.description.unwrap_or(base.description.clone()),
+        label_ids,
+        project: input.project.or(base.project.clone()),
+        tasks: input.tasks.map(agent_tasks).unwrap_or(base.tasks.clone()),
+        source_type: input.source_type,
+        source_url: input.source_url,
+        source_author: input.source_author,
+        assigned_irgat_id: input.assigned_irgat_id,
+        session_id: input.session_id,
+        archived: None,
+        ..base
+    };
+    let saved = update_card(conn, &next, now)?;
+    Ok((read_value(conn, &saved.id)?, saved != card))
+}
+
+/// What a card holds now, as an update that changes nothing.
+fn input_of(card: &IdeaCard) -> IdeaCardInput {
+    IdeaCardInput {
+        id: card.id.clone(),
+        title: card.title.clone(),
+        description: card.description.clone(),
+        label_ids: card.label_ids.clone(),
+        project: card.project.clone(),
+        tasks: card.tasks.clone(),
+        due_at: card.due_at,
+        ..Default::default()
+    }
+}
+
+fn agent_tasks(tasks: Vec<AgentTask>) -> Vec<IdeaTask> {
+    tasks
+        .into_iter()
+        .map(|task| match task {
+            AgentTask::Text(text) => (None, text, false),
+            AgentTask::Item { id, text, done } => (id, text, done),
+        })
+        .map(|(id, text, done)| IdeaTask {
+            id: id
+                .filter(|id| validate_id(id, "task").is_ok())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            text,
+            done,
+        })
+        .collect()
+}
+
+/// The id an agent's idea is filed under: the same request always reaches the
+/// same card, so a retry never files a second one.
+fn agent_card_id(session_id: &str, request_id: &str) -> String {
+    let clean = |text: &str, max: usize| -> String {
+        text.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(max)
+            .collect()
+    };
+    let random = || uuid::Uuid::new_v4().simple().to_string();
+    let session = Some(clean(session_id, 48))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(random);
+    let request = Some(clean(request_id, 64))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(random);
+    format!("idea-{session}-{request}")
+}
+
+/// Board labels for `names`, by name without case; a name the board does not
+/// have yet becomes a new label.
+fn label_ids_for(
+    conn: &mut Connection,
+    board: &IdeaBoard,
+    names: &[String],
+    now: i64,
+) -> Result<Vec<String>, String> {
+    let mut labels = board.labels.clone();
+    let mut out = Vec::new();
+    for name in names {
+        let name = one_line(name, NAME_MAX);
+        if name.is_empty() {
+            continue;
+        }
+        let id = match labels
+            .iter()
+            .find(|label| label.id == name || fold(&label.name) == fold(&name))
+        {
+            Some(label) => label.id.clone(),
+            None => {
+                let label = save_label(
+                    conn,
+                    &board.id,
+                    &IdeaLabel {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        name: name.clone(),
+                        color: LABEL_COLORS[(labels.len() * 2) % LABEL_COLORS.len()].into(),
+                    },
+                    now,
+                )?;
+                labels.push(label.clone());
+                label.id
+            }
+        };
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    fold(a.trim()) == fold(b.trim())
+}
+
+/// A board by id or title, without case; the first board when none is named.
+fn find_board<'a>(state: &'a IdeasState, name: Option<&str>) -> Result<&'a IdeaBoard, String> {
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        None => state
+            .boards
+            .first()
+            .ok_or_else(|| "There is no ideas board yet.".to_string()),
+        Some(name) => state
+            .boards
+            .iter()
+            .find(|board| board.id == name || same_name(&board.title, name))
+            .ok_or_else(|| format!("No ideas board called \"{name}\"; see ideas.boards.")),
+    }
+}
+
+/// A list of `board` by id or title, without case; the first when none is named.
+fn find_list<'a>(board: &'a IdeaBoard, name: Option<&str>) -> Result<&'a IdeaList, String> {
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        None => board
+            .lists
+            .first()
+            .ok_or_else(|| "This board has no lists.".to_string()),
+        Some(name) => board
+            .lists
+            .iter()
+            .find(|list| list.id == name || same_name(&list.title, name))
+            .ok_or_else(|| {
+                format!(
+                    "No list called \"{name}\" on {}; see ideas.boards.",
+                    board.title
+                )
+            }),
+    }
+}
+
+fn locate<'a>(
+    state: &'a IdeasState,
+    card_id: &str,
+) -> Option<(&'a IdeaBoard, &'a IdeaList, &'a IdeaCard)> {
+    state.boards.iter().find_map(|board| {
+        board.lists.iter().find_map(|list| {
+            list.cards
+                .iter()
+                .find(|card| card.id == card_id)
+                .map(|card| (board, list, card))
+        })
+    })
+}
+
+fn board_row(board: &IdeaBoard) -> Value {
+    json!({
+        "id": board.id,
+        "title": board.title,
+        "labels": board.labels,
+        "lists": board.lists.iter().map(|list| json!({
+            "id": list.id,
+            "title": list.title,
+            "cardCount": list.cards.iter().filter(|c| !c.archived).count(),
+            "archivedCount": list.cards.iter().filter(|c| c.archived).count(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn label_names(board: &IdeaBoard, card: &IdeaCard) -> Vec<String> {
+    card.label_ids
+        .iter()
+        .filter_map(|id| board.labels.iter().find(|label| &label.id == id))
+        .map(|label| label.name.clone())
+        .collect()
+}
+
+/// One idea as an agent lists it: everything but the full text.
+fn card_row(board: &IdeaBoard, list: &IdeaList, card: &IdeaCard) -> Value {
+    let preview: String = card
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(PREVIEW_MAX)
+        .collect();
+    json!({
+        "id": card.id,
+        "title": card.title,
+        "preview": preview,
+        "board": { "id": board.id, "title": board.title },
+        "list": { "id": list.id, "title": list.title },
+        "labels": label_names(board, card),
+        "project": card.project,
+        "tasks": {
+            "done": card.tasks.iter().filter(|t| t.done).count(),
+            "total": card.tasks.len(),
+        },
+        "dueAt": card.due_at,
+        "sourceType": card.source_type.as_deref().unwrap_or("manual"),
+        "sourceUrl": card.source_url,
+        "sourceAuthor": card.source_author,
+        "assignedIrgatId": card.assigned_irgat_id,
+        "sessionId": card.session_id,
+        "archived": card.archived,
+        "updatedAt": card.updated_at,
+    })
+}
+
+fn read_value(conn: &mut Connection, id: &str) -> Result<Value, String> {
+    validate_id(id, "idea")?;
+    let state = load_state(conn)?;
+    let (board, list, card) =
+        locate(&state, id).ok_or_else(|| "This idea no longer exists.".to_string())?;
+    let mut row = card_row(board, list, card);
+    row["description"] = json!(card.description);
+    row["tasks"] = json!(card.tasks);
+    row["createdAt"] = json!(card.created_at);
+    Ok(row)
+}
+
+fn list_cards(state: &IdeasState, input: &AgentListInput) -> Result<Value, String> {
+    let boards: Vec<&IdeaBoard> = match input.board.as_deref() {
+        Some(name) => vec![find_board(state, Some(name))?],
+        None => state.boards.iter().collect(),
+    };
+    let archived = input.archived.unwrap_or(false);
+    let limit = input
+        .limit
+        .unwrap_or(AGENT_LIST_DEFAULT)
+        .clamp(1, AGENT_LIST_MAX);
+    fn wanted(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+    let mut rows = Vec::new();
+    let mut total = 0;
+    for board in boards {
+        let lists: Vec<&IdeaList> = match wanted(&input.list) {
+            Some(name) => vec![find_list(board, Some(name))?],
+            None => board.lists.iter().collect(),
+        };
+        for list in lists {
+            for card in &list.cards {
+                if card.archived != archived {
+                    continue;
+                }
+                if let Some(label) = wanted(&input.label) {
+                    if !board.labels.iter().any(|l| {
+                        (l.id == label || same_name(&l.name, label))
+                            && card.label_ids.contains(&l.id)
+                    }) {
+                        continue;
+                    }
+                }
+                if let Some(project) = wanted(&input.project) {
+                    let matches = card.project.as_deref().is_some_and(|p| {
+                        p == project
+                            || same_name(crate::semantic_index::last_path_segment(p), project)
+                    });
+                    if !matches {
+                        continue;
+                    }
+                }
+                if let Some(irgat) = wanted(&input.irgat) {
+                    if card.assigned_irgat_id.as_deref() != Some(irgat) {
+                        continue;
+                    }
+                }
+                total += 1;
+                if rows.len() < limit {
+                    rows.push(card_row(board, list, card));
+                }
+            }
+        }
+    }
+    Ok(json!({ "cards": rows, "total": total }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,8 +2166,7 @@ mod tests {
             description: String::new(),
             label_ids: Vec::new(),
             project: None,
-            tasks: Vec::new(),
-            due_at: None,
+            ..Default::default()
         }
     }
 
@@ -1414,11 +2264,11 @@ mod tests {
             color: "teal".into(),
         };
         assert_eq!(
-            save_label(&conn, &board.id, &label, 1).unwrap().name,
+            save_label(&mut conn, &board.id, &label, 1).unwrap().name,
             "side project"
         );
         assert!(save_label(
-            &conn,
+            &mut conn,
             &board.id,
             &IdeaLabel {
                 color: "neon".into(),
@@ -1429,7 +2279,7 @@ mod tests {
         .is_err());
         create_card(&mut conn, &inbox, &input("a", "Idea"), None, 1).unwrap();
         let card = update_card(
-            &conn,
+            &mut conn,
             &IdeaCardInput {
                 label_ids: vec!["l1".into(), "ghost".into(), "l1".into()],
                 project: Some("/work/irgatos/".into()),
@@ -1468,7 +2318,7 @@ mod tests {
         let mut conn = store.lock_conn().unwrap();
         let board = first_board(&mut conn);
         save_label(
-            &conn,
+            &mut conn,
             &board.id,
             &IdeaLabel {
                 id: "l1".into(),
@@ -1551,6 +2401,12 @@ mod tests {
             due_at: None,
             created_at: 0,
             updated_at: 0,
+            source_type: None,
+            source_url: None,
+            source_author: None,
+            assigned_irgat_id: None,
+            session_id: None,
+            archived: false,
         };
         let text = card_text(&card, &HashMap::new());
         (card, text)
@@ -1598,7 +2454,7 @@ mod tests {
         let mut conn = store.lock_conn().unwrap();
         let board = first_board(&mut conn);
         save_label(
-            &conn,
+            &mut conn,
             &board.id,
             &IdeaLabel {
                 id: "l1".into(),
@@ -1632,5 +2488,235 @@ mod tests {
             docs[0].1,
             "Summaries\n\nRead replies aloud\n\ntry Kahya\n\nLabels: voice\nProject: irgatos"
         );
+    }
+
+    #[test]
+    fn older_databases_gain_the_new_card_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE idea_cards (id TEXT PRIMARY KEY, list_id TEXT NOT NULL,
+               title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+               label_ids_json TEXT NOT NULL DEFAULT '[]', project TEXT,
+               tasks_json TEXT NOT NULL DEFAULT '[]', due_at INTEGER,
+               position INTEGER NOT NULL, created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL);
+             INSERT INTO idea_cards (id, list_id, title, position, created_at, updated_at)
+               VALUES ('old', 'l', 'Old idea', 0, 1, 1);",
+        )
+        .unwrap();
+        ensure_tables(&conn).unwrap();
+        ensure_tables(&conn).unwrap();
+        let card = get_card(&conn, "old").unwrap();
+        assert!(!card.archived);
+        assert_eq!(card.source_type, None);
+    }
+
+    #[test]
+    fn provenance_and_links_are_kept_cleared_and_checked() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let board = first_board(&mut conn);
+        let inbox = board.lists[0].id.clone();
+        create_card(
+            &mut conn,
+            &inbox,
+            &IdeaCardInput {
+                source_type: Some("Feed".into()),
+                source_url: Some("https://example.com/post".into()),
+                source_author: Some("  Ada  ".into()),
+                ..input("a", "Idea")
+            },
+            None,
+            1,
+        )
+        .unwrap();
+        let card = get_card(&conn, "a").unwrap();
+        assert_eq!(card.source_type.as_deref(), Some("feed"));
+        assert_eq!(card.source_author.as_deref(), Some("Ada"));
+        // An update that leaves the links out keeps them.
+        let card = update_card(
+            &mut conn,
+            &IdeaCardInput {
+                assigned_irgat_id: Some("infra".into()),
+                session_id: Some("s-1".into()),
+                ..input("a", "Renamed")
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(card.source_url.as_deref(), Some("https://example.com/post"));
+        assert_eq!(card.assigned_irgat_id.as_deref(), Some("infra"));
+        let card = update_card(
+            &mut conn,
+            &IdeaCardInput {
+                source_url: Some(String::new()),
+                archived: Some(true),
+                ..input("a", "Renamed")
+            },
+            3,
+        )
+        .unwrap();
+        assert_eq!(card.source_url, None);
+        assert!(card.archived);
+        for bad in [
+            IdeaCardInput {
+                source_url: Some("javascript:alert(1)".into()),
+                ..input("a", "x")
+            },
+            IdeaCardInput {
+                source_type: Some("rumor".into()),
+                ..input("a", "x")
+            },
+            IdeaCardInput {
+                session_id: Some("../etc".into()),
+                ..input("a", "x")
+            },
+        ] {
+            assert!(update_card(&mut conn, &bad, 4).is_err());
+        }
+        assert_eq!(get_card(&conn, "a").unwrap().title, "Renamed");
+    }
+
+    #[test]
+    fn moving_reports_a_board_change() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let board = first_board(&mut conn);
+        create_card(&mut conn, &board.lists[0].id, &input("a", "Idea"), None, 1).unwrap();
+        assert!(!move_card(&mut conn, "a", &board.lists[1].id, 0, 2).unwrap());
+        create_board(&mut conn, "b2", "Other", 3).unwrap();
+        let other = load_state(&mut conn)
+            .unwrap()
+            .boards
+            .into_iter()
+            .find(|b| b.id == "b2")
+            .unwrap();
+        assert!(move_card(&mut conn, "a", &other.lists[0].id, 0, 4).unwrap());
+    }
+
+    #[test]
+    fn single_letter_terms_match_whole_words_only() {
+        let cards = vec![
+            searchable("a", "Post to X", ""),
+            searchable("b", "Xylophone", ""),
+        ];
+        let ranked = word_ranking(&cards, "X");
+        assert_eq!(
+            ranked.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
+        // Repeated words count once, wherever they are.
+        let twice = word_ranking(&cards, "post x post");
+        assert_eq!(twice.len(), 1);
+    }
+
+    #[test]
+    fn meaning_matches_far_below_the_best_one_are_dropped() {
+        let cards = vec![
+            searchable("a", "One", ""),
+            searchable("b", "Two", ""),
+            searchable("c", "Three", ""),
+        ];
+        let meaning = vec![
+            ("a".to_string(), 0.9f32),
+            ("b".to_string(), 0.8),
+            ("c".to_string(), 0.5),
+        ];
+        let hits = fuse(&cards, &[], &meaning, 10);
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.card_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    fn agent(conn: &mut Connection, action: &str, input: Value) -> (Value, bool) {
+        agent_dispatch(conn, "sess-1", "req-1", action, &input, 10).unwrap()
+    }
+
+    #[test]
+    fn agents_file_ideas_once_per_request_and_keep_them() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let (boards, changed) = agent(&mut conn, "ideas.boards", json!({}));
+        assert!(!changed);
+        assert_eq!(boards["boards"][0]["lists"][0]["title"], "Inbox");
+
+        let add = json!({
+            "title": "Dark mode for mail",
+            "description": "Seen on the feed",
+            "list": "exploring",
+            "labels": ["UI", "ui"],
+            "tasks": ["sketch", {"text": "ask", "done": true}],
+            "sourceType": "feed",
+            "sourceUrl": "https://news.example/item",
+            "assignedIrgatId": "asistan",
+            "requestId": "triage-7",
+        });
+        let (card, changed) = agent(&mut conn, "ideas.add", add.clone());
+        assert!(changed);
+        assert_eq!(card["list"]["title"], "Exploring");
+        assert_eq!(card["labels"], json!(["UI"]));
+        assert_eq!(card["sourceType"], "feed");
+        assert_eq!(card["tasks"].as_array().unwrap().len(), 2);
+        let (again, changed) = agent(&mut conn, "ideas.add", add);
+        assert!(!changed);
+        assert_eq!(again["id"], card["id"]);
+        let id = card["id"].as_str().unwrap().to_string();
+
+        let (listed, _) = agent(
+            &mut conn,
+            "ideas.list",
+            json!({"label": "ui", "irgat": "asistan"}),
+        );
+        assert_eq!(listed["total"], 1);
+        let (none, _) = agent(&mut conn, "ideas.list", json!({"irgat": "infra"}));
+        assert_eq!(none["total"], 0);
+
+        let (updated, changed) = agent(
+            &mut conn,
+            "ideas.update",
+            json!({"id": id, "title": "Dark mode", "sessionId": "chat-9"}),
+        );
+        assert!(changed);
+        assert_eq!(updated["title"], "Dark mode");
+        assert_eq!(updated["sessionId"], "chat-9");
+        assert_eq!(updated["description"], "Seen on the feed");
+        assert_eq!(updated["labels"], json!(["UI"]));
+
+        let (moved, _) = agent(&mut conn, "ideas.move", json!({"id": id, "list": "Parked"}));
+        assert_eq!(moved["list"]["title"], "Parked");
+        assert!(agent_dispatch(&mut conn, "s", "r", "ideas.move", &json!({"id": id}), 11).is_err());
+
+        let (archived, _) = agent(&mut conn, "ideas.archive", json!({"id": id}));
+        assert_eq!(archived["archived"], true);
+        let (shown, _) = agent(&mut conn, "ideas.list", json!({}));
+        assert_eq!(shown["total"], 0);
+        let (hidden, _) = agent(&mut conn, "ideas.list", json!({"archived": true}));
+        assert_eq!(hidden["total"], 1);
+        let (restored, _) = agent(
+            &mut conn,
+            "ideas.archive",
+            json!({"cardId": id, "archived": false}),
+        );
+        assert_eq!(restored["archived"], false);
+
+        let (read, _) = agent(&mut conn, "ideas.read", json!({"id": id}));
+        assert_eq!(read["sourceUrl"], "https://news.example/item");
+        assert!(agent_dispatch(
+            &mut conn,
+            "s",
+            "r",
+            "ideas.add",
+            &json!({"title": "x", "nope": 1}),
+            12
+        )
+        .is_err());
+        assert!(agent_dispatch(
+            &mut conn,
+            "s",
+            "r",
+            "ideas.add",
+            &json!({"title": "  "}),
+            12
+        )
+        .is_err());
     }
 }
