@@ -167,12 +167,14 @@ import {
   writeAgentFile,
 } from "../../features/irgats/model/irgatFiles";
 import {
-  habitRunIrgat,
+  hiddenRunIrgat,
   isHabitRun,
+  isHiddenRun,
   isReadOnlyHabitRun,
   loadHabits,
   updateHabits,
 } from "../../features/irgats/model/irgatHabits";
+import { isGroupSeat } from "../../features/irgats/model/irgatGroupSeats";
 import { ensureIrgatSession } from "../../features/irgats/model/irgatWorkspace";
 import { NOTES_CHANGED_EVENT, upsertNote } from "../../features/notes";
 import {
@@ -607,7 +609,7 @@ export async function handleControlRequest(
     return previous.promise;
   }
   const sourceIrgat =
-    irgatForSession(source.id) ?? findIrgat(habitRunIrgat(source.id) ?? "");
+    irgatForSession(source.id) ?? findIrgat(hiddenRunIrgat(source.id) ?? "");
   const canAccessProject = (cwd: string) =>
     canAccessAgentAppProject(source, cwd, sourceIrgat?.projects);
   const sourceTurn = turnGen.current.get(source.id) ?? 0;
@@ -844,7 +846,7 @@ export async function handleControlRequest(
         for (const session of sessionsRef.current) {
           if (
             session.orchestrationLeadId ||
-            isHabitRun(session.id) ||
+            isHiddenRun(session.id) ||
             !sameProjectPath(session.cwd, cwd)
           )
             continue;
@@ -1014,7 +1016,7 @@ export async function handleControlRequest(
           target.orchestrationLeadId ||
           !canAccessProject(target.cwd) ||
           isIrgatSession(id) ||
-          isHabitRun(id)
+          isHiddenRun(id)
         )
           throw new Error("Session is unavailable in this project");
         await flushSync(() => stopSessionRef.current(id));
@@ -1033,7 +1035,7 @@ export async function handleControlRequest(
           target.orchestrationLeadId ||
           !canAccessProject(target.cwd) ||
           isIrgatSession(id) ||
-          isHabitRun(id)
+          isHiddenRun(id)
         )
           throw new Error("Session is unavailable in this project");
         const removed = await removeSessionRef.current(id, mode, true, "cli");
@@ -1084,7 +1086,7 @@ export async function handleControlRequest(
           session.id === sessionId ? updated : session,
         );
         setSessions(sessionsRef.current);
-        if (!isHabitRun(sessionId)) await upsertSession(updated);
+        if (!isHiddenRun(sessionId)) await upsertSession(updated);
       },
       postCard: (sessionId, card) => {
         const latest = sessionsRef.current.find(
@@ -1109,8 +1111,9 @@ export async function handleControlRequest(
           session.id === sessionId ? updated : session,
         );
         setSessions(sessionsRef.current);
-        // A habit run's cards go out with its report; the run is not kept.
-        if (!isHabitRun(sessionId)) persistSession(updated);
+        // A habit run's cards go out with its report and a group seat's with
+        // its room message; neither run is kept.
+        if (!isHiddenRun(sessionId)) persistSession(updated);
       },
       isIrgat: (id) => isIrgatSession(id),
       irgats: () =>
@@ -1276,9 +1279,10 @@ export async function handleControlRequest(
         persistSession(updated);
       },
       isHabitRun: (id) => isHabitRun(id),
+      isGroupSeat: (id) => isGroupSeat(id),
       isReadOnlyRun: (id) => isReadOnlyHabitRun(id),
       irgatOf: (id) => {
-        const irgat = irgatForSession(id) ?? findIrgat(habitRunIrgat(id) ?? "");
+        const irgat = irgatForSession(id) ?? findIrgat(hiddenRunIrgat(id) ?? "");
         return (
           irgat && {
             id: irgat.id,

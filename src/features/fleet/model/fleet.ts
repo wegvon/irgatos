@@ -29,6 +29,7 @@ import {
   type DecisionDeferral,
 } from "../../notifications/model/decisionDeferrals";
 import { decisionKey } from "../../notifications/model/decisionUrgency";
+import { isGroupSeat } from "../../irgats/model/irgatGroupSeats";
 
 /** Attention list order: what blocks on the user first. */
 export const FLEET_BUCKETS = [
@@ -381,6 +382,25 @@ function lastTurnArtifacts(blocks: readonly Block[], start: number): number {
   return count;
 }
 
+/**
+ * A group room's hidden seat that waits on the user (an approval or a
+ * question): the room is frozen until they answer, so it shows like any
+ * session that needs them.
+ */
+export function waitsInGroupRoom(session: Session): boolean {
+  return (
+    !!session.ephemeral &&
+    isGroupSeat(session.id) &&
+    fleetRequests(session).length > 0
+  );
+}
+
+/** Left out of Fleet: an Inbox ask, and hidden runs other than a waiting seat. */
+export function hiddenFromFleet(session: Session): boolean {
+  if (session.inboxAsk) return true;
+  return !!session.ephemeral && !waitsInGroupRoom(session);
+}
+
 /** Sessions worth listing: not a habit's hidden run, an Inbox ask, or a blank tab. */
 function listed(session: Session): boolean {
   if (session.ephemeral || session.inboxAsk) return false;
@@ -550,7 +570,7 @@ export function countNeedsYou(
 ): number {
   let count = 0;
   for (const session of sessions) {
-    if (session.ephemeral || session.inboxAsk) continue;
+    if (hiddenFromFleet(session)) continue;
     const requests = fleetRequests(session);
     if (requests.length && !snoozedRequests(session.id, requests, deferrals, now)) count += 1;
   }

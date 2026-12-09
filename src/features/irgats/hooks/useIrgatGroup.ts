@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { irgatLook, irgatsView, subscribeIrgats } from "../model/irgat";
 import { loadIrgatFiles, subscribeIrgatFiles } from "../model/irgatFiles";
-import { soulRole } from "../model/irgatGroupContext";
+import { cacheSoulRole } from "../model/irgatGroupContext";
 import type { GroupRunState, IrgatGroupRunner } from "../model/irgatGroupRunner";
 import {
   groupMembers,
@@ -62,7 +62,7 @@ function useMemberRoles(groupId: string, groups: readonly IrgatGroup[]) {
     void Promise.all(
       ids.map((id) =>
         loadIrgatFiles(id)
-          .then((files) => [id, soulRole(files.soul)] as const)
+          .then((files) => [id, cacheSoulRole(id, files.soul)] as const)
           .catch(() => [id, undefined] as const),
       ),
     ).then((entries) => {
@@ -102,5 +102,18 @@ export function useIrgatGroupRun(
 export function useActiveIrgatGroups(runner: IrgatGroupRunner): ReadonlySet<string> {
   useSyncExternalStore(runner.subscribe, runner.snapshot);
   const key = runner.activeGroups().sort().join("|");
+  return useMemo(() => new Set(key ? key.split("|") : []), [key]);
+}
+
+/** Rooms whose speaker waits on the user, for the rail's amber dot. */
+export function useWaitingIrgatGroups(
+  runner: IrgatGroupRunner,
+): ReadonlySet<string> {
+  useSyncExternalStore(runner.subscribe, runner.snapshot);
+  const key = runner
+    .activeGroups()
+    .filter((groupId) => runner.state(groupId).hold?.kind === "blocked")
+    .sort()
+    .join("|");
   return useMemo(() => new Set(key ? key.split("|") : []), [key]);
 }

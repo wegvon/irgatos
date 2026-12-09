@@ -1549,6 +1549,17 @@ fn record_session_access(
     record_access(dir, [(session_id.to_string(), policy)])
 }
 
+/// Forgets one chat's policy, for a chat that is gone. A session with no
+/// entry leaves the file untouched.
+fn remove_session_access(dir: &Path, session_id: &str) -> Result<(), String> {
+    let _guard = ACCESS.lock().map_err(|error| error.to_string())?;
+    let mut access = load_access(dir)?;
+    if access.remove(session_id.trim()).is_none() {
+        return Ok(());
+    }
+    crate::state_file::write_json_atomic(&access_path(dir), &access, false)
+}
+
 /// `entries`: every session an Irgat owns, with the mailboxes it may reach.
 /// The page calls this when its roster changes, so the policy Rust enforces
 /// is always the one the user last saw.
@@ -1571,6 +1582,12 @@ pub async fn mail_set_session_access(
         record_session_access(dir, &session_id, policy)
     })
     .await
+}
+
+/// Drops one session's policy, when its chat is deleted.
+#[tauri::command]
+pub async fn mail_remove_session_access(app: AppHandle, session_id: String) -> Result<(), String> {
+    blocking(app, move |dir| remove_session_access(dir, &session_id)).await
 }
 
 fn now_millis() -> u64 {
@@ -3216,6 +3233,34 @@ mod tests {
         // A session id that names nothing is not stored.
         record_session_access(dir.path(), "  ", policy("none", &[])).unwrap();
         assert_eq!(load_access(dir.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mail_remove_session_access_drops_only_that_session() {
+        let dir = tempfile::tempdir().unwrap();
+        // Removing from a folder with no file is a no-op that writes nothing.
+        remove_session_access(dir.path(), "chat-1").unwrap();
+        assert!(!dir.path().join(ACCESS_FILE).exists());
+        record_access(
+            dir.path(),
+            [
+                ("chat-1".to_string(), policy("none", &[])),
+                ("chat-2".to_string(), policy("selected", &["a@b"])),
+            ],
+        )
+        .unwrap();
+        remove_session_access(dir.path(), "chat-1").unwrap();
+        let saved = load_access(dir.path()).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved["chat-2"].accounts, ["a@b"]);
+        // The removed chat falls back to every mailbox, like a new chat.
+        assert_eq!(
+            access_of(dir.path(), "chat-1").unwrap(),
+            MailAccessPolicy::all()
+        );
+        // An absent session is a no-op.
+        remove_session_access(dir.path(), "chat-9").unwrap();
+        assert_eq!(load_access(dir.path()).unwrap().len(), 1);
     }
 
     #[test]

@@ -7,6 +7,8 @@ import {
   fleetEntry,
   fleetRequests,
   filterFleet,
+  hiddenFromFleet,
+  waitsInGroupRoom,
 } from "./fleet";
 import { newSession, type Block, type Session } from "../../sessions/model/session";
 import type { UserQuestionPrompt } from "../../sessions/model/userQuestion";
@@ -312,5 +314,33 @@ describe("buildFleet", () => {
     expect(ids("web")).toEqual(["b", "c"]);
     expect(ids("  ")).toEqual(["a", "b", "c"]);
     expect(filterFleet(fleet, "stripe")).toMatchObject({ total: 1, needsYouCount: 2 });
+  });
+});
+
+describe("group seats waiting on the user", () => {
+  it("count in Needs you while a habit's hidden run does not", async () => {
+    const { markGroupSeat, unmarkGroupSeat } = await import(
+      "../../irgats/model/irgatGroupSeats"
+    );
+    const ask: Block = {
+      id: "ask",
+      role: "tool",
+      text: "Run a command",
+      tool: { kind: "execute", status: "pending", preview: { kind: "shell", query: "df -h" } },
+      approval: { requestId: 7 },
+    };
+    const seat: Session = { ...newSession("claude", "/w"), id: "seat-1", ephemeral: true, blocks: [ask] };
+    const habit: Session = { ...newSession("claude", "/w"), id: "habit-1", ephemeral: true, blocks: [ask] };
+    markGroupSeat("seat-1", { groupId: "g", irgatId: "i" });
+    try {
+      expect(waitsInGroupRoom(seat)).toBe(true);
+      expect(waitsInGroupRoom(habit)).toBe(false);
+      expect(hiddenFromFleet(seat)).toBe(false);
+      expect(hiddenFromFleet({ ...seat, blocks: [] })).toBe(true);
+      expect(countNeedsYou([seat, habit])).toBe(1);
+    } finally {
+      unmarkGroupSeat("seat-1");
+    }
+    expect(countNeedsYou([seat, habit])).toBe(0);
   });
 });

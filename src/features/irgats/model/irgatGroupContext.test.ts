@@ -3,6 +3,7 @@ import {
   cleanGroupReply,
   groupRoomBlock,
   groupTurnPrompt,
+  placeGroupTurnContext,
   soulRole,
   speakerLabel,
   transcriptLine,
@@ -207,4 +208,31 @@ it("strips a label the model echoed back", () => {
   expect(cleanGroupReply("[Irgat: Security (you)] Rotate keys.", "Security")).toBe("Rotate keys.");
   expect(cleanGroupReply("  [irgat: Security]  ok", "Security")).toBe("ok");
   expect(cleanGroupReply("[Irgat: Architect] said x", "Security")).toBe("[Irgat: Architect] said x");
+});
+
+describe("app context on a seat's turn", () => {
+  it("goes before <your_turn>, so the turn still ends on what is asked", () => {
+    const text = "/operator <irgat_context>who</irgat_context>\n\n[User] hi\n\n<your_turn>\nAnswer.\n</your_turn>";
+    const placed = placeGroupTurnContext(text, ["<recall>past</recall>", "<irgat_app>cli</irgat_app>"]);
+    expect(placed.indexOf("<recall>")).toBeLessThan(placed.indexOf("<your_turn>"));
+    expect(placed.trimEnd().endsWith("</your_turn>")).toBe(true);
+    expect(placeGroupTurnContext(text, [])).toBe(text);
+    expect(placeGroupTurnContext("plain", ["<x/>"])).toBe("plain\n\n<x/>");
+  });
+
+  it("hands a member group rules instead of the ones for working alone", () => {
+    const prompt = groupTurnPrompt({
+      room: "Ops",
+      self: roster[0],
+      look: look("Architect"),
+      files: files("You design systems."),
+      roster,
+      messages: [msg({ role: "user", text: "hi" })],
+      reason: { kind: "round", messageId: `m${at}` },
+    });
+    expect(prompt).toContain("<group_session_rules>");
+    expect(prompt).not.toContain("<session_delegation_rules>");
+    expect(prompt).not.toContain("<session_completion_rules>");
+    expect(prompt).toContain("<irgat_messaging_rules>");
+  });
 });

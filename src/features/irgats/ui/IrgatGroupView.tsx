@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,6 +26,9 @@ import { AgentMarkdown } from "../../sessions/ui/AgentMarkdown";
 import { AttachmentChip } from "../../sessions/ui/AttachmentChip";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { QuestionForm } from "../../sessions/ui/QuestionForm";
+import { sessionApprovalBrief } from "../../sessions/model/approvalBrief";
+import { ArtifactCard } from "../../artifacts/ui/ArtifactCard";
+import { IrgatChatCards } from "./IrgatChatCards";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import {
   useIrgatGroup,
@@ -45,7 +49,9 @@ import {
 } from "../model/irgatGroupRunner";
 import {
   addIrgatGroupMember,
+  clearIrgatGroupMessages,
   irgatGroupViewKey,
+  renameIrgatGroup,
   MIN_GROUP_MEMBERS,
   removeIrgatGroupMember,
   updateIrgatGroup,
@@ -80,6 +86,8 @@ type Props = {
   ) => void;
   onQuestionInteraction?: (seatId: string, requestId: number) => void;
   onOpenFile?: OpenFileFn;
+  /** Opens a document or visual a member saved, beside that member's chat. */
+  onOpenArtifact?: (irgatId: string, artifactId: string) => void;
 };
 
 const CHIP =
@@ -131,6 +139,7 @@ export function IrgatGroupView({
   onQuestionReply,
   onQuestionInteraction,
   onOpenFile,
+  onOpenArtifact,
 }: Props) {
   const { group, name, members } = useIrgatGroup(groupId);
   const messages = useIrgatGroupMessages(groupId);
@@ -141,8 +150,16 @@ export function IrgatGroupView({
   );
   const [adhdNote, setAdhdNote] = useState<string | null>(null);
   const mode = group?.mode ?? "round";
-  const [picked, setPicked] = useState<string[] | null>(null);
+  // A pick belongs to the mode it was made in: switching modes starts over.
+  const [pick, setPick] = useState<{ mode: IrgatGroupMode; ids: string[] } | null>(
+    null,
+  );
+  const picked = pick?.mode === mode ? pick.ids : null;
+  const setPicked = (ids: string[] | null) =>
+    setPick(ids ? { mode, ids } : null);
   const memberIds = members.map((member) => member.id).join("|");
+  // Routing reads each member's role; have them before the first message.
+  useEffect(() => void runner.warm(groupId), [runner, groupId, memberIds]);
   const effectivePicked = useMemo(
     () =>
       (picked ?? defaultPicked(mode, members)).filter((id) =>
@@ -226,6 +243,9 @@ export function IrgatGroupView({
       className="flex h-full min-h-0 flex-col font-sans"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !busy || event.defaultPrevented) return;
+        // Escape while typing is the composer's: it stops only an empty one.
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("textarea, input, [contenteditable='true']")) return;
         event.preventDefault();
         void runner.stop(groupId);
       }}
@@ -237,6 +257,7 @@ export function IrgatGroupView({
         mode={mode}
         autoHandoff={group.autoHandoff}
         busy={busy}
+        hasMessages={messages.length > 0}
       />
       <div
         ref={scroller}
@@ -292,6 +313,7 @@ export function IrgatGroupView({
                   : undefined
               }
               onOpenFile={onOpenFile}
+              onOpenArtifact={onOpenArtifact}
             />
           ))}
           {run.speaking ? (
@@ -355,6 +377,7 @@ export function IrgatGroupView({
           voiceEnabled={visible}
           hotkeys={visible}
           busy={busy}
+          onStop={() => void runner.stop(groupId)}
           voiceReply={
             lastReply && !busy ? { id: lastReply.id, text: lastReply.text } : null
           }
@@ -400,6 +423,7 @@ function GroupHeader({
   mode,
   autoHandoff,
   busy,
+  hasMessages,
 }: {
   groupId: string;
   name: string;
@@ -407,8 +431,11 @@ function GroupHeader({
   mode: IrgatGroupMode;
   autoHandoff: boolean;
   busy: boolean;
+  hasMessages: boolean;
 }) {
   const [adding, setAdding] = useState<HTMLButtonElement | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const candidates = adding
     ? listIrgats().filter((irgat) => !members.some((m) => m.id === irgat.id))
     : [];
@@ -419,9 +446,40 @@ function GroupHeader({
     >
       <div className="flex min-w-0 items-center gap-2">
         <GroupMascots members={members} size="size-5" />
-        <h2 className="min-w-0 truncate text-[13px] font-medium text-content">
-          {name}
-        </h2>
+        {renaming ? (
+          <input
+            autoFocus
+            aria-label="Group name"
+            defaultValue={name}
+            maxLength={60}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={(event) => {
+              renameIrgatGroup(groupId, event.currentTarget.value);
+              setRenaming(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                event.currentTarget.value = name;
+                setRenaming(false);
+              }
+            }}
+            className="h-6 min-w-0 rounded-md border border-content/15 bg-transparent px-1.5 text-[13px] font-medium text-content outline-none focus:border-accent/50"
+          />
+        ) : (
+          <h2 className="min-w-0 truncate text-[13px] font-medium text-content">
+            <button
+              type="button"
+              title="Rename this group"
+              onClick={() => setRenaming(true)}
+              className="max-w-full truncate rounded px-0.5 text-left hover:bg-content/8"
+            >
+              {name}
+            </button>
+          </h2>
+        )}
         <span className="shrink-0 text-[11.5px] text-content/45">
           {members.length} Irgats
         </span>
@@ -467,6 +525,41 @@ function GroupHeader({
           >
             Follow-ups {autoHandoff ? "on" : "off"}
           </button>
+          {hasMessages ? (
+            clearing ? (
+              <span className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  data-confirm-clear
+                  onClick={() => {
+                    clearIrgatGroupMessages(groupId);
+                    setClearing(false);
+                  }}
+                  className="h-6 rounded-md px-2 text-[11.5px] text-red-500 hover:bg-red-500/10"
+                >
+                  Clear everything said
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearing(false)}
+                  className="h-6 rounded-md px-2 text-[11.5px] text-content/55 hover:bg-content/8 hover:text-content"
+                >
+                  Keep
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-clear-chat
+                disabled={busy}
+                title={busy ? "Wait for the replies to finish" : "Clear this group's chat"}
+                onClick={() => setClearing(true)}
+                className="h-6 rounded-md px-2 text-[11.5px] text-content/55 hover:bg-content/8 hover:text-content disabled:opacity-40"
+              >
+                Clear chat
+              </button>
+            )
+          ) : null}
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -635,6 +728,7 @@ function GroupMessageRow({
   onAsk,
   onRetry,
   onOpenFile,
+  onOpenArtifact,
 }: {
   message: IrgatGroupMessage;
   member?: GroupMemberView;
@@ -645,6 +739,7 @@ function GroupMessageRow({
   onAsk: (irgatId: string, kind: "handoff" | "review") => void;
   onRetry?: () => void;
   onOpenFile?: OpenFileFn;
+  onOpenArtifact?: Props["onOpenArtifact"];
 }) {
   if (message.role === "user") {
     return (
@@ -740,6 +835,35 @@ function GroupMessageRow({
         )}
         {message.error ? (
           <p className="mt-1 text-[11px] text-content/45">{message.error}</p>
+        ) : null}
+        {message.activity ? (
+          <p data-group-activity className="mt-1 text-[11px] text-content/40">
+            {message.activity}
+          </p>
+        ) : null}
+        {message.artifactCards?.length ? (
+          <div data-artifact-results className="mt-2 flex flex-col gap-2">
+            {message.artifactCards.map((card) => (
+              <ArtifactCard
+                key={card.id}
+                card={card}
+                onOpen={
+                  onOpenArtifact && message.irgatId
+                    ? (id) => onOpenArtifact(message.irgatId!, id)
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        ) : null}
+        {message.irgatCards?.length ? (
+          <div className="-mx-4">
+            <IrgatChatCards
+              cards={message.irgatCards}
+              turnId={message.id}
+              irgatId={message.irgatId}
+            />
+          </div>
         ) : null}
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
           {handoffs.map((target) => (
@@ -924,19 +1048,41 @@ function LiveReply({
       <div className="pl-6.5">
         {text ? (
           <AgentMarkdown text={text} streaming onOpenFile={onOpenFile} />
-        ) : (
-          <Shimmer as="p" duration={1.4} className="text-[12.5px] text-content/55">
+        ) : null}
+        {/* What it is doing stays in view after its first words arrive. */}
+        {!approvals.length && !seat?.pendingQuestion ? (
+          <Shimmer
+            as="p"
+            duration={1.4}
+            className={`text-[12.5px] text-content/55 ${text ? "mt-1" : ""}`}
+          >
             {`${activity}…`}
           </Shimmer>
-        )}
-        {approvals.map((block) => (
+        ) : null}
+        {approvals.map((block) => {
+          const brief = seat ? sessionApprovalBrief(seat, block) : undefined;
+          return (
           <div
             key={block.id}
             data-group-approval
-            className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent/6 px-3 py-2 text-[12.5px]"
+            data-risk={brief?.risk}
+            className={`mt-2 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px] ${brief?.risk === "high" ? "border-red-400/40 bg-red-400/6" : "border-accent/30 bg-accent/6"}`}
           >
-            <span className="min-w-0 flex-1">
-              {name} asks to {block.tool?.title ?? block.text ?? "continue"}
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span>
+                {name} asks to{" "}
+                {brief?.what ?? block.tool?.title ?? (block.text || "continue")}
+              </span>
+              {brief ? (
+                <span className="text-[11.5px] text-content/60">
+                  {brief.impact} {brief.undo}
+                </span>
+              ) : null}
+              {brief?.technical ? (
+                <code className="mt-0.5 block max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-content/6 px-1.5 py-1 font-mono text-[11px] text-content/75">
+                  {brief.technical}
+                </code>
+              ) : null}
             </span>
             <button
               type="button"
@@ -953,7 +1099,8 @@ function LiveReply({
               Deny
             </button>
           </div>
-        ))}
+          );
+        })}
         {seat?.pendingQuestion ? (
           <div
             data-group-question

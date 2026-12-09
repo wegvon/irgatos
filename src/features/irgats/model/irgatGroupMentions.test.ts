@@ -79,3 +79,32 @@ describe("@mention speaker resolution", () => {
     expect(mentionSuggestions("zzz", members)).toEqual([]);
   });
 });
+
+describe("Turkish names and multi-word mentions", () => {
+  const room = [
+    { id: "sh", name: "Server Hop" },
+    { id: "server", name: "Server" },
+    { id: "ih", name: "İdeal Hosting" },
+    { id: "as", name: "Asistan" },
+    { id: "gu", name: "Güvenlik Işığı" },
+  ];
+
+  it("reads a name written whole, with a Turkish suffix after the apostrophe", () => {
+    expect(mentionedMembers("@Server Hop'a sor, disk doldu mu?", room)).toEqual(["sh"]);
+    expect(mentionedMembers("@Server Hop’un fikri?", room)).toEqual(["sh"]);
+    // The longest name wins, and a shorter one still stands alone.
+    expect(mentionedMembers("@Server bak", room)).toEqual(["server"]);
+  });
+
+  it("folds İ/I, ş, ğ, ü, ö and ç, whatever the case", () => {
+    expect(mentionedMembers("@ideal hosting faturası", room)).toEqual(["ih"]);
+    expect(mentionedMembers("@İDEALHOSTİNG bak", room)).toEqual(["ih"]);
+    expect(mentionedMembers("@guvenlik isigi ne diyor", room)).toEqual(["gu"]);
+    expect(mentionedMembers("@ASİSTAN'a yaz", room)).toEqual(["as"]);
+  });
+
+  it("suggests names the same folded way", () => {
+    expect(mentionSuggestions("ide", room).map((m) => m.id)).toEqual(["ih"]);
+    expect(mentionSuggestions("isi", room).map((m) => m.id)).toEqual(["gu"]);
+  });
+});

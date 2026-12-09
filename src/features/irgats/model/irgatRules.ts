@@ -4,9 +4,11 @@ import {
   findIrgat,
   irgatForSession,
   irgatThatStarted,
+  listIrgats,
   updateIrgat,
   type Irgat,
 } from "./irgat";
+import { groupSeatOf } from "./irgatGroupSeats";
 
 /**
  * What an Irgat may do when its agent asks before a step, per kind of step:
@@ -170,14 +172,17 @@ export function ruleDecision(
 
 /**
  * The Irgat whose rules cover a session: its own chats, and sessions it
- * started. Anything else follows the user's own approvals.
+ * started, and the seats it speaks from in a group room. Anything else
+ * follows the user's own approvals.
  */
 export function irgatRulesFor(
   session: Pick<Session, "id">,
   irgats?: readonly Irgat[],
 ): IrgatRules | undefined {
-  const irgat =
-    irgatForSession(session.id) ?? irgatThatStarted(session.id, irgats);
+  const seat = groupSeatOf(session.id);
+  const irgat = seat
+    ? (irgats ?? listIrgats()).find((entry) => entry.id === seat.irgatId)
+    : (irgatForSession(session.id) ?? irgatThatStarted(session.id, irgats));
   return irgat?.rules;
 }
 

@@ -410,6 +410,12 @@ export async function setSessionMailAccess(
   await invoke("mail_set_session_access", { sessionId, policy });
 }
 
+/** Forgets a session's policy: a group seat's, once its one turn is over. */
+export async function removeSessionMailAccess(sessionId: string): Promise<void> {
+  if (!inTauri()) return;
+  await invoke("mail_remove_session_access", { sessionId });
+}
+
 /** Whether this window runs inside Tauri, where the commands and events live. */
 const inTauri = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

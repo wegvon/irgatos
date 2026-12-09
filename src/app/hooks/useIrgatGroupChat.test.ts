@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createIrgat } from "../../features/irgats/model/irgat";
-import { habitRunIrgat, isHabitRun } from "../../features/irgats/model/irgatHabits";
+import {
+  habitRunIrgat,
+  hiddenRunIrgat,
+  isHabitRun,
+  isHiddenRun,
+} from "../../features/irgats/model/irgatHabits";
+import { groupSeatOf } from "../../features/irgats/model/irgatGroupSeats";
 import { newSession, type Session } from "../../features/sessions/model/session";
 import { groupRunnerHost, type IrgatGroupChatHost } from "./useIrgatGroupChat";
 
@@ -37,7 +43,10 @@ it("runs a member's turn in a hidden seat with the member's provider, model and 
   const { host, sessions } = appHost(own);
   const runner = groupRunnerHost(host);
 
-  const seat = await runner.openSeat(irgat.id, "Room · Architect");
+  const seat = await runner.openSeat(irgat.id, "Room · Architect", {
+    groupId: "g1",
+    query: "what broke?",
+  });
   expect(seat).toEqual({ seatId: sessions[0].id, harness: "codex", model: own.model });
   expect(sessions[0]).toMatchObject({
     harness: "codex",
@@ -48,8 +57,16 @@ it("runs a member's turn in a hidden seat with the member's provider, model and 
     ephemeral: true,
   });
   expect(sessions[0].id).not.toBe(own.id);
-  expect(isHabitRun(seat!.seatId)).toBe(true);
-  expect(habitRunIrgat(seat!.seatId)).toBe(irgat.id);
+  // A group seat, not a habit run: it acts as the Irgat with the user there.
+  expect(groupSeatOf(seat!.seatId)).toEqual({
+    groupId: "g1",
+    irgatId: irgat.id,
+    query: "what broke?",
+  });
+  expect(isHabitRun(seat!.seatId)).toBe(false);
+  expect(habitRunIrgat(seat!.seatId)).toBeUndefined();
+  expect(isHiddenRun(seat!.seatId)).toBe(true);
+  expect(hiddenRunIrgat(seat!.seatId)).toBe(irgat.id);
 
   sessions[0].blocks.push(
     { id: "u", role: "user", text: "prompt" },
@@ -59,14 +76,15 @@ it("runs a member's turn in a hidden seat with the member's provider, model and 
 
   await runner.close(seat!.seatId);
   expect(host.remove).toHaveBeenCalledWith(seat!.seatId);
-  expect(isHabitRun(seat!.seatId)).toBe(false);
+  expect(groupSeatOf(seat!.seatId)).toBeUndefined();
+  expect(isHiddenRun(seat!.seatId)).toBe(false);
   expect(sessions).toEqual([]);
 });
 
 it("has no seat for an Irgat that is gone or has no conversation", async () => {
   const irgat = createIrgat();
-  expect(await groupRunnerHost(appHost(undefined).host).openSeat(irgat.id, "x")).toBeUndefined();
+  expect(await groupRunnerHost(appHost(undefined).host).openSeat(irgat.id, "x", { groupId: "g", query: "" })).toBeUndefined();
   expect(
-    await groupRunnerHost(appHost(newSession()).host).openSeat("missing", "x"),
+    await groupRunnerHost(appHost(newSession()).host).openSeat("missing", "x", { groupId: "g", query: "" }),
   ).toBeUndefined();
 });

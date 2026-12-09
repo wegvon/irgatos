@@ -344,6 +344,11 @@ import {
   ingestIrgatTurn,
   recallForIrgatTurn,
 } from "../../features/irgats/model/memoryBear";
+import {
+  groupMemoryConversation,
+  groupSeatOf,
+} from "../../features/irgats/model/irgatGroupSeats";
+import { placeGroupTurnContext } from "../../features/irgats/model/irgatGroupContext";
 import { contextRatio } from "../../features/sessions/model/contextUsage";
 import {
   claimMacToolsHint,
@@ -352,8 +357,8 @@ import {
 } from "../../features/macTools/model/macTools";
 import {
   habitPostsContext,
-  habitRunIrgat,
-  isHabitRun,
+  hiddenRunIrgat,
+  isHiddenRun,
   unseenHabitPosts,
   takeRelayedApproval,
 } from "../../features/irgats/model/irgatHabits";
@@ -2048,7 +2053,9 @@ export function submitSessionTurn(
     }
     let buildSucceeded = false;
     // The Irgat whose MemoryBear memory this turn is written into once it settles.
-    let memoryBearIrgat: { id: string; name: string } | undefined;
+    let memoryBearIrgat:
+      | { id: string; name: string; conversationId: string; userText: string }
+      | undefined;
     try {
       const prepared = await prepareAttachments(attachments);
       // A Claude, Antigravity or Vibe chat runs in the desktop's local engine
@@ -2271,25 +2278,37 @@ export function submitSessionTurn(
       // is handed them once, and memory again only when it changes.
       const irgatRecord = irgat ? irgatForSession(sessionId) : undefined;
       const agentLook = irgatRecord ? irgatLook(irgatRecord) : undefined;
+      // A group seat speaks as its Irgat, so it recalls and remembers too:
+      // for the room's own words, not the wrapped prompt the seat is sent.
+      const groupSeat = groupSeatOf(sessionId);
+      const memoryOwner =
+        irgatRecord ?? (groupSeat ? findIrgat(groupSeat.irgatId) : undefined);
+      const memoryQuery = groupSeat ? (groupSeat.query ?? "") : promptText;
       // Long-term recall runs while the turn is put together; a slow or
       // offline MemoryBear costs at most its short timeout and adds nothing.
       const recallsMemory =
-        !!irgatRecord &&
-        !!agentLook &&
+        !!memoryOwner &&
         !rawCommand &&
         !proposalDraft &&
         !options?.internal &&
         !options?.irgatSessionCompletion;
       const memoryRecall =
-        recallsMemory && irgatRecord && agentLook
+        recallsMemory && memoryOwner
           ? recallForIrgatTurn({
-              irgatId: irgatRecord.id,
-              irgatName: agentLook.name,
-              query: promptText,
+              irgatId: memoryOwner.id,
+              irgatName: irgatLook(memoryOwner).name,
+              query: memoryQuery,
             })
           : Promise.resolve(null);
-      if (recallsMemory && irgatRecord && agentLook)
-        memoryBearIrgat = { id: irgatRecord.id, name: agentLook.name };
+      if (recallsMemory && memoryOwner)
+        memoryBearIrgat = {
+          id: memoryOwner.id,
+          name: irgatLook(memoryOwner).name,
+          conversationId: groupSeat
+            ? groupMemoryConversation(groupSeat.groupId)
+            : sessionId,
+          userText: memoryQuery,
+        };
       const agentFiles = irgatRecord
         ? await loadIrgatFiles(irgatRecord.id).catch(() => undefined)
         : undefined;
@@ -2465,6 +2484,8 @@ export function submitSessionTurn(
       // A Irgat reads who it is ahead of the message, so it never takes it
       // for something the user pasted. A command must stay first.
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
+      // A group seat's turn ends on what it is asked; the context goes before.
+      else if (groupSeat) sendText = placeGroupTurnContext(sendText, appContext);
       else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
       // Stopped while the turn was being put together (memory recall, files,
       // the browser page): it must not reach the provider at all.
@@ -2476,7 +2497,7 @@ export function submitSessionTurn(
       // Rust holds the mailboxes this chat may reach, for every turn: the
       // policy its Irgat has now, whatever changed since the last one.
       const mailOwner =
-        irgatRecord ?? findIrgat(habitRunIrgat(sessionId) ?? "");
+        irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
       if (mailOwner) {
         await setSessionMailAccess(sessionId, irgatMailAccess(mailOwner));
       }
@@ -2648,15 +2669,15 @@ export function submitSessionTurn(
         // A habit's hidden run speaks through its Irgat's chat instead,
         // and so does a session whose result its Irgat reports.
         const irgatReports = takeIrgatReport(sessionId);
-        if (finished && !isHabitRun(sessionId) && !irgatReports)
+        if (finished && !isHiddenRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
         // Remembered in the background; the next turn never waits on it.
         if (finished && memoryBearIrgat && controlOutcome.status === "completed")
           void ingestIrgatTurn({
             irgatId: memoryBearIrgat.id,
             irgatName: memoryBearIrgat.name,
-            sessionId,
-            userText: promptText,
+            sessionId: memoryBearIrgat.conversationId,
+            userText: memoryBearIrgat.userText,
             assistantText: lastAssistantTextInTurn(finished),
           });
       }, 0);
@@ -2725,7 +2746,7 @@ export function submitSessionTurn(
           remote: false,
           ephemeral: !!ended.ephemeral,
           inboxAsk: !!ended.inboxAsk,
-          habitRun: isHabitRun(sessionId),
+          habitRun: isHiddenRun(sessionId),
           managed: !!options?.managed,
           appRequest: !!options?.appRequestId,
           plan: intent === "plan",
@@ -2754,7 +2775,7 @@ export function submitSessionTurn(
         }
         const owner =
           irgatForSession(sessionId) ??
-          findIrgat(habitRunIrgat(sessionId) ?? "");
+          findIrgat(hiddenRunIrgat(sessionId) ?? "");
         // Who spent this turn, for each Irgat's share of the plan.
         recordUsage({
           at: Date.now(),
@@ -2782,7 +2803,7 @@ export function submitSessionTurn(
         ended &&
         controlOutcome.status === "completed" &&
         !ended.ephemeral &&
-        !isHabitRun(sessionId) &&
+        !isHiddenRun(sessionId) &&
         !options?.managed &&
         !options?.appRequestId &&
         isIrgatSession(sessionId)
@@ -4819,7 +4840,7 @@ export async function takeOverKeptSessionTurn(
         const finished = sessionsRef.current.find((s) => s.id === sessionId);
         const visible = sessionId === activeSessionIdRef.current;
         const irgatReports = takeIrgatReport(sessionId);
-        if (finished && !isHabitRun(sessionId) && !irgatReports)
+        if (finished && !isHiddenRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
       }, 0);
       notifyReviewChanged(sessionId);
@@ -4897,7 +4918,7 @@ export async function takeOverLocalEngineTurn(
       );
       window.setTimeout(() => {
         const finished = sessionsRef.current.find((s) => s.id === sessionId);
-        if (finished && !isHabitRun(sessionId))
+        if (finished && !isHiddenRun(sessionId))
           void announceSessionFinished(
             finished,
             sessionId === activeSessionIdRef.current,

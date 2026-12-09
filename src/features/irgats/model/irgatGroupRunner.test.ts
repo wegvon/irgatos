@@ -20,9 +20,11 @@ import {
 import {
   IrgatGroupRunner,
   MAX_FOLLOW_UPS_PER_ROUND,
+  seatExtras,
   seatReply,
   type IrgatGroupHost,
 } from "./irgatGroupRunner";
+import { removeIrgatGroup } from "./irgatGroups";
 
 let stored: Map<string, string>;
 beforeEach(() => {
@@ -40,13 +42,15 @@ type Script = (irgat: string, prompt: string) => string | ControlOutcome | Promi
 /** A host whose members answer from a script, recording every turn. */
 function fakeHost(byId: Map<string, string>, script: Script) {
   const turns: { irgat: string; prompt: string }[] = [];
+  const opened: { irgatId: string; groupId: string; query: string }[] = [];
   const replies = new Map<string, string>();
   const seats = new Map<string, string>();
   const closed: string[] = [];
   const stopped: string[] = [];
   let next = 0;
   const host: IrgatGroupHost = {
-    openSeat: async (irgatId) => {
+    openSeat: async (irgatId, _title, room) => {
+      opened.push({ irgatId, ...room });
       const seatId = `seat-${++next}`;
       seats.set(seatId, irgatId);
       return { seatId, harness: "claude", model: `model-${byId.get(irgatId)}` };
@@ -73,7 +77,7 @@ function fakeHost(byId: Map<string, string>, script: Script) {
     stop: async (seatId) => void stopped.push(seatId),
     close: async (seatId) => void closed.push(seatId),
   };
-  return { host, turns, closed, stopped };
+  return { host, turns, closed, stopped, opened };
 }
 
 function room(names: string[], change?: (g: IrgatGroup) => IrgatGroup) {
@@ -196,7 +200,7 @@ describe("@mentions", () => {
     expect(fake.turns.map((t) => t.irgat)).toEqual(["Frontend", "Architect"]);
   });
 
-  it("in a reply hand the mentioned member one follow-up, and no more", async () => {
+  it("in a reply hand the mentioned member a follow-up, and can hand it back once", async () => {
     const { group, byId, idOf } = room(["Architect", "Security", "Frontend"]);
     const fake = fakeHost(byId, (name) =>
       name === "Architect"
@@ -208,13 +212,26 @@ describe("@mentions", () => {
     const runner = new IrgatGroupRunner(() => fake.host);
     runner.send(group.id, "@Architect review", [], []);
     await runner.idle(group.id);
-    expect(fake.turns.map((t) => t.irgat)).toEqual(["Architect", "Security"]);
+    // Architect → Security → Architect, then the same hand-off again stops.
+    expect(fake.turns.map((t) => t.irgat)).toEqual(["Architect", "Security", "Architect"]);
     const messages = loadIrgatGroupMessages(group.id);
     expect(messages[1].handoffs).toEqual([idOf("Security")]);
     expect(messages[2].trigger).toEqual({ kind: "handoff", messageId: messages[1].id });
-    // Security's reply mentions Architect but a follow-up never hands off again.
-    expect(messages).toHaveLength(3);
+    expect(messages[3].trigger).toEqual({ kind: "handoff", messageId: messages[2].id });
+    expect(messages).toHaveLength(4);
+    expect(messages.slice(1).every((message) => message.round === messages[0].id)).toBe(true);
     expect(fake.turns[1].prompt).toContain("Architect addressed you");
+  });
+
+  it("stop an A → B → A → B ping-pong", async () => {
+    const { group, byId } = room(["Server Hop", "Infra"]);
+    const fake = fakeHost(byId, (name) =>
+      name === "Server Hop" ? "@Infra can you look?" : "@ServerHop done, back to you",
+    );
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "@ServerHop disk is full", [], []);
+    await runner.idle(group.id);
+    expect(fake.turns.map((t) => t.irgat)).toEqual(["Server Hop", "Infra", "Server Hop"]);
   });
 
   it("do not hand off to a member still waiting its turn this round", async () => {
@@ -250,7 +267,7 @@ describe("@mentions", () => {
     runner.send(group.id, "@Lead start", [], []);
     await runner.idle(group.id);
     expect(fake.turns).toHaveLength(1 + MAX_FOLLOW_UPS_PER_ROUND);
-    expect(fake.turns.map((t) => t.irgat)).toEqual(["Lead", "A", "B", "C"]);
+    expect(fake.turns.map((t) => t.irgat)).toEqual(["Lead", "A", "B", "C", "D"]);
   });
 });
 
@@ -344,7 +361,7 @@ describe("stopping and failures", () => {
   });
 });
 
-it("reads a seat's reply as its last words since the prompt", () => {
+it("reads a seat's reply as everything it wrote since the prompt", () => {
   expect(
     seatReply({
       blocks: [
@@ -354,7 +371,7 @@ it("reads a seat's reply as its last words since the prompt", () => {
         { id: "4", role: "assistant", text: "Final answer" },
       ],
     }),
-  ).toBe("Final answer");
+  ).toBe("thinking out loud\n\nFinal answer");
   expect(seatReply({ blocks: [{ id: "1", role: "assistant", text: "old" }, { id: "2", role: "user", text: "new" }] })).toBe("");
   expect(seatReply(undefined)).toBe("");
 });
@@ -485,4 +502,120 @@ describe("delivery guards", () => {
     expect(t.runner.activeGroups()).toEqual([]);
     expect(t.runner.watching()).toBe(false);
   });
+});
+
+describe("group seats and the room's reliability", () => {
+  it("opens each seat for its room with the user's own words, for memory recall", async () => {
+    const { group, byId, idOf } = room(["Architect", "Security"]);
+    const fake = fakeHost(byId, () => "ok");
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "@Architect is the API safe?", [], []);
+    await runner.idle(group.id);
+    expect(fake.opened).toEqual([
+      { irgatId: idOf("Architect"), groupId: group.id, query: "@Architect is the API safe?" },
+    ]);
+  });
+
+  it("keeps a seat's cards and a line on its steps on the room's message", async () => {
+    const { group, byId } = room(["Architect", "Security"]);
+    const fake = fakeHost(byId, () => "Saved the report.");
+    fake.host.extras = () => ({
+      artifactCards: [{ id: "doc-1", kind: "document", title: "Audit" }],
+      activity: "2 steps: Read a file, Run tests",
+    });
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "@Architect audit", [], []);
+    await runner.idle(group.id);
+    expect(loadIrgatGroupMessages(group.id)[1]).toMatchObject({
+      text: "Saved the report.",
+      artifactCards: [{ id: "doc-1", title: "Audit" }],
+      activity: "2 steps: Read a file, Run tests",
+    });
+  });
+
+  it("stop ends this round but still answers a message the user sent meanwhile", async () => {
+    const { group, byId, all } = room(["Architect", "Security"]);
+    const gates: ((outcome: ControlOutcome) => void)[] = [];
+    const fake = fakeHost(byId, (name, prompt) =>
+      prompt.includes("zebra-token") && name === "Architect"
+        ? "Second answer"
+        : new Promise<ControlOutcome>((resolve) => gates.push(resolve)),
+    );
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "first", [], all);
+    await vi.waitFor(() => expect(fake.turns).toHaveLength(1));
+    runner.send(group.id, "@Architect zebra-token", [], []);
+    // The member still on the first round does not read the second message yet.
+    expect(fake.turns[0].prompt).not.toContain("zebra-token");
+    const stopping = runner.stop(group.id);
+    gates[0]({ status: "cancelled", text: "" });
+    await stopping;
+    await runner.idle(group.id);
+    expect(fake.turns.map((t) => t.irgat)).toEqual(["Architect", "Architect"]);
+    expect(said(group.id)).toEqual([
+      "User: first",
+      "User: @Architect zebra-token",
+      "Architect: Second answer",
+    ]);
+    expect(loadIrgatGroupMessages(group.id)[2].round).toBe(loadIrgatGroupMessages(group.id)[1].id);
+  });
+
+  it("skip works before the speaker's seat has opened", async () => {
+    const { group, byId, all } = room(["Architect", "Security"]);
+    const fake = fakeHost(byId, (name) => `${name} here`);
+    const releases: (() => void)[] = [];
+    const files = fake.host.files;
+    fake.host.files = (id) =>
+      new Promise((resolve) => releases.push(() => resolve(files(id))));
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "go", [], all);
+    await vi.waitFor(() => expect(runner.state(group.id).speaking).toBeDefined());
+    await runner.skip(group.id);
+    fake.host.files = files;
+    for (const release of releases) release();
+    await runner.idle(group.id);
+    expect(fake.turns.map((t) => t.irgat)).toEqual(["Security"]);
+  });
+
+  it("posts nothing to a room deleted while a member was replying", async () => {
+    const { group, byId, all } = room(["Architect", "Security"]);
+    let finish!: (outcome: ControlOutcome) => void;
+    const fake = fakeHost(byId, () => new Promise<ControlOutcome>((resolve) => (finish = resolve)));
+    const runner = new IrgatGroupRunner(() => fake.host);
+    runner.send(group.id, "go", [], all);
+    await vi.waitFor(() => expect(fake.turns).toHaveLength(1));
+    const forgetting = runner.forget(group.id);
+    removeIrgatGroup(group.id);
+    finish({ status: "completed", text: "late reply" });
+    await forgetting;
+    await runner.idle(group.id);
+    expect(fake.turns).toHaveLength(1);
+    expect(stored.has(`irgat:irgat-group-chat:${group.id}`)).toBe(false);
+  });
+});
+
+it("reads a seat's cards from its prompt and sums up its steps", () => {
+  expect(
+    seatExtras({
+      blocks: [
+        { id: "0", role: "user", text: "old", artifactCards: [{ id: "x", kind: "document", title: "Old" }] },
+        {
+          id: "1",
+          role: "user",
+          text: "q",
+          artifactCards: [{ id: "d", kind: "document", title: "Report" }],
+          irgatCards: [{ type: "choices", options: ["Yes", "No"] }],
+        },
+        { id: "2", role: "assistant", text: "", tool: { title: "Read a.ts" } },
+        { id: "3", role: "assistant", text: "", tool: { intent: "Run the tests" } },
+        { id: "4", role: "assistant", text: "", tool: { title: "Read a.ts" } },
+        { id: "5", role: "assistant", text: "Done" },
+      ],
+    }),
+  ).toEqual({
+    artifactCards: [{ id: "d", kind: "document", title: "Report" }],
+    irgatCards: [{ type: "choices", options: ["Yes", "No"] }],
+    activity: "3 steps: Read a.ts, Run the tests",
+  });
+  expect(seatExtras(undefined)).toEqual({});
 });

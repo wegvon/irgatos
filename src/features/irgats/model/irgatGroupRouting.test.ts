@@ -171,3 +171,18 @@ describe("a best-fit room", () => {
     expect(turns[1].prompt).not.toContain("Not mine");
   });
 });
+
+describe("routing by SOUL.md role and name", () => {
+  it("knows who is who from the role line and the member's name", () => {
+    const members = [
+      { id: "asst", name: "Asistan", role: "Takvim, e-posta ve hatırlatmalar." },
+      { id: "infra", name: "Infra", role: "Sunucular, disk ve Docker konteynerleri." },
+      { id: "hop", name: "Server Hop", role: "SSH ile sunuculara bağlanır." },
+    ];
+    expect(routeGroupMessage("Docker konteynerleri neden durdu?", members).speakers).toEqual([
+      "infra",
+    ]);
+    expect(routeGroupMessage("Infra, bir bakar mısın?", members).speakers).toEqual(["infra"]);
+    expect(routeGroupMessage("yarınki takvim", members).speakers).toEqual(["asst"]);
+  });
+});
