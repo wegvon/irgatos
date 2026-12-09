@@ -110,6 +110,7 @@ it("opens a typed address in the native view and hides it with the panel", async
       id: "main",
       url: "https://example.com/",
       bounds: expect.objectContaining({ width: 560, height: 760 }),
+      seq: expect.any(Number),
     });
     expect(input.value).toBe("https://example.com");
 
@@ -119,6 +120,7 @@ it("opens a typed address in the native view and hides it with the panel", async
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: null,
+      seq: expect.any(Number),
     });
   } finally {
     act(() => root.unmount());
@@ -158,6 +160,7 @@ it("steps aside for a menu that covers it", async () => {
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: null,
+      seq: expect.any(Number),
     });
   } finally {
     act(() => root.unmount());
@@ -605,6 +608,7 @@ it("hides the page and ends selection while the Chrome import dialog is open", a
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: null,
+      seq: expect.any(Number),
     });
     expect(invoke).toHaveBeenCalledWith("browser_picker_stop", { id: "main" });
 
@@ -618,6 +622,7 @@ it("hides the page and ends selection while the Chrome import dialog is open", a
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: expect.objectContaining({ width: 560, height: 760 }),
+      seq: expect.any(Number),
     });
   } finally {
     act(() => root.unmount());
@@ -704,6 +709,7 @@ it("opens pages in separate tabs that keep their views", async () => {
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: null,
+      seq: expect.any(Number),
     });
     expect(idsOf("browser_close")).toEqual([]);
 
@@ -718,10 +724,12 @@ it("opens pages in separate tabs that keep their views", async () => {
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: second,
       bounds: null,
+      seq: expect.any(Number),
     });
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
       id: "main",
       bounds: expect.objectContaining({ width: 560 }),
+      seq: expect.any(Number),
     });
     expect(
       panel.container.querySelector<HTMLInputElement>(
@@ -829,4 +837,118 @@ it("lets other features open, switch and close tabs", async () => {
     panel.unmount();
   }
   expect(browserTabControl()).toBeNull();
+});
+
+it("passes over DOM changes that are not overlays", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        createElement(BrowserPanel, { visible: true, onClose: vi.fn() }),
+      ),
+    );
+    await openPage(container);
+    vi.mocked(invoke).mockClear();
+    const scans = vi.spyOn(document, "querySelectorAll");
+
+    // Streamed chat text and terminal rows elsewhere in the app.
+    const chat = document.createElement("section");
+    document.body.append(chat);
+    await flush();
+    for (let i = 0; i < 20; i += 1) {
+      chat.append(document.createTextNode(`token ${i} `));
+      const row = document.createElement("div");
+      row.textContent = `line ${i}`;
+      chat.append(row);
+    }
+    chat.setAttribute("data-state", "open");
+    await flush();
+
+    expect(
+      scans.mock.calls.filter(([selector]) => selector.includes("role")),
+    ).toHaveLength(0);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "browser_set_bounds",
+      expect.anything(),
+    );
+
+    // A menu shown by an attribute still makes the page step aside.
+    const menu = document.createElement("div");
+    menu.hidden = true;
+    chat.append(menu);
+    await flush();
+    act(() => menu.setAttribute("role", "menu"));
+    await flush();
+    expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
+      id: "main",
+      bounds: null,
+      seq: expect.any(Number),
+    });
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+it("follows addresses the page sets itself and ends loading that never finishes", async () => {
+  const panel = renderPanel();
+  try {
+    await panel.open("a.example");
+    const emit = listeners.at(-1)!;
+    const address = panel.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Address"]',
+    )!;
+    const spinning = () =>
+      panel.container.querySelector(".animate-spin") !== null;
+
+    act(() =>
+      emit({
+        payload: { id: "main", kind: "url", url: "https://a.example/inbox/2" },
+      }),
+    );
+    expect(address.value).toBe("https://a.example/inbox/2");
+
+    act(() =>
+      emit({ payload: { id: "main", kind: "loading", url: "https://a.example/x" } }),
+    );
+    expect(spinning()).toBe(true);
+    act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
+    await flush();
+    expect(spinning()).toBe(true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(spinning()).toBe(false);
+    expect(currentBrowserTabs().tabs[0].loadFailed).toBe(true);
+
+    // A load that reports its page right after stopping is not a failure.
+    act(() =>
+      emit({ payload: { id: "main", kind: "loading", url: "https://a.example/z" } }),
+    );
+    act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
+    act(() =>
+      emit({ payload: { id: "main", kind: "loaded", url: "https://a.example/z" } }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(spinning()).toBe(false);
+    expect(currentBrowserTabs().tabs[0].loadFailed).toBe(false);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() =>
+        emit({ payload: { id: "main", kind: "loading", url: "https://a.example/y" } }),
+      );
+      expect(spinning()).toBe(true);
+      act(() => vi.advanceTimersByTime(45_000));
+      expect(spinning()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    panel.unmount();
+  }
 });

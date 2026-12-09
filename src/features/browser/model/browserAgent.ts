@@ -54,22 +54,26 @@ export function browserState() {
   };
 }
 
-/** Resolves true once the active tab has finished loading a page. */
+type PageOutcome = "loaded" | "failed" | "timeout";
+
+/** Resolves once the active tab has loaded a page, or its load failed. */
 function waitForPage(timeoutMs: number) {
   const before = activeTab();
   const start = { id: before?.id, url: before?.url };
   let sawLoading = false;
-  return new Promise<boolean>((resolve) => {
+  return new Promise<PageOutcome>((resolve) => {
     const check = () => {
       const tab = activeTab();
       if (!tab) return;
       if (tab.loading) sawLoading = true;
       const moved = sawLoading || tab.id !== start.id || tab.url !== start.url;
-      if (moved && tab.started && !tab.loading && tab.url) done(true);
+      if (!moved || !tab.started || tab.loading) return;
+      if (tab.loadFailed) done("failed");
+      else if (tab.url) done("loaded");
     };
     const stop = subscribeBrowserTabs(check);
-    const timer = setTimeout(() => done(false), timeoutMs);
-    function done(value: boolean) {
+    const timer = setTimeout(() => done("timeout"), timeoutMs);
+    function done(value: PageOutcome) {
       clearTimeout(timer);
       stop();
       resolve(value);
@@ -114,7 +118,13 @@ export async function handleBrowserAgentRequest(
       if (input.newTab === true && control) control.open(address.url);
       else if (tab?.started) await host.navigate(tab.id, address.url);
       else host.openUrl(address.url);
-      if (await loaded) return browserState();
+      const outcome = await loaded;
+      if (outcome === "loaded") return browserState();
+      if (outcome === "failed")
+        return {
+          ...browserState(),
+          note: "The page did not open: loading it failed or was cancelled, so the tab still shows what it showed before. Check the address, or whether the site is up.",
+        };
       return {
         ...browserState(),
         note: shown

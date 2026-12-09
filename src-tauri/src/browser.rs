@@ -38,9 +38,17 @@ const DATA_STORE_ID: [u8; 16] = [
     0x6d, 0x6f, 0x6e, 0x6f, 0x63, 0x6f, 0x64, 0x65, 0x2d, 0x62, 0x72, 0x6f, 0x77, 0x73, 0x65, 0x72,
 ];
 
+type ViewKey = (String, String);
+
 thread_local! {
     // Wry views must be created, used and dropped on the main thread.
-    pub(crate) static VIEWS: RefCell<HashMap<(String, String), WebView>> = RefCell::default();
+    pub(crate) static VIEWS: RefCell<HashMap<ViewKey, WebView>> = RefCell::default();
+    // The newest bounds update applied to each view, so one that IPC delivers
+    // late never undoes a newer one (a hide landing after a show, say).
+    static BOUNDS_SEQ: RefCell<HashMap<ViewKey, u64>> = RefCell::default();
+    // Each view's address and loading observer, dropped before its view.
+    #[cfg(target_os = "macos")]
+    static WATCHES: RefCell<HashMap<ViewKey, watch::Watch>> = RefCell::default();
     #[cfg(not(target_os = "macos"))]
     static CONTEXT: RefCell<Option<wry::WebContext>> = const { RefCell::new(None) };
 }
@@ -181,17 +189,51 @@ pub(crate) async fn on_main<T: Send + 'static>(
     window: WebviewWindow,
     task: impl FnOnce(WebviewWindow) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    // A oneshot is awaited in place: no blocking thread per hop, which
+    // matters for the bounds updates a resize sends every frame.
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let owner = window.clone();
     window
         .run_on_main_thread(move || {
             let _ = tx.send(task(owner));
         })
         .map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
+    rx.await
+        .map_err(|_| "The browser didn't respond".to_string())?
+}
+
+/// Whether `seq` is newer than the last update recorded for `key`; records
+/// it when it is. Updates without a sequence always apply.
+fn newer(seqs: &mut HashMap<ViewKey, u64>, key: &ViewKey, seq: Option<u64>) -> bool {
+    let Some(seq) = seq else { return true };
+    if seqs.get(key).is_some_and(|&last| last >= seq) {
+        return false;
+    }
+    seqs.insert(key.clone(), seq);
+    true
+}
+
+fn fresh_bounds(key: &ViewKey, seq: Option<u64>) -> bool {
+    BOUNDS_SEQ.with(|seqs| newer(&mut seqs.borrow_mut(), key, seq))
+}
+
+/// The view's top-level address, or `None` before it has loaded one.
+///
+/// Wry's `url()` unwraps WebKit's URL, which is nil for a view that has not
+/// loaded anything yet; that panic on the main thread closes the app, so
+/// macOS reads WebKit's URL without unwrapping.
+pub(crate) fn current_url(view: &WebView) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use wry::WebViewExtMacOS;
+        unsafe { view.webview().URL() }
+            .and_then(|url| url.absoluteString())
+            .map(|url| url.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        view.url().ok()
+    }
 }
 
 fn emit(window: &WebviewWindow, id: &str, kind: &'static str, url: String) {
@@ -242,7 +284,7 @@ fn configure<'a>(
                 PageLoadEvent::Started => "loading",
                 PageLoadEvent::Finished => {
                     #[cfg(target_os = "macos")]
-                    keep_session_cookies(&load.0, &load.1);
+                    keep_session_cookies(&load.0, &load.1, &url);
                     "loaded"
                 }
             };
@@ -290,12 +332,125 @@ fn build_view(
     rect: Rect,
     app_origin: Option<Url>,
 ) -> Result<WebView, String> {
-    use wry::WebViewBuilderExtDarwin;
-    configure(WebViewBuilder::new(), window, id, url, rect, app_origin)
+    use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
+    let view = configure(WebViewBuilder::new(), window, id, url, rect, app_origin)
         .with_data_store_identifier(DATA_STORE_ID)
         .with_user_agent(safari_user_agent(installed_safari_version().as_deref()))
         .build_as_child(window)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let webview = objc2::rc::Retained::into_super(view.webview());
+    let watch = watch::Watch::new(window.clone(), id.to_string(), webview);
+    let key = (window.label().to_string(), id.to_string());
+    WATCHES.with(|watches| watches.borrow_mut().insert(key, watch));
+    Ok(view)
+}
+
+/// Reports what `PageLoadEvent` misses: address changes made by the page
+/// itself (`history.pushState` in single-page apps) as `url`, and the end
+/// of loading as `stopped`, which also comes when a navigation is cancelled
+/// or fails and no `loaded` follows.
+#[cfg(target_os = "macos")]
+mod watch {
+    use std::ffi::c_void;
+
+    use objc2::{
+        define_class, msg_send, rc::Retained, runtime::AnyObject, AllocAnyThread, DefinedClass,
+    };
+    use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+    use objc2_web_kit::WKWebView;
+    use tauri::WebviewWindow;
+
+    const KEYS: [&str; 2] = ["URL", "loading"];
+
+    pub(super) struct Ivars {
+        window: WebviewWindow,
+        id: String,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and `PageObserver`
+        // does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "IrgatBrowserPageObserver"]
+        #[ivars = Ivars]
+        pub(super) struct PageObserver;
+
+        unsafe impl NSObjectProtocol for PageObserver {}
+
+        impl PageObserver {
+            #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+            fn observe(
+                &self,
+                path: Option<&NSString>,
+                object: Option<&AnyObject>,
+                _change: *mut AnyObject,
+                _context: *mut c_void,
+            ) {
+                let (Some(path), Some(view)) =
+                    (path, object.and_then(|object| object.downcast_ref::<WKWebView>()))
+                else {
+                    return;
+                };
+                let Ivars { window, id } = self.ivars();
+                match path.to_string().as_str() {
+                    "URL" => {
+                        let url = unsafe { view.URL() }
+                            .and_then(|url| url.absoluteString())
+                            .map(|url| url.to_string())
+                            .filter(|url| url.starts_with("http:") || url.starts_with("https:"));
+                        if let Some(url) = url {
+                            super::emit(window, id, "url", url);
+                        }
+                    }
+                    "loading" if !unsafe { view.isLoading() } => {
+                        super::emit(window, id, "stopped", String::new());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    );
+
+    /// Observes one view until dropped.
+    pub(super) struct Watch {
+        observer: Retained<PageObserver>,
+        view: Retained<WKWebView>,
+    }
+
+    impl Watch {
+        pub(super) fn new(window: WebviewWindow, id: String, view: Retained<WKWebView>) -> Self {
+            let observer = PageObserver::alloc().set_ivars(Ivars { window, id });
+            let observer: Retained<PageObserver> = unsafe { msg_send![super(observer), init] };
+            for key in KEYS {
+                let key = NSString::from_str(key);
+                unsafe {
+                    let _: () = msg_send![
+                        &*view,
+                        addObserver: &*observer,
+                        forKeyPath: &*key,
+                        options: 0usize,
+                        context: std::ptr::null_mut::<c_void>()
+                    ];
+                }
+            }
+            Self { observer, view }
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            for key in KEYS {
+                let key = NSString::from_str(key);
+                unsafe {
+                    let _: () = msg_send![
+                        &*self.view,
+                        removeObserver: &*self.observer,
+                        forKeyPath: &*key
+                    ];
+                }
+            }
+        }
+    }
 }
 
 /// WKWebView's default user agent stops at "(KHTML, like Gecko)". Sites such as
@@ -478,13 +633,16 @@ pub async fn browser_import_chrome_profile(
     }
 }
 
-/// Show the browser at `url`, creating its view on first use.
+/// Show the browser at `url`, creating its view on first use. `seq` orders
+/// this against `browser_set_bounds`: when a newer update already applied,
+/// the page still loads but the view keeps that update's placement.
 #[tauri::command]
 pub async fn browser_open(
     window: WebviewWindow,
     id: String,
     url: String,
     bounds: BrowserBounds,
+    seq: Option<u64>,
 ) -> Result<(), String> {
     on_main(window, move |window| {
         let app_origin = window.config().build.dev_url.clone();
@@ -492,13 +650,19 @@ pub async fn browser_open(
         let (width, height) = window_size(&window)?;
         let rect = bounds.physical(width, height)?;
         let key = (window.label().to_string(), id.clone());
+        let fresh = fresh_bounds(&key, seq);
         VIEWS.with(|views| {
             if let Some(view) = views.borrow().get(&key) {
-                view.set_bounds(rect).map_err(|e| e.to_string())?;
-                view.set_visible(true).map_err(|e| e.to_string())?;
+                if fresh {
+                    view.set_bounds(rect).map_err(|e| e.to_string())?;
+                    view.set_visible(true).map_err(|e| e.to_string())?;
+                }
                 return view.load_url(url.as_str()).map_err(|e| e.to_string());
             }
             let view = build_view(&window, &id, &url, rect, app_origin)?;
+            if !fresh {
+                view.set_visible(false).map_err(|e| e.to_string())?;
+            }
             views.borrow_mut().insert(key, view);
             Ok(())
         })
@@ -507,19 +671,26 @@ pub async fn browser_open(
 }
 
 /// Move the view over its placeholder, or hide it when `bounds` is absent.
+/// `seq` grows with every call the panel makes; an update older than one
+/// already applied to the view is dropped.
 #[tauri::command]
 pub async fn browser_set_bounds(
     window: WebviewWindow,
     id: String,
     bounds: Option<BrowserBounds>,
+    seq: Option<u64>,
 ) -> Result<(), String> {
     on_main(window, move |window| {
-        let size = window_size(&window)?;
+        let key = (window.label().to_string(), id);
         VIEWS.with(|views| {
             let views = views.borrow();
-            let Some(view) = views.get(&(window.label().to_string(), id)) else {
+            let Some(view) = views.get(&key) else {
                 return Ok(());
             };
+            if !fresh_bounds(&key, seq) {
+                return Ok(());
+            }
+            let size = window_size(&window)?;
             match bounds {
                 Some(bounds) => {
                     view.set_bounds(bounds.physical(size.0, size.1)?)
@@ -564,7 +735,11 @@ pub async fn browser_action(
 #[tauri::command]
 pub async fn browser_close(window: WebviewWindow, id: String) -> Result<(), String> {
     on_main(window, move |window| {
-        VIEWS.with(|views| views.borrow_mut().remove(&(window.label().to_string(), id)));
+        let key = (window.label().to_string(), id);
+        #[cfg(target_os = "macos")]
+        WATCHES.with(|watches| watches.borrow_mut().remove(&key));
+        BOUNDS_SEQ.with(|seqs| seqs.borrow_mut().remove(&key));
+        VIEWS.with(|views| views.borrow_mut().remove(&key));
         Ok(())
     })
     .await
@@ -664,6 +839,9 @@ fn icon_mime(content_type: &str, path: &str) -> Option<&'static str> {
 
 /// Drop a closed window's views. Runs on the main thread from the event loop.
 pub fn window_closed(label: &str) {
+    #[cfg(target_os = "macos")]
+    WATCHES.with(|watches| watches.borrow_mut().retain(|(owner, _), _| owner != label));
+    BOUNDS_SEQ.with(|seqs| seqs.borrow_mut().retain(|(owner, _), _| owner != label));
     VIEWS.with(|views| views.borrow_mut().retain(|(owner, _), _| owner != label));
 }
 
@@ -855,15 +1033,11 @@ fn cookie_store(
     })
 }
 
-/// Reloads this window's Browser tabs that show a web page.
-///
-/// Wry's `url()` unwraps WebKit's URL, which is nil for a tab that has not
-/// loaded anything yet, such as the hidden view an import prepares. That
-/// panic ran on the main thread and closed the app, so the URL is read here
-/// without unwrapping and a tab without one is left alone.
+/// Reloads this window's Browser tabs that show a web page. A tab that has
+/// not loaded anything yet, such as the hidden view an import prepares, has
+/// no URL (see `current_url`) and is left alone.
 #[cfg(target_os = "macos")]
 fn reload_pages(window: &WebviewWindow) {
-    use wry::WebViewExtMacOS;
     let label = window.label();
     VIEWS.with(|views| {
         let Ok(views) = views.try_borrow() else {
@@ -873,12 +1047,8 @@ fn reload_pages(window: &WebviewWindow) {
             if owner != label {
                 continue;
             }
-            let shows_page = unsafe { view.webview().URL() }
-                .and_then(|url| url.absoluteString())
-                .is_some_and(|url| {
-                    let url = url.to_string();
-                    url.starts_with("http:") || url.starts_with("https:")
-                });
+            let shows_page = current_url(view)
+                .is_some_and(|url| url.starts_with("http:") || url.starts_with("https:"));
             if shows_page {
                 let _ = view.reload();
             }
@@ -995,24 +1165,33 @@ fn web_cookie(source: WebCookie) -> Option<objc2::rc::Retained<objc2_foundation:
     }
 }
 
-/// Gives every cookie without an end date one, so the sign-ins made in
-/// Browser itself outlive a restart too. Runs on the main thread after a
-/// page loads, at most once in a while; a cookie is rewritten once, since it
-/// has an end date from then on.
+/// Gives the loaded site's cookies without an end date one, so the sign-ins
+/// made in Browser itself outlive a restart too. Runs on the main thread
+/// after a page loads, at most once a minute per site, and only touches the
+/// cookies of the page's site, its sibling hosts included (a sign-in kept by
+/// `api.x.com` for a page on `app.x.com`); a cookie is rewritten once,
+/// since it has an end date from then on.
 #[cfg(target_os = "macos")]
-fn keep_session_cookies(window: &WebviewWindow, id: &str) {
+fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
     use block2::RcBlock;
     use objc2_foundation::{NSArray, NSHTTPCookie};
     use std::{ptr::NonNull, sync::Mutex, time::Instant};
 
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    const EVERY: Duration = Duration::from_secs(10);
+    static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    const EVERY: Duration = Duration::from_secs(60);
+    const MAX_SITES: usize = 256;
+    let Some(host) = page_host(url) else { return };
+    let site = site_of(&host).to_string();
     {
         let Ok(mut last) = LAST.lock() else { return };
-        if last.is_some_and(|at| at.elapsed() < EVERY) {
+        let last = last.get_or_insert_with(HashMap::new);
+        if last.get(&site).is_some_and(|at| at.elapsed() < EVERY) {
             return;
         }
-        *last = Some(Instant::now());
+        if last.len() >= MAX_SITES {
+            last.retain(|_, at| at.elapsed() < EVERY);
+        }
+        last.insert(site.clone(), Instant::now());
     }
     let Ok(store) = cookie_store(window, id) else {
         return;
@@ -1021,7 +1200,9 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str) {
     let block = RcBlock::new(move |all: NonNull<NSArray<NSHTTPCookie>>| {
         let until = kept_until();
         for cookie in unsafe { all.as_ref() }.to_vec() {
-            if !cookie.isSessionOnly() {
+            if !cookie.isSessionOnly()
+                || !in_site(&site, &cookie_host(&cookie.domain().to_string()))
+            {
                 continue;
             }
             let same_site = cookie.sameSitePolicy().map(|policy| policy.to_string().to_lowercase());
@@ -1047,6 +1228,60 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str) {
 #[cfg(any(target_os = "macos", test))]
 fn cookie_host(domain: &str) -> String {
     domain.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+/// The lowercase host of a loaded web page, or `None` for other addresses.
+#[cfg(any(target_os = "macos", test))]
+fn page_host(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+/// The site `host` belongs to: roughly its registrable domain, the last two
+/// labels, or three under a country's public second level such as `co.uk`.
+/// IP addresses and single-label hosts are their own site. WebKit blocks
+/// third-party cookies, so the cookies a site's pages use are its own.
+#[cfg(any(target_os = "macos", test))]
+fn site_of(host: &str) -> &str {
+    const PUBLIC_SECOND_LEVEL: [&str; 12] = [
+        "ac", "co", "com", "edu", "gob", "go", "gov", "mil", "ne", "net", "or", "org",
+    ];
+    if host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+    {
+        return host;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let keep = match labels.as_slice() {
+        [.., second, top] if top.len() == 2 && PUBLIC_SECOND_LEVEL.contains(second) => 3,
+        _ => 2,
+    };
+    if labels.len() <= keep {
+        return host;
+    }
+    let cut: usize = labels[..labels.len() - keep]
+        .iter()
+        .map(|label| label.len() + 1)
+        .sum();
+    &host[cut..]
+}
+
+/// Whether a cookie for `domain` (a bare host, see `cookie_host`) belongs to
+/// `site`: the site itself or any host under it.
+#[cfg(any(target_os = "macos", test))]
+fn in_site(site: &str, domain: &str) -> bool {
+    !site.is_empty()
+        && (domain == site
+            || domain
+                .strip_suffix(site)
+                .is_some_and(|rest| rest.ends_with('.')))
 }
 
 /// Whether `host` is one of `sites` or a subdomain of one.
@@ -1222,6 +1457,52 @@ mod tests {
         assert!(!covered_by(&sites, "mail.example.org"));
         assert!(!covered_by(&sites, "notx.com"));
         assert!(!covered_by(&sites, "com"));
+    }
+
+    #[test]
+    fn session_cookies_are_kept_for_the_loaded_site_only() {
+        assert_eq!(
+            page_host("https://Mail.Example.org/inbox").as_deref(),
+            Some("mail.example.org")
+        );
+        assert_eq!(page_host("about:blank"), None);
+        assert_eq!(page_host("data:text/html,hi"), None);
+        assert_eq!(site_of("mail.example.org"), "example.org");
+        assert_eq!(site_of("a.b.example.org"), "example.org");
+        assert_eq!(site_of("example.org"), "example.org");
+        assert_eq!(site_of("www.bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(site_of("bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(site_of("x.de"), "x.de");
+        assert_eq!(site_of("app.x.de"), "x.de");
+        assert_eq!(site_of("t.co"), "t.co");
+        assert_eq!(site_of("shop.example.com.tr"), "example.com.tr");
+        assert_eq!(site_of("localhost"), "localhost");
+        assert_eq!(site_of("192.168.1.20"), "192.168.1.20");
+        assert_eq!(site_of("[::1]"), "[::1]");
+
+        let site = site_of("app.example.org");
+        assert!(in_site(site, &cookie_host(".example.org")));
+        assert!(in_site(site, &cookie_host("app.example.org")));
+        // A sibling API host's sign-in is kept too.
+        assert!(in_site(site, &cookie_host("api.example.org")));
+        assert!(!in_site(site, &cookie_host("ample.org")));
+        assert!(!in_site(site, &cookie_host("example.org.evil.test")));
+        assert!(!in_site(site, &cookie_host("other.test")));
+        assert!(!in_site("", "example.org"));
+    }
+
+    #[test]
+    fn stale_bounds_updates_are_dropped() {
+        let mut seqs = HashMap::new();
+        let a = ("w".to_string(), "a".to_string());
+        let b = ("w".to_string(), "b".to_string());
+        assert!(newer(&mut seqs, &a, Some(5)));
+        assert!(!newer(&mut seqs, &a, Some(4)));
+        assert!(!newer(&mut seqs, &a, Some(5)));
+        assert!(newer(&mut seqs, &b, Some(1)));
+        assert!(newer(&mut seqs, &a, Some(6)));
+        assert!(newer(&mut seqs, &a, None));
+        assert_eq!(seqs[&a], 6);
     }
 
     #[test]

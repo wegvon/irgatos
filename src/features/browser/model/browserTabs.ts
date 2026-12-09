@@ -7,6 +7,8 @@ export type BrowserTab = {
   url: string | null;
   title: string;
   loading: boolean;
+  /** The last load ended without the page loading: it failed or was cancelled. */
+  loadFailed?: boolean;
   /** True once the tab's native view exists and shows its page. */
   started: boolean;
   /** The page's icon as a data URL, when it has one. */

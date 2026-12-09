@@ -250,11 +250,12 @@
     before = { url: location.href, title: document.title, layers: openLayers().length, lines };
   }
 
-  function changed() {
+  // With `keep`, a page that shows no change yet keeps `before`, so a later
+  // look can still compare with it, and says so as `unchanged`.
+  function changed(options) {
     const page = { url: location.href, title: document.title };
     if (!before) return page;
     const was = before;
-    before = null;
     const notes = [];
     if (was.url !== page.url) notes.push("went to a new address");
     else if (was.title !== page.title) notes.push(`the title is now ${JSON.stringify(clip(page.title, 80))}`);
@@ -267,6 +268,11 @@
     const removed = [...was.lines].filter((line) => !nowSet.has(line)).length;
     if (added.length) notes.push(`new on the page: ${added.map((line) => JSON.stringify(clip(line, 100))).join(", ")}`);
     if (removed) notes.push(`${removed} line(s) went away`);
+    if (!notes.length && options && options.keep) {
+      page.unchanged = true;
+      return page;
+    }
+    before = null;
     page.changed = notes.length ? notes.join("; ") : "nothing visible changed yet; read the page before trying again";
     return page;
   }
@@ -666,7 +672,7 @@
     type: (target, text, options) => run(() => type(target || {}, String(text), options || {})),
     scroll: (options) => run(() => scroll(options || {})),
     page: () => run(() => ({ url: location.href, title: document.title })),
-    changed: () => run(() => changed()),
+    changed: (options) => run(() => changed(options || {})),
     search: (query) => run(() => search(String(query || ""))),
     key: (name, target) => run(() => key(String(name || ""), target || null)),
     clickAt: (fx, fy) => run(() => clickAt(fx, fy)),

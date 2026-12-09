@@ -98,6 +98,14 @@ const IMPORT_STORAGE_KEY = "irgat-browser-chrome-library";
 /** Native views draw above the page, so they step aside for these. */
 const OVERLAY_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"]';
 
+/** A tab still loading after this long stops showing it, whatever happened. */
+const LOADING_TIMEOUT_MS = 45_000;
+/**
+ * How long after loading stops a successful load gets to report itself,
+ * since WebKit may say loading stopped just before it says the page loaded.
+ */
+const STOPPED_GRACE_MS = 300;
+
 /** How often selection mode asks the page whether the user has picked. */
 const PICK_POLL_MS = 120;
 const SENT_NOTICE_MS = 6000;
@@ -146,6 +154,46 @@ function visibleBounds(slot: HTMLElement, panel: HTMLElement | null) {
   }
   return bounds;
 }
+
+function isOrHasOverlay(node: Node) {
+  return (
+    node instanceof Element &&
+    (node.matches(OVERLAY_SELECTOR) ||
+      node.querySelector(OVERLAY_SELECTOR) !== null)
+  );
+}
+
+/**
+ * Whether DOM changes may have opened, closed or shown an overlay outside
+ * `panel`. Everything else the app changes, such as streamed chat text or
+ * terminal output, is passed over without measuring anything.
+ */
+function touchesOverlay(
+  records: MutationRecord[],
+  panel: HTMLElement | null,
+) {
+  for (const record of records) {
+    if (panel?.contains(record.target)) continue;
+    if (record.type === "attributes") {
+      if (isOrHasOverlay(record.target)) return true;
+      continue;
+    }
+    for (const node of record.addedNodes)
+      if (isOrHasOverlay(node)) return true;
+    for (const node of record.removedNodes)
+      if (isOrHasOverlay(node)) return true;
+  }
+  return false;
+}
+
+/** Attributes that show or hide an overlay without adding or removing it. */
+const OVERLAY_ATTRIBUTES = [
+  "role",
+  "hidden",
+  "aria-hidden",
+  "open",
+  "data-state",
+];
 
 function message(reason: unknown) {
   return reason instanceof Error ? reason.message : String(reason);
@@ -318,7 +366,7 @@ export function BrowserPanel({
       const bounds = slot ? boundsOf(slot) : null;
       setError(null);
       setNotice(null);
-      updateTab(id, { url: target });
+      updateTab(id, { url: target, loadFailed: false });
       setAddress(displayAddress(target));
       try {
         if (!tab.started) {
@@ -508,19 +556,60 @@ export function BrowserPanel({
         })
         .catch(() => undefined);
     };
+    /** End a tab's loading state should no event ever end it. */
+    const loadingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    /** Mark a load that stopped without loading its page as failed. */
+    const stoppedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearLoadingTimer = (id: string) => {
+      for (const timers of [loadingTimers, stoppedTimers]) {
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+      }
+    };
     void listenBrowserEvents((event) => {
       const id = event.id;
       if (!tabsRef.current.some((tab) => tab.id === id)) return;
       const isActive = id === activeIdRef.current;
       switch (event.kind) {
         case "loading":
-          updateTab(id, { loading: true });
+          updateTab(id, { loading: true, loadFailed: false });
+          clearLoadingTimer(id);
+          loadingTimers.set(
+            id,
+            setTimeout(() => {
+              loadingTimers.delete(id);
+              updateTab(id, { loading: false });
+            }, LOADING_TIMEOUT_MS),
+          );
           break;
         case "loaded":
-          updateTab(id, { loading: false, url: event.url });
+          clearLoadingTimer(id);
+          updateTab(id, { loading: false, loadFailed: false, url: event.url });
           if (isActive && !editing.current)
             setAddress(displayAddress(event.url));
           loadIcon(id, event.url);
+          break;
+        case "stopped":
+          clearTimeout(stoppedTimers.get(id));
+          stoppedTimers.set(
+            id,
+            setTimeout(() => {
+              clearLoadingTimer(id);
+              // A load that already reported its page is left as it is.
+              setTabs((current) =>
+                current.map((tab) =>
+                  tab.id === id && tab.loading
+                    ? { ...tab, loading: false, loadFailed: true }
+                    : tab,
+                ),
+              );
+            }, STOPPED_GRACE_MS),
+          );
+          break;
+        case "url":
+          updateTab(id, { url: event.url });
+          if (isActive && !editing.current)
+            setAddress(displayAddress(event.url));
           break;
         case "title":
           updateTab(id, { title: event.url });
@@ -552,6 +641,8 @@ export function BrowserPanel({
     return () => {
       disposed = true;
       unlisten?.();
+      for (const timer of [...loadingTimers.values(), ...stoppedTimers.values()])
+        clearTimeout(timer);
     };
   }, [openTab, updateTab]);
 
@@ -588,8 +679,15 @@ export function BrowserPanel({
     sized.observe(slot);
     const host = slot.closest("main");
     if (host) sized.observe(host);
-    const overlays = new MutationObserver(sync);
-    overlays.observe(document.body, { childList: true, subtree: true });
+    const overlays = new MutationObserver((records) => {
+      if (touchesOverlay(records, panelRef.current)) sync();
+    });
+    overlays.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: OVERLAY_ATTRIBUTES,
+    });
     window.addEventListener("resize", sync);
     return () => {
       if (frame) cancelAnimationFrame(frame);
@@ -1254,7 +1352,10 @@ export function BrowserPanel({
             )}
           </div>
         ) : null}
-        <div ref={slotRef} className="relative min-h-0 flex-1 bg-white">
+        <div
+          ref={slotRef}
+          className="relative min-h-0 flex-1 bg-background-base"
+        >
           {started || url ? null : (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background-base px-8 text-center">
               <Globe className="size-6 text-content/30" strokeWidth={1.5} />

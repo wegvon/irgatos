@@ -13,6 +13,10 @@ export type BrowserBounds = {
 export type BrowserEventKind =
   | "loading"
   | "loaded"
+  // Loading ended, also for a cancelled or failed navigation; url is empty.
+  | "stopped"
+  // The page changed its own address, e.g. with history.pushState.
+  | "url"
   | "title"
   | "popup"
   | "blocked"
@@ -56,8 +60,21 @@ export function boundsOf(element: Element): BrowserBounds | null {
   };
 }
 
+let lastSeq = 0;
+
+/**
+ * Orders placement updates so the native side drops one that arrives after
+ * a newer one. It grows with every call and starts from the clock, so it
+ * also grows across reloads of the app's page.
+ */
+function nextSeq() {
+  const now = Math.floor((performance.timeOrigin + performance.now()) * 1000);
+  lastSeq = Math.max(lastSeq + 1, now);
+  return lastSeq;
+}
+
 export function openBrowser(id: string, url: string, bounds: BrowserBounds) {
-  return invoke<void>("browser_open", { id, url, bounds });
+  return invoke<void>("browser_open", { id, url, bounds, seq: nextSeq() });
 }
 
 /** Prepares the isolated browser store without showing or navigating a page. */
@@ -100,7 +117,7 @@ export function importChromeProfile(id: string, profileId: string) {
 
 /** `null` hides the view without unloading its page. */
 export function setBrowserBounds(id: string, bounds: BrowserBounds | null) {
-  return invoke<void>("browser_set_bounds", { id, bounds });
+  return invoke<void>("browser_set_bounds", { id, bounds, seq: nextSeq() });
 }
 
 export function browserAction(id: string, action: BrowserAction) {
