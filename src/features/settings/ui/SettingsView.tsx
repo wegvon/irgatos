@@ -3218,7 +3218,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
         <Row
           id="interface-style"
           label="Interface"
-          description="Classic is the flat layout divided by lines. v2 floats the same panels as rounded cards; nothing moves."
+          description="Classic is the flat layout divided by lines. v2 floats the same panels as rounded cards. Studio keeps them flat, framed by hairlines with quiet monochrome chrome. Nothing moves."
         >
           <Segmented
             label="Interface"
@@ -3226,6 +3226,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             options={[
               { value: "classic", label: "Classic" },
               { value: "v2", label: "v2" },
+              { value: "studio", label: "Studio" },
             ]}
             onChange={appearance.onInterfaceStyle}
           />
@@ -5801,6 +5802,7 @@ function Segmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
+      data-segmented
       className="inline-grid max-w-full shrink-0 gap-0.5 rounded-md border border-content/10 p-0.5 text-[12px]"
       style={{
         gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,

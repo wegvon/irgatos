@@ -196,6 +196,7 @@ export function RailSearch({
       onClick={onClick}
       disabled={!onClick}
       aria-label={ariaLabel ?? label}
+      data-rail-search
       className={`relative flex w-full items-center gap-2 rounded-md border border-content/8 px-1.5 shadow-sm h-8 text-left ${
         active
           ? "bg-selection text-content"

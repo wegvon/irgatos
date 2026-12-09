@@ -2436,6 +2436,7 @@ export function Composer({
           ref={boxRef}
           data-composer-box
           data-composer-editing={resendEdited ? "" : undefined}
+          data-file-drag={fileDrag ? "" : undefined}
           className={`relative z-10 border bg-content/3 backdrop-blur-sm ${
             resendEdited
               ? "edit-last-turn-composer rounded-lg"

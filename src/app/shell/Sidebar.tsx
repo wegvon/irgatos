@@ -3752,6 +3752,19 @@ export const SessionCard = memo(function SessionCard({
           : "text-content/45";
   const status = (
     <span
+      data-session-status={
+        needsApproval
+          ? "attention"
+          : busy
+            ? "working"
+            : interrupted
+              ? "interrupted"
+              : done
+                ? "done"
+                : draft
+                  ? "draft"
+                  : "idle"
+      }
       className={`flex shrink-0 items-center gap-1 text-[11px] tabular-nums ${statusClass}`}
     >
       {needsApproval ? (
@@ -4136,7 +4149,7 @@ export const SessionCard = memo(function SessionCard({
             summary={orchestration!}
           />
         ) : null}
-        <span className="relative mt-1 flex items-center gap-2">
+        <span data-session-meta className="relative mt-1 flex items-center gap-2">
           {project && !gitLabel ? (
             <span
               className="flex min-w-0 flex-1 items-center gap-1 text-[11px] text-content/45"
@@ -4450,6 +4463,7 @@ function DiffStat({
     >
       <span
         ref={contentRef}
+        data-diff-stat
         className="flex shrink-0 items-center gap-[0.55em] whitespace-nowrap font-sans text-[11px] font-semibold tabular-nums"
       >
         {additions > 0 ? (

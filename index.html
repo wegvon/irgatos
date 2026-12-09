@@ -35,12 +35,13 @@
           }
           var palette = read("palette");
           if (
-            ["sage", "sea", "lavender", "rose", "claude"].indexOf(palette) >= 0
+            ["sage", "sea", "lavender", "rose", "claude", "ember"].indexOf(palette) >= 0
           ) {
             root.classList.add("palette-" + palette);
           }
-          if (read("interfaceStyle") === "v2") {
-            root.classList.add("ui-v2");
+          var interfaceStyle = read("interfaceStyle");
+          if (interfaceStyle === "v2" || interfaceStyle === "studio") {
+            root.classList.add("ui-" + interfaceStyle);
           }
           var scheme = read("colorScheme");
           if (scheme === "system") {
@@ -138,6 +139,18 @@
         --surface-hue: 60;
         --surface-saturation: 20%;
         --background-lightness: 98.6%;
+      }
+
+      html.palette-ember:not(.theme-light):not(.has-theme-tint) {
+        --surface-hue: 12;
+        --surface-saturation: 13.5%;
+        --background-lightness: 7.3%;
+      }
+
+      html.theme-light.palette-ember:not(.has-theme-tint) {
+        --surface-hue: 36;
+        --surface-saturation: 33%;
+        --background-lightness: 97%;
       }
 
       html,

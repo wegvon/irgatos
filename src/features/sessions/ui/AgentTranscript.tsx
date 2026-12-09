@@ -4918,7 +4918,7 @@ function ToolCall({
 
   if (editTool) {
     return (
-      <div className={frame}>
+      <div data-tool-call={state} className={frame}>
         {needsApproval(block) ? (
           <FilePreview
             preview={preview ?? stubFilePreview(block.tool?.kind, label)}
@@ -4952,7 +4952,7 @@ function ToolCall({
   if (isIncompleteTool(block, label, state)) return null;
 
   return (
-    <div className={frame}>
+    <div data-tool-call={state} className={frame}>
       {expandable ? (
         <button
           type="button"
@@ -4990,7 +4990,10 @@ function ToolCall({
         </div>
       )}
       {open && expandable ? (
-        <pre className="mt-1.5 min-w-0 whitespace-pre-wrap break-words px-2.5 font-mono text-[12px] leading-5 text-content/55">
+        <pre
+          data-tool-call-detail
+          className="mt-1.5 min-w-0 whitespace-pre-wrap break-words px-2.5 font-mono text-[12px] leading-5 text-content/55"
+        >
           {expanded}
         </pre>
       ) : null}

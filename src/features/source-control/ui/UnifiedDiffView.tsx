@@ -954,6 +954,7 @@ const DiffLineRow = memo(function DiffLineRow({
   if (lane === "gutter") {
     return (
       <div
+        data-diff-gutter={added ? "add" : deleted ? "del" : undefined}
         className={`relative flex items-center ${row}`}
         style={{ height: UNIFIED_LINE_PX }}
       >
@@ -1059,7 +1060,10 @@ function DiffCounts({
 }) {
   if (additions <= 0 && deletions <= 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1.5 font-sans text-[11px] font-semibold tabular-nums">
+    <span
+      data-diff-stat
+      className="flex shrink-0 items-center gap-1.5 font-sans text-[11px] font-semibold tabular-nums"
+    >
       {additions > 0 ? (
         <span className="text-diff-add-fg">+{formatInteger(additions)}</span>
       ) : null}

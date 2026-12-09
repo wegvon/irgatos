@@ -448,14 +448,14 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "appearance",
     label: "Interface",
     keywords:
-      "classic v2 new look design redesign layout cards floating panels style",
+      "classic v2 studio new look design redesign layout cards floating panels flat hairline minimal style",
   },
   {
     id: "palette",
     section: "appearance",
     label: "Palette",
     keywords:
-      "color colour scheme preset paper sage sea lavender rose claude green blue purple pink orange",
+      "color colour scheme preset paper sage sea lavender rose claude ember green blue purple pink orange coral warm",
   },
   {
     id: "accent-color",
