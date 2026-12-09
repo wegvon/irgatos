@@ -335,6 +335,8 @@ pub fn session_delete(
         }
     }
     let _ = app.emit(crate::reminders::CHANGED, ());
+    // The board dropped this session's links with it.
+    let _ = app.emit(crate::kanban::KANBAN_CHANGED_EVENT, ());
     Ok(())
 }
 
@@ -1097,9 +1099,41 @@ pub(super) fn delete_session(
         "DELETE FROM orchestration_workers WHERE session_id = ?1 OR lead_id = ?1",
         [session_id],
     )?;
+    forget_kanban_links(&tx, session_id)?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     tx.commit()?;
     Ok(released)
+}
+
+/// Clears the board's links to a session that is going away: a card keeps its
+/// content but loses the link, and the board may file a card for a session by
+/// that id again. The board creates its own tables, so a database where it was
+/// never opened simply has nothing to clear.
+fn forget_kanban_links(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    for (table, statement) in [
+        (
+            "kanban_cards",
+            "UPDATE kanban_cards SET session_id = NULL WHERE session_id = ?1",
+        ),
+        (
+            "kanban_session_dismissals",
+            "DELETE FROM kanban_session_dismissals WHERE session_id = ?1",
+        ),
+    ] {
+        if !table_exists(conn, table)? {
+            continue;
+        }
+        conn.execute(statement, [session_id])?;
+    }
+    Ok(())
+}
+
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
 }
 
 pub(super) fn set_archived(

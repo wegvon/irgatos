@@ -129,8 +129,11 @@ export function useCardDrag({
           const rect = scroller.getBoundingClientRect();
           const step = edgeStep(pointer.x, rect.left, rect.right);
           if (step) {
-            scroller.scrollLeft += step;
-            moved = true;
+            // At a boundary nothing moves, so the loop must stop rather than
+            // spin a frame every 16ms asking for a scroll it cannot make.
+            const from = scroller.scrollLeft;
+            scroller.scrollLeft = from + step;
+            if (scroller.scrollLeft !== from) moved = true;
           }
         }
         const list = (document.elementsFromPoint?.(pointer.x, pointer.y) ?? []).find(
@@ -141,8 +144,9 @@ export function useCardDrag({
           const rect = list.getBoundingClientRect();
           const step = edgeStep(pointer.y, rect.top, rect.bottom);
           if (step) {
-            list.scrollTop += step;
-            moved = true;
+            const from = list.scrollTop;
+            list.scrollTop = from + step;
+            if (list.scrollTop !== from) moved = true;
           }
         }
         if (moved) {

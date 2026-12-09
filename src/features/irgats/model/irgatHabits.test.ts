@@ -538,6 +538,44 @@ describe("look-only habits", () => {
     ).toBe("deny");
   });
 
+  it("lets a look-only habit file and move board cards, never delete them", () => {
+    for (const action of [
+      "kanban.boards",
+      "kanban.list",
+      "kanban.read",
+      "kanban.add",
+      "kanban.update",
+      "kanban.move",
+      "kanban.done",
+    ])
+      expect(READ_ONLY_APP_ACTIONS.has(action)).toBe(true);
+    // The board is the user's own record: deleting from it is theirs alone.
+    expect(READ_ONLY_APP_ACTIONS.has("kanban.delete")).toBe(false);
+    expect(
+      readOnlyStepDecision(
+        step(
+          "execute",
+          "irgatos app kanban.add --json '{\"title\":\"Renew SSL\",\"board\":\"board:general\"}'",
+        ),
+      ),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app kanban.done --json '{\"cardId\":\"c1\"}'"),
+      ),
+    ).toBe("allow");
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app kanban.delete --json '{\"cardId\":\"c1\"}'"),
+      ),
+    ).toBe("deny");
+    expect(
+      readOnlyStepDecision(
+        step("execute", "irgatos app kanban.add --json '{}'; rm -rf x"),
+      ),
+    ).toBe("deny");
+  });
+
   it("keeps the flag in habits.json and says so in the run", () => {
     const looking = habit({ readOnly: true });
     expect(parseHabits(serializeHabits([looking]))).toEqual([looking]);

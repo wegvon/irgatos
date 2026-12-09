@@ -29,11 +29,25 @@ import {
 } from "../model/cardSession";
 
 export type KanbanSessions = {
-  links: ReadonlyMap<string, KanbanSessionLink>;
+  /** Every card linked to a session, grouped: one session can sit on two. */
+  links: ReadonlyMap<string, KanbanSessionLink[]>;
   linkedIds: ReadonlySet<string>;
   /** Loaded sessions the board shows: project work, plus any linked from a card. */
   live: ReadonlyMap<string, LiveCardSession>;
 };
+
+/** Groups links by session, so no card is lost when two share a session. */
+export function groupSessionLinks(
+  links: readonly KanbanSessionLink[],
+): Map<string, KanbanSessionLink[]> {
+  const grouped = new Map<string, KanbanSessionLink[]>();
+  for (const link of links) {
+    const list = grouped.get(link.sessionId);
+    if (list) list.push(link);
+    else grouped.set(link.sessionId, [link]);
+  }
+  return grouped;
+}
 
 /**
  * Keeps every board in step with the loaded sessions. Project sessions get a
@@ -42,7 +56,7 @@ export type KanbanSessions = {
  * state they saw, so they still read right after the app restarts.
  */
 export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions {
-  const [links, setLinks] = useState<ReadonlyMap<string, KanbanSessionLink>>(
+  const [links, setLinks] = useState<ReadonlyMap<string, KanbanSessionLink[]>>(
     () => new Map(),
   );
   const liveRef = useRef<{ key: string; map: ReadonlyMap<string, BoardSession> }>({
@@ -59,7 +73,7 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
       loadKanbanSessionLinks()
         .then((list) => {
           if (cancelled || current !== generation) return;
-          setLinks(new Map(list.map((link) => [link.sessionId, link])));
+          setLinks(groupSessionLinks(list));
         })
         .catch(() => undefined);
     };
@@ -88,11 +102,10 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
   }, []);
   const remoteLinked = useMemo(() => {
     const local = new Set(sessionIdsKey.split("\u0000"));
-    return [...links.values()].flatMap((link) => {
-      const cwd = local.has(link.sessionId)
-        ? undefined
-        : remoteKnown.projectOf(link.sessionId);
-      return cwd ? [{ sessionId: link.sessionId, cwd, project: link.project }] : [];
+    return [...links.entries()].flatMap(([sessionId, group]) => {
+      const link = group[0]!;
+      const cwd = local.has(sessionId) ? undefined : remoteKnown.projectOf(sessionId);
+      return cwd ? [{ sessionId, cwd, project: link.project }] : [];
     });
   }, [links, sessionIdsKey, remoteKnown]);
   const remoteStates = useRemoteAgentSessionStates(remoteLinked);
@@ -127,6 +140,11 @@ export function useKanbanSessions(sessions: readonly Session[]): KanbanSessions 
   }, [irgatSessionIds, linkedIds, remoteLinked, remoteStates, sessions]);
 
   useEffect(() => {
+    // A session that left the board, or was unlinked from its last card, must
+    // not stop a later link from filing its state again.
+    for (const sessionId of [...sent.current.keys()]) {
+      if (!live.has(sessionId)) sent.current.delete(sessionId);
+    }
     for (const [project, batch] of boardSyncBatches(live, linkedIds, sent.current)) {
       const keys = new Map(batch.map((entry) => [entry.sessionId, sent.current.get(entry.sessionId)]));
       syncKanbanSessions(project, batch).catch(() => {

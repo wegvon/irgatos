@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -17,6 +18,9 @@ import { LAYER } from "../../../shared/lib/layers";
 import { basename } from "../../../platform/tauri/fs";
 import {
   AlertCircle,
+  Archive,
+  ChevronDown,
+  Download,
   Kanban,
   LoaderCircle,
   MessageSquare,
@@ -24,13 +28,14 @@ import {
   Search,
 } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
+import { Popover } from "../../../shared/ui/Popover";
 import { ExplorerMenu, type ExplorerMenuItem } from "../../files/ui/ExplorerMenu";
 import {
-  isRemoteProjectPath,
   looksLikeProject,
   type RecentProject,
 } from "../../projects/model/recents";
 import { SearchableProjectPicker } from "../../projects/ui/SearchableProjectPicker";
+import { viewOwnsKey } from "../../workspace/model/surfaceDock";
 import {
   boardCardCount,
   filterBoardColumns,
@@ -51,13 +56,18 @@ import {
 } from "../model/boardOps";
 import {
   DEFAULT_KANBAN_COLUMNS,
+  KANBAN_ANY_PROJECT,
   MAX_COLUMN_TITLE,
+  boardDisplayName,
+  createCustomKanbanBoard,
   createKanbanCard,
   createKanbanColumn,
   deleteKanbanCard,
   deleteKanbanColumn,
+  isCustomBoard,
   kanbanProject,
   linkKanbanSession,
+  listKanbanBoards,
   loadKanbanBoard,
   moveKanbanCard,
   moveKanbanColumn,
@@ -69,11 +79,14 @@ import {
   restoreKanbanCard,
   restoreKanbanColumn,
   setKanbanCardBrief,
+  setKanbanCardMeta,
   subscribeKanban,
   updateKanbanCard,
+  type BoardSummary,
   type KanbanBoard,
   type KanbanCard,
   type KanbanCardInput,
+  type KanbanCardMeta,
   type KanbanColumn,
 } from "../model/kanban";
 import { backfillKanbanBoard } from "../model/backfill";
@@ -101,12 +114,22 @@ export const MAX_KANBAN_COLUMNS = 24;
 
 export type KanbanFocusRequest = { project: string; cardId: string; token: number };
 
+/** One board the picker offers: a folder's board or one made by hand. */
+type BoardChoice = {
+  project: string;
+  title: string;
+  custom: boolean;
+  cardCount?: number;
+};
+
 type SessionProps = {
   /** Loaded sessions linked from cards, keyed by session id. */
   liveSessions?: ReadonlyMap<string, LiveCardSession>;
   /** Every loaded session, for the story of the work behind a card. */
   traceSessions?: readonly Session[];
   onStartSession?: (card: KanbanCard, project: string) => void;
+  /** Starts a chat under an Irgat to get the card done. */
+  onRunCardWithIrgat?: (project: string, card: KanbanCard, irgatId: string) => void;
   /** Rejects when the session can't be opened; the board says so and stays put. */
   onOpenSession?: (sessionId: string) => void | Promise<void>;
   /** Answers a linked session's tool permission from its card. */
@@ -116,6 +139,8 @@ type SessionProps = {
 type Props = SessionProps & {
   besideRail?: boolean;
   compactRail?: boolean;
+  /** Docked beside the workspace: another view owns the title bar. */
+  docked?: boolean;
   cwd?: string;
   recents: RecentProject[];
   /** Opens the board on a project with one card focused. */
@@ -137,6 +162,7 @@ type Props = SessionProps & {
 export function KanbanView({
   besideRail = false,
   compactRail = false,
+  docked = false,
   cwd,
   recents,
   focusRequest,
@@ -164,19 +190,118 @@ export function KanbanView({
   }, [focusRequest]);
   const focus = cardFocus ?? focusRequest ?? null;
   useEffect(() => setQuery(""), [project]);
-  const hasProject = looksLikeProject(project);
+  // `board:*` keys belong to boards with no folder, so they open like any.
+  const hasProject = isCustomBoard(project) || looksLikeProject(project);
   const onChats = hasProject && isFreeChatCwd(project);
-  const allProjects = useMemo(
-    () => [
-      ...recents
-        .map((entry) => entry.path)
-        .filter(
-          (path) => looksLikeProject(path) && !isFreeChatCwd(path) && !isRemoteProjectPath(path),
-        ),
-      ...(chatBoard ? [chatBoard] : []),
-    ],
-    [chatBoard, recents],
-  );
+
+  // Every board the store holds (project boards and the ones made by hand),
+  // read again whenever any window or agent changes one.
+  const [summaries, setSummaries] = useState<BoardSummary[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      void listKanbanBoards()
+        .then((next) => {
+          if (live) setSummaries(next);
+        })
+        .catch(() => undefined);
+    load();
+    const stop = subscribeKanban(load);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, []);
+
+  const [showArchived, setShowArchived] = useState(false);
+  const [boardsOpen, setBoardsOpen] = useState(false);
+  const [boardAnchor, setBoardAnchor] = useState<HTMLElement | null>(null);
+  const [newBoardTitle, setNewBoardTitle] = useState("");
+  const [creatingBoard, setCreatingBoard] = useState(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const boardChoices = useMemo(() => {
+    const choices = new Map<string, BoardChoice>();
+    const add = (path: string, title?: string, cardCount?: number) => {
+      const key = kanbanProject(path);
+      if (!key || (!looksLikeProject(key) && !isCustomBoard(key))) return;
+      const known = choices.get(key);
+      if (known) {
+        if (cardCount != null) known.cardCount = cardCount;
+        return;
+      }
+      choices.set(key, {
+        project: key,
+        title: boardDisplayName(key, title),
+        custom: isCustomBoard(key),
+        ...(cardCount != null ? { cardCount } : {}),
+      });
+    };
+    for (const summary of summaries) add(summary.project, summary.title, summary.cardCount);
+    for (const entry of recents) add(entry.path);
+    if (chatBoard) add(chatBoard);
+    if (project) add(project);
+    return [...choices.values()].sort(
+      (a, b) => Number(b.custom) - Number(a.custom) || a.title.localeCompare(b.title),
+    );
+  }, [chatBoard, project, recents, summaries]);
+  const nameOf = (path: string) =>
+    path ? boardDisplayName(path, boardChoices.find((choice) => choice.project === kanbanProject(path))?.title) : "";
+  const openBoard = (path: string) => {
+    setCardFocus(null);
+    setProject(path);
+    setBoardsOpen(false);
+  };
+  const createBoard = (event: FormEvent) => {
+    event.preventDefault();
+    const title = newBoardTitle.trim();
+    if (!title || creatingBoard) return;
+    setCreatingBoard(true);
+    setBoardError(null);
+    void createCustomKanbanBoard(title)
+      .then((board) => {
+        setNewBoardTitle("");
+        setBoardsOpen(false);
+        setCardFocus(null);
+        setProject(board.project);
+      })
+      .catch((reason: unknown) => setBoardError(errorText(reason)))
+      .finally(() => setCreatingBoard(false));
+  };
+
+  // Past chats are filed on request rather than on every open: a board that
+  // filled itself with 200 old sessions buried the work the user meant to see.
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  // A finished import is cards the open board has not read yet.
+  const [refreshToken, setRefreshToken] = useState(0);
+  const importPastChats = () => {
+    if (!hasProject || importing) return;
+    setImporting(true);
+    setImportNotice(null);
+    void backfillKanbanBoard(project, new Set(sessionProps.liveSessions?.keys() ?? []))
+      .then((changed) => {
+        setImportNotice(
+          changed.length
+            ? "Filed this board's past chats, newest first."
+            : "No past chats to file on this board.",
+        );
+        if (changed.length) setRefreshToken((token) => token + 1);
+      })
+      .catch((reason: unknown) => setImportNotice(errorText(reason)))
+      .finally(() => setImporting(false));
+  };
+
+  const allProjects = useMemo(() => {
+    const paths = new Set<string>();
+    for (const choice of boardChoices) {
+      if (!isFreeChatCwd(choice.project)) paths.add(choice.project);
+    }
+    for (const entry of recents) {
+      if (looksLikeProject(entry.path) && !isFreeChatCwd(entry.path)) paths.add(kanbanProject(entry.path));
+    }
+    if (chatBoard) paths.add(chatBoard);
+    return [...paths];
+  }, [boardChoices, chatBoard, recents]);
   const { liveSessions } = sessionProps;
   const liveTerminalAgents = useTerminalAgents();
   const terminalAgents = terminalAgentsProp ?? liveTerminalAgents;
@@ -198,6 +323,141 @@ export function KanbanView({
     [current, terminalAgents],
   );
 
+  const controls = (
+    <>
+      <div
+        className={`flex min-w-0 flex-1 items-center gap-2 text-[13px] ${
+          docked ? "flex-wrap gap-1.5" : "px-3"
+        }`}
+      >
+        <Kanban className="size-3.5 shrink-0 text-content/45" strokeWidth={1.75} />
+        {docked ? null : <span className="shrink-0 text-content">Board</span>}
+        {docked ? null : (
+          <span aria-hidden className="shrink-0 text-content/20">
+            /
+          </span>
+        )}
+        {onChats ? (
+          <span
+            data-kanban-chats-title
+            className="inline-flex shrink-0 items-center gap-1.5 px-1.5 text-content"
+          >
+            <MessageSquare className="size-3.5 shrink-0 text-content/55" strokeWidth={1.75} />
+            Chats
+          </span>
+        ) : null}
+        <SearchableProjectPicker
+          cwd={onChats ? "~" : project || "~"}
+          recents={recents}
+          railCwd={cwd}
+          buttonClassName="px-1.5"
+          onSelectProject={setProject}
+        />
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={boardsOpen}
+          aria-label="Boards"
+          data-kanban-boards
+          data-tauri-drag-region="false"
+          title="Every board, and a new one"
+          onClick={(event) => {
+            setBoardAnchor(event.currentTarget);
+            setBoardsOpen((open) => !open);
+          }}
+          className="inline-flex h-6.5 min-w-0 shrink items-center gap-1 rounded-md border border-content/10 px-1.5 text-[12px] text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
+        >
+          <span className="max-w-28 truncate">{hasProject ? nameOf(project) : "Every board"}</span>
+          <ChevronDown className="size-3 shrink-0" strokeWidth={2} />
+        </button>
+      </div>
+      <button
+        type="button"
+        aria-pressed={!hasProject}
+        data-kanban-all-toggle
+        data-tauri-drag-region="false"
+        title={hasProject ? "See every project's work on one board" : "Every project's work on one board"}
+        onClick={() => {
+          setCardFocus(null);
+          setProject("");
+        }}
+        className={`${docked ? "" : "mr-2"} inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
+          !hasProject
+            ? "border-content/25 bg-selection text-content"
+            : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
+        }`}
+      >
+        <Kanban className="size-3.5 shrink-0" strokeWidth={1.75} />
+        All projects
+      </button>
+      {chatBoard ? (
+        <button
+          type="button"
+          aria-pressed={onChats}
+          data-kanban-chats-toggle
+          data-tauri-drag-region="false"
+          title={onChats ? "Back to the project board" : "Board for your chats"}
+          onClick={() =>
+            setProject(onChats ? (cwd && !isFreeChatCwd(cwd) ? cwd : "") : chatBoard)
+          }
+          className={`${docked ? "" : "mr-2"} inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
+            onChats
+              ? "border-content/25 bg-selection text-content"
+              : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
+          }`}
+        >
+          <MessageSquare className="size-3.5 shrink-0" strokeWidth={1.75} />
+          Chats
+        </button>
+      ) : null}
+      {hasProject ? (
+        <button
+          type="button"
+          aria-pressed={showArchived}
+          data-kanban-archived-toggle
+          data-tauri-drag-region="false"
+          title={showArchived ? "Hide archived cards" : "Show archived cards too"}
+          onClick={() => setShowArchived((on) => !on)}
+          className={`${docked ? "" : "mr-2"} inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
+            showArchived
+              ? "border-content/25 bg-selection text-content"
+              : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
+          }`}
+        >
+          <Archive className="size-3.5 shrink-0" strokeWidth={1.75} />
+          Archived
+        </button>
+      ) : null}
+      {hasProject ? (
+        <label
+          className={`relative flex h-7 items-center ${
+            docked ? "w-full min-w-0 basis-full" : "mr-2 w-56 min-w-0 shrink"
+          }`}
+          data-tauri-drag-region="false"
+        >
+          <Search className="pointer-events-none absolute left-2 size-3 shrink-0 opacity-50" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery("");
+              }
+            }}
+            placeholder="Filter cards or #label"
+            aria-label="Filter cards"
+            spellCheck={false}
+            autoComplete="off"
+            data-tauri-drag-region="false"
+            className="h-7 w-full rounded-md border border-content/10 bg-transparent pl-7 pr-2 text-[12px] text-content outline-none select-text placeholder:text-content/40 focus:border-content/25"
+          />
+        </label>
+      ) : null}
+    </>
+  );
+
   return (
     <div
       role="region"
@@ -205,104 +465,126 @@ export function KanbanView({
       data-app-kanban
       className="flex min-h-0 min-w-0 flex-1 flex-col text-content"
     >
-      <div
-        className="flex h-10 shrink-0 select-none items-center border-b border-stroke"
-        data-tauri-drag-region="deep"
-      >
-        {IS_MAC && compactRail ? <div className="w-4 shrink-0" /> : null}
-        {IS_MAC && !besideRail ? <div className="w-[78px] shrink-0" /> : null}
-        {besideRail ? null : (
-          <OverlayNav onBack={onClose} onToggleSidebar={onToggleSidebar} />
-        )}
-        <div className="flex min-w-0 flex-1 items-center gap-2 px-3 text-[13px]">
-          <Kanban className="size-3.5 shrink-0 text-content/45" strokeWidth={1.75} />
-          <span className="shrink-0 text-content">Board</span>
-          <span aria-hidden className="shrink-0 text-content/20">
-            /
-          </span>
-          {onChats ? (
-            <span
-              data-kanban-chats-title
-              className="inline-flex shrink-0 items-center gap-1.5 px-1.5 text-content"
-            >
-              <MessageSquare className="size-3.5 shrink-0 text-content/55" strokeWidth={1.75} />
-              Chats
-            </span>
-          ) : null}
-          <SearchableProjectPicker
-            cwd={onChats ? "~" : project || "~"}
-            recents={recents}
-            railCwd={cwd}
-            buttonClassName="px-1.5"
-            onSelectProject={setProject}
-          />
-        </div>
-        <button
-          type="button"
-          aria-pressed={!hasProject}
-          data-kanban-all-toggle
-          data-tauri-drag-region="false"
-          title={hasProject ? "See every project's work on one board" : "Every project's work on one board"}
-          onClick={() => {
-            setCardFocus(null);
-            setProject("");
-          }}
-          className={`mr-2 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
-            !hasProject
-              ? "border-content/25 bg-selection text-content"
-              : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
-          }`}
+      {docked ? (
+        <div
+          data-kanban-controls
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-stroke px-2.5 py-1.5"
         >
-          <Kanban className="size-3.5 shrink-0" strokeWidth={1.75} />
-          All projects
-        </button>
-        {chatBoard ? (
-          <button
-            type="button"
-            aria-pressed={onChats}
-            data-kanban-chats-toggle
-            data-tauri-drag-region="false"
-            title={onChats ? "Back to the project board" : "Board for your chats"}
-            onClick={() =>
-              setProject(onChats ? (cwd && !isFreeChatCwd(cwd) ? cwd : "") : chatBoard)
-            }
-            className={`mr-2 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] ${
-              onChats
-                ? "border-content/25 bg-selection text-content"
-                : "border-content/10 text-content/70 hover:border-content/25 hover:bg-content/8 hover:text-content"
-            }`}
-          >
-            <MessageSquare className="size-3.5 shrink-0" strokeWidth={1.75} />
-            Chats
-          </button>
-        ) : null}
-        {hasProject ? (
-          <label
-            className="relative mr-2 flex h-7 w-56 min-w-0 shrink items-center"
-            data-tauri-drag-region="false"
-          >
-            <Search className="pointer-events-none absolute left-2 size-3 shrink-0 opacity-50" />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && query) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setQuery("");
-                }
-              }}
-              placeholder="Filter cards or #label"
-              aria-label="Filter cards"
-              spellCheck={false}
-              autoComplete="off"
-              data-tauri-drag-region="false"
-              className="h-7 w-full rounded-md border border-content/10 bg-transparent pl-7 pr-2 text-[12px] text-content outline-none select-text placeholder:text-content/40 focus:border-content/25"
-            />
-          </label>
-        ) : null}
-        {IS_MAC ? null : <WindowControls />}
-      </div>
+          {controls}
+        </div>
+      ) : (
+        <div
+          className="flex h-10 shrink-0 select-none items-center border-b border-stroke"
+          data-tauri-drag-region="deep"
+        >
+          {IS_MAC && compactRail ? <div className="w-4 shrink-0" /> : null}
+          {IS_MAC && !besideRail ? <div className="w-[78px] shrink-0" /> : null}
+          {besideRail ? null : (
+            <OverlayNav onBack={onClose} onToggleSidebar={onToggleSidebar} />
+          )}
+          {controls}
+          {IS_MAC ? null : <WindowControls />}
+        </div>
+      )}
+      {boardsOpen && boardAnchor ? (
+        <Popover
+          anchor={boardAnchor}
+          align="start"
+          width={296}
+          onDismiss={() => setBoardsOpen(false)}
+        >
+          <div className="flex flex-col p-2" role="dialog" aria-label="Boards">
+            <p className="px-1.5 pb-1 text-[11px] text-content/45">
+              {boardChoices.length === 1 ? "1 board" : `${boardChoices.length} boards`}
+            </p>
+            <ul className="flex max-h-72 flex-col overflow-y-auto">
+              {boardChoices.map((choice) => {
+                const active = kanbanProject(project) === choice.project;
+                return (
+                  <li key={choice.project}>
+                    <button
+                      type="button"
+                      aria-current={active || undefined}
+                      onClick={() => openBoard(choice.project)}
+                      className={`flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-[12.5px] ${
+                        active
+                          ? "bg-selection text-content"
+                          : "text-content/75 hover:bg-content/8 hover:text-content"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{choice.title}</span>
+                      {choice.custom ? (
+                        <span className="shrink-0 rounded bg-content/8 px-1 text-[10px] text-content/45">
+                          board
+                        </span>
+                      ) : null}
+                      {choice.cardCount != null ? (
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-content/35">
+                          {choice.cardCount}
+                        </span>
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <form
+              onSubmit={createBoard}
+              className="mt-1 flex flex-col gap-1.5 border-t border-stroke pt-2"
+            >
+              <span className="px-1.5 text-[11px] text-content/45">+ New board</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={newBoardTitle}
+                  onChange={(event) => setNewBoardTitle(event.target.value)}
+                  aria-label="New board name"
+                  placeholder="Infra, Server Hop, Genel…"
+                  spellCheck={false}
+                  autoComplete="off"
+                  maxLength={80}
+                  className="h-6.5 min-w-0 flex-1 rounded-md border border-content/10 bg-transparent px-1.5 text-[12px] text-content outline-none placeholder:text-content/35 hover:border-content/25 focus:border-content/40"
+                />
+                <button
+                  type="submit"
+                  disabled={!newBoardTitle.trim() || creatingBoard}
+                  className="inline-flex h-6.5 shrink-0 items-center rounded-md bg-content px-2.5 text-[12px] font-medium text-background-base hover:bg-content/80 disabled:opacity-40"
+                >
+                  {creatingBoard ? "Creating…" : "Create"}
+                </button>
+              </div>
+              {boardError ? (
+                <p role="alert" className="px-1.5 text-[11px] text-red-400">
+                  {boardError}
+                </p>
+              ) : null}
+            </form>
+            {hasProject ? (
+              <div className="mt-1 flex flex-col gap-1 border-t border-stroke pt-2">
+                <button
+                  type="button"
+                  data-kanban-import
+                  disabled={importing}
+                  title="File this board's saved session history as cards, newest first"
+                  onClick={importPastChats}
+                  className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] text-content/75 hover:bg-content/8 hover:text-content disabled:opacity-50"
+                >
+                  {importing ? (
+                    <LoaderCircle className="size-3.5 shrink-0 animate-spin" strokeWidth={1.75} />
+                  ) : (
+                    <Download className="size-3.5 shrink-0 opacity-60" strokeWidth={1.75} />
+                  )}
+                  {importing ? "Importing past chats…" : "Import past chats"}
+                </button>
+                {importNotice ? (
+                  <p role="status" className="px-1.5 text-[11px] text-content/45">
+                    {importNotice}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </Popover>
+      ) : null}
       {hasProject && elsewhere.length > 0 ? (
         <ElsewhereStrip projects={elsewhere} onSelect={setProject} />
       ) : null}
@@ -314,18 +596,23 @@ export function KanbanView({
           key={kanbanProject(project)}
           project={project}
           query={query}
+          showArchived={showArchived}
           onClearQuery={() => setQuery("")}
           focus={
             focus && kanbanProject(focus.project) === kanbanProject(project) ? focus : null
           }
+          refreshToken={refreshToken}
           {...sessionProps}
         />
       ) : (
         <AllProjectsBoard
           projects={allProjects}
+          summaries={summaries}
           liveSessions={liveSessions}
           onApproval={sessionProps.onApproval}
           onOpenSession={sessionProps.onOpenSession}
+          onStartSession={sessionProps.onStartSession}
+          onRunCardWithIrgat={sessionProps.onRunCardWithIrgat}
           onOpenCard={(cardProject, cardId) => {
             setCardFocus({ project: cardProject, cardId, token: Date.now() });
             setProject(cardProject);
@@ -346,17 +633,24 @@ type Lift = { cardId: string; before: KanbanBoard };
 type ContentProps = SessionProps & {
   project: string;
   query: string;
+  /** Keep archived cards on the board instead of leaving them out. */
+  showArchived: boolean;
   onClearQuery: () => void;
   focus: KanbanFocusRequest | null;
+  /** Bumped when something the board did not write leaves its cards stale. */
+  refreshToken: number;
 };
 
 function KanbanBoardContent({
   project,
   query,
+  showArchived,
   onClearQuery,
   focus,
+  refreshToken,
   liveSessions,
   onStartSession,
+  onRunCardWithIrgat,
   onOpenSession,
   onApproval,
   onSendToSession,
@@ -385,6 +679,8 @@ function KanbanBoardContent({
   const liftRef = useRef<Lift | null>(null);
   const pendingFocus = useRef<string | null>(null);
   const noticeSeq = useRef(0);
+  /** The newest refresh; an answer to an older one is dropped. */
+  const loadSeq = useRef(0);
 
   const show = useCallback((next: KanbanBoard) => {
     boardRef.current = next;
@@ -399,40 +695,38 @@ function KanbanBoardContent({
   );
 
   const refresh = useCallback(async () => {
+    loadSeq.current += 1;
+    const seq = loadSeq.current;
     try {
-      const next = await loadKanbanBoard(project);
+      const next = await loadKanbanBoard(
+        project,
+        showArchived ? { includeArchived: true } : undefined,
+      );
+      // A newer refresh already answered for this board; this one is stale.
+      if (seq !== loadSeq.current) return;
       if (!liftRef.current) show(next);
       setLoadError(null);
     } catch (reason: unknown) {
+      if (seq !== loadSeq.current) return;
       setLoadError(errorText(reason));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [project, show]);
+  }, [project, show, showArchived]);
 
   useEffect(() => {
     void refresh();
     const key = kanbanProject(project);
     return subscribeKanban((changed) => {
-      if (changed === key) void refresh();
+      // An answer with no board named (the agent CLI) could be this one.
+      if (changed === key || changed === KANBAN_ANY_PROJECT) void refresh();
     });
   }, [project, refresh]);
 
-  const liveRef = useRef(liveSessions);
-  liveRef.current = liveSessions;
+  // Cards filed by the import button are nobody's local write: read them back.
   useEffect(() => {
-    let cancelled = false;
-    const key = kanbanProject(project);
-    // Loaded sessions report their live state themselves.
-    backfillKanbanBoard(project, new Set(liveRef.current?.keys() ?? []))
-      .then((changed) => {
-        if (!cancelled && changed.includes(key)) void refresh();
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [project, refresh]);
+    if (refreshToken > 0) void refresh();
+  }, [refreshToken, refresh]);
 
   const pushNotice = useCallback((next: NoticeInput) => {
     noticeSeq.current += 1;
@@ -634,6 +928,25 @@ function KanbanBoardContent({
     persist(setKanbanCardBrief(cardId, null));
   };
 
+  /** The card dialog's Irgat, priority, due date, checklist and archive. */
+  const setCardMeta = (cardId: string, meta: KanbanCardMeta) => {
+    const current = boardRef.current;
+    if (!current || !findCard(current, cardId)) return;
+    // Archiving leaves a board that does not show archived cards, at once.
+    if (meta.archived && !showArchived) {
+      commit(removeCardFromBoard(current, cardId));
+      if (openCardId === cardId) setOpenCardId(null);
+      announce("Card archived");
+    }
+    persist(
+      setKanbanCardMeta(cardId, meta).then((saved) => {
+        const latest = boardRef.current;
+        if (!latest) return;
+        if (findCard(latest, cardId)) commit(replaceCardInBoard(latest, saved));
+      }),
+    );
+  };
+
   const deleteCard = (cardId: string) => {
     const current = boardRef.current;
     const found = current ? findCard(current, cardId) : null;
@@ -766,6 +1079,26 @@ function KanbanBoardContent({
     notice.undo();
     return true;
   };
+  // On the window, not the board: a card deleted from the dialog, or a column
+  // deleted from its modal, leaves no focus inside the board to hear ⌘Z.
+  const runUndoRef = useRef(runUndo);
+  runUndoRef.current = runUndo;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!viewOwnsKey(event, "kanban")) return;
+      if (
+        event.key.toLowerCase() !== "z" ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.shiftKey ||
+        event.defaultPrevented
+      )
+        return;
+      if (isTextField(event.target)) return;
+      if (runUndoRef.current()) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const startLift = (cardId: string) => {
     const current = boardRef.current;
@@ -790,6 +1123,7 @@ function KanbanBoardContent({
     if (before.column.id === after.column.id && before.index === after.index) {
       show(lift.before);
       announce("Dropped in place");
+      void refresh();
       return;
     }
     commit(current);
@@ -801,6 +1135,8 @@ function KanbanBoardContent({
         { title: before.card.title, columnId: before.column.id, index: before.index },
         after.column.title,
       );
+    // The board drops its lifted state, so a refresh now shows the store's copy.
+    void refresh();
   };
 
   const cancelLift = () => {
@@ -811,6 +1147,7 @@ function KanbanBoardContent({
     pendingFocus.current = lift.cardId;
     show(lift.before);
     announce("Move cancelled");
+    void refresh();
   };
 
   const onCardKeyDown = (cardId: string, event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1129,7 +1466,27 @@ function KanbanBoardContent({
                 }px) rotate(1.5deg)`,
               }}
             >
-              <KanbanCardItem card={draggedCard} overlay />
+              <KanbanCardItem
+                card={draggedCard}
+                overlay
+                links={linksOf(draggedCard)}
+                attention={
+                  !!draggedCard.session &&
+                  liveSessions?.get(draggedCard.session.id)?.status === "needs-input"
+                }
+                accessory={
+                  <SessionChip
+                    card={draggedCard}
+                    live={
+                      draggedCard.session
+                        ? liveSessions?.get(draggedCard.session.id)
+                        : undefined
+                    }
+                    chat={chatsBoard}
+                    onOpen={undefined}
+                  />
+                }
+              />
             </div>,
             document.body,
           )
@@ -1193,6 +1550,16 @@ function KanbanBoardContent({
             setFocusId(cardId);
           }}
           onSave={updateCard}
+          onSetMeta={(meta) => setCardMeta(openCard.card.id, meta)}
+          onRunWithIrgat={
+            onRunCardWithIrgat
+              ? (irgatId) => {
+                  const card = openCard.card;
+                  setOpenCardId(null);
+                  onRunCardWithIrgat(project, card, irgatId);
+                }
+              : undefined
+          }
           onMove={(columnId) => {
             const target = board.columns.find((column) => column.id === columnId);
             if (!target) return;

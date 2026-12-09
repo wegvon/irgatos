@@ -208,9 +208,13 @@ describe("all projects", () => {
     expect(onSendToSession).toHaveBeenCalledWith("s1", "Continue where you left off.");
   });
 
-  it("opens a card on its project's board", async () => {
+  it("opens a card where it is seen, and on its project's board when asked", async () => {
     await render(PROJECT, { openOnAllProjects: true });
     await act(async () => cardElement("c1").click());
+    // The card opens over the board it was seen on, without leaving it.
+    expect(container.querySelector("[data-kanban-all]")).not.toBeNull();
+    expect(document.querySelector("[data-kanban-card-dialog]")).not.toBeNull();
+    await act(async () => button("Open on its board")!.click());
     expect(container.querySelector("[data-kanban-all]")).toBeNull();
     expect(container.querySelector("[data-kanban-column]")).not.toBeNull();
   });
@@ -388,7 +392,7 @@ it("shows each card's session state and opens the session from its chip", async 
   expect(document.querySelector("[data-card-session]")).toBeNull();
 });
 
-it("files the project's saved sessions when the board opens, leaving live ones to report themselves", async () => {
+it("files the project's past chats when asked, leaving live ones to report themselves", async () => {
   invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
     calls.push({ command, args });
     if (command === "kanban_board") return structuredClone(board);
@@ -416,6 +420,14 @@ it("files the project's saved sessions when the board opens, leaving live ones t
   await render(PROJECT, {
     liveSessions: new Map([["live", { status: "running", title: "Live", harness: "codex" }]]),
   });
+  // A board no longer fills itself with old chats on every open: it would bury
+  // the work the user came to see.
+  expect(writes("kanban_sync_sessions")).toEqual([]);
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-kanban-boards]")!.click());
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>("[data-kanban-import]")!.click(),
+  );
+  await act(async () => {});
   expect(writes("kanban_sync_sessions")).toEqual([
     {
       project: PROJECT,

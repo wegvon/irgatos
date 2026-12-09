@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -5,10 +6,20 @@ import type {
   ReactNode,
 } from "react";
 import { notePreview } from "../../notes/notes";
-import { Check, Clock, CornerDownRight } from "../../../shared/ui/icons";
+import { Check, CheckList, Clock, CornerDownRight } from "../../../shared/ui/icons";
 import { parseCardBrief, type CardLinks } from "../model/cardLinks";
-import type { KanbanCard } from "../model/kanban";
-import { formatCardTime } from "./cardTime";
+import {
+  KANBAN_PRIORITY_LABEL,
+  type KanbanCard,
+  type KanbanChecklistItem,
+  type KanbanPriority,
+} from "../model/kanban";
+import {
+  irgatLook,
+  irgatsView,
+  subscribeIrgats,
+} from "../../irgats/model/irgat";
+import { formatCardTime, formatDueDate, isDueOverdue } from "./cardTime";
 
 const LABEL_TONES = [
   "bg-sky-500",
@@ -94,6 +105,97 @@ export function CardLabels({ labels }: { labels: readonly string[] }) {
         </span>
       ))}
     </span>
+  );
+}
+
+const CHIP = "inline-flex h-4.5 max-w-36 shrink-0 items-center gap-1 rounded px-1.5 text-[10.5px]";
+
+/** Who the card is for: its Irgat's name, read from the roster. */
+function AssigneePill({ irgatId }: { irgatId: string }) {
+  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
+  const irgat = roster.find((item) => item.id === irgatId);
+  if (!irgat) return null;
+  const look = irgatLook(irgat);
+  return (
+    <span
+      data-kanban-card-assignee={irgatId}
+      title={`Assigned to ${look.name}`}
+      className={`${CHIP} bg-content/8 text-content/70`}
+    >
+      <span
+        aria-hidden
+        className="size-1.5 shrink-0 rounded-full"
+        style={{ background: look.color }}
+      />
+      <span className="truncate">{look.name}</span>
+    </span>
+  );
+}
+
+const PRIORITY_TONE: Partial<Record<KanbanPriority, { chip: string; dot: string }>> = {
+  urgent: { chip: "bg-red-500/15 text-red-400", dot: "bg-red-400" },
+  high: { chip: "bg-amber-500/15 text-amber-400", dot: "bg-amber-400" },
+};
+
+/** Only what asks for attention is shown; Low and Normal stay quiet. */
+function PriorityBadge({ priority }: { priority: KanbanPriority | undefined }) {
+  const tone = priority ? PRIORITY_TONE[priority] : undefined;
+  if (!priority || !tone) return null;
+  return (
+    <span
+      data-kanban-card-priority={priority}
+      title={`${KANBAN_PRIORITY_LABEL[priority]} priority`}
+      className={`${CHIP} ${tone.chip}`}
+    >
+      <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} />
+      {KANBAN_PRIORITY_LABEL[priority]}
+    </span>
+  );
+}
+
+function DueBadge({ dueAt }: { dueAt: number | undefined }) {
+  const label = dueAt ? formatDueDate(dueAt) : "";
+  if (!label) return null;
+  const overdue = isDueOverdue(dueAt);
+  return (
+    <span
+      data-kanban-card-due={overdue ? "overdue" : "soon"}
+      title={`Due ${new Date(dueAt!).toLocaleDateString()}`}
+      className={`${CHIP} ${overdue ? "bg-red-500/15 text-red-400" : "bg-amber-500/12 text-amber-400"}`}
+    >
+      <Clock className="size-3 shrink-0" strokeWidth={1.75} />
+      {label}
+    </span>
+  );
+}
+
+function ChecklistBadge({ items }: { items: KanbanChecklistItem[] | undefined }) {
+  if (!items?.length) return null;
+  const done = items.filter((item) => item.done).length;
+  const complete = done === items.length;
+  return (
+    <span
+      data-kanban-card-checklist={`${done}/${items.length}`}
+      title={`${done} of ${items.length} checklist items done`}
+      className={`${CHIP} ${complete ? "bg-emerald-500/12 text-emerald-400" : "bg-content/8 text-content/65"}`}
+    >
+      <CheckList className="size-3 shrink-0" strokeWidth={1.75} />
+      <span className="tabular-nums">
+        {done}/{items.length}
+      </span>
+    </span>
+  );
+}
+
+/** What the card is for and how far along: assignee, priority, due, checklist. */
+export function CardMetaChips({ card }: { card: KanbanCard }) {
+  return (
+    <>
+      {card.assigneeIrgatId ? <AssigneePill irgatId={card.assigneeIrgatId} /> : null}
+      <PriorityBadge priority={card.priority} />
+      <DueBadge dueAt={card.dueAt} />
+      <ChecklistBadge items={card.checklist} />
+    </>
   );
 }
 
@@ -208,6 +310,7 @@ export function KanbanCardItem({
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <CardLabels labels={card.labels} />
         <CardLinkChips links={links} />
+        <CardMetaChips card={card} />
         {accessory}
         <span
           className="ml-auto shrink-0 text-[10.5px] text-content/35"

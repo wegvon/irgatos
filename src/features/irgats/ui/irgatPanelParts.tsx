@@ -106,12 +106,15 @@ export function Property({
 /** A setting that is on or off: its name and what it does, then a switch. */
 export function SwitchRow({
   label,
+  labelSuffix,
   description,
   on,
   onChange,
   disabled = false,
 }: {
   label: string;
+  /** A pill or note beside the label, such as the mailbox's provider. */
+  labelSuffix?: ReactNode;
   /** Clamped to one line under the label; the full text is its tooltip. */
   description: string;
   on: boolean;
@@ -124,7 +127,12 @@ export function SwitchRow({
       className={`flex items-center gap-3 px-3 py-2 ${disabled ? "opacity-40" : ""}`}
     >
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-[13px] leading-5 text-content/90">{label}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-[13px] leading-5 text-content/90">
+            {label}
+          </span>
+          {labelSuffix ?? null}
+        </span>
         <span className="line-clamp-1 text-[12px] leading-5 text-content/40">
           {description}
         </span>

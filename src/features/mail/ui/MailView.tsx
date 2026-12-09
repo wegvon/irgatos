@@ -1,5 +1,5 @@
 import { viewOwnsKey } from "../../workspace/model/surfaceDock";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertCircle,
@@ -78,6 +78,17 @@ import {
   type MailThreadSummary,
 } from "../model/mail";
 import { refreshMailUnread } from "../hooks/useMailUnread";
+import {
+  DEFAULT_KANBAN_COLUMNS,
+  boardDisplayName,
+  createKanbanCard,
+  createKanbanColumn,
+  listKanbanBoards,
+  loadKanbanBoard,
+  setKanbanCardMeta,
+  type BoardSummary,
+} from "../../kanban/model/kanban";
+import { ensureGeneralBoard, GENERAL_BOARD } from "../../kanban/model/generalBoard";
 import { ImapAccountsPanel } from "./ImapAccountsPanel";
 import { MailMessageCard } from "./MailMessageCard";
 
@@ -1522,7 +1533,7 @@ function ThreadDetail({
     () => !!getLocalMailDraft(account, threadId)?.askText,
   );
   const [busy, setBusy] = useState<
-    "save" | "send" | "archive" | "ask" | "unread" | "discard" | "task" | null
+    "save" | "send" | "archive" | "ask" | "unread" | "discard" | "task" | "board" | null
   >(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
@@ -1545,6 +1556,12 @@ function ThreadDetail({
   const [taskTitle, setTaskTitle] = useState("");
   const [taskNote, setTaskNote] = useState("");
   const [taskNotice, setTaskNotice] = useState<string | null>(null);
+  /** The inline "+ Board" row: the mail as a card on any board. */
+  const [boardOpen, setBoardOpen] = useState(false);
+  const [boardTarget, setBoardTarget] = useState(GENERAL_BOARD);
+  const [boardTitle, setBoardTitle] = useState("");
+  const [boardNote, setBoardNote] = useState("");
+  const [boardChoices, setBoardChoices] = useState<readonly BoardSummary[]>([]);
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
   const onSentRef = useRef(onSent);
@@ -1848,6 +1865,56 @@ function ThreadDetail({
       );
     });
 
+  /** Every board the card can go on: the General one is always offered. */
+  const boardOptions = useMemo(() => {
+    const choices = new Map<string, string>();
+    for (const board of boardChoices) {
+      choices.set(board.project, board.title?.trim() || boardDisplayName(board.project));
+    }
+    if (!choices.has(GENERAL_BOARD)) choices.set(GENERAL_BOARD, "General");
+    return [...choices].map(([project, title]) => ({ project, title }));
+  }, [boardChoices]);
+
+  const openBoardCard = () => {
+    setTaskOpen(false);
+    setBoardTitle(thread?.subject ?? "");
+    setBoardNote(thread ? mailTaskNote(thread) : "");
+    setBoardTarget(GENERAL_BOARD);
+    setTaskNotice(null);
+    setBoardOpen(true);
+    void listKanbanBoards()
+      .then((list) => setBoardChoices(list))
+      .catch(() => setBoardChoices([]));
+  };
+
+  /** Files the mail as a card on a board, in one click, Irgat and all. */
+  const addMailCard = () =>
+    run("board", async () => {
+      if (!thread) return;
+      const board = await loadKanbanBoard(boardTarget).catch(() => ensureGeneralBoard());
+      const column =
+        board.columns[0] ??
+        (await createKanbanColumn(
+          board.id,
+          crypto.randomUUID(),
+          DEFAULT_KANBAN_COLUMNS[0],
+        ));
+      const card = await createKanbanCard(column.id, {
+        id: crypto.randomUUID(),
+        title: boardTitle.trim() || thread.subject,
+        notes: boardNote.trim(),
+        labels: [],
+      });
+      if (taskIrgat) await setKanbanCardMeta(card.id, { assigneeIrgatId: taskIrgat });
+      const irgat = taskIrgat ? findIrgat(taskIrgat) : undefined;
+      setBoardOpen(false);
+      setTaskNotice(
+        `Added to the ${board.title?.trim() || boardDisplayName(board.project)} board${
+          irgat ? ` for ${irgatLook(irgat).name}` : ""
+        }.`,
+      );
+    });
+
   useEffect(() => {
     if (!taskNotice) return;
     const timer = window.setTimeout(() => setTaskNotice(null), 6000);
@@ -2035,6 +2102,21 @@ function ThreadDetail({
             Task
           </button>
         ) : null}
+        <button
+          type="button"
+          aria-label="Add this mail to a Kanban board"
+          aria-expanded={boardOpen}
+          title="Add to a Kanban board"
+          onClick={() => (boardOpen ? setBoardOpen(false) : openBoardCard())}
+          className={`flex h-7 items-center gap-1 rounded-md px-2 text-[12px] ${
+            boardOpen
+              ? "bg-selection text-content"
+              : "text-content/60 hover:bg-content/5 hover:text-content"
+          }`}
+        >
+          <Plus className="size-3.5" strokeWidth={2} />
+          Board
+        </button>
         <IconAction
           label="Reload thread"
           onClick={() => void refresh()}
@@ -2126,6 +2208,80 @@ function ThreadDetail({
             onChange={(event) => setTaskNote(event.target.value)}
             aria-label="Task note"
             placeholder="What the Irgat should do with this mail"
+            className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] outline-none focus:border-content/40"
+          />
+        </form>
+      ) : null}
+      {/* The mail as a card on any board, with the Irgat it is for. */}
+      {boardOpen ? (
+        <form
+          aria-label="Add to a Kanban board"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-stroke bg-content/[0.02] px-4 py-2 text-[12px]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!boardTitle.trim() || busy !== null) return;
+            void addMailCard();
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-content/55">
+              <span className="shrink-0">Board</span>
+              <select
+                value={boardTarget}
+                onChange={(event) => setBoardTarget(event.target.value)}
+                aria-label="Board"
+                className="max-w-52 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+              >
+                {boardOptions.map((board) => (
+                  <option key={board.project} value={board.project}>
+                    {board.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-content/55">
+              <span className="shrink-0">Irgat</span>
+              <select
+                value={taskIrgat}
+                onChange={(event) => setTaskIrgat(event.target.value)}
+                aria-label="Card assignee"
+                className="max-w-40 rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
+              >
+                <option value="">Unassigned</option>
+                {irgats.map((choice) => (
+                  <option key={choice.id} value={choice.id}>
+                    {choice.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="submit"
+              disabled={!boardTitle.trim() || busy !== null}
+              className="rounded-md bg-content px-3 py-1 font-medium text-background-base disabled:opacity-40"
+            >
+              {busy === "board" ? "Adding…" : "Add card"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardOpen(false)}
+              className="rounded-md px-2.5 py-1 text-content/60 hover:bg-content/5 hover:text-content"
+            >
+              Cancel
+            </button>
+          </div>
+          <input
+            value={boardTitle}
+            onChange={(event) => setBoardTitle(event.target.value)}
+            aria-label="Card title"
+            placeholder="Card title"
+            className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] outline-none focus:border-content/40"
+          />
+          <input
+            value={boardNote}
+            onChange={(event) => setBoardNote(event.target.value)}
+            aria-label="Card notes"
+            placeholder="What the card is about"
             className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] outline-none focus:border-content/40"
           />
         </form>

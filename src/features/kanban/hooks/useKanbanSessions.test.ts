@@ -174,3 +174,30 @@ it("sends a change again after a failed write", async () => {
     [{ sessionId: "s1", title: "Renamed", status: "running" }],
   ]);
 });
+
+it("keeps every card linked to the same session", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "kanban_session_links") {
+      return [
+        { sessionId: "shared", cardId: "c1", project: "/work/app", status: "draft" },
+        { sessionId: "shared", cardId: "c2", project: "/work/api", status: "draft" },
+      ];
+    }
+    if (command === "kanban_sync_sessions") return [];
+    if (command.startsWith("plugin:event|")) return 1;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await render([]);
+  expect(latest.links.get("shared")?.map((link) => link.cardId)).toEqual(["c1", "c2"]);
+  expect([...latest.linkedIds]).toEqual(["shared"]);
+});
+
+it("files a session again after it leaves the board and comes back", async () => {
+  await render([session("s1", { busy: true })]);
+  await render([]);
+  await render([session("s1", { busy: true })]);
+  expect(syncs).toHaveLength(2);
+  expect(syncs[1]!.sessions).toEqual([
+    { sessionId: "s1", title: "s1", status: "running" },
+  ]);
+});

@@ -863,6 +863,14 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "notes.search",
   "notes.read",
   "kanban.list",
+  // The board is the user's own view of the work: a look-only run may read it
+  // and keep its cards current, the way it may keep its task ledger.
+  "kanban.boards",
+  "kanban.read",
+  "kanban.add",
+  "kanban.update",
+  "kanban.move",
+  "kanban.done",
   "artifacts.list",
   "artifacts.read",
   "soul.read",

@@ -234,8 +234,10 @@ fn request_grant(
 /// and `browser.*`, which work in the browser of the turn's own window, and
 /// `secrets.*`, which never hand a value to the agent, and `tools.*` and
 /// `servers.*`, which only read with the user's own command-line tools.
-/// `notes.*` answers in Rust too, against SQLite: a 24/7 background or habit
-/// run has no window to wait on, so it must never be relayed to one.
+/// `notes.*` and `kanban.*` answer in Rust too, against SQLite: a 24/7
+/// background or habit run has no window to wait on, so neither may ever be
+/// relayed to one — and neither needs a checkout, which is what lets an ops
+/// Irgat with no project keep the board.
 const READ_ONLY_APP_ACTIONS: [&str; 1] = ["code.search"];
 
 /// The session and folder an app action answered by the app itself is scoped
@@ -586,7 +588,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 || crate::browser_agent::AGENT_ACTIONS.contains(&action)
                 || crate::secrets::AGENT_ACTIONS.contains(&action)
                 || crate::mac_tools::AGENT_ACTIONS.contains(&action)
-                || crate::notes::AGENT_ACTIONS.contains(&action))
+                || crate::notes::AGENT_ACTIONS.contains(&action)
+                || crate::kanban::AGENT_ACTIONS.contains(&action))
         {
             let (session, cwd, window) = {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
@@ -611,6 +614,15 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 crate::feed::agent_action(app, &session, action, &request.input)?
             } else if action.starts_with("notes.") {
                 crate::notes::agent_action(
+                    app,
+                    &session,
+                    &cwd,
+                    &request.request_id,
+                    action,
+                    &request.input,
+                )?
+            } else if action.starts_with("kanban.") {
+                crate::kanban::agent_action(
                     app,
                     &session,
                     &cwd,

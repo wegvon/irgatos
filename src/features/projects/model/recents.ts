@@ -1,5 +1,6 @@
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
+import { renameKanbanProject } from "../../kanban/model/kanban";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
 
 const KEY = "irgat.recentProjects";
@@ -107,6 +108,8 @@ export function replaceProjectPath(from: string, to: string): RecentProject[] {
   save(recents);
   saveProjectRailOrder(replacePath(loadProjectRailOrder(), previous, nextPath));
   savePinnedProjects(replacePath(loadPinnedProjects(), previous, nextPath));
+  // The board follows its folder instead of being orphaned under the old path.
+  void renameKanbanProject(previous, nextPath).catch(() => undefined);
 
   const archived = loadArchivedProjects();
   if (archived.some((item) => sameProjectPath(item.path, previous))) {

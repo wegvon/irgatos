@@ -85,7 +85,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 101] = [
+const APP_ACTIONS: [&str; 104] = [
     "code.search",
     "secrets.request",
     "secrets.list",
@@ -155,11 +155,14 @@ const APP_ACTIONS: [&str; 101] = [
     "notes.write",
     "notes.append",
     "notes.delete",
+    "kanban.boards",
     "kanban.list",
+    "kanban.read",
     "kanban.add",
     "kanban.update",
     "kanban.move",
     "kanban.done",
+    "kanban.delete",
     "redline.add",
     "artifacts.list",
     "artifacts.read",
@@ -189,10 +192,11 @@ const APP_ACTIONS: [&str; 101] = [
     "chat.card",
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
-code.search, browser.*, mail.*, feed.*, secrets.*, tools.*, servers.* and
-notes.* are the exceptions: they work during any agent turn started in
-Irgatos. The mail and notes actions work in a habit too, so a 24/7 Irgat can
-watch a mailbox and keep its notes; none of the mail actions can send.
+code.search, browser.*, mail.*, feed.*, secrets.*, tools.*, servers.*,
+notes.* and kanban.* are the exceptions: they work during any agent turn
+started in Irgatos. The mail, notes and kanban actions work in a habit too — a
+24/7 Irgat with no project can watch a mailbox, keep its notes and keep the
+board — and none of the mail actions can send.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -610,28 +614,56 @@ Actions:
   notes.delete   {"id":"..."}
                   Delete a note you created. Never one the user wrote by hand:
                   ask them to delete a personal note. Works in a habit too.
-  kanban.list    {}  The user's Kanban boards: columns, cards (id, title,
-                  notes preview, labels) and each card's linked session. An
-                  Irgat gets every project it works on; add "project" for one.
-                  This board is how the user sees all work at a glance: keep
-                  it current as you work.
+  kanban.boards  {}  Every board: id, project, title, isCustom, cardCount,
+                  openCount, updatedAt. A board is a project's, or one the
+                  user or an Irgat made for itself ("board:infra"). The board
+                  is how the user sees all work at a glance: keep it current.
+                  Works in a habit too, for an Irgat with no project at all.
+  kanban.list    {"board":"board:infra","assignee":"infra","includeArchived":false}
+                  One board's columns and cards (id, title, notes preview,
+                  labels, assignee, priority, dueAt, checklist progress and
+                  linked session). board takes a board key, a board title or a
+                  project path or folder name, without case; "project" works
+                  too. Omit both to read this chat's project, or every board
+                  when the Irgat has no project. "*" lists every board.
+                  Assignee keeps only that Irgat's cards. Works in a habit too.
+  kanban.read    {"cardId":"..."}  The whole card: full notes, every checklist
+                  item, brief, links, and the board and column it is on.
+                  Works in a habit too.
   kanban.add     {"title":"Write the Q4 report","notes":"Markdown",
-                  "labels":["finance"],"column":"Backlog","project":"..."}
-                  File a card. column is a title or id (default: the first).
-                  Add "sessionId" to link a session you started for it, so
-                  the card follows that session. Reuse --request-id on retries.
-                  Also takes "parentId", "blockedBy" and "brief" as below.
+                  "labels":["finance"],"column":"To Do","board":"board:infra",
+                  "assigneeIrgatId":"infra","priority":"high",
+                  "dueAt":1767225600000,"checklist":[{"text":"Draft"}]}
+                  File a card, in one transaction, once per --request-id.
+                  column is a title or id (default: the first; a board with no
+                  columns gets "To Do"). Omit board and project to file in
+                  this chat's project, or in General when the Irgat has no
+                  project. Add "sessionId" to link a session you started, so
+                  the card follows it. Also takes "parentId", "blockedBy" and
+                  "brief" as below. Works in a habit too.
   kanban.update  {"cardId":"...","title":"...","notes":"...","labels":[],
                   "brief":{"goal":"...","now":"...","questions":[],
-                  "assumptions":[]},"parentId":"<card>","blockedBy":["<card>"]}
+                  "assumptions":[]},"parentId":"<card>","blockedBy":["<card>"],
+                  "sessionId":"...","assigneeIrgatId":"","priority":"",
+                  "dueAt":0,"checklist":[],"archived":false}
                   Omitted fields stay unchanged. brief is the card's summary
                   the user reads: the goal, where it stands now, open
                   questions, assumptions; keep it current. parentId makes the
-                  card a sub-task of another card (null clears it). blockedBy
-                  lists cards that must be done first ([] clears it).
-  kanban.move    {"cardId":"...","column":"In progress"}
-  kanban.done    {"cardId":"..."}  Move the card to Done once the work is
-                  finished and checked.
+                  card a sub-task of another card ("" clears it). blockedBy
+                  lists cards that must be done first ([] clears it). "" clears
+                  the assignee and the priority, 0 clears the due date, [] the
+                  checklist. Works in a habit too.
+  kanban.move    {"cardId":"...","column":"In progress","board":"board:infra"}
+                  Move a card to any column of its board by title or id,
+                  without case. board moves it to another board, where it
+                  starts clean. Works in a habit too.
+  kanban.done    {"cardId":"...","note":"Merged in #412"}
+                  Move the card to Done once the work is finished and checked,
+                  and record the note as where it stands now. Works in a habit.
+  kanban.delete  {"cardId":"..."}  Archive a card: it leaves the board and
+                  stays recoverable. A card you filed is deleted for good only
+                  with "permanent":true; never a card the user wrote by hand.
+                  Works in a habit too.
   redline.add    {"target":"Plan “Webhooks”","notes":[{"kind":"change",
                   "severity":"Major","quote":"retry forever","note":"..."}]}
                   Leave review notes on a plan or document in the project's

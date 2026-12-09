@@ -148,6 +148,7 @@ import {
   syncKanbanSessions,
   type KanbanCard,
 } from "../features/kanban/model/kanban";
+import { ensureGeneralBoard, GENERAL_BOARD } from "../features/kanban/model/generalBoard";
 import { liveSessionStatus } from "../features/kanban/model/cardSession";
 import { countNeedsYou } from "../features/fleet/model/fleet";
 import { useDecisionDeferrals } from "../features/notifications/hooks/useDecisionDeferrals";
@@ -4379,8 +4380,12 @@ function Workspace({
   );
 
   const onSelectHistorySession = useCallback(
-    (sessionId: string) =>
-      selectHistorySession(
+    (sessionId: string) => {
+      // A project session opens in the workspace, behind an open Irgat view;
+      // close it first so the session is never opened unseen. An Irgat's own
+      // chat reopens its view inside selectHistorySession.
+      if (irgatViewIdRef.current) closeIrgatView();
+      return selectHistorySession(
         {
           workspaceNavigation: { cancel: cancelWorkspaceNavigation },
           ensureOpenSession,
@@ -4397,8 +4402,9 @@ function Workspace({
           setComposerFocused,
         },
         sessionId,
-      ),
-    [cancelWorkspaceNavigation, ensureOpenSession, onOpenIrgat, openFreeChat, focusOpenSession, revealLinkedSessionUpdate, replaceBlankPaneWithSession, appendTab, setActiveTabId],
+      );
+    },
+    [cancelWorkspaceNavigation, closeIrgatView, ensureOpenSession, onOpenIrgat, openFreeChat, focusOpenSession, revealLinkedSessionUpdate, replaceBlankPaneWithSession, appendTab, setActiveTabId],
   );
 
   const onOpenIrgatLaunchedSession = useCallback(
@@ -8545,6 +8551,8 @@ function Workspace({
   }, [onAskMainIrgat]);
   const onStartCardSession = useCallback(
     (card: KanbanCard, project: string) => {
+      // The card's session opens in the workspace, never hidden behind a chat.
+      if (irgatViewIdRef.current) closeIrgatView();
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
@@ -8583,7 +8591,45 @@ function Workspace({
       setComposerFocused(true);
       linkKanbanSession(card.id, session.id).catch(console.error);
     },
-    [appendTab, openFreeChat, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen, setSidebarTab],
+    [appendTab, closeIrgatView, openFreeChat, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen, setSidebarTab],
+  );
+
+  /**
+   * Runs a card under an Irgat: a real child chat of that Irgat, titled after
+   * the card, linked to it, opened, and given the card as its first message.
+   */
+  const onRunCardWithIrgat = useCallback(
+    async (project: string, card: KanbanCard, irgatId: string) => {
+      // An Irgat's chat exists before it can hold a child of its own.
+      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
+      const irgat = findIrgat(irgatId);
+      if (!irgat?.sessionId) throw new Error("That Irgat is no longer available");
+      const parent = await ensureOpenSession(irgat.sessionId);
+      if (!parent) throw new Error("That Irgat's chat is no longer available");
+      const chat = {
+        ...createIrgatChildSession(irgatId, parent, (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title,
+        ),
+        title: card.title,
+      };
+      sessionsRef.current = [...sessionsRef.current, chat];
+      setSessions(sessionsRef.current);
+      try {
+        await upsertSession(chat);
+      } catch (error) {
+        updateIrgat(irgatId, (current) => ({
+          ...current,
+          childSessionIds: current.childSessionIds?.filter((id) => id !== chat.id),
+        }));
+        sessionsRef.current = sessionsRef.current.filter((session) => session.id !== chat.id);
+        setSessions(sessionsRef.current);
+        throw error;
+      }
+      await linkKanbanSession(card.id, chat.id).catch(console.error);
+      await onOpenIrgat(irgatId, chat.id);
+      await submitSessionRef.current(chat.id, cardRunPrompt(card, project), []);
+    },
+    [ensureOpenSession, onOpenIrgat],
   );
 
   const onSessionBoard = useCallback(
@@ -8599,10 +8645,12 @@ function Workspace({
           setAutomationsViewOpen(false);
           setFleetViewOpen(false);
           setKanbanFocus({ project, cardId, token: Date.now() });
-          setKanbanViewOpen(true);
+          // Docked beside the workspace, the page would open behind the dock.
+          if (dockedSurfaces.has("kanban")) revealDockedSurface("kanban");
+          else setKanbanViewOpen(true);
         });
       };
-      const link = kanbanLinksRef.current.get(sessionId);
+      const [link] = kanbanLinksRef.current.get(sessionId) ?? [];
       if (link) {
         showCard(link.project, link.cardId);
         return;
@@ -8611,7 +8659,10 @@ function Workspace({
         sessionsRef.current.find((item) => item.id === sessionId) ??
         sidebarHistory.find((item) => item.id === sessionId);
       if (!session) return;
-      const project = kanbanProject(session.cwd);
+      // An Irgat chat's cwd is home, which is no project and has no board.
+      const project = looksLikeProject(session.cwd)
+        ? kanbanProject(session.cwd)
+        : ((await ensureGeneralBoard().catch(() => null))?.project ?? GENERAL_BOARD);
       const title =
         cardTitleFromText(sessionDisplayTitle(session.title, session.harness)) ||
         "Untitled session";
@@ -8656,7 +8707,7 @@ function Workspace({
         showCard(project, "");
       }
     },
-    [cancelWorkspaceNavigation, setFleetViewOpen, sidebarHistory],
+    [cancelWorkspaceNavigation, dockedSurfaces, setFleetViewOpen, sidebarHistory],
   );
 
   const [freeChatDir, setFreeChatDir] = useState<string | null>(null);
@@ -8989,6 +9040,8 @@ function Workspace({
         openFreeChat(session.id);
         return;
       }
+      // The session opens in the workspace, never behind an Irgat's chat.
+      if (irgatViewIdRef.current) closeIrgatView();
       setAutomationsViewOpen(false);
       setKanbanViewOpen(false);
       setFleetViewOpen(false);
@@ -10737,6 +10790,7 @@ function Workspace({
                     return (
                       <KanbanView
                         besideRail
+                        docked
                         cwd={boardCwd}
                         recents={recents}
                         focusRequest={kanbanFocus}
@@ -10749,6 +10803,7 @@ function Workspace({
                         onOpenSession={onOpenAutomationSession}
                         onSendToSession={onSendToCardSession}
                         onAskMainIrgat={onAskMainIrgat}
+                        onRunCardWithIrgat={onRunCardWithIrgat}
                         openOnAllProjects
                         onClose={close}
                       />
@@ -11311,6 +11366,7 @@ function Workspace({
                   onOpenSession={onOpenAutomationSession}
                   onSendToSession={onSendToCardSession}
                   onAskMainIrgat={onAskMainIrgat}
+                  onRunCardWithIrgat={onRunCardWithIrgat}
                   openOnAllProjects
                   onClose={onLeaveKanban}
                   onToggleSidebar={onToggleSidebar}
@@ -11702,4 +11758,21 @@ function DockedElsewhereNotice() {
       Open in the main area right now.
     </div>
   );
+}
+
+/** What an Irgat's new chat is handed so it can get a card done. */
+function cardRunPrompt(card: KanbanCard, project: string): string {
+  const notes = card.notes.trim();
+  const checklist = (card.checklist ?? [])
+    .map((item) => `- [${item.done ? "x" : " "}] ${item.text}`)
+    .join("\n");
+  return [
+    `Get this card done: “${card.title}”.`,
+    `It is filed on the ${looksLikeProject(project) ? projectName(project) : "General"} board.`,
+    notes ? `The card's own notes:\n\n${notes}` : "",
+    checklist ? `Its checklist:\n${checklist}` : "",
+    "Make the decisions you need on your own, check the result, and then tell me in plain words what you did and move the card to Done.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

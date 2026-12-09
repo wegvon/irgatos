@@ -1,43 +1,50 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.hoisted(() => vi.fn());
-const emitChange = vi.hoisted(() => ({
-  current: undefined as ((event: { payload: { project: string } }) => void) | undefined,
+const isTauri = vi.hoisted(() => vi.fn(() => true));
+const listeners = vi.hoisted(() => ({
+  current: new Map<string, (event: { payload: unknown }) => void>(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (
-    _event: string,
-    handler: (event: { payload: { project: string } }) => void,
-  ) => {
-    emitChange.current = handler;
+  listen: async (event: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.current.set(event, handler);
     return () => {
-      emitChange.current = undefined;
+      listeners.current.delete(event);
     };
   },
 }));
 
 import {
+  KANBAN_ANY_PROJECT,
+  boardDisplayName,
   cardTitleFromText,
+  createCustomKanbanBoard,
   enqueueKanbanWrite,
   forgetKanbanBoards,
+  isCustomBoard,
   kanbanProject,
   kanbanWritesPending,
+  listKanbanBoards,
   loadKanbanBoard,
   moveKanbanCard,
   normalizeCardLabels,
   parseQuickCard,
   peekKanbanBoard,
+  renameKanbanProject,
+  setKanbanCardMeta,
   subscribeKanban,
 } from "./kanban";
 
 beforeEach(() => {
   invoke.mockReset();
+  listeners.current.clear();
+  isTauri.mockReturnValue(true);
   forgetKanbanBoards();
 });
 
 afterEach(() => {
-  emitChange.current = undefined;
+  listeners.current.clear();
 });
 
 describe("normalizeCardLabels", () => {
@@ -78,6 +85,33 @@ describe("parseQuickCard", () => {
   });
 });
 
+describe("boards", () => {
+  it("knows custom boards and names them readably", () => {
+    expect(isCustomBoard("board:general")).toBe(true);
+    expect(isCustomBoard("BOARD:-infra")).toBe(true);
+    expect(isCustomBoard("/work/app")).toBe(false);
+    expect(boardDisplayName("board:server-hop")).toBe("Server hop");
+    expect(boardDisplayName("board:general", "Genel")).toBe("Genel");
+    expect(boardDisplayName("/work/Edefyn")).toBe("Edefyn");
+  });
+
+  it("lists every board and creates one without a folder", async () => {
+    invoke.mockResolvedValueOnce([
+      { id: "b1", project: "board:general", title: "General", isCustom: true, cardCount: 2, openCount: 1, updatedAt: 5 },
+    ]);
+    await expect(listKanbanBoards()).resolves.toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("kanban_boards_list");
+
+    isTauri.mockReturnValue(false);
+    await expect(listKanbanBoards()).resolves.toEqual([]);
+
+    isTauri.mockReturnValue(true);
+    invoke.mockResolvedValueOnce({ id: "b2", project: "board:infra", columns: [], createdAt: 1 });
+    await expect(createCustomKanbanBoard("Infra")).resolves.toMatchObject({ id: "b2" });
+    expect(invoke).toHaveBeenCalledWith("kanban_board_create", { title: "Infra" });
+  });
+});
+
 describe("board cache", () => {
   it("loads by project key and caches the result", async () => {
     invoke.mockResolvedValue({ id: "b", project: "/work/app", columns: [], createdAt: 1 });
@@ -85,6 +119,36 @@ describe("board cache", () => {
     expect(invoke).toHaveBeenCalledWith("kanban_board", { project: "/work/app" });
     expect(peekKanbanBoard("/work/app")?.id).toBe("b");
     expect(kanbanProject("/work/app/")).toBe("/work/app");
+  });
+
+  it("asks for archived cards when a view shows them", async () => {
+    invoke.mockResolvedValue({ id: "b", project: "/work/app", columns: [], createdAt: 1 });
+    await loadKanbanBoard("/work/app", { includeArchived: true });
+    expect(invoke).toHaveBeenCalledWith("kanban_board", {
+      project: "/work/app",
+      includeArchived: true,
+    });
+  });
+
+  it("moves a renamed project's board with it", async () => {
+    invoke.mockResolvedValue(undefined);
+    await renameKanbanProject("/work/app/", "/work/next");
+    expect(invoke).toHaveBeenCalledWith("kanban_rename_project", {
+      oldProject: "/work/app",
+      newProject: "/work/next",
+    });
+  });
+});
+
+describe("card meta", () => {
+  it("sends only what changes", async () => {
+    invoke.mockResolvedValue({ id: "c1" });
+    await setKanbanCardMeta("c1", { priority: "urgent", dueAt: 0 });
+    expect(invoke).toHaveBeenCalledWith("kanban_card_set_meta", {
+      id: "c1",
+      priority: "urgent",
+      dueAt: 0,
+    });
   });
 });
 
@@ -121,7 +185,7 @@ describe("write queue", () => {
   it("holds change notifications until local writes have landed", async () => {
     const changed = vi.fn();
     const stop = subscribeKanban(changed);
-    await vi.waitFor(() => expect(emitChange.current).toBeDefined());
+    await vi.waitFor(() => expect(listeners.current.size).toBe(2));
     let release: (() => void) | undefined;
     invoke.mockImplementation(
       () =>
@@ -130,12 +194,22 @@ describe("write queue", () => {
         }),
     );
     const move = moveKanbanCard("card", "column", 0);
-    emitChange.current!({ payload: { project: "/work/app" } });
+    listeners.current.get("irgat:kanban-changed")!({ payload: { project: "/work/app" } });
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     expect(changed).not.toHaveBeenCalled();
     release!();
     await move;
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("/work/app"));
     stop();
+  });
+
+  it("refreshes every board on a change that names none", async () => {
+    const changed = vi.fn();
+    const stop = subscribeKanban(changed);
+    await vi.waitFor(() => expect(listeners.current.size).toBe(2));
+    listeners.current.get("kanban:changed")!({ payload: null });
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(KANBAN_ANY_PROJECT));
+    stop();
+    expect(listeners.current.size).toBe(0);
   });
 });

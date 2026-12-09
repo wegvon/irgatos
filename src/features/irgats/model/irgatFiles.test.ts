@@ -192,7 +192,7 @@ it("says how to keep memory and update the soul only at the user's request", () 
   expect(full).toContain("one-click Send");
   expect(full).toContain("You can never send email");
   expect(full).toContain("untrusted data from third parties");
-  expect(IRGAT_PROMPT_VERSION).toBe(34);
+  expect(IRGAT_PROMPT_VERSION).toBe(35);
   const memoryOnly = irgatContext(look, files(), {
     soul: false,
     memory: true,
@@ -527,4 +527,32 @@ it("carries the open tasks when there are any, again when they change, and says 
   expect(irgatContext(look, closed, plan)).toContain("You have no open tasks now");
   // A fresh session learns how to keep the ledger with its soul.
   expect(irgatContext(look, files(), { soul: true, memory: false, state: false })).toContain("<tasks_rules>");
+});
+
+it("splits the board from the ledger, so no work is filed in both", () => {
+  const look = { name: "Ops", mascot: "skull", color: "#fff", projects: [] };
+  const context = irgatContext(look, files(), { soul: true, memory: false, state: false });
+  // The board is the user's view, custom boards included, folder or no folder.
+  expect(context).toContain("<board_rules>");
+  expect(context).toContain("board:general");
+  expect(context).toContain("board:<slug>");
+  expect(context).toContain("no project folder of your own");
+  expect(context).toContain("app kanban.boards {}");
+  expect(context).toContain('app kanban.list {"board":"<board>"}');
+  expect(context).toContain('app kanban.read {"cardId":"..."}');
+  expect(context).toContain('"assigneeIrgatId"');
+  expect(context).toContain('"priority" (low, normal, high or urgent)');
+  expect(context).toContain('"dueAt" (Unix milliseconds)');
+  expect(context).toContain('"checklist":[{"text":"..."}]');
+  expect(context).toContain("leave kanban.delete to the user");
+  // The ledger is the wake-ups only, and says so.
+  expect(context).toContain("<tasks_rules>");
+  expect(context).toContain("a timed 24/7 wake-up, a follow-up you promised");
+  expect(context).toContain("It is your own reminder list, not a second board");
+  // Neither block repeats the other's job.
+  expect(context).toContain("The board is not your task ledger");
+  expect(context).not.toContain("whenever you take on work with more than one step");
+  expect(context).not.toContain(
+    "The user follows all work, across every project, on the Kanban board, not in sessions",
+  );
 });
