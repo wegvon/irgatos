@@ -42,6 +42,7 @@ import { useIrgatTaskLists, waitingUserTasks } from "../../irgats/hooks/useTaskL
 import { taskActions } from "../../irgats/model/irgatTasks";
 import { buildMorningBriefing } from "../model/briefing";
 import { MorningBriefingCard, type BriefingJump } from "./MorningBriefingCard";
+import { PipelineFleetSection } from "../../code-pipeline/ui/PipelineFleetSection";
 import { MailDraftsSection } from "./MailDraftsSection";
 import { loadDutyStatus } from "../../../platform/tauri/duty";
 
@@ -295,6 +296,8 @@ export function HomeView({
         />
 
         <ShiftSummary shift={shift} range={range} awayAt={awayAt} onRange={setPicked} />
+
+        <PipelineFleetSection compact onOpenSession={onOpenSession} />
 
         <MailDraftsSection now={now} onOpenMail={onOpenMailDraft} />
 

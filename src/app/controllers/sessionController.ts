@@ -290,12 +290,17 @@ import {
 } from "../../features/sessions/model/queuedFollowUp";
 import { syncDockBadge } from "../../features/notifications/model/dockBadge";
 import {
+  completionGateStatus,
   createCompletionGateController,
   gateAppliesToTurn,
   loadProjectGate,
   loadSessionGate,
   resolveCompletionGate,
 } from "../../features/sessions/model/completionGate";
+import {
+  autoReviewAppliesToTurn,
+  type AutoReviewController,
+} from "../../features/code-pipeline/model/autoReview";
 import { announceSessionFinished } from "../../features/notifications/model/notifications";
 import { preparePrompt } from "../../features/sessions/model/promptPreparation";
 import {
@@ -501,6 +506,8 @@ export type SubmitOptions = ComposerTurnOptions & {
   fromIrgat?: Block["fromIrgat"];
   /** An automatic retry after the Completion Gate's validator failed. */
   completionGateBounce?: boolean;
+  /** An automatic patch turn requested by per-chat Auto Review. */
+  autoReviewBounce?: boolean;
   onSettled?: (outcome: ControlOutcome) => void;
   /** Generate a fresh title even when this is not the session's first turn. */
   refreshTitle?: boolean;
@@ -909,6 +916,7 @@ export type SessionTurnContext = {
   dismissNoticesForContinuedSession: (sessionId: string) => void;
   editedResends: ReturnType<typeof createEditedResendCoordinator>;
   completionGate: ReturnType<typeof createCompletionGateController>;
+  autoReview?: AutoReviewController;
   removingSessionIds: RefObject<Set<string>>;
   removingWorktreePaths: RefObject<Set<string>>;
   switchingWorktrees: RefObject<Map<string, string>>;
@@ -946,6 +954,7 @@ export function submitSessionTurn(
     dismissNoticesForContinuedSession,
     editedResends,
     completionGate,
+    autoReview,
     removingSessionIds,
     removingWorktreePaths,
     switchingWorktrees,
@@ -960,11 +969,47 @@ export function submitSessionTurn(
     (session) => session.id === sessionId,
   );
   if (remote && remoteProjectFor(remote.cwd)) {
+    const remoteGen = (turnGen.current.get(sessionId) ?? 0) + 1;
+    turnGen.current.set(sessionId, remoteGen);
+    if (!options?.autoReviewBounce) autoReview?.noteUserTurn(sessionId);
+    const wrappedOptions: SubmitOptions | undefined = autoReview
+      ? {
+          ...options,
+          onSettled: (outcome) => {
+            options?.onSettled?.(outcome);
+            if (turnGen.current.get(sessionId) !== remoteGen) return;
+            const ended = sessionsRef.current.find((s) => s.id === sessionId);
+            if (
+              ended &&
+              autoReviewAppliesToTurn({
+                completed: outcome.status === "completed",
+                sessionId,
+                ephemeral: !!ended.ephemeral,
+                inboxAsk: !!ended.inboxAsk,
+                habitRun: isHabitRun(sessionId),
+                managed: !!options?.managed,
+                appRequest: !!options?.appRequestId,
+                plan: (options?.intent ?? "default") === "plan",
+                orchestration: (options?.intent ?? "default") === "orchestrate",
+              })
+            ) {
+              void autoReview.afterTurn({
+                sessionId,
+                turn: remoteGen,
+                projectCwd: ended.cwd,
+                workCwd: sessionWorkCwd(ended),
+                title: ended.title,
+                bounce: !!options?.autoReviewBounce,
+              });
+            }
+          },
+        }
+      : options;
     const pane = remoteSessionActions(sessionId);
-    if (pane) return !!pane.submit(text, attachments, options);
+    if (pane) return !!pane.submit(text, attachments, wrappedOptions);
     // Launched in the background: its pane has not mounted yet.
     return submitWhenRemoteReady(sessionId, (ready) =>
-      ready.submit(text, attachments, options),
+      ready.submit(text, attachments, wrappedOptions),
     );
   }
   if (editedResends.isActive(sessionId)) return false;
@@ -1548,6 +1593,9 @@ export function submitSessionTurn(
   const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
   turnGen.current.set(sessionId, gen);
   if (!options?.completionGateBounce) completionGate.noteUserTurn(sessionId);
+  if (!options?.autoReviewBounce && !options?.completionGateBounce) {
+    autoReview?.noteUserTurn(sessionId);
+  }
   const proposalId = intent === "orchestrate" ? crypto.randomUUID() : undefined;
   let proposalDraft: OrchestrationProposal | undefined = proposalId
     ? {
@@ -2738,6 +2786,20 @@ export function submitSessionTurn(
             loadSessionGate(sessionId),
           )
         : null;
+      const shouldAutoReview =
+        !!ended &&
+        !!autoReview &&
+        autoReviewAppliesToTurn({
+          completed: controlOutcome.status === "completed",
+          sessionId,
+          ephemeral: !!ended.ephemeral,
+          inboxAsk: !!ended.inboxAsk,
+          habitRun: isHabitRun(sessionId),
+          managed: !!options?.managed,
+          appRequest: !!options?.appRequestId,
+          plan: intent === "plan",
+          orchestration: !!proposalId,
+        });
       if (
         ended &&
         gate &&
@@ -2753,15 +2815,44 @@ export function submitSessionTurn(
           orchestration: !!proposalId,
         })
       ) {
-        void completionGate.afterTurn({
-          sessionId,
-          turn: gen,
-          cwd: sessionWorkCwd(ended),
-          gate,
-          bounce: !!options?.completionGateBounce,
-        });
-      } else if (options?.completionGateBounce) {
-        completionGate.clear(sessionId);
+        void completionGate
+          .afterTurn({
+            sessionId,
+            turn: gen,
+            cwd: sessionWorkCwd(ended),
+            gate,
+            bounce: !!options?.completionGateBounce,
+          })
+          .then(() => {
+            if (
+              shouldAutoReview &&
+              turnGen.current.get(sessionId) === gen &&
+              completionGateStatus(sessionId)?.state === "verified"
+            ) {
+              void autoReview?.afterTurn({
+                sessionId,
+                turn: gen,
+                projectCwd: ended.cwd,
+                workCwd: sessionWorkCwd(ended),
+                title: ended.title,
+                bounce: !!options?.autoReviewBounce,
+              });
+            }
+          });
+      } else {
+        if (options?.completionGateBounce) {
+          completionGate.clear(sessionId);
+        }
+        if (shouldAutoReview && ended) {
+          void autoReview?.afterTurn({
+            sessionId,
+            turn: gen,
+            projectCwd: ended.cwd,
+            workCwd: sessionWorkCwd(ended),
+            title: ended.title,
+            bounce: !!options?.autoReviewBounce,
+          });
+        }
       }
       // Remember what this turn did outside the Mac, for every Irgat to see.
       if (ended && controlOutcome.status !== "cancelled") {

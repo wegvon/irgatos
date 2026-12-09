@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   chmod,
   cp,
@@ -13,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import type { FileMtime, FsEntry, GitPr, ProjectFile } from "../src/platform/tauri/fs";
 import { hostWorktrees } from "./git-worktrees";
@@ -74,11 +75,14 @@ export const WORKSPACE_COMMANDS = [
   "git_commit_file_diff",
   "git_staged_context",
   "git_range_context",
+  "git_worktree_review_diff",
+  "git_github_repo",
   "git_branches",
   "git_checkout",
   "git_create_branch",
   "git_stash",
   "git_worktrees",
+  "check_command_run",
   "search_project",
 ] as const;
 export type WorkspaceCommand = (typeof WORKSPACE_COMMANDS)[number];
@@ -198,6 +202,10 @@ export class WorkspaceCommands {
         return this.gitStagedContext(input.cwd, input.paths);
       case "git_range_context":
         return this.gitRangeContext(input.cwd);
+      case "git_worktree_review_diff":
+        return this.gitWorktreeReviewDiff(input.cwd);
+      case "git_github_repo":
+        return this.gitGithubRepo(input.cwd);
       case "git_branches":
         return this.gitBranches(input.cwd);
       case "git_checkout":
@@ -208,6 +216,8 @@ export class WorkspaceCommands {
         return this.gitWrite(input.cwd, () => this.gitStash(input.cwd, input.message));
       case "git_worktrees":
         return this.gitWorktrees(input.cwd);
+      case "check_command_run":
+        return this.checkCommandRun(input.cwd, input.command, input.timeoutMs);
       case "search_project":
         return this.searchProject(input.options);
     }
@@ -829,4 +839,227 @@ export class WorkspaceCommands {
       })),
     };
   }
+
+  private async gitGithubRepo(cwd: unknown): Promise<string> {
+    const root = await this.gitRoot(cwd);
+    const remotesRaw = await this.gitCommand(root, ["remote"]).catch(() => "");
+    const names = remotesRaw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const ordered = names.includes("origin")
+      ? ["origin", ...names.filter((n) => n !== "origin")]
+      : names;
+    for (const remote of ordered) {
+      const url = await this.gitCommand(root, ["remote", "get-url", remote]).catch(() => "");
+      const parsed = parseGithubRepoUrl(url.trim());
+      if (parsed) return parsed;
+    }
+    throw new Error("No GitHub remote found for this repository.");
+  }
+
+  private async gitWorktreeReviewDiff(cwd: unknown) {
+    const root = await this.gitRoot(cwd);
+    const index = await this.gitIndex(root);
+    const head = index.branch ?? "HEAD";
+    let defaultBranch = index.defaultBranch ?? "";
+    if (!defaultBranch) {
+      for (const candidate of ["main", "master"]) {
+        const exists = await this.gitCommand(root, [
+          "rev-parse",
+          "--verify",
+          `refs/heads/${candidate}`,
+        ]).then(() => true, () => false);
+        if (exists) {
+          defaultBranch = candidate;
+          break;
+        }
+      }
+    }
+    if (!defaultBranch) defaultBranch = head;
+    const remoteBase = `origin/${defaultBranch}`;
+    const hasRemoteBase = await this.gitCommand(root, [
+      "rev-parse",
+      "--verify",
+      `refs/remotes/${remoteBase}`,
+    ]).then(() => true, () => false);
+    const hasLocalBase = await this.gitCommand(root, [
+      "rev-parse",
+      "--verify",
+      `refs/heads/${defaultBranch}`,
+    ]).then(() => true, () => false);
+    const baseRef = hasRemoteBase ? remoteBase : hasLocalBase ? defaultBranch : "HEAD";
+    const anchor = (
+      await this.gitCommand(root, ["merge-base", baseRef, "HEAD"]).catch(() => "")
+    ).trim() || baseRef;
+
+    const [diffStat, trackedNames, untrackedRaw, trackedPatch] = await Promise.all([
+      this.gitCommand(root, ["diff", "--no-ext-diff", "--stat", anchor]).catch(() => ""),
+      this.gitCommand(root, ["diff", "--no-ext-diff", "--name-only", anchor]).catch(() => ""),
+      this.gitCommand(root, ["ls-files", "--others", "--exclude-standard"]).catch(() => ""),
+      this.gitCommand(root, ["diff", "--no-ext-diff", anchor]).catch(() => ""),
+    ]);
+
+    const seen = new Set<string>();
+    const changedFiles: string[] = [];
+    for (const line of `${trackedNames}\n${untrackedRaw}`.split(/\r?\n/)) {
+      const file = line.trim();
+      if (file && !seen.has(file)) {
+        seen.add(file);
+        changedFiles.push(file);
+      }
+    }
+
+    const MAX_PATCH_BYTES = 64 * 1024;
+    const MAX_UNTRACKED_BYTES = 8 * 1024;
+    let patch = trackedPatch;
+    const untrackedList = untrackedRaw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const rel of untrackedList) {
+      if (Buffer.byteLength(patch, "utf8") >= MAX_PATCH_BYTES) break;
+      const full = join(root, rel);
+      const bytes = await readFile(full).catch(() => null);
+      if (!bytes) continue;
+      if (bytes.includes(0)) {
+        patch += `\n--- /dev/null\n+++ b/${rel}\n[binary file]\n`;
+        continue;
+      }
+      const clipped =
+        bytes.length > MAX_UNTRACKED_BYTES ? bytes.subarray(0, MAX_UNTRACKED_BYTES) : bytes;
+      patch += `\n--- /dev/null\n+++ b/${rel}\n`;
+      for (const line of clipped.toString("utf8").split(/\r?\n/)) {
+        patch += `+${line}\n`;
+      }
+      if (bytes.length > MAX_UNTRACKED_BYTES) {
+        patch += "+[... file truncated ...]\n";
+      }
+    }
+
+    let truncated = false;
+    if (Buffer.byteLength(patch, "utf8") > MAX_PATCH_BYTES) {
+      patch = Buffer.from(patch, "utf8").subarray(0, MAX_PATCH_BYTES).toString("utf8");
+      truncated = true;
+    }
+
+    const summaryParts: string[] = [];
+    if (diffStat.trim()) summaryParts.push(diffStat.trim());
+    if (untrackedList.length > 0) {
+      summaryParts.push(
+        `Untracked files (${untrackedList.length}): ${untrackedList.join(", ")}`,
+      );
+    }
+
+    return {
+      base: defaultBranch,
+      head,
+      summary: summaryParts.join("\n"),
+      patch,
+      changedFiles,
+      truncated,
+    };
+  }
+
+  private async checkCommandRun(
+    cwd: unknown,
+    command: unknown,
+    timeoutMsInput: unknown,
+  ): Promise<{
+    status: "passed" | "failed" | "timedOut" | "cancelled" | "error";
+    exitCode: number | null;
+    output: string;
+    truncated: number;
+    durationMs: number;
+  }> {
+    if (typeof command !== "string" || !command.trim() || command.length > 4_000) {
+      return {
+        status: "error",
+        exitCode: null,
+        output: "Invalid check command",
+        truncated: 0,
+        durationMs: 0,
+      };
+    }
+    const { root } = await this.locate(cwd);
+    const rawTimeout = typeof timeoutMsInput === "number" ? timeoutMsInput : 5 * 60_000;
+    const timeoutMs = Math.min(30 * 60_000, Math.max(1_000, Math.round(rawTimeout)));
+    const MAX_TAIL_BYTES = 12 * 1024;
+    const startedAt = Date.now();
+
+    return new Promise((resolveRun) => {
+      const isWin = process.platform === "win32";
+      const useBashLogin = !isWin && existsSync("/bin/bash");
+      const shellBin = isWin ? "cmd" : useBashLogin ? "/bin/bash" : "/bin/sh";
+      const shellArgs = isWin ? ["/C", command] : useBashLogin ? ["-lc", command] : ["-c", command];
+      const child = spawn(shellBin, shellArgs, {
+        cwd: root,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: !isWin,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" },
+      });
+
+      let buf = Buffer.alloc(0);
+      let truncated = 0;
+      let timedOut = false;
+
+      const append = (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.length > MAX_TAIL_BYTES) {
+          const drop = buf.length - MAX_TAIL_BYTES;
+          truncated += drop;
+          buf = buf.subarray(drop);
+        }
+      };
+
+      child.stdout?.on("data", append);
+      child.stderr?.on("data", append);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          if (!isWin && child.pid) process.kill(-child.pid, "SIGKILL");
+          else child.kill("SIGKILL");
+        } catch {
+          // ignore if already exited
+        }
+      }, timeoutMs);
+
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolveRun({
+          status: "error",
+          exitCode: null,
+          output: err.message,
+          truncated,
+          durationMs: Date.now() - startedAt,
+        });
+      });
+
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        const output = buf.toString("utf8").trim();
+        const durationMs = Date.now() - startedAt;
+        if (timedOut) {
+          resolveRun({ status: "timedOut", exitCode: null, output, truncated, durationMs });
+        } else if (code === 0) {
+          resolveRun({ status: "passed", exitCode: 0, output, truncated, durationMs });
+        } else {
+          resolveRun({ status: "failed", exitCode: code, output, truncated, durationMs });
+        }
+      });
+    });
+  }
+}
+
+export function parseGithubRepoUrl(url: string): string | null {
+  const trimmed = url.trim().replace(/\.git$/i, "");
+  if (!trimmed) return null;
+  // ssh: git@github.com:owner/repo or ssh://git@github.com/owner/repo
+  const ssh = trimmed.match(/^(?:ssh:\/\/)?git@github\.com[:/]([^/\s]+\/[^/\s]+)$/i);
+  if (ssh?.[1]) return ssh[1];
+  // https: https://github.com/owner/repo
+  const https = trimmed.match(/^https?:\/\/(?:[^@\s]+@)?github\.com\/([^/\s]+\/[^/\s]+)$/i);
+  if (https?.[1]) return https[1];
+  return null;
 }

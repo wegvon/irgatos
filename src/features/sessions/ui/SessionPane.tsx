@@ -64,6 +64,7 @@ import { SessionReferenceSourceContext } from "./SendToSessionButton";
 import { ArtifactSourceContext } from "../../artifacts/ui/artifactContext";
 import { PendingSessionMessages } from "./SessionMessagePills";
 import { CompletionGateBar } from "./CompletionGateBar";
+import { AutoReviewBar } from "../../code-pipeline/ui/AutoReviewBar";
 import { TranscriptFind } from "./TranscriptFind";
 import {
   TranscriptJumpToBottom,
@@ -1651,15 +1652,23 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   {!remote && !session.inboxAsk ? (
                     <PendingSessionMessages sessionId={session.id} />
                   ) : null}
-                  {!remote &&
-                  !session.inboxAsk &&
+                  {!session.inboxAsk &&
                   !session.ephemeral &&
                   !managed &&
                   dockComposer ? (
-                    <CompletionGateBar
-                      sessionId={session.id}
-                      cwd={session.cwd}
-                    />
+                    <div className="flex flex-wrap items-center">
+                      {!remote ? (
+                        <CompletionGateBar
+                          sessionId={session.id}
+                          cwd={session.cwd}
+                        />
+                      ) : null}
+                      <AutoReviewBar
+                        sessionId={session.id}
+                        cwd={session.cwd}
+                        inline={!remote}
+                      />
+                    </div>
                   ) : null}
                   {composer}
                 </>

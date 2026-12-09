@@ -517,6 +517,7 @@ export function createHostServer(
                 "files.searchContent",
                 "files.create",
                 "files.write",
+                "codePipeline.workspace",
                 "git.index",
                 "git.fileDiff",
                 "git.action",

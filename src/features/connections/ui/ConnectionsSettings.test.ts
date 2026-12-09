@@ -213,7 +213,44 @@ it("offers Update Host when an SSH host lacks events.sse or providers.refresh", 
   expect(container.textContent).toContain("host update needed for live updates");
   expect(button("Update Host")).toBeTruthy();
 
-  capabilities = [...previousCapabilities, "events.sse", "providers.refresh"];
+  capabilities = [
+    ...previousCapabilities,
+    "events.sse",
+    "providers.refresh",
+    "codePipeline.workspace",
+  ];
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(container.textContent).not.toContain("host update needed");
+  expect(button("Update Host")).toBeUndefined();
+});
+
+it("offers Update Host when an SSH host lacks codePipeline.workspace", async () => {
+  const previousCapabilities = [
+    "workspace.run",
+    "git.worktreeCreate",
+    "git.worktreeCreate.busy",
+    "git.worktreeRemove",
+    "usage.claude",
+    "usage.claudeCode",
+    "questions.longIds",
+    "events.sse",
+    "providers.refresh",
+  ];
+  let capabilities = [...previousCapabilities];
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_request")
+      return { environmentId: "env", providers: ["claude"], capabilities };
+    return base(command, args);
+  });
+  machines = [machine];
+  await render();
+  expect(container.textContent).toContain("host update needed for Code Pipeline");
+  expect(button("Update Host")).toBeTruthy();
+
+  capabilities = [...previousCapabilities, "codePipeline.workspace"];
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
   });

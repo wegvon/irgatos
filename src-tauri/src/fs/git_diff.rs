@@ -168,6 +168,136 @@ pub async fn git_range_context(cwd: String) -> Result<GitRangeContext, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorktreeReviewDiff {
+    pub base: String,
+    pub head: String,
+    pub summary: String,
+    pub patch: String,
+    pub changed_files: Vec<String>,
+    pub truncated: bool,
+}
+
+const MAX_REVIEW_DIFF_BYTES: usize = 64 * 1024;
+const MAX_UNTRACKED_PREVIEW_BYTES: usize = 8 * 1024;
+
+/// Combined committed + working tree + untracked diff vs the default branch,
+/// used by the automated Reviewer Irgat inside a worktree.
+#[tauri::command]
+pub async fn git_worktree_review_diff(cwd: String) -> Result<GitWorktreeReviewDiff, String> {
+    tauri::async_runtime::spawn_blocking(move || git_worktree_review_diff_for(&expand_home(&cwd)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(super) fn git_worktree_review_diff_for(root: &Path) -> Result<GitWorktreeReviewDiff, String> {
+    let head = git_branch(root).ok_or_else(|| "Not on a branch".to_string())?;
+    let remote = git_remote_name(root);
+    let default_branch =
+        git_default_branch(root, remote.as_deref()).unwrap_or_else(|| head.clone());
+    let base_ref = match &remote {
+        Some(remote)
+            if git_ref_exists(root, &format!("refs/remotes/{remote}/{default_branch}")) =>
+        {
+            format!("{remote}/{default_branch}")
+        }
+        _ if git_ref_exists(root, &format!("refs/heads/{default_branch}")) => {
+            default_branch.clone()
+        }
+        _ => "HEAD".to_string(),
+    };
+    let anchor = git_run(root, &["merge-base", &base_ref, "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| base_ref.clone());
+
+    let diff_stat = git_run(root, &["diff", "--no-ext-diff", "--stat", &anchor])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let tracked_names =
+        git_run(root, &["diff", "--no-ext-diff", "--name-only", &anchor]).unwrap_or_default();
+    let untracked_raw =
+        git_run(root, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+
+    let mut changed_files: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for line in tracked_names.lines().chain(untracked_raw.lines()) {
+        let path = line.trim();
+        if !path.is_empty() && seen.insert(path.to_string()) {
+            changed_files.push(path.to_string());
+        }
+    }
+
+    let mut patch = git_run(root, &["diff", "--no-ext-diff", &anchor]).unwrap_or_default();
+    let untracked_list: Vec<&str> = untracked_raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    for rel in &untracked_list {
+        if patch.len() >= MAX_REVIEW_DIFF_BYTES {
+            break;
+        }
+        let full = root.join(rel);
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        if bytes.contains(&0) {
+            patch.push_str(&format!("\n--- /dev/null\n+++ b/{rel}\n[binary file]\n"));
+            continue;
+        }
+        let clipped = if bytes.len() > MAX_UNTRACKED_PREVIEW_BYTES {
+            &bytes[..MAX_UNTRACKED_PREVIEW_BYTES]
+        } else {
+            &bytes[..]
+        };
+        let text = String::from_utf8_lossy(clipped);
+        patch.push_str(&format!("\n--- /dev/null\n+++ b/{rel}\n"));
+        for line in text.lines() {
+            patch.push('+');
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        if bytes.len() > MAX_UNTRACKED_PREVIEW_BYTES {
+            patch.push_str("+[... file truncated ...]\n");
+        }
+    }
+
+    let mut truncated = false;
+    if patch.len() > MAX_REVIEW_DIFF_BYTES {
+        let mut end = MAX_REVIEW_DIFF_BYTES;
+        while end > 0 && !patch.is_char_boundary(end) {
+            end -= 1;
+        }
+        patch.truncate(end);
+        truncated = true;
+    }
+
+    let mut summary_parts = Vec::new();
+    if !diff_stat.is_empty() {
+        summary_parts.push(diff_stat);
+    }
+    if !untracked_list.is_empty() {
+        summary_parts.push(format!(
+            "Untracked files ({}): {}",
+            untracked_list.len(),
+            untracked_list.join(", ")
+        ));
+    }
+    let summary = summary_parts.join("\n");
+
+    Ok(GitWorktreeReviewDiff {
+        base: default_branch,
+        head,
+        summary,
+        patch,
+        changed_files,
+        truncated,
+    })
+}
+
 pub(super) fn git_diff_stats_for(root: &Path) -> GitDiffStats {
     if !git_is_work_tree(root) {
         return GitDiffStats::default();

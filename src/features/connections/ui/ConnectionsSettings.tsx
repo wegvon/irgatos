@@ -156,11 +156,14 @@ export function ConnectionsSettings() {
               const liveUpdatesOutdated =
                 !host.capabilities?.includes("events.sse") ||
                 !host.capabilities?.includes("providers.refresh");
+              const codePipelineOutdated =
+                !host.capabilities?.includes("codePipeline.workspace");
               const update =
                 filesOutdated ||
                 questionsOutdated ||
                 usageOutdated ||
                 liveUpdatesOutdated ||
+                codePipelineOutdated ||
                 !host.capabilities?.includes("git.worktreeCreate.busy") ||
                 !host.capabilities?.includes("git.worktreeRemove");
               if (filesOutdated)
@@ -178,6 +181,8 @@ export function ConnectionsSettings() {
                 label = "Connected · host update needed to delete worktrees";
               else if (liveUpdatesOutdated)
                 label = "Connected · host update needed for live updates";
+              else if (codePipelineOutdated)
+                label = "Connected · host update needed for Code Pipeline";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,

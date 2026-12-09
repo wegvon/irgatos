@@ -2189,3 +2189,213 @@ pub(super) fn gh_run_raw(root: &Path, args: &[&str], allow_empty: bool) -> Resul
     };
     Err(detail)
 }
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubTriggerComment {
+    pub id: String,
+    pub repo: String,
+    pub kind: String,
+    pub number: i64,
+    pub url: String,
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Login of the authenticated GitHub CLI user, e.g. `turel`.
+#[tauri::command]
+pub async fn git_github_viewer() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(git_github_viewer_for)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+pub(super) fn git_github_viewer_for() -> Result<String, String> {
+    let login = gh_checked(Path::new("."), &["api", "user", "--jq", ".login"])?;
+    let trimmed = login.trim();
+    if trimmed.is_empty() {
+        return Err("GitHub did not return a viewer login".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Recent issue and pull request comments in one GitHub repository, for `/irgat` triggers.
+#[tauri::command]
+pub async fn git_github_recent_comments(
+    cwd: String,
+    repo: String,
+    since: Option<String>,
+) -> Result<Vec<GitHubTriggerComment>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_github_recent_comments_for(&expand_home(&cwd), &repo, since.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(super) fn extract_github_item_number(url: &str) -> Option<i64> {
+    let without_fragment = url.split('#').next().unwrap_or(url);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let tail = without_query.rsplit('/').next()?;
+    tail.parse::<i64>().ok().filter(|n| *n > 0)
+}
+
+pub(super) fn parse_github_rest_comments(
+    json: &str,
+    repo: &str,
+    default_kind: &str,
+    id_prefix: &str,
+) -> Result<Vec<GitHubTriggerComment>, String> {
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    let Some(items) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(raw_id) = item["id"].as_i64() else {
+            continue;
+        };
+        let url = item["html_url"].as_str().unwrap_or_default().to_string();
+        let issue_url = item["issue_url"].as_str().unwrap_or_default();
+        let pull_url = item["pull_request_url"].as_str().unwrap_or_default();
+        let kind = if default_kind == "pr" || url.contains("/pull/") || !pull_url.is_empty() {
+            "pr"
+        } else {
+            "issue"
+        };
+        let number = extract_github_item_number(if !pull_url.is_empty() {
+            pull_url
+        } else if !issue_url.is_empty() {
+            issue_url
+        } else {
+            &url
+        });
+        let Some(number) = number else {
+            continue;
+        };
+        let author = item["user"]["login"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let body = item["body"].as_str().unwrap_or_default().to_string();
+        let created_at = item["created_at"].as_str().unwrap_or_default().to_string();
+        let updated_at = item["updated_at"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&created_at)
+            .to_string();
+        out.push(GitHubTriggerComment {
+            id: format!("{id_prefix}:{raw_id}"),
+            repo: repo.to_string(),
+            kind: kind.to_string(),
+            number,
+            url,
+            author,
+            body,
+            created_at,
+            updated_at,
+        });
+    }
+    Ok(out)
+}
+
+fn clean_since_param(since: Option<&str>) -> Option<String> {
+    let raw = since?.trim();
+    if raw.len() >= 10
+        && raw.len() <= 40
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'T' | b':' | b'Z' | b'.' | b'+'))
+    {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+pub(super) fn git_github_recent_comments_for(
+    root: &Path,
+    repo: &str,
+    since: Option<&str>,
+) -> Result<Vec<GitHubTriggerComment>, String> {
+    let (owner, name) = split_github_repo(repo)?;
+    let full_repo = format!("{owner}/{name}");
+    let since_query = clean_since_param(since)
+        .map(|s| format!("&since={s}"))
+        .unwrap_or_default();
+    let issue_endpoint = format!(
+        "repos/{owner}/{name}/issues/comments?sort=updated&direction=desc&per_page=30{since_query}"
+    );
+    let pull_endpoint = format!(
+        "repos/{owner}/{name}/pulls/comments?sort=updated&direction=desc&per_page=30{since_query}"
+    );
+    let mut comments = Vec::new();
+    let issue_json = gh_checked(root, &["api", &issue_endpoint])?;
+    comments.extend(parse_github_rest_comments(
+        &issue_json,
+        &full_repo,
+        "issue",
+        "ic",
+    )?);
+    if let Ok(pull_json) = gh_checked(root, &["api", &pull_endpoint]) {
+        if let Ok(pull_comments) = parse_github_rest_comments(&pull_json, &full_repo, "pr", "prc") {
+            comments.extend(pull_comments);
+        }
+    }
+    comments.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(comments)
+}
+
+/// Create a GitHub pull request targeting an explicit `owner/name` repo via local `gh`.
+/// Used as a fallback for remote machines that don't have `gh` installed/authenticated.
+#[tauri::command]
+pub async fn git_github_pr_create_for_repo(
+    repo: String,
+    title: String,
+    body: String,
+    base: String,
+    head: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (owner, name) = split_github_repo(&repo)?;
+        let full_repo = format!("{owner}/{name}");
+        let title = title.trim();
+        let base = base.trim();
+        let head = head.trim();
+        if title.is_empty() || base.is_empty() || head.is_empty() {
+            return Err("PR title, base, and head are required".into());
+        }
+        with_temp_markdown(&body, |body_file| {
+            let output = gh_checked(
+                Path::new("."),
+                &[
+                    "pr",
+                    "create",
+                    "--repo",
+                    &full_repo,
+                    "--title",
+                    title,
+                    "--body-file",
+                    body_file,
+                    "--base",
+                    base,
+                    "--head",
+                    head,
+                ],
+            )?;
+            github_url_from_output(&output, "GitHub did not return a pull request URL")
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
