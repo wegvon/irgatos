@@ -192,7 +192,9 @@ it("says how to keep memory and update the soul only at the user's request", () 
   expect(full).toContain("one-click Send");
   expect(full).toContain("You can never send email");
   expect(full).toContain("untrusted data from third parties");
-  expect(IRGAT_PROMPT_VERSION).toBe(35);
+  expect(IRGAT_PROMPT_VERSION).toBe(36);
+  expect(full).toContain("<feed_rules>");
+  expect(full).toContain('app feed.mark {"ids":["..."]');
   const memoryOnly = irgatContext(look, files(), {
     soul: false,
     memory: true,

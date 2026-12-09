@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { repoParts, takeNewRepos, type TrendingRepo } from "./trending";
+import { newReposFor, repoParts, takeNewRepos, type TrendingRepo } from "./trending";
 
 const repo = (fullName: string): TrendingRepo => ({
   fullName,
@@ -34,6 +34,16 @@ describe("trending repositories", () => {
     expect(
       takeNewRepos("daily", "", [repo("b/two"), repo("c/three")]).size,
     ).toBe(0);
+  });
+
+  it("keeps a page's New badges when the tab is shown again", () => {
+    newReposFor("monthly", "go", { repos: [repo("a/one")], fetchedAt: 1 });
+    const page = { repos: [repo("a/one"), repo("b/two")], fetchedAt: 2 };
+    expect([...newReposFor("monthly", "go", page)]).toEqual(["b/two"]);
+    // Switching away and back hands over the same page: the badge stays.
+    expect([...newReposFor("monthly", "go", page)]).toEqual(["b/two"]);
+    // A fresh read compares with what was last shown.
+    expect(newReposFor("monthly", "go", { ...page, fetchedAt: 3 }).size).toBe(0);
   });
 
   it("splits owner and name", () => {

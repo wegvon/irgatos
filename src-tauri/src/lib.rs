@@ -325,6 +325,7 @@ pub fn run() {
             web_access::init(app.handle())?;
             phone_link::init(app.handle())?;
             reminders::init(app.handle());
+            feed::init(app.handle());
             checkpoint::init(app.handle())?;
             menu::install(app.handle())?;
             #[cfg(target_os = "windows")]
@@ -617,6 +618,15 @@ pub fn run() {
             feed::feed_set_threshold,
             feed::feed_save_collector,
             feed::feed_github_trending,
+            feed::feed_unread_count,
+            feed::feed_media,
+            feed::feed_add_quick_url,
+            feed::feed_import_bookmarks,
+            feed::feed_sources_list,
+            feed::feed_source_add,
+            feed::feed_source_toggle,
+            feed::feed_source_delete,
+            feed::feed_sources_refresh,
             service_status::service_status_check,
             external_claude::external_claude_sessions,
             external_claude::external_claude_send,

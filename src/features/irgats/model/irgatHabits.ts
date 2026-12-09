@@ -117,6 +117,12 @@ export type Habit = {
    */
   readOnly?: boolean;
   /**
+   * With readOnly, the only app CLI actions its run may call: a narrower set
+   * than READ_ONLY_APP_ACTIONS, for a habit that reads untrusted text (the
+   * Feed collector) and must not write its own memory or ledger on its say.
+   */
+  appActions?: string[];
+  /**
    * Let it push, open pull requests, install packages and send things out
    * without asking. Off by default: an unattended run asks before those.
    */
@@ -332,6 +338,14 @@ export function parseHabits(text: string | null | undefined): Habit[] {
       ...(isString(value.fromCard) ? { fromCard: value.fromCard } : {}),
       ...(value.requestApproval === true ? { requestApproval: true } : {}),
       ...(value.readOnly === true ? { readOnly: true } : {}),
+      ...(Array.isArray(value.appActions)
+        ? {
+            appActions: value.appActions.filter(
+              (action): action is string =>
+                isString(action) && READ_ONLY_APP_ACTIONS.has(action),
+            ),
+          }
+        : {}),
       ...(value.freeHand === true ? { freeHand: true } : {}),
       ...parseCondition(value.ifCondition),
       ...(delaySeconds && delaySeconds > 0
@@ -586,7 +600,7 @@ export function habitSchedule(value: unknown): HabitSchedule {
 
 /** What it takes to start a habit, from the CLI or the panel. */
 export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule"> &
-  Partial<Pick<Habit, "readOnly">>;
+  Partial<Pick<Habit, "readOnly" | "appActions">>;
 
 /** A new, enabled habit first due at its next time after `now`. */
 export function newHabit(draft: HabitDraft, now: number): Habit {
@@ -826,7 +840,7 @@ ${habit.readOnly ? READ_ONLY_RUN_NOTE : ""}Do the work now with your tools and t
 }
 
 const READ_ONLY_RUN_NOTE = `This habit only looks. Read, search and research as much as you need, but change nothing: no file edits, no shell commands other than reading app CLI calls, no messages, drafts, sessions or notes. Anything that would change something is refused; if something needs doing, say so in your report and let the user decide.
-Run each app CLI call as a command of its own, one call per command, with its JSON in --json '...': no pipes, &&, ;, loops, heredocs, --input - or output redirects (2>&1 and 2>/dev/null are fine). Anything chained to a call is refused along with it; read the JSON it prints yourself. App access is already on for this run: never ask the user for /operator. If a call is refused, report what you could not check rather than blaming access.
+Run each app CLI call as a command of its own, one call per command, with its JSON in --json '...', or for long JSON as --input - with a single-quoted heredoc (<<'EOF' on the call's line, the JSON, then EOF alone on the last line): no pipes, &&, ;, loops or output redirects (2>&1 and 2>/dev/null are fine). Anything chained to a call is refused along with it; read the JSON it prints yourself. App access is already on for this run: never ask the user for /operator. If a call is refused, report what you could not check rather than blaming access.
 `;
 
 /**
@@ -850,7 +864,13 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "mail.list",
   "mail.search",
   "mail.read",
+  // The Feed: reading it, and the collector handing posts over.
   "feed.interests",
+  "feed.add",
+  "feed.list",
+  "feed.saved",
+  "feed.search",
+  "feed.mark",
   "projects.list",
   "irgats.list",
   "claude.list",
@@ -900,6 +920,34 @@ export function appCliAction(command: string): string | undefined {
 const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
 
 /**
+ * `<app call> --input - <<'EOF'` with the JSON after it and the delimiter
+ * alone on the last line. A quoted delimiter makes the shell expand nothing
+ * in between, so that text is data, however it reads: this returns the
+ * call's own line, or undefined when the command is anything else.
+ */
+export function heredocAppCall(command: string): string | undefined {
+  const match = command.match(
+    /^([^\n]*?)\s*<<-?\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\2[ \t]*\n([\s\S]*)$/,
+  );
+  if (!match) return undefined;
+  const [, head, , delimiter, rest] = match;
+  const lines = rest.replace(/\n+$/, "").split("\n");
+  // The shell ends the data at the first line that is the delimiter, so one
+  // inside it would turn what follows into commands.
+  if (lines.pop() !== delimiter) return undefined;
+  if (lines.some((line) => line.trim() === delimiter)) return undefined;
+  if (!/\s--input\s+-(?:\s|$)/.test(head) || !appCliAction(head)) return undefined;
+  // Nothing may ride along on the call's own line either.
+  if (/[;&|`<>]|\$\(/.test(singleQuotesBlanked(head))) return undefined;
+  return head;
+}
+
+/** The command with single-quoted text blanked: the shell expands none of it. */
+function singleQuotesBlanked(command: string): string {
+  return command.replace(/'[^']*'/g, "''");
+}
+
+/**
  * Quieting or merging error output changes nothing, and agents add it out
  * of habit; it is taken off before looking for anything chained.
  */
@@ -910,18 +958,32 @@ const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
  * a shell command only when it is nothing but one reading app CLI call, the
  * rest is refused.
  */
-export function readOnlyStepDecision(block: Block): "allow" | "deny" {
+export function readOnlyStepDecision(
+  block: Block,
+  allowed: ReadonlySet<string> = READ_ONLY_APP_ACTIONS,
+): "allow" | "deny" {
   const kind = block.tool?.kind;
   if (kind === "read" || kind === "search" || kind === "tasks" || kind === "fetch")
     return "allow";
   if (kind === "execute" || kind === "shell") {
     const command = stepCommand(block);
-    if (isReadOnlySshCommand(command)) return "allow";
-    if (SHELL_CHAINING.test(command.replace(HARMLESS_REDIRECT, ""))) return "deny";
-    const action = appCliAction(command);
-    return action && READ_ONLY_APP_ACTIONS.has(action) ? "allow" : "deny";
+    if (allowed === READ_ONLY_APP_ACTIONS && isReadOnlySshCommand(command)) return "allow";
+    const line = heredocAppCall(command) ?? command;
+    if (SHELL_CHAINING.test(singleQuotesBlanked(line).replace(HARMLESS_REDIRECT, "")))
+      return "deny";
+    const action = appCliAction(line);
+    return action && READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action)
+      ? "allow"
+      : "deny";
   }
   return "deny";
+}
+
+/** The app actions a look-only habit's run may call. */
+export function habitAppActions(habit: Pick<Habit, "appActions">): ReadonlySet<string> {
+  return habit.appActions
+    ? new Set(habit.appActions.filter((action) => READ_ONLY_APP_ACTIONS.has(action)))
+    : READ_ONLY_APP_ACTIONS;
 }
 
 /**
@@ -1048,9 +1110,12 @@ function stepCommand(block: Block): string {
  * file it names — is not what the shell runs.
  */
 function soleAppCliAction(command: string): string | undefined {
-  const action = appCliAction(command);
+  const line = heredocAppCall(command) ?? command;
+  const action = appCliAction(line);
   if (!action || action === "mail.send") return undefined;
-  const [first, ...pipes] = unquoted(command)
+  // Double quotes still expand $(...) and backticks.
+  if (/`|\$\(/.test(singleQuotesBlanked(line))) return undefined;
+  const [first, ...pipes] = unquoted(line)
     .replace(HARMLESS_REDIRECT, "")
     .split("|");
   if (/[;&<>`\n\r]|\$\(/.test(first)) return undefined;
@@ -1072,11 +1137,15 @@ function soleAppCliAction(command: string): string | undefined {
  */
 export function habitStepDecision(block: Block): "allow" | "ask" {
   const command = stepCommand(block);
-  if (sendsMessage(command)) return "ask";
+  // One app CLI call carries its JSON as data: words in it (a post that
+  // says "curl", "ssh" or "smtplib") are not what the shell runs.
+  const sole = soleAppCliAction(command);
+  if (sendsMessage(sole ? unquoted(heredocAppCall(command) ?? command) : command))
+    return "ask";
   const kind = block.tool?.kind;
   if (kind === "execute" || kind === "shell" || !kind || kind === "other") {
     // Its own ledger, kept with the app CLI and nothing chained to it.
-    if (soleAppCliAction(command)) return "allow";
+    if (sole) return "allow";
     if (COSTLY_COMMAND.test(command)) return "ask";
     if (SSH_COMMAND.test(unquoted(command)))
       return isReadOnlySshCommand(command) ? "allow" : "ask";

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::link_preview::decode_entities;
+use super::sources::decode_entities;
 
 const CACHE_FOR: Duration = Duration::from_secs(30 * 60);
 const USER_AGENT: &str =
@@ -84,7 +84,11 @@ fn trending_url(since: &str, language: Option<&str>) -> Result<String, String> {
 }
 
 /// Trending repositories, from the cache unless `refresh` or it is stale.
-pub fn trending(since: &str, language: Option<&str>, refresh: bool) -> Result<TrendingPage, String> {
+pub fn trending(
+    since: &str,
+    language: Option<&str>,
+    refresh: bool,
+) -> Result<TrendingPage, String> {
     let url = trending_url(since, language)?;
     if !refresh {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -147,8 +151,8 @@ fn parse_row(row: &str) -> Option<TrendingRepo> {
         return None;
     }
     let after_heading = &heading[heading.find("</h2>").unwrap_or(0)..];
-    let description = after_heading
-        .find("<p")
+    // A real <p>, not the <path> of an icon.
+    let description = paragraph_start(after_heading)
         .and_then(|start| {
             let p = &after_heading[start..];
             let body = &p[p.find('>')? + 1..];
@@ -160,7 +164,9 @@ fn parse_row(row: &str) -> Option<TrendingRepo> {
         .unwrap_or_default();
     let language_color = between(row, "repo-language-color\" style=\"background-color:", "\"")
         .map(|c| c.trim().trim_end_matches(';').trim().to_string())
-        .filter(|c| c.starts_with('#') && c.len() <= 9 && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|c| {
+            c.starts_with('#') && c.len() <= 9 && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        })
         .unwrap_or_default();
     let link_number = |suffix: &str| {
         between(row, &format!("href=\"/{full_name}/{suffix}\""), "</a>")
@@ -182,6 +188,18 @@ fn parse_row(row: &str) -> Option<TrendingRepo> {
         language_color,
         period_stars,
     })
+}
+
+/// Where the first `<p>` or `<p ...>` starts.
+fn paragraph_start(html: &str) -> Option<usize> {
+    let mut from = 0;
+    loop {
+        let at = from + html[from..].find("<p")?;
+        match html[at + 2..].chars().next() {
+            Some(c) if c == '>' || c.is_whitespace() => return Some(at),
+            _ => from = at + 2,
+        }
+    }
 }
 
 fn valid_segment(segment: &str) -> bool {
@@ -245,7 +263,7 @@ mod tests {
       cool.rs
 </a>  </h2>
     <p class="col-9 color-fg-muted my-1 tmp-pr-4">
-      A fast &amp; <g-emoji alias="zap">⚡</g-emoji> friendly   tool
+      A fast &amp; <g-emoji alias="zap">⚡</g-emoji> friendly &hellip; &ldquo;tool&rdquo;
     </p>
   <div class="f6 color-fg-muted mt-2">
       <span class="d-inline-block ml-0 mr-3">
@@ -274,6 +292,7 @@ mod tests {
   <h2 class="h3 lh-condensed">
     <a href="/bare/repo" class="Link"><span class="text-normal">bare /</span> repo</a>
   </h2>
+  <svg aria-hidden="true"><path d="M1 2"></path></svg>
   <div class="f6 color-fg-muted mt-2">
       <a href="/bare/repo/stargazers" class="Link">9</a>
       <span class="d-inline-block float-sm-right">3 stars today</span>
@@ -290,7 +309,7 @@ mod tests {
             TrendingRepo {
                 full_name: "owner-1/cool.rs".into(),
                 url: "https://github.com/owner-1/cool.rs".into(),
-                description: "A fast & ⚡ friendly tool".into(),
+                description: "A fast & ⚡ friendly … “tool”".into(),
                 language: "Rust".into(),
                 language_color: "#dea584".into(),
                 stars: 12_345,

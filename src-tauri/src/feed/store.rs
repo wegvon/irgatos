@@ -87,6 +87,8 @@ pub enum View {
     /// Posts scored below the threshold.
     Filtered,
     Saved,
+    /// Every post, relevant or not: what a search looks through.
+    All,
 }
 
 impl View {
@@ -95,10 +97,67 @@ impl View {
             "feed" => Ok(View::Feed),
             "filtered" => Ok(View::Filtered),
             "saved" => Ok(View::Saved),
+            "all" => Ok(View::All),
             _ => Err(format!("Unknown feed view {value}")),
         }
     }
 }
+
+/// Who collected a post, as `collected_by` records it besides a session id.
+pub const BY_IMPORT: &str = "import";
+pub const BY_PASTE: &str = "paste";
+pub const BY_SOURCE: &str = "source:";
+
+/// Where a post came from, for the Feed's source pills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Sent by the collecting agent.
+    Agent,
+    Rss,
+    Hn,
+    /// Pasted or imported by the user.
+    Imported,
+}
+
+impl Origin {
+    pub fn parse(value: &str) -> Result<Option<Self>, String> {
+        match value {
+            "" | "all" => Ok(None),
+            "agent" | "x" => Ok(Some(Origin::Agent)),
+            "rss" => Ok(Some(Origin::Rss)),
+            "hn" => Ok(Some(Origin::Hn)),
+            "imported" => Ok(Some(Origin::Imported)),
+            _ => Err(format!("Unknown feed source {value}")),
+        }
+    }
+
+    fn clause(self) -> &'static str {
+        match self {
+            Origin::Agent => {
+                "i.collected_by NOT IN ('import', 'paste') AND i.collected_by NOT LIKE 'source:%'"
+            }
+            Origin::Rss => "i.source = 'rss'",
+            Origin::Hn => "i.source = 'hn'",
+            Origin::Imported => "i.collected_by IN ('import', 'paste')",
+        }
+    }
+}
+
+/// Narrows a view: one interest, one origin or source, words to find.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filter<'a> {
+    pub interest: Option<&'a str>,
+    pub origin: Option<Origin>,
+    /// A source name as stored, such as "x".
+    pub source: Option<&'a str>,
+    pub query: Option<&'a str>,
+    pub include_hidden: bool,
+}
+
+/// A post that repeats another counts as standalone again once that one is
+/// gone, so a pruned original never takes its repeats with it.
+const STANDALONE: &str =
+    "(i.similar_to IS NULL OR NOT EXISTS (SELECT 1 FROM items p WHERE p.id = i.similar_to))";
 
 #[derive(Debug, PartialEq)]
 pub enum Added {
@@ -155,10 +214,6 @@ pub fn best_match(vector: &[f32], interests: &[(String, Vec<f32>)]) -> Option<(S
 
 /// What a post is embedded as: who said it, what they said, and the agent's
 /// note on it.
-pub fn item_text(item: &NewItem) -> String {
-    embed_text(&item.author_name, &item.author, &item.text, &item.summary)
-}
-
 fn embed_text(author_name: &str, author: &str, text: &str, summary: &str) -> String {
     let who = match (author_name.is_empty(), author.is_empty()) {
         (false, false) => format!("{author_name} (@{author}): "),
@@ -270,10 +325,24 @@ impl Store {
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS feed_sources (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_fetched_at INTEGER,
+                last_error TEXT,
+                created_at INTEGER NOT NULL
             );",
         )
         .map_err(|e| e.to_string())?;
         Ok(Self { conn })
+    }
+
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     // ---- settings ----
@@ -498,18 +567,27 @@ impl Store {
                 r.get(0)
             })
             .map_err(|e| e.to_string())?;
+        let threshold = self.threshold()? as f64;
+        // Only a post the user can see may hold a repeat: a hidden or
+        // filtered one would swallow a relevant post.
         let similar_to = {
             let mut stmt = self
                 .conn
                 .prepare(
                     "SELECT id, vector FROM items
                      WHERE id != ?1 AND vector IS NOT NULL AND similar_to IS NULL
+                       AND hidden = 0 AND (score IS NULL OR score >= ?4)
                        AND collected_at >= ?2 AND collected_at <= ?3",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(
-                    params![id, collected_at - SIMILAR_WINDOW_MS, collected_at],
+                    params![
+                        id,
+                        collected_at - SIMILAR_WINDOW_MS,
+                        collected_at,
+                        threshold
+                    ],
                     |r| Ok((r.get::<_, String>(0)?, from_blob(&r.get::<_, Vec<u8>>(1)?))),
                 )
                 .map_err(|e| e.to_string())?;
@@ -540,25 +618,14 @@ impl Store {
         Ok(similar_to)
     }
 
-    /// The closest interest and score of a stored post, once it is scored.
-    pub fn score_of(&self, id: &str) -> Result<Option<(Option<String>, f32)>, String> {
-        self.conn
-            .query_row(
-                "SELECT interest_id, score FROM items WHERE id = ?1 AND score IS NOT NULL",
-                [id],
-                |r| Ok((r.get(0)?, r.get::<_, f64>(1)? as f32)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())
-    }
-
-    /// Posts with no vector yet, newest first: (id, text to embed).
+    /// Posts with no vector yet, oldest first so a backlog drains in order:
+    /// (id, text to embed).
     pub fn unembedded_items(&self, limit: usize) -> Result<Vec<(String, String)>, String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT id, author_name, author, text, summary FROM items
-                 WHERE vector IS NULL ORDER BY collected_at DESC LIMIT ?1",
+                 WHERE vector IS NULL ORDER BY collected_at ASC LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -575,9 +642,14 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
-    /// Scores every post again against the enabled interests.
+    /// Scores every post again against the enabled interests. With none
+    /// left the old scores stay, so removing or pausing the last interest
+    /// does not pour filtered posts back into the feed.
     pub fn rescore(&mut self) -> Result<(), String> {
         let interests = self.interest_vectors()?;
+        if interests.is_empty() {
+            return Ok(());
+        }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut read = tx
@@ -606,24 +678,57 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    /// The WHERE clause of a view. A post with no score counts as relevant:
-    /// nothing has judged it yet, and the agent already chose it.
-    fn view_filter(view: View, interest: Option<&str>) -> (String, Vec<rusqlite::types::Value>) {
+    /// The WHERE clause of a view; `?1` is the threshold. A post with no
+    /// score counts as relevant: nothing has judged it yet, and the agent
+    /// already chose it.
+    fn view_filter(view: View, filter: &Filter) -> (String, Vec<rusqlite::types::Value>) {
         use rusqlite::types::Value as V;
-        let mut clauses = vec!["i.hidden = 0".to_string()];
+        let mut clauses: Vec<String> = Vec::new();
+        if !filter.include_hidden {
+            clauses.push("i.hidden = 0".into());
+        }
         let mut args: Vec<V> = Vec::new();
         match view {
-            View::Feed => {
-                clauses.push("i.similar_to IS NULL AND (i.score IS NULL OR i.score >= ?1)".into())
-            }
-            View::Filtered => {
-                clauses.push("i.similar_to IS NULL AND i.score IS NOT NULL AND i.score < ?1".into())
-            }
+            View::Feed => clauses.push(format!(
+                "{STANDALONE} AND (i.score IS NULL OR i.score >= ?1)"
+            )),
+            View::Filtered => clauses.push(format!(
+                "{STANDALONE} AND i.score IS NOT NULL AND i.score < ?1"
+            )),
             View::Saved => clauses.push("i.saved = 1 AND ?1 = ?1".into()),
+            View::All => clauses.push("?1 = ?1".into()),
         }
-        if let Some(interest) = interest {
-            clauses.push(format!("i.interest_id = ?{}", 2));
+        if let Some(interest) = filter.interest {
             args.push(V::Text(interest.to_string()));
+            let n = args.len() + 1;
+            // Unscored posts (Smart Search off) match by the interest the
+            // agent named.
+            clauses.push(format!(
+                "(i.interest_id = ?{n} OR (i.score IS NULL AND i.agent_interest != ''
+                    AND lower(i.agent_interest) =
+                        lower((SELECT title FROM interests WHERE id = ?{n}))))"
+            ));
+        }
+        if let Some(origin) = filter.origin {
+            clauses.push(origin.clause().into());
+        }
+        if let Some(source) = filter.source {
+            args.push(V::Text(source.to_string()));
+            clauses.push(format!("i.source = ?{}", args.len() + 1));
+        }
+        for word in filter.query.unwrap_or("").split_whitespace().take(8) {
+            let escaped = word
+                .to_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            args.push(V::Text(format!("%{escaped}%")));
+            let n = args.len() + 1;
+            clauses.push(format!(
+                "(lower(i.text) LIKE ?{n} ESCAPE '\\' OR lower(i.summary) LIKE ?{n} ESCAPE '\\'
+                  OR lower(i.author) LIKE ?{n} ESCAPE '\\' OR lower(i.author_name) LIKE ?{n} ESCAPE '\\'
+                  OR lower(i.url) LIKE ?{n} ESCAPE '\\' OR lower(i.agent_interest) LIKE ?{n} ESCAPE '\\')"
+            ));
         }
         (clauses.join(" AND "), args)
     }
@@ -631,23 +736,23 @@ impl Store {
     pub fn items(
         &self,
         view: View,
-        interest: Option<&str>,
+        filter: &Filter,
         unread_only: bool,
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<Item>, i64), String> {
         use rusqlite::types::Value as V;
         let threshold = self.threshold()? as f64;
-        let (mut filter, extra) = Self::view_filter(view, interest);
+        let (mut where_, extra) = Self::view_filter(view, filter);
         if unread_only {
-            filter.push_str(" AND i.read = 0");
+            where_.push_str(" AND i.read = 0");
         }
         let mut args = vec![V::Real(threshold)];
         args.extend(extra);
         let total: i64 = self
             .conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM items i WHERE {filter}"),
+                &format!("SELECT COUNT(*) FROM items i WHERE {where_}"),
                 params_from_iter(args.iter()),
                 |r| r.get(0),
             )
@@ -656,8 +761,8 @@ impl Store {
         args.push(V::Integer(limit as i64));
         args.push(V::Integer(offset as i64));
         let sql = format!(
-            "SELECT {ITEM_COLUMNS} FROM items i WHERE {filter}
-             ORDER BY COALESCE(i.published_at, i.collected_at) DESC, i.collected_at DESC
+            "SELECT {ITEM_COLUMNS} FROM items i WHERE {where_}
+             ORDER BY COALESCE(i.published_at, i.collected_at) DESC, i.collected_at DESC, i.id
              LIMIT ?{} OFFSET ?{}",
             next + 1,
             next + 2
@@ -668,6 +773,44 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let items = rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
         Ok((items, total))
+    }
+
+    pub fn item(&self, id: &str) -> Result<Option<Item>, String> {
+        self.conn
+            .query_row(
+                &format!("SELECT {ITEM_COLUMNS} FROM items i WHERE i.id = ?1"),
+                [id],
+                item_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Visible posts closest in meaning to `vector`, best first.
+    pub fn semantic(&self, vector: &[f32], limit: usize) -> Result<Vec<(Item, f32)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, vector FROM items WHERE hidden = 0 AND vector IS NOT NULL")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, from_blob(&r.get::<_, Vec<u8>>(1)?)))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut scored: Vec<(String, f32)> = Vec::new();
+        for row in rows {
+            let (id, v) = row.map_err(|e| e.to_string())?;
+            scored.push((id, dot(vector, &v)));
+        }
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scored.truncate(limit);
+        let mut found = Vec::with_capacity(scored.len());
+        for (id, score) in scored {
+            if let Some(item) = self.item(&id)? {
+                found.push((item, score));
+            }
+        }
+        Ok(found)
     }
 
     /// Later posts that repeat this one.
@@ -687,14 +830,16 @@ impl Store {
         let threshold = self.threshold()? as f64;
         self.conn
             .query_row(
-                "SELECT
-                    COALESCE(SUM(hidden = 0 AND read = 0 AND similar_to IS NULL
-                        AND (score IS NULL OR score >= ?1)), 0),
-                    COALESCE(SUM(hidden = 0 AND similar_to IS NULL
-                        AND score IS NOT NULL AND score < ?1), 0),
-                    COALESCE(SUM(hidden = 0 AND saved = 1), 0),
-                    COALESCE(SUM(vector IS NULL), 0)
-                 FROM items",
+                &format!(
+                    "SELECT
+                    COALESCE(SUM(i.hidden = 0 AND i.read = 0 AND {STANDALONE}
+                        AND (i.score IS NULL OR i.score >= ?1)), 0),
+                    COALESCE(SUM(i.hidden = 0 AND {STANDALONE}
+                        AND i.score IS NOT NULL AND i.score < ?1), 0),
+                    COALESCE(SUM(i.hidden = 0 AND i.saved = 1), 0),
+                    COALESCE(SUM(i.vector IS NULL), 0)
+                 FROM items i"
+                ),
                 [threshold],
                 |r| {
                     Ok(Counts {
@@ -709,7 +854,7 @@ impl Store {
     }
 
     /// Sets read, saved or hidden on posts. Hiding or reading a post does the
-    /// same to the posts that repeat it.
+    /// same to the posts that repeat it; a hidden post is no longer saved.
     pub fn mark(
         &self,
         ids: &[String],
@@ -729,8 +874,7 @@ impl Store {
             if let Some(saved) = saved {
                 self.conn
                     .execute(
-                        "UPDATE items SET saved = ?2, read = CASE WHEN ?2 THEN 1 ELSE read END
-                         WHERE id = ?1",
+                        "UPDATE items SET saved = ?2 WHERE id = ?1",
                         params![id, saved],
                     )
                     .map_err(|e| e.to_string())?;
@@ -738,7 +882,9 @@ impl Store {
             if let Some(hidden) = hidden {
                 self.conn
                     .execute(
-                        "UPDATE items SET hidden = ?2 WHERE id = ?1 OR similar_to = ?1",
+                        "UPDATE items SET hidden = ?2,
+                            saved = CASE WHEN ?2 THEN 0 ELSE saved END
+                         WHERE id = ?1 OR similar_to = ?1",
                         params![id, hidden],
                     )
                     .map_err(|e| e.to_string())?;
@@ -748,9 +894,9 @@ impl Store {
     }
 
     /// Marks every post in a view read.
-    pub fn mark_all_read(&self, view: View, interest: Option<&str>) -> Result<(), String> {
+    pub fn mark_all_read(&self, view: View, filter: &Filter) -> Result<(), String> {
         use rusqlite::types::Value as V;
-        let (filter, extra) = Self::view_filter(view, interest);
+        let (filter, extra) = Self::view_filter(view, filter);
         let mut args = vec![V::Real(self.threshold()? as f64)];
         args.extend(extra);
         self.conn
@@ -863,7 +1009,9 @@ mod tests {
         store
             .add_item(&post("3", "https://x.com/a/3"), None)
             .unwrap();
-        let (feed, total) = store.items(View::Feed, None, false, 0, 50).unwrap();
+        let (feed, total) = store
+            .items(View::Feed, &Filter::default(), false, 0, 50)
+            .unwrap();
         // The unscored post shows; the off-topic one is filtered.
         assert_eq!(total, 2);
         let ids: Vec<_> = feed.iter().map(|i| i.external_id.as_str()).collect();
@@ -871,10 +1019,23 @@ mod tests {
         let first = feed.iter().find(|i| i.external_id == "1").unwrap();
         assert_eq!(first.interest_id.as_deref(), Some(rust.as_str()));
         assert!(first.score.unwrap() > 0.9);
-        let (filtered, _) = store.items(View::Filtered, None, false, 0, 50).unwrap();
+        let (filtered, _) = store
+            .items(View::Filtered, &Filter::default(), false, 0, 50)
+            .unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].external_id, "2");
-        let (only_rust, _) = store.items(View::Feed, Some(&rust), false, 0, 50).unwrap();
+        let (only_rust, _) = store
+            .items(
+                View::Feed,
+                &Filter {
+                    interest: Some(&rust),
+                    ..Default::default()
+                },
+                false,
+                0,
+                50,
+            )
+            .unwrap();
         assert_eq!(only_rust.len(), 1);
         let counts = store.counts().unwrap();
         assert_eq!((counts.unread, counts.filtered, counts.unscored), (2, 1, 1));
@@ -922,7 +1083,9 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(again, Added::New { similar_to: Some(ref s), .. } if *s == first));
-        let (feed, _) = store.items(View::Feed, None, false, 0, 50).unwrap();
+        let (feed, _) = store
+            .items(View::Feed, &Filter::default(), false, 0, 50)
+            .unwrap();
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].similar, 1);
         assert_eq!(store.similar_items(&first).unwrap().len(), 1);
@@ -942,7 +1105,13 @@ mod tests {
                 Some(&unit(&[0.0, 0.0, 1.0])),
             )
             .unwrap();
-        assert_eq!(store.items(View::Feed, None, false, 0, 50).unwrap().1, 0);
+        assert_eq!(
+            store
+                .items(View::Feed, &Filter::default(), false, 0, 50)
+                .unwrap()
+                .1,
+            0
+        );
         // New text drops the old vector until it is embedded again.
         let edited = store
             .save_interest(Some(&coffee), "Space", "rockets", true)
@@ -961,14 +1130,18 @@ mod tests {
             .set_interest_vector(&coffee, "Space\nrockets", &unit(&[0.0, 0.0, 1.0]))
             .unwrap();
         store.rescore().unwrap();
-        let (feed, _) = store.items(View::Feed, None, false, 0, 50).unwrap();
+        let (feed, _) = store
+            .items(View::Feed, &Filter::default(), false, 0, 50)
+            .unwrap();
         assert_eq!(feed[0].interest_id.as_deref(), Some(coffee.as_str()));
         // A disabled interest stops matching.
         store
             .save_interest(Some(&coffee), "Space", "rockets", false)
             .unwrap();
         store.rescore().unwrap();
-        let (feed, _) = store.items(View::Filtered, None, false, 0, 50).unwrap();
+        let (feed, _) = store
+            .items(View::Filtered, &Filter::default(), false, 0, 50)
+            .unwrap();
         assert_eq!(feed[0].interest_id.as_deref(), Some(rust.as_str()));
     }
 
@@ -995,10 +1168,19 @@ mod tests {
             .execute("UPDATE items SET collected_at = 0", [])
             .unwrap();
         store.prune().unwrap();
-        let (saved, total) = store.items(View::Saved, None, false, 0, 50).unwrap();
+        let (saved, total) = store
+            .items(View::Saved, &Filter::default(), false, 0, 50)
+            .unwrap();
         assert_eq!((saved.len(), total), (1, 1));
-        assert!(saved[0].read);
-        assert_eq!(store.items(View::Feed, None, false, 0, 50).unwrap().1, 1);
+        // Starring is not reading: an unread post stays in Unread only.
+        assert!(!saved[0].read);
+        assert_eq!(
+            store
+                .items(View::Feed, &Filter::default(), false, 0, 50)
+                .unwrap()
+                .1,
+            1
+        );
     }
 
     #[test]
@@ -1016,9 +1198,199 @@ mod tests {
                 Some(&unit(&[0.0, 0.0, 1.0])),
             )
             .unwrap();
-        store.mark_all_read(View::Feed, None).unwrap();
+        store.mark_all_read(View::Feed, &Filter::default()).unwrap();
         assert_eq!(store.counts().unwrap().unread, 0);
-        let (filtered, _) = store.items(View::Filtered, None, true, 0, 50).unwrap();
+        let (filtered, _) = store
+            .items(View::Filtered, &Filter::default(), true, 0, 50)
+            .unwrap();
         assert_eq!(filtered.len(), 1);
+    }
+
+    fn added(store: &Store, item: &NewItem, vector: Option<&[f32]>) -> String {
+        match store.add_item(item, vector).unwrap() {
+            Added::New { id, .. } => id,
+            Added::Known => panic!("already known"),
+        }
+    }
+
+    #[test]
+    fn hidden_posts_never_swallow_a_new_one() {
+        let (store, _, _) = store_with_interests();
+        let first = added(
+            &store,
+            &post("1", "https://x.com/a/1"),
+            Some(&unit(&[1.0, 0.0, 0.0])),
+        );
+        store
+            .mark(std::slice::from_ref(&first), None, Some(true), Some(true))
+            .unwrap();
+        // Hiding also takes it out of Saved.
+        assert_eq!(store.counts().unwrap().saved, 0);
+        let again = store
+            .add_item(
+                &post("2", "https://x.com/b/2"),
+                Some(&unit(&[1.0, 0.01, 0.0])),
+            )
+            .unwrap();
+        assert!(matches!(
+            again,
+            Added::New {
+                similar_to: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            store
+                .items(View::Feed, &Filter::default(), false, 0, 50)
+                .unwrap()
+                .1,
+            1
+        );
+    }
+
+    #[test]
+    fn a_repeat_stands_alone_once_its_original_is_gone() {
+        let (store, _, _) = store_with_interests();
+        let first = added(
+            &store,
+            &post("1", "https://x.com/a/1"),
+            Some(&unit(&[1.0, 0.0, 0.0])),
+        );
+        added(
+            &store,
+            &post("2", "https://x.com/b/2"),
+            Some(&unit(&[1.0, 0.01, 0.0])),
+        );
+        assert_eq!(
+            store
+                .items(View::Feed, &Filter::default(), false, 0, 50)
+                .unwrap()
+                .1,
+            1
+        );
+        store
+            .conn
+            .execute("DELETE FROM items WHERE id = ?1", [&first])
+            .unwrap();
+        let (feed, _) = store
+            .items(View::Feed, &Filter::default(), false, 0, 50)
+            .unwrap();
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].external_id, "2");
+    }
+
+    #[test]
+    fn the_backlog_is_embedded_oldest_first() {
+        let store = Store::open_in_memory().unwrap();
+        let old = added(&store, &post("1", "https://x.com/a/1"), None);
+        let new = added(&store, &post("2", "https://x.com/a/2"), None);
+        store
+            .conn
+            .execute("UPDATE items SET collected_at = 5 WHERE id = ?1", [&old])
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE items SET collected_at = 9 WHERE id = ?1", [&new])
+            .unwrap();
+        let ids: Vec<String> = store
+            .unembedded_items(10)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, vec![old, new]);
+    }
+
+    #[test]
+    fn removing_the_last_interest_keeps_filtered_posts_filtered() {
+        let (mut store, rust, coffee) = store_with_interests();
+        added(
+            &store,
+            &post("1", "https://x.com/a/1"),
+            Some(&unit(&[0.0, 0.0, 1.0])),
+        );
+        assert_eq!(store.counts().unwrap().filtered, 1);
+        store.remove_interest(&rust).unwrap();
+        store.remove_interest(&coffee).unwrap();
+        store.rescore().unwrap();
+        assert_eq!(store.counts().unwrap().filtered, 1);
+        assert_eq!(
+            store
+                .items(View::Feed, &Filter::default(), false, 0, 50)
+                .unwrap()
+                .1,
+            0
+        );
+    }
+
+    #[test]
+    fn filters_by_named_interest_origin_and_words() {
+        let store = Store::open_in_memory().unwrap();
+        let rust = store.save_interest(None, "Rust", "", true).unwrap();
+        let mut by_agent = post("1", "https://x.com/a/1");
+        by_agent.agent_interest = "rust".into();
+        by_agent.text = "A faster borrow checker".into();
+        added(&store, &by_agent, None);
+        let mut rss = post("2", "https://blog.example/2");
+        rss.source = "rss".into();
+        rss.collected_by = format!("{BY_SOURCE}abc");
+        rss.text = "Coffee 100% arabica".into();
+        added(&store, &rss, None);
+        let mut pasted = post("3", "https://example.com/3");
+        pasted.collected_by = BY_PASTE.into();
+        added(&store, &pasted, None);
+
+        let count = |filter: Filter| store.items(View::Feed, &filter, false, 0, 50).unwrap().1;
+        assert_eq!(
+            count(Filter {
+                interest: Some(&rust.id),
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            count(Filter {
+                origin: Some(Origin::Rss),
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            count(Filter {
+                origin: Some(Origin::Agent),
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            count(Filter {
+                origin: Some(Origin::Imported),
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            count(Filter {
+                query: Some("BORROW checker"),
+                ..Default::default()
+            }),
+            1
+        );
+        // % is a character to find, not a wildcard.
+        assert_eq!(
+            count(Filter {
+                query: Some("100%"),
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            count(Filter {
+                query: Some("0%a"),
+                ..Default::default()
+            }),
+            0
+        );
+        assert!(Origin::parse("nope").is_err());
     }
 }

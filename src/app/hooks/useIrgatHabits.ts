@@ -35,6 +35,7 @@ import {
   HABIT_STOPPED_REASON,
   habitStopRequested,
   readOnlyStepDecision,
+  habitAppActions,
   habitStepDecision,
   readOnlyUnsupported,
   HABIT_APPROVAL_WAIT_MS,
@@ -82,7 +83,7 @@ type OwnedWindow = Window & { [OWNER]?: symbol };
 
 /** What a hidden run posts and asks under: a habit, or a task's wake-up. */
 export type HiddenRunSource = Pick<Habit, "id" | "name"> &
-  Partial<Pick<Habit, "readOnly" | "freeHand">>;
+  Partial<Pick<Habit, "readOnly" | "freeHand" | "appActions">>;
 
 export type IrgatHabitHost = {
   sessions(): Session[];
@@ -172,7 +173,7 @@ export async function watchRun(
       if (habit.readOnly) {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
-        host.respond(runId, requestId, readOnlyStepDecision(block));
+        host.respond(runId, requestId, readOnlyStepDecision(block, habitAppActions(habit)));
       } else if (!habit.freeHand && habitStepDecision(block) === "allow") {
         if (answered.has(requestId)) continue;
         answered.add(requestId);

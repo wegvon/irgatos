@@ -124,6 +124,7 @@ import {
 } from "../../features/connections/model/remoteProjects";
 import { useProjectMenu } from "./useProjectMenu";
 import { IrgatRailSection, type IrgatRailProps } from "./IrgatRailSection";
+import { useFeedUnread } from "../../features/feed/hooks/useFeedUnread";
 import {
   ProjectAlertsContext,
   RailAlertBadge,
@@ -252,6 +253,7 @@ export function ProjectRail({
   onDismissUpdate,
   irgats,
 }: Props) {
+  const feedUnread = useFeedUnread();
   const developerMode = useDeveloperMode();
   const onOpenInbox = developerMode ? onOpenInboxProp : undefined;
   const resize = useDragResize({
@@ -540,10 +542,11 @@ export function ProjectRail({
           ) : null}
           {onOpenFeed ? (
             <CompactRailAction
-              label="Feed"
+              label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}
               dockKind="feed"
               icon={Feed}
               active={feedActive}
+              dot={feedUnread > 0}
               onClick={onOpenFeed}
             />
           ) : null}

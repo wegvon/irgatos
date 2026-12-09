@@ -15,14 +15,14 @@ const USER_AGENT: &str = "Mozilla/5.0 (compatible; Irgatos-LinkPreview/1.0)";
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkPreviewMetadata {
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     favicon_data_url: Option<String>,
 }
 
-struct FetchedResource {
-    final_url: Url,
-    content_type: Option<String>,
-    bytes: Vec<u8>,
+pub(crate) struct FetchedResource {
+    pub(crate) final_url: Url,
+    pub(crate) content_type: Option<String>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Fetch metadata in the native host so the webview's deliberately narrow CSP
@@ -34,7 +34,7 @@ pub async fn fetch_link_preview(url: String) -> Result<LinkPreviewMetadata, Stri
         .map_err(|error| error.to_string())?
 }
 
-fn fetch_link_preview_sync(raw: &str) -> Result<LinkPreviewMetadata, String> {
+pub(crate) fn fetch_link_preview_sync(raw: &str) -> Result<LinkPreviewMetadata, String> {
     let url = parse_public_url(raw)?;
     let page = fetch_resource(url, "text/html,application/xhtml+xml;q=0.9", MAX_PAGE_BYTES)?;
     if !is_html(&page.content_type) {
@@ -71,7 +71,11 @@ fn fetch_icon_data_url(url: Url) -> Option<String> {
     Some(format!("data:{mime};base64,{encoded}"))
 }
 
-fn fetch_resource(mut url: Url, accept: &str, max_bytes: usize) -> Result<FetchedResource, String> {
+pub(crate) fn fetch_resource(
+    mut url: Url,
+    accept: &str,
+    max_bytes: usize,
+) -> Result<FetchedResource, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(HTTP_TIMEOUT)
         .redirects(0)
@@ -139,7 +143,7 @@ fn fetch_resource(mut url: Url, accept: &str, max_bytes: usize) -> Result<Fetche
     Err("Too many link preview redirects".into())
 }
 
-fn parse_public_url(raw: &str) -> Result<Url, String> {
+pub(crate) fn parse_public_url(raw: &str) -> Result<Url, String> {
     let value = raw.trim();
     if value.is_empty() || value.len() > 8192 {
         return Err("Link preview URL is invalid".into());
@@ -197,7 +201,7 @@ fn public_ip_result(ip: IpAddr) -> Result<(), String> {
     }
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_ipv4(ip),
         IpAddr::V6(ip) => is_public_ipv6(ip),
@@ -246,7 +250,7 @@ fn is_html(content_type: &Option<String>) -> bool {
     })
 }
 
-fn image_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn image_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
     }

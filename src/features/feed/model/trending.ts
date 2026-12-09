@@ -104,6 +104,27 @@ export function takeNewRepos(
   return fresh;
 }
 
+/** What `newReposFor` found for each list, by the page it was read from. */
+const freshByList = new Map<string, { fetchedAt: number; fresh: Set<string> }>();
+
+/**
+ * The repositories new on this page. A page read before (the cache answered,
+ * or the user came back to the tab) keeps the badges it had, instead of
+ * comparing the list with itself and losing them.
+ */
+export function newReposFor(
+  since: TrendingPeriod,
+  language: string,
+  page: TrendingPage,
+): Set<string> {
+  const key = seenKey(since, language);
+  const known = freshByList.get(key);
+  if (known && known.fetchedAt === page.fetchedAt) return known.fresh;
+  const fresh = takeNewRepos(since, language, page.repos);
+  freshByList.set(key, { fetchedAt: page.fetchedAt, fresh });
+  return fresh;
+}
+
 /** "owner" and "name" of "owner/name". */
 export function repoParts(fullName: string): { owner: string; name: string } {
   const slash = fullName.indexOf("/");

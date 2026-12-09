@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Feed,
   LoaderCircle,
+  PanelLeft,
   Pencil,
   Play,
   Plus,
@@ -41,8 +42,10 @@ import { shellPath } from "../../orchestration/model/orchestration";
 import {
   COLLECTOR_SCHEDULES,
   FEED_CHANGED,
+  FEED_ORIGINS,
   FEED_STRICTNESS,
   FEED_VIEWS,
+  appendPage,
   collectNow,
   collectorScheduleOf,
   loadCollectorHabit,
@@ -62,11 +65,16 @@ import {
   sourceName,
   strictnessLabel,
   type CollectorSchedule,
+  type FeedOrigin,
   type FeedInterest,
   type FeedItem,
   type FeedOverview,
   type FeedViewId,
 } from "../model/feed";
+import { postBrief } from "../model/feedBridges";
+import { FeedBridgeActions, type AskIrgat } from "./FeedBridgeActions";
+import { FeedImage } from "./FeedImage";
+import { FeedAddBar, FeedSourcesPanel } from "./FeedSourcesPanel";
 import {
   TrendingControls,
   TrendingList,
@@ -76,9 +84,19 @@ import {
 type Props = {
   besideRail?: boolean;
   compactRail?: boolean;
+  /** Shown in a dock beside other work, often narrow. */
+  docked?: boolean;
   onClose: () => void;
   onToggleSidebar?: () => void;
+  /** Opens a new chat of an Irgat about a post or repository. */
+  onAskIrgat?: AskIrgat;
 };
+
+/** Below this width the left column folds into a drawer. */
+const NARROW_PX = 680;
+
+/** A short message at the bottom, with Undo when it can be undone. */
+type Notice = { text: string; undo?: () => void };
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -92,12 +110,15 @@ type FeedTab = FeedViewId | "github";
 let rememberedView: FeedTab = "feed";
 let rememberedInterest: string | null = null;
 let rememberedUnread = false;
+let rememberedOrigin: FeedOrigin = "all";
 
 export function FeedView({
   besideRail = false,
   compactRail = false,
+  docked = false,
   onClose,
   onToggleSidebar,
+  onAskIrgat,
 }: Props) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -110,6 +131,15 @@ export function FeedView({
     rememberedInterest,
   );
   const [unreadOnly, setUnreadOnly] = useState(rememberedUnread);
+  const [origin, setOrigin] = useState<FeedOrigin>(rememberedOrigin);
+  const [queryText, setQueryText] = useState("");
+  const [query, setQuery] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  /** Bumped when the Feed changes, for panels that read on their own. */
+  const [changeKey, setChangeKey] = useState(0);
+  const [narrow, setNarrow] = useState(docked);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<FeedItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -130,7 +160,35 @@ export function FeedView({
     rememberedView = view;
     rememberedInterest = interestId;
     rememberedUnread = unreadOnly;
-  }, [view, interestId, unreadOnly]);
+    rememberedOrigin = origin;
+  }, [view, interestId, unreadOnly, origin]);
+
+  // Typing settles before the list is read again.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(queryText.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [queryText]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), notice.undo ? 8000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const showNotice = useCallback((text: string) => setNotice({ text }), []);
+
+  // A docked or small window folds the left column into a drawer.
+  useEffect(() => {
+    const node = rootRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const isNarrow = entry.contentRect.width < NARROW_PX;
+      setNarrow(isNarrow);
+      if (!isNarrow) setDrawerOpen(false);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   const reloadOverview = useCallback(async () => {
     try {
@@ -158,10 +216,12 @@ export function FeedView({
           interestId,
           unreadOnly,
           more ? items.length : 0,
+          undefined,
+          { origin, query },
         );
         if (request !== listRequest.current) return;
         setItems((current) =>
-          more ? [...current, ...page.items] : page.items,
+          more ? appendPage(current, page.items) : page.items,
         );
         setTotal(page.total);
         setError(null);
@@ -172,7 +232,7 @@ export function FeedView({
         if (request === listRequest.current) setLoading(false);
       }
     },
-    [view, interestId, unreadOnly, items.length],
+    [view, interestId, unreadOnly, origin, query, items.length],
   );
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -184,13 +244,14 @@ export function FeedView({
   useEffect(() => {
     void loadRef.current();
     scrollRef.current?.scrollTo({ top: 0 });
-  }, [view, interestId, unreadOnly]);
+  }, [view, interestId, unreadOnly, origin, query]);
 
   // Posts arrive while the page is open; scores change as interests are
   // embedded. Refresh in place at the top, otherwise offer it.
   useEffect(() => {
     const unlisten = listen(FEED_CHANGED, () => {
       void reloadOverview();
+      setChangeKey((n) => n + 1);
       if (rememberedView === "github") return;
       const atTop = (scrollRef.current?.scrollTop ?? 0) < 40;
       if (atTop) void loadRef.current();
@@ -229,7 +290,8 @@ export function FeedView({
       item: FeedItem,
       change: { read?: boolean; saved?: boolean; hidden?: boolean },
     ) => {
-      // Optimistic: the row updates or leaves the list at once.
+      // Optimistic: the row updates or leaves the list at once. Starring
+      // keeps a post's read state: an unread post stays in Unread only.
       const leaves =
         change.hidden ||
         (view === "saved" && change.saved === false) ||
@@ -237,22 +299,26 @@ export function FeedView({
       setItems((current) =>
         leaves
           ? current.filter((i) => i.id !== item.id)
-          : current.map((i) =>
-              i.id === item.id
-                ? {
-                    ...i,
-                    ...(change.read === undefined ? {} : { read: change.read }),
-                    ...(change.saved === undefined
-                      ? {}
-                      : { saved: change.saved, read: change.saved || i.read }),
-                  }
-                : i,
-            ),
+          : current.map((i) => (i.id === item.id ? { ...i, ...change } : i)),
       );
       if (leaves) setTotal((n) => Math.max(0, n - 1));
       try {
         await markFeedItems([item.id], change);
         void reloadOverview();
+        if (change.hidden)
+          setNotice({
+            text: "Hidden.",
+            undo: () =>
+              void markFeedItems([item.id], {
+                hidden: false,
+                ...(item.saved ? { saved: true } : {}),
+              })
+                .then(() => {
+                  setNotice(null);
+                  void loadRef.current();
+                })
+                .catch((err: unknown) => setError(message(err))),
+          });
       } catch (err: unknown) {
         setError(message(err));
         void loadRef.current();
@@ -295,6 +361,15 @@ export function FeedView({
         ) : null}
       </div>
       <div className="flex items-center gap-1 px-2">
+        {narrow && view !== "github" ? (
+          <IconAction
+            label={drawerOpen ? "Hide interests and sources" : "Interests, sources and collector"}
+            active={drawerOpen}
+            onClick={() => setDrawerOpen((open) => !open)}
+          >
+            <PanelLeft className="size-3.5" strokeWidth={1.75} />
+          </IconAction>
+        ) : null}
         <IconAction
           label="Refresh"
           onClick={() => {
@@ -320,7 +395,7 @@ export function FeedView({
 
   if (overview === null) {
     return (
-      <Shell header={header}>
+      <Shell header={header} rootRef={rootRef}>
         <div className="flex flex-1 items-center justify-center text-[12px] text-content/50">
           {error ?? <LoaderCircle className="size-4 animate-spin" />}
         </div>
@@ -331,11 +406,16 @@ export function FeedView({
   const hasMore = items.length < total;
   const activeInterest = interests.find((i) => i.id === interestId);
 
+  const asideShown = view !== "github" && (!narrow || drawerOpen);
   return (
-    <Shell header={header}>
-      <div className="flex min-h-0 min-w-0 flex-1">
+    <Shell header={header} rootRef={rootRef}>
+      <div className="relative flex min-h-0 min-w-0 flex-1">
         <aside
-          className={`${view === "github" ? "hidden" : "flex"} w-[300px] shrink-0 flex-col overflow-y-auto border-r border-stroke`}
+          className={`${asideShown ? "flex" : "hidden"} ${
+            narrow
+              ? "absolute inset-y-0 left-0 z-20 w-[min(300px,90%)] bg-background-base shadow-lg"
+              : "w-[300px] shrink-0"
+          } flex-col overflow-y-auto border-r border-stroke`}
         >
           <InterestsPanel
             interests={interests}
@@ -344,6 +424,7 @@ export function FeedView({
             onChanged={reloadOverview}
             onError={setError}
           />
+          <FeedSourcesPanel changeKey={changeKey} onError={setError} />
           <CollectorPanel overview={overview} onChanged={reloadOverview} />
           <FilterPanel
             overview={overview}
@@ -353,7 +434,7 @@ export function FeedView({
             }}
           />
         </aside>
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section className="relative flex min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-3 border-b border-stroke px-4 pt-2">
             <div className="flex gap-3" role="tablist">
               {FEED_VIEWS.map((v) => {
@@ -456,6 +537,41 @@ export function FeedView({
               New posts arrived. Show them
             </button>
           ) : null}
+          {view !== "github" ? (
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-stroke px-4 py-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                <input
+                  type="search"
+                  value={queryText}
+                  onChange={(event) => setQueryText(event.target.value)}
+                  placeholder="Search posts"
+                  aria-label="Search posts"
+                  className="h-6 w-44 min-w-0 rounded-md border border-stroke bg-transparent px-2 text-[12px] outline-none focus:border-content/40"
+                />
+                <div className="flex flex-wrap gap-0.5" role="radiogroup" aria-label="Source">
+                  {FEED_ORIGINS.map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={origin === o.id}
+                      onClick={() => setOrigin(o.id)}
+                      className={`rounded-md px-2 py-0.5 ${
+                        origin === o.id
+                          ? "bg-selection text-content"
+                          : "text-content/55 hover:text-content"
+                      }`}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="ml-auto">
+                  <FeedAddBar onNotice={showNotice} />
+                </div>
+              </div>
+            </div>
+          ) : null}
           <div
             ref={scrollerRef}
             className="min-h-0 flex-1 overflow-y-auto"
@@ -472,6 +588,8 @@ export function FeedView({
                   language={trending.language}
                   refreshKey={trendingRefresh}
                   onLoading={setTrendingLoading}
+                  onAskIrgat={onAskIrgat}
+                  onNotice={showNotice}
                 />
               ) : (
                 <>
@@ -496,6 +614,7 @@ export function FeedView({
                       hasInterests={interests.length > 0}
                       hasCollector={!!overview.collector}
                       unreadOnly={unreadOnly}
+                      narrowed={!!query || origin !== "all"}
                     />
                   ) : null}
                   {items.map((item) => (
@@ -505,6 +624,8 @@ export function FeedView({
                       interest={titleOf(item.interestId)}
                       threshold={overview.threshold}
                       onChange={(change) => void changeItem(item, change)}
+                      onAskIrgat={onAskIrgat}
+                      onNotice={showNotice}
                     />
                   ))}
                   {hasMore ? (
@@ -523,6 +644,23 @@ export function FeedView({
               )}
             </div>
           </div>
+          {notice ? (
+            <div
+              role="status"
+              className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-stroke bg-background-base px-3 py-1.5 text-[12px] text-content shadow-lg"
+            >
+              <span>{notice.text}</span>
+              {notice.undo ? (
+                <button
+                  type="button"
+                  onClick={notice.undo}
+                  className="font-medium text-sky-400 hover:text-sky-300"
+                >
+                  Undo
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       </div>
     </Shell>
@@ -534,14 +672,20 @@ function EmptyState({
   hasInterests,
   hasCollector,
   unreadOnly,
+  narrowed,
 }: {
   view: FeedViewId;
   hasInterests: boolean;
   hasCollector: boolean;
   unreadOnly: boolean;
+  /** A search or a source pill is narrowing the list. */
+  narrowed: boolean;
 }) {
   let text: string;
-  if (view === "saved") text = "Star a post to keep it here.";
+  if (narrowed) text = "Nothing matches this search or source.";
+  else if (view === "saved" && unreadOnly)
+    text = "No unread saved posts. Untick Unread only to see all of them.";
+  else if (view === "saved") text = "Star a post to keep it here.";
   else if (view === "filtered")
     text =
       "Nothing was filtered out. Off-topic posts the agent sends land here.";
@@ -565,6 +709,8 @@ function PostCard({
   interest,
   threshold,
   onChange,
+  onAskIrgat,
+  onNotice,
 }: {
   item: FeedItem;
   interest: string;
@@ -574,6 +720,8 @@ function PostCard({
     saved?: boolean;
     hidden?: boolean;
   }) => void;
+  onAskIrgat?: AskIrgat;
+  onNotice: (text: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [similar, setSimilar] = useState<FeedItem[] | null>(null);
@@ -599,6 +747,8 @@ function PostCard({
           : "border-stroke bg-content/[0.02]"
       }`}
       onClick={() => {
+        // Selecting text to copy it is not reading it.
+        if (window.getSelection()?.toString().trim()) return;
         if (!item.read) onChange({ read: true });
       }}
     >
@@ -683,17 +833,7 @@ function PostCard({
       {item.media.length ? (
         <div className="mt-2 flex gap-1.5 overflow-hidden">
           {item.media.map((src) => (
-            <img
-              key={src}
-              src={src}
-              alt=""
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              className="h-28 max-w-[220px] rounded-md border border-stroke object-cover"
-              onError={(event) => {
-                event.currentTarget.style.display = "none";
-              }}
-            />
+            <FeedImage key={src} src={src} />
           ))}
         </div>
       ) : null}
@@ -731,6 +871,13 @@ function PostCard({
             {item.similar === 1 ? "post" : "posts"}
           </button>
         ) : null}
+        <div className="ml-auto opacity-70 group-hover:opacity-100">
+          <FeedBridgeActions
+            brief={postBrief(item)}
+            onAskIrgat={onAskIrgat}
+            onNotice={onNotice}
+          />
+        </div>
       </footer>
       {similar?.length ? (
         <ul className="mt-2 flex flex-col gap-1 border-t border-stroke/60 pt-2">
@@ -847,6 +994,8 @@ function InterestsPanel({
                 }
                 aria-label={`Follow ${interest.title}`}
                 onChange={(event) => {
+                  if (!event.target.checked && selected === interest.id)
+                    onSelect(null);
                   void saveFeedInterest({
                     ...interest,
                     enabled: event.target.checked,
@@ -857,8 +1006,13 @@ function InterestsPanel({
               />
               <button
                 type="button"
+                disabled={!interest.enabled}
                 onClick={() => onSelect(interest.id)}
-                title={interest.description || interest.title}
+                title={
+                  interest.enabled
+                    ? interest.description || interest.title
+                    : "Paused: tick it to follow again"
+                }
                 className={`min-w-0 flex-1 truncate text-left ${
                   interest.enabled ? "" : "text-content/40 line-through"
                 }`}
@@ -1017,30 +1171,43 @@ function CollectorPanel({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The user changed a choice that is not saved yet; polling leaves it be. */
+  const edited = useRef(false);
+  // The overview is read again often; only a different collector counts.
+  const collectorIrgat = collector?.irgatId;
+  const collectorHabit = collector?.habitId;
+  const stableCollector = useMemo(
+    () =>
+      collectorIrgat && collectorHabit
+        ? { irgatId: collectorIrgat, habitId: collectorHabit }
+        : null,
+    [collectorIrgat, collectorHabit],
+  );
 
   const refreshHabit = useCallback(async () => {
     try {
-      const found = await loadCollectorHabit(collector);
+      const found = await loadCollectorHabit(stableCollector);
       setHabit(found);
-      if (found) setSchedule(collectorScheduleOf(found));
+      if (found && !edited.current) setSchedule(collectorScheduleOf(found));
     } catch {
       setHabit(undefined);
     } finally {
       setHabitLoaded(true);
     }
-  }, [collector]);
+  }, [stableCollector]);
 
   useEffect(() => {
-    setIrgatId((current) => collector?.irgatId ?? current);
+    if (!edited.current)
+      setIrgatId((current) => stableCollector?.irgatId ?? current);
     void refreshHabit();
-  }, [collector, refreshHabit]);
+  }, [stableCollector, refreshHabit]);
 
   // The habit's last run changes while the page is open.
   useEffect(() => {
-    if (!collector) return;
+    if (!stableCollector) return;
     const timer = window.setInterval(() => void refreshHabit(), 15_000);
     return () => window.clearInterval(timer);
-  }, [collector, refreshHabit]);
+  }, [stableCollector, refreshHabit]);
 
   const irgatExists = irgats.some((i) => i.id === irgatId);
   const configured = !!collector && !!habit;
@@ -1055,6 +1222,7 @@ function CollectorPanel({
     setError(null);
     try {
       setNote(await work());
+      edited.current = false;
       await onChanged();
       await refreshHabit();
     } catch (err: unknown) {
@@ -1089,7 +1257,10 @@ function CollectorPanel({
           <>
             <select
               value={irgatExists ? irgatId : ""}
-              onChange={(event) => setIrgatId(event.target.value)}
+              onChange={(event) => {
+                edited.current = true;
+                setIrgatId(event.target.value);
+              }}
               aria-label="Irgat that collects"
               className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
             >
@@ -1104,9 +1275,10 @@ function CollectorPanel({
             </select>
             <select
               value={schedule}
-              onChange={(event) =>
-                setSchedule(event.target.value as CollectorSchedule)
-              }
+              onChange={(event) => {
+                edited.current = true;
+                setSchedule(event.target.value as CollectorSchedule);
+              }}
               aria-label="How often"
               className="w-full rounded-md border border-stroke bg-transparent px-2 py-1 text-[12px] text-content outline-none focus:border-content/40"
             >
@@ -1189,10 +1361,26 @@ function CollectorPanel({
           </p>
         ) : null}
         {lost ? (
-          <p className="text-amber-400">
-            The collector habit was removed from its Irgat. Start it again to
-            keep collecting.
-          </p>
+          <div className="flex flex-col gap-1">
+            <p className="text-amber-400">
+              The collector habit was removed from its Irgat. Start it again
+              to keep collecting, or clear it.
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await saveFeedCollector(null);
+                  setIrgatId("");
+                  return "Cleared. Choose an Irgat to collect again.";
+                })
+              }
+              className="self-start rounded px-2 py-1 text-[12px] text-content/60 hover:text-content disabled:opacity-40"
+            >
+              Clear collector
+            </button>
+          </div>
         ) : null}
         {note ? <p className="text-content/55">{note}</p> : null}
         {error ? <p className="text-red-400">{error}</p> : null}
@@ -1272,12 +1460,15 @@ function FilterPanel({
 function Shell({
   header,
   children,
+  rootRef,
 }: {
   header: React.ReactNode;
   children: React.ReactNode;
+  rootRef?: React.Ref<HTMLDivElement>;
 }) {
   return (
     <div
+      ref={rootRef}
       role="region"
       aria-label="Feed"
       data-app-feed

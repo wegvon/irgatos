@@ -242,6 +242,7 @@ import {
   useRemoteProjectSessions,
 } from "../../features/connections/model/connections";
 import { parseRemotePath, remotePath, remoteProjectFor } from "../../features/connections/model/remoteProjects";
+import { useFeedUnread } from "../../features/feed/hooks/useFeedUnread";
 
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 560;
@@ -2654,6 +2655,7 @@ function SidebarProjectPicker({
   /** Unread mail, marked beside the Mail button. */
   mailUnreadCount?: number;
 }) {
+  const feedUnread = useFeedUnread();
   const [inboxMenu, setInboxMenu] = useState<{ x: number; y: number } | null>(
     null,
   );
@@ -2739,8 +2741,21 @@ function SidebarProjectPicker({
           </IconButton>
         ) : null}
         {onOpenFeed ? (
-          <IconButton dockKind="feed" label="Feed" active={feedActive} onClick={onOpenFeed}>
-            <Feed className="size-3.5" strokeWidth={1.75} />
+          <IconButton
+            dockKind="feed"
+            label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}
+            active={feedActive}
+            onClick={onOpenFeed}
+          >
+            <span className="relative">
+              <Feed className="size-3.5" strokeWidth={1.75} />
+              {feedUnread > 0 ? (
+                <span
+                  aria-hidden
+                  className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-accent"
+                />
+              ) : null}
+            </span>
           </IconButton>
         ) : null}
         {onOpenChat ? (
@@ -2934,6 +2949,7 @@ function CompactProjectRail({
   /** A Irgat fills the main area: no workspace tab is the current one. */
   irgatViewActive?: boolean;
 }) {
+  const feedUnread = useFeedUnread();
   const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
   const [compactIrgatMenu, setCompactIrgatMenu] = useState<{
     id: string;
@@ -3129,10 +3145,11 @@ function CompactProjectRail({
         ) : null}
         {onOpenFeed ? (
           <CompactRailAction
-            label="Feed"
+            label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}
             dockKind="feed"
             icon={Feed}
             active={feedActive}
+            dot={feedUnread > 0}
             onClick={action(feedActive, onOpenFeed)}
           />
         ) : null}

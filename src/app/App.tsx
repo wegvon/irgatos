@@ -8632,6 +8632,39 @@ function Workspace({
     [ensureOpenSession, onOpenIrgat],
   );
 
+  /** Feed → Irgat: a new chat of that Irgat, opened, with the post as its first message. */
+  const onFeedAskIrgat = useCallback(
+    async (irgatId: string, title: string, prompt: string) => {
+      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
+      const irgat = findIrgat(irgatId);
+      if (!irgat?.sessionId) throw new Error("That Irgat is no longer available");
+      const parent = await ensureOpenSession(irgat.sessionId);
+      if (!parent) throw new Error("That Irgat's chat is no longer available");
+      const chat = {
+        ...createIrgatChildSession(irgatId, parent, (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title,
+        ),
+        title,
+      };
+      sessionsRef.current = [...sessionsRef.current, chat];
+      setSessions(sessionsRef.current);
+      try {
+        await upsertSession(chat);
+      } catch (error) {
+        updateIrgat(irgatId, (current) => ({
+          ...current,
+          childSessionIds: current.childSessionIds?.filter((id) => id !== chat.id),
+        }));
+        sessionsRef.current = sessionsRef.current.filter((session) => session.id !== chat.id);
+        setSessions(sessionsRef.current);
+        throw error;
+      }
+      await onOpenIrgat(irgatId, chat.id);
+      await submitSessionRef.current(chat.id, prompt, []);
+    },
+    [ensureOpenSession, onOpenIrgat],
+  );
+
   const onSessionBoard = useCallback(
     async (sessionId: string) => {
       const showCard = (project: string, cardId: string) => {
@@ -10846,7 +10879,9 @@ function Workspace({
                       />
                     );
                   case "feed":
-                    return <FeedView besideRail onClose={close} />;
+                    return (
+                      <FeedView besideRail docked onClose={close} onAskIrgat={onFeedAskIrgat} />
+                    );
                   case "mail":
                     return (
                       <MailView
@@ -11416,6 +11451,7 @@ function Workspace({
                   compactRail={compactRailActive}
                   onClose={onLeaveFeed}
                   onToggleSidebar={onToggleSidebar}
+                  onAskIrgat={onFeedAskIrgat}
                 />
               ) : null}
               {mailViewOpen && !dockedSurfaces.has("mail") ? (

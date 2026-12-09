@@ -198,4 +198,9 @@ export const PREVIEW_DATA: Record<string, unknown> = {
   ideas_load: ideas,
   feed_overview: feedOverview,
   feed_items: feedItems,
+  feed_unread_count: 3,
+  feed_sources_list: [
+    { id: "s1", kind: "hn", name: "Hacker News", url: "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30", enabled: true, lastFetchedAt: now - 12 * MIN, lastError: null, createdAt: now },
+    { id: "s2", kind: "rss", name: "Rust Blog", url: "https://blog.rust-lang.org/feed.xml", enabled: true, lastFetchedAt: null, lastError: "The source request failed (404)", createdAt: now },
+  ],
 };

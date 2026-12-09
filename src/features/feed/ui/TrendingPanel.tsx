@@ -8,12 +8,14 @@ import {
 } from "../../../shared/ui/icons";
 import { formatRelativeTime } from "../../inbox/model/githubTasks";
 import { compactNumber } from "../model/feed";
+import { repoBrief } from "../model/feedBridges";
+import { FeedBridgeActions, type AskIrgat } from "./FeedBridgeActions";
 import {
   TRENDING_LANGUAGES,
   TRENDING_PERIODS,
   loadTrending,
+  newReposFor,
   repoParts,
-  takeNewRepos,
   type TrendingPage,
   type TrendingPeriod,
   type TrendingRepo,
@@ -96,11 +98,15 @@ export function TrendingList({
   language,
   refreshKey,
   onLoading,
+  onAskIrgat,
+  onNotice,
 }: {
   period: TrendingPeriod;
   language: string;
   refreshKey: number;
   onLoading?: (loading: boolean) => void;
+  onAskIrgat?: AskIrgat;
+  onNotice?: (text: string) => void;
 }) {
   const [page, setPage] = useState<TrendingPage | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
@@ -120,7 +126,7 @@ export function TrendingList({
         const next = await loadTrending(period, language, refresh);
         if (id !== request.current) return;
         setPage(next);
-        setFresh(takeNewRepos(period, language, next.repos));
+        setFresh(newReposFor(period, language, next));
         setError(null);
       } catch (err: unknown) {
         if (id === request.current) setError(message(err));
@@ -182,6 +188,8 @@ export function TrendingList({
               repo={repo}
               gained={gained}
               isNew={fresh.has(repo.fullName)}
+              onAskIrgat={onAskIrgat}
+              onNotice={onNotice}
             />
           ))}
         </div>
@@ -195,11 +203,15 @@ function RepoCard({
   repo,
   gained,
   isNew,
+  onAskIrgat,
+  onNotice,
 }: {
   rank: number;
   repo: TrendingRepo;
   gained: string;
   isNew: boolean;
+  onAskIrgat?: AskIrgat;
+  onNotice?: (text: string) => void;
 }) {
   const { owner, name } = repoParts(repo.fullName);
   return (
@@ -274,6 +286,15 @@ function RepoCard({
           </span>
         ) : null}
       </footer>
+      {onNotice ? (
+        <div className="mt-1.5 opacity-70 group-hover:opacity-100">
+          <FeedBridgeActions
+            brief={repoBrief(repo)}
+            onAskIrgat={onAskIrgat}
+            onNotice={onNotice}
+          />
+        </div>
+      ) : null}
     </article>
   );
 }
