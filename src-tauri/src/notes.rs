@@ -517,7 +517,7 @@ fn write_pasted_image(
     }
     let stored_name = format!("{stamp}-pasted.{extension}");
     let destination = dir.join(&stored_name);
-    std::fs::write(&destination, bytes).map_err(|e| format!("{}: {e}", destination.display()))?;
+    crate::state_file::write_atomic(&destination, bytes)?;
     Ok(stored_name)
 }
 
@@ -2496,6 +2496,8 @@ mod tests {
             std::fs::read(dir.path().join(&stored)).unwrap(),
             b"png-bytes"
         );
+        // Written atomically: only the image is left, no temporary beside it.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(pasted_image_name(None), "Pasted image");
         assert_eq!(pasted_image_name(Some("  Screen\nshot  ")), "Screen shot");
         assert!(write_pasted_image(dir.path(), "zip", b"x", 1).is_err());

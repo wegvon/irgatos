@@ -2,7 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AppDiagnostics } from "../model/diagnostics";
+import type {
+  AppDiagnostics,
+  DataBackup,
+  DataBackupRun,
+} from "../model/diagnostics";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 
 const invoke = vi.fn();
@@ -45,6 +49,21 @@ const diagnostics = (harnessChildren: number): AppDiagnostics => ({
   report: `Irgatos diagnostics\n  Agent processes: ${harnessChildren}\n`,
 });
 
+const backup = (createdAtMs: number): DataBackup => ({
+  name: String(createdAtMs),
+  path: `/data/backups/${createdAtMs}`,
+  createdAtMs,
+  bytes: 2048,
+  files: 3,
+});
+
+/** Diagnostics answers come from `diagnosticsQueue`; backups from `backups`. */
+let diagnosticsQueue: (() => Promise<unknown>)[];
+let backups: DataBackup[];
+let lastRun: DataBackupRun | null;
+const diagnosticsCalls = () =>
+  invoke.mock.calls.filter(([command]) => command === "app_diagnostics").length;
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -54,6 +73,18 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   invoke.mockReset();
+  diagnosticsQueue = [];
+  backups = [];
+  lastRun = null;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "list_data_backups") return { backups, lastRun };
+    if (command === "create_data_backup") {
+      backups = [backup(1_765_000_100_000), ...backups];
+      lastRun = { atMs: backups[0].createdAtMs, error: null, skipped: 2 };
+      return backups[0];
+    }
+    return diagnosticsQueue.shift()!();
+  });
   copyText.mockClear();
 });
 
@@ -68,12 +99,12 @@ const button = (label: string) =>
     entry.textContent?.includes(label),
   )!;
 const row = (label: string) =>
-  [...container.querySelectorAll("dt")]
-    .find((entry) => entry.textContent === label)
-    ?.nextElementSibling?.textContent;
+  [...container.querySelectorAll("dt")].find(
+    (entry) => entry.textContent === label,
+  )?.nextElementSibling?.textContent;
 
 it("shows the health check, refreshes it and copies the scrubbed report", async () => {
-  invoke.mockResolvedValueOnce(diagnostics(2));
+  diagnosticsQueue.push(async () => diagnostics(2));
   await act(async () => {
     root.render(createElement(DiagnosticsSettings));
   });
@@ -86,11 +117,11 @@ it("shows the health check, refreshes it and copies the scrubbed report", async 
   expect(row("Relay")).toBe("Registered, not connected");
   expect(row("Error")).toBe("relay refused [REDACTED]");
 
-  invoke.mockResolvedValueOnce(diagnostics(5));
+  diagnosticsQueue.push(async () => diagnostics(5));
   await act(async () => {
     button("Refresh").click();
   });
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(diagnosticsCalls()).toBe(2);
   expect(row("Agent processes")).toBe("5");
 
   await act(async () => {
@@ -103,7 +134,9 @@ it("shows the health check, refreshes it and copies the scrubbed report", async 
 });
 
 it("reports a failed read", async () => {
-  invoke.mockRejectedValueOnce(new Error("Diagnostics unavailable"));
+  diagnosticsQueue.push(async () => {
+    throw new Error("Diagnostics unavailable");
+  });
   await act(async () => {
     root.render(createElement(DiagnosticsSettings));
   });
@@ -111,4 +144,41 @@ it("reports a failed read", async () => {
     "Diagnostics unavailable",
   );
   expect(button("Copy Diagnostics Report").disabled).toBe(true);
+});
+
+it("shows the data backups and takes one on demand", async () => {
+  diagnosticsQueue.push(async () => diagnostics(1));
+  backups = [backup(1_765_000_000_000)];
+  await act(async () => {
+    root.render(createElement(DiagnosticsSettings));
+  });
+  expect(row("Backups kept")).toBe("1");
+  expect(row("Size of last backup")).toBe("2.0 KB");
+  expect(row("Folder")).toBe("/data/backups");
+
+  await act(async () => {
+    button("Back Up Now").click();
+  });
+  expect(invoke).toHaveBeenCalledWith("create_data_backup");
+  expect(row("Backups kept")).toBe("2");
+  expect(row("Left out of last backup")).toBe("2 files");
+});
+
+it("reports a failed backup", async () => {
+  diagnosticsQueue.push(async () => diagnostics(1));
+  await act(async () => {
+    root.render(createElement(DiagnosticsSettings));
+  });
+  invoke.mockImplementationOnce(async () => {
+    lastRun = { atMs: 5, error: "not enough free space", skipped: 0 };
+    throw new Error("not enough free space for a backup");
+  });
+  await act(async () => {
+    button("Back Up Now").click();
+  });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "not enough free space for a backup",
+  );
+  expect(row("Backups kept")).toBe("0");
+  expect(row("Last attempt failed")).toContain(": not enough free space");
 });

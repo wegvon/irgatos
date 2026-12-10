@@ -590,7 +590,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 || crate::mac_tools::AGENT_ACTIONS.contains(&action)
                 || crate::notes::AGENT_ACTIONS.contains(&action)
                 || crate::kanban::AGENT_ACTIONS.contains(&action)
-                || crate::ideas::AGENT_ACTIONS.contains(&action))
+                || crate::ideas::AGENT_ACTIONS.contains(&action)
+                || crate::data_backup::AGENT_ACTIONS.contains(&action))
         {
             let (session, cwd, window) = {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
@@ -611,6 +612,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                     action,
                     &request.input,
                 )?
+            } else if action.starts_with("backups.") {
+                crate::data_backup::agent_action(app, action)?
             } else if action.starts_with("feed.") {
                 crate::feed::agent_action(app, &session, action, &request.input)?
             } else if action.starts_with("notes.") {
