@@ -58,6 +58,10 @@ export function claimMacToolsHint(sessionId: string): boolean {
   return true;
 }
 
+export function forgetMacToolsHint(sessionId: string): void {
+  hinted.delete(sessionId);
+}
+
 /**
  * What an agent hears once about the user's own command-line tools, only
  * naming what is installed. Empty when nothing useful is.

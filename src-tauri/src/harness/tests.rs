@@ -1031,3 +1031,43 @@ fn passwd_identity_resolves_the_current_user() {
     assert!(!id.user.is_empty());
     assert!(PathBuf::from(&id.home).is_dir());
 }
+
+#[test]
+fn forget_session_drops_its_stamps_and_child_keys() {
+    let host = HarnessHost::new();
+    host.begin_spawn("s1");
+    host.begin_spawn("s1#a");
+    host.begin_spawn("s10");
+    host.kill_session("s1");
+    host.forget_session("s1");
+    let inner = host.lock_inner();
+    assert!(!inner.epochs.contains_key("s1"));
+    assert!(!inner.epochs.contains_key("s1#a"));
+    assert!(inner.epochs.contains_key("s10"));
+}
+
+#[test]
+fn forget_session_keeps_a_live_child_stamp() {
+    let host = HarnessHost::new();
+    let (epoch, kill_all, _) = host.begin_spawn("s1#a");
+    let (live, child) = live_child();
+    assert!(host
+        .install_spawn("s1#a".into(), epoch, kill_all, live)
+        .is_none());
+    host.forget_session("s1");
+    assert!(host.spawn_stamp_current("s1#a", epoch, kill_all));
+    host.kill_session("s1#a");
+    reap(child);
+}
+
+#[test]
+fn a_finished_child_run_drops_its_stamp() {
+    let host = HarnessHost::new();
+    let (epoch, kill_all, _) = host.begin_spawn("s1#a");
+    let (live, child) = live_child();
+    let pid = live.pid;
+    host.install_spawn("s1#a".into(), epoch, kill_all, live);
+    assert!(host.remove_if_pid("s1#a", pid).is_some());
+    assert!(!host.lock_inner().epochs.contains_key("s1#a"));
+    reap(child);
+}

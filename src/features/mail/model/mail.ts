@@ -545,6 +545,10 @@ export function markMailHintSent(
   hinted.set(sessionId, { providerSessionId });
 }
 
+export function forgetMailHint(sessionId: string): void {
+  hinted.delete(sessionId);
+}
+
 /** The unsent text a thread holds, so switching mail never loses typing. */
 export type LocalMailDraft = {
   /** What the user typed into the reply box. */

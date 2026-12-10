@@ -27,6 +27,7 @@ import {
   saveIrgatAbilities,
   saveIrgatMascot,
   saveIrgatName,
+  saveIrgatToolsAccess,
   subscribeIrgats,
   updateIrgat,
   type IrgatLook,
@@ -44,6 +45,7 @@ import {
 } from "../model/irgatRules";
 import { memoryLines } from "../model/irgatMemory";
 import { ConfirmConversationReset } from "./ConfirmReset";
+import { irgatToolsAccess } from "../model/mainIrgat";
 import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
@@ -215,6 +217,11 @@ export function IrgatSettings({
       />
       <SettingGroup>
         <IrgatMailAccess irgatId={irgatId} />
+      </SettingGroup>
+
+      <GroupHeading title="Tools & Servers" />
+      <SettingGroup>
+        <IrgatToolsAccessRow irgatId={irgatId} />
       </SettingGroup>
 
       <GroupHeading title="Sessions it starts" />
@@ -468,6 +475,22 @@ function SettingRow({
 }
 
 /** The Irgat's face, which opens its mascots and colors in a popover. */
+/** One switch: whether it is told about servers, sites, deploys and payments. */
+function IrgatToolsAccessRow({ irgatId }: { irgatId: string }) {
+  const on = useSyncExternalStore(subscribeIrgats, () => {
+    const irgat = findIrgat(irgatId);
+    return !!irgat && irgatToolsAccess(irgat) === "all";
+  });
+  return (
+    <SwitchRow
+      label="Tools & Servers access"
+      description="It hears about your servers, sites, deployments and Stripe payments, and may read them. Off by default for Irgats that work on their own projects."
+      on={on}
+      onChange={(next) => saveIrgatToolsAccess(irgatId, next ? "all" : "none")}
+    />
+  );
+}
+
 function LookButton({ irgatId, agent }: { irgatId: string; agent: IrgatLook }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);

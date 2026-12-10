@@ -525,7 +525,9 @@ async function ensureLive(
   }
 
   const resume = resumeByThread.get(input.sessionId);
+  // An ephemeral run keeps no transcript on disk, so there is none to resume.
   const canResume =
+    input.ephemeral !== true &&
     resume != null &&
     resume.cwd === input.cwd &&
     sameProviderAccountId(resume.providerAccountId, input.providerAccountId);
@@ -1942,6 +1944,7 @@ function launchOptions(
   resume?: string;
   sessionId?: string;
   settings?: ClaudeCliSettings;
+  noSessionPersistence?: boolean;
 } {
   const native = nativeModelId(input.model);
   const effortRaw = input.modelSettings?.effort;
@@ -1975,6 +1978,9 @@ function launchOptions(
     resume,
     sessionId: resume ? undefined : sessionId,
     settings: Object.keys(settings).length > 0 ? settings : undefined,
+    // Habit runs, task wake-ups and group seats leave no transcript in
+    // ~/.claude/projects, where it would pile up and show as an outside chat.
+    ...(input.ephemeral === true ? { noSessionPersistence: true } : {}),
   };
 }
 

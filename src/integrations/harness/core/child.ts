@@ -428,6 +428,17 @@ export function killChild(sessionId: string): Promise<void> {
   return invoke("harness_kill", { sessionId });
 }
 
+/**
+ * Ends a deleted session's process and drops its spawn stamps in Rust, with
+ * those of its `session#n` child runs.
+ */
+export function forgetSessionEpoch(sessionId: string): Promise<void> {
+  livePid.delete(sessionId);
+  pendingExit.delete(sessionId);
+  unwatchChild(sessionId);
+  return invoke("harness_forget_session", { sessionId });
+}
+
 export function killAllChildren(): Promise<void> {
   lineHandlers.clear();
   exitHandlers.clear();

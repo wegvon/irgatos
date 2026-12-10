@@ -14,15 +14,45 @@ import {
   saveIrgatSessionId,
   updateIrgat,
 } from "./irgat";
-import { forgetAgentContext } from "./irgatFiles";
+import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
 
 /**
+ * The Irgat's own empty folder, where its chats, habit runs, task wake-ups
+ * and group seats start. In `$HOME` every Irgat shared one Claude memory and
+ * saw every project as its own. `fallback` only outside the app (tests).
+ */
+export async function irgatWorkspaceCwd(
+  irgatId: string,
+  fallback: string,
+): Promise<string> {
+  try {
+    return (await irgatWorkspaceDir(irgatId)) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Where an Irgat chat that still starts in the home folder (made before
+ * Irgats had their own) moves to; undefined when it needs no move.
+ */
+export async function migratedIrgatCwd(
+  irgatId: string,
+  cwd: string,
+  home: string,
+): Promise<string | undefined> {
+  if (!home || !sameProjectPath(cwd, home)) return undefined;
+  const moved = await irgatWorkspaceCwd(irgatId, cwd);
+  return sameProjectPath(moved, cwd) ? undefined : moved;
+}
+
+/**
  * Load the Irgat's conversation without opening or replacing a workspace tab.
- * A new one starts with Auto permissions in the home folder: no single
- * project is its own.
+ * A new one starts with Auto permissions in the Irgat's own workspace
+ * folder: no single project is its own.
  */
 export function ensureIrgatSession(
   irgatId: string,
@@ -52,10 +82,10 @@ async function loadIrgatSession(
     const existing = await host.load(irgat.sessionId);
     if (existing) return existing;
   }
-  const home = await host.home();
-  // Removed while the home folder was looked up.
+  const cwd = await irgatWorkspaceCwd(irgatId, await host.home());
+  // Removed while its folder was looked up.
   if (!findIrgat(irgatId)) return undefined;
-  const session: Session = { ...host.create(home), runtimeMode: "auto" };
+  const session: Session = { ...host.create(cwd), runtimeMode: "auto" };
   saveIrgatSessionId(irgatId, session.id);
   host.add(session);
   return session;
@@ -121,9 +151,13 @@ export async function resetIrgatSession(
 ): Promise<Session> {
   const irgatId = irgatForSession(current.id)?.id;
   const stopped = (await host.stop(current.id)) ?? current;
+  // A reset also moves a chat still in the home folder to the Irgat's own.
+  const cwd = irgatId
+    ? await irgatWorkspaceCwd(irgatId, stopped.cwd)
+    : stopped.cwd;
   const fresh = newSession(
     stopped.harness,
-    stopped.cwd,
+    cwd,
     stopped.model,
     stopped.runtimeMode,
     stopped.modelSettings,

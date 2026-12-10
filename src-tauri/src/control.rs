@@ -100,6 +100,17 @@ impl Inner {
         ids.dedup();
         ids
     }
+    /// Everything held for a session that is gone (deleted, or an ephemeral
+    /// run that ended), so no map grows with every chat ever run.
+    fn release_session(&mut self, session: &str) {
+        self.grants.remove(session);
+        self.app_grants.remove(session);
+        self.active.remove(session);
+        self.workers.remove(session);
+        self.workers.retain(|_, lead| lead != session);
+        let workers = &self.workers;
+        self.scratch.retain(|id, _| workers.contains_key(id));
+    }
     fn close_window(&mut self, label: &str) -> Vec<String> {
         let ids = self.window_sessions(label);
         self.grants.retain(|id, _| !ids.contains(id));
@@ -883,6 +894,17 @@ pub fn control_turn_finished(host: State<'_, ControlHost>, session_id: String) {
     }
 }
 
+/// Called when a session is deleted or an ephemeral run is closed.
+#[tauri::command]
+pub fn control_release_session(host: State<'_, ControlHost>, session_id: String) {
+    if session_id == LOCAL_ENGINE_SESSION {
+        return;
+    }
+    if let Ok(mut inner) = host.inner.lock() {
+        inner.release_session(&session_id);
+    }
+}
+
 pub fn window_closed(app: &AppHandle, label: &str) {
     let host = app.state::<ControlHost>();
     let (ids, active) = {
@@ -1148,6 +1170,30 @@ mod tests {
         assert!(request_grant(&inner, "app", "app-token", None).is_err());
         inner.active.remove("ordinary");
         assert!(request_grant(&inner, "app", "app-token", None).is_err());
+    }
+    #[test]
+    fn releasing_a_session_drops_its_grants_turn_and_workers() {
+        let mut inner = Inner::default();
+        assert!(inner.prepare_app_grant("gone", "main", "/a"));
+        assert!(inner.prepare_app_grant("kept", "main", "/b"));
+        inner.active.insert(
+            "gone".into(),
+            ActiveTurn {
+                window: "main".into(),
+                cwd: "/a".into(),
+                app_allowed: false,
+            },
+        );
+        inner.workers.insert("worker".into(), "gone".into());
+        inner
+            .scratch
+            .insert("worker".into(), PathBuf::from("/tmp/x"));
+        inner.release_session("gone");
+        assert!(!inner.app_grants.contains_key("gone"));
+        assert!(inner.app_grants.contains_key("kept"));
+        assert!(inner.active.is_empty());
+        assert!(inner.workers.is_empty());
+        assert!(inner.scratch.is_empty());
     }
     #[test]
     fn local_engine_tokens_are_scoped_to_the_named_active_session() {

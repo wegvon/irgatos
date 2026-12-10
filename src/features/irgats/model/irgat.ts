@@ -67,6 +67,12 @@ export type Irgat = {
   rules?: IrgatRules;
   /** Which mailboxes it may read and draft in; every one until it is given a policy. */
   mailAccess?: IrgatMailAccess;
+  /**
+   * Whether it hears about the user's server, site, deploy and payment tools.
+   * Unset: the main assistant and Irgats with no projects do, project
+   * specialists do not (see `irgatToolsAccess`).
+   */
+  toolsAccess?: IrgatToolsAccess;
   /** Says hello in its chat once it is first open; cleared once it has. */
   introduce?: boolean;
   /** Superseded by SOUL.md; only read once, to seed it. */
@@ -243,6 +249,12 @@ function withMailAccess(
   return mailAccess ? { mailAccess } : {};
 }
 
+export type IrgatToolsAccess = "all" | "none";
+
+function parseToolsAccess(value: unknown): { toolsAccess?: IrgatToolsAccess } {
+  return value === "all" || value === "none" ? { toolsAccess: value } : {};
+}
+
 function parseIrgat(value: unknown): Irgat | undefined {
   const entry = record(value);
   if (typeof entry.id !== "string" || !/^[A-Za-z0-9-]+$/.test(entry.id))
@@ -289,6 +301,7 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...(entry.paused === true ? { paused: true } : {}),
     ...withRules(parseIrgatRules(entry.rules)),
     ...withMailAccess(parseMailAccess(entry.mailAccess)),
+    ...parseToolsAccess(entry.toolsAccess),
     ...(entry.introduce === true ? { introduce: true } : {}),
     ...(instructions ? { instructions } : {}),
     ...(legacyProject ? { legacyProject } : {}),
@@ -577,6 +590,14 @@ export function saveIrgatMailAccess(
   }));
 }
 
+/** Turns its server and tool access on or off; read on its next turn. */
+export function saveIrgatToolsAccess(
+  irgatId: string,
+  toolsAccess: IrgatToolsAccess,
+): void {
+  updateIrgat(irgatId, (irgat) => ({ ...irgat, toolsAccess }));
+}
+
 export function addIrgatProject(irgatId: string, path: string): void {
   updateIrgat(irgatId, (irgat) => ({
     ...irgat,
@@ -648,6 +669,8 @@ export type IrgatLook = {
   abilities?: string[];
   /** Which mailboxes it may reach; every one until it is given a policy. */
   mailAccess?: IrgatMailAccess;
+  /** Set only when the user chose; see `irgatToolsAccess`. */
+  toolsAccess?: IrgatToolsAccess;
 };
 
 /** How a Irgat looks, and the projects it works on by their rail labels. */
@@ -663,6 +686,7 @@ export function irgatLook(irgat: Irgat): IrgatLook {
     })),
     ...(irgat.abilities?.length ? { abilities: [...irgat.abilities] } : {}),
     ...(irgat.mailAccess ? { mailAccess: irgat.mailAccess } : {}),
+    ...(irgat.toolsAccess ? { toolsAccess: irgat.toolsAccess } : {}),
   };
 }
 

@@ -7,6 +7,7 @@ import {
 } from "../../features/sessions/model/session";
 import { findIrgat } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
 import {
   markGroupSeat,
   unmarkGroupSeat,
@@ -49,10 +50,13 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
     openSeat: async (irgatId, title, room) => {
       const own = await host.memberSession(irgatId);
       if (!own || !findIrgat(irgatId)) return undefined;
+      // The seat starts in the Irgat's own folder, never the home folder.
+      const cwd = await irgatWorkspaceCwd(irgatId, own.cwd);
+      if (!findIrgat(irgatId)) return undefined;
       const seat: Session = {
         ...newSession(
           own.harness,
-          own.cwd,
+          cwd,
           own.model,
           own.runtimeMode,
           own.modelSettings,

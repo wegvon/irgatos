@@ -309,6 +309,10 @@ export function claimSecretsHint(sessionId: string) {
   return true;
 }
 
+export function forgetSecretsHint(sessionId: string): void {
+  hinted.delete(sessionId);
+}
+
 export function secretScopeLabel(meta: Pick<SecretMeta, "sessionId" | "expiresAt">, now = Date.now()) {
   if (!meta.sessionId) return "Saved for all chats";
   if (!meta.expiresAt) return "This chat";

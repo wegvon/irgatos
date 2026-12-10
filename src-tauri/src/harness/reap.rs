@@ -206,6 +206,20 @@ pub fn harness_kill(host: State<'_, HarnessHost>, session_id: String) -> Result<
     Ok(())
 }
 
+/// Ends a deleted session's agent and forgets its spawn stamps.
+#[tauri::command(async)]
+pub fn harness_forget_session(
+    host: State<'_, HarnessHost>,
+    session_id: String,
+) -> Result<(), String> {
+    host.stop_sse(&session_id);
+    if let Some(live) = host.kill_session(&session_id) {
+        terminate(live.pid);
+    }
+    host.forget_session(&session_id);
+    Ok(())
+}
+
 /// Off the main thread: `kill_all` waits for the children to die before it
 /// returns, and a window close calls this while the app keeps running.
 #[tauri::command(async)]

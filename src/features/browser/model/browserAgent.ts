@@ -175,6 +175,12 @@ export function claimBrowserPage(sessionId: string): BrowserPage | null {
   return { url, title: tab.title };
 }
 
+/** Forget what a deleted or finished chat heard about the Browser. */
+export function forgetBrowserSession(sessionId: string): void {
+  heard.delete(sessionId);
+  toldTools.delete(sessionId);
+}
+
 /** True the first time a session takes a turn during this app run. */
 export function claimBrowserToolsHint(sessionId: string) {
   if (toldTools.has(sessionId)) return false;

@@ -49,7 +49,7 @@ import {
   proposalBlock,
   withOrchestrationProposal,
 } from "../../features/orchestration/model/orchestrationPlan";
-import { notifyGitChanged } from "../../platform/tauri/fs";
+import { homeDir, notifyGitChanged } from "../../platform/tauri/fs";
 import { invalidateProjectFiles } from "../../features/files/model/fileIndex";
 import {
   type HarnessEvent,
@@ -453,8 +453,14 @@ import type { QuickLaunch } from "../../features/quick-composer/model/quickCompo
 import { updateSessionState } from "../model/sessionState";
 import {
   createIrgatChildSession,
+  migratedIrgatCwd,
   resetIrgatSession,
 } from "../../features/irgats/model/irgatWorkspace";
+import {
+  irgatContextScope,
+  owningIrgatId,
+} from "../../features/irgats/model/irgatContextScope";
+import { irgatToolsAccess } from "../../features/irgats/model/mainIrgat";
 import {
   githubWorkItemThread,
   type InboxItem,
@@ -795,11 +801,14 @@ export class SessionPersistence {
       now,
       skip,
       persist,
+      removed,
     }: {
       visibleIds: ReadonlySet<string>;
       now: number;
       skip: (sessionId: string) => boolean;
       persist: (session: Session) => void;
+      /** A session that left the list, as it was last seen. */
+      removed?: (session: Session) => void;
     },
   ): number | undefined {
     const liveIds = new Set(sessions.map((session) => session.id));
@@ -853,11 +862,16 @@ export class SessionPersistence {
       }
       if (!session.busy) this.activeTurnSnapshots.delete(session.id);
     }
-    for (const sessionId of this.observed.keys()) {
+    for (const [sessionId, last] of this.observed) {
       if (liveIds.has(sessionId)) continue;
       this.observed.delete(sessionId);
       this.pending.delete(sessionId);
       this.activeTurnSnapshots.delete(sessionId);
+      // Reopening seeds these again; an unknown one costs one extra write.
+      this.lastPersisted.delete(sessionId);
+      this.lastBoundProvider.delete(sessionId);
+      this.lastPersistedUserBlock.delete(sessionId);
+      removed?.(last);
     }
     if (this.pending.size === 0) {
       this.pendingSince = undefined;
@@ -1938,6 +1952,25 @@ export function submitSessionTurn(
         })
         .catch(() => undefined);
     }
+    // An Irgat chat made when Irgats ran in the home folder moves to its own
+    // workspace; the app's transcript stays, the provider starts afresh there.
+    const ownIrgat = irgat ? irgatForSession(sessionId) : undefined;
+    const movedCwd =
+      ownIrgat && !current.worktreeCwd
+        ? await migratedIrgatCwd(
+            ownIrgat.id,
+            current.cwd,
+            await homeDir().catch(() => ""),
+          )
+        : undefined;
+    if (movedCwd) {
+      workCwd = movedCwd;
+      const moved = (session: Session) =>
+        session.id === sessionId ? { ...session, cwd: movedCwd } : session;
+      current = moved(current);
+      sessionsRef.current = sessionsRef.current.map(moved);
+      setSessions((prev) => prev.map(moved));
+    }
     launchTitleGeneration(workCwd);
     if (turnGen.current.get(sessionId) !== gen) return;
     if (proposalDraft && proposalId) {
@@ -2375,7 +2408,13 @@ export function submitSessionTurn(
           ...agentFiles,
           soulHash: `${agentFiles.soulHash}:${agentLook.name}:${agentLook.projects
             .map((project) => project.path)
-            .join("|")}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}`,
+            .join("|")}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}:${JSON.stringify(
+            [
+              agentLook.mailAccess ?? null,
+              agentLook.abilities ?? [],
+              irgatRecord ? irgatToolsAccess(irgatRecord) : null,
+            ],
+          )}`,
         };
       const agentPlan = handedFiles
         ? planAgentContext(sessionId, current.providerSessionId, handedFiles, {
@@ -2406,9 +2445,16 @@ export function submitSessionTurn(
         !options?.irgatSessionCompletion &&
         !options?.fromIrgat
       ) {
-        const waiting = waitingOnUserContext(sessionId);
+        // A specialist hears only about its own chats and projects.
+        const scope = irgatRecord ? irgatContextScope(irgatRecord) : undefined;
+        const waiting = waitingOnUserContext(
+          sessionId,
+          undefined,
+          scope &&
+            ((session) => scope({ sessionId: session.id, cwd: session.cwd })),
+        );
         if (waiting) appContext.push(waiting);
-        const outside = outsideActionsContextFor(sessionId);
+        const outside = outsideActionsContextFor(sessionId, undefined, scope);
         if (outside) appContext.push(outside);
       }
       if (
@@ -2498,7 +2544,13 @@ export function submitSessionTurn(
           const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
           appContext.push(browserToolsContext(cli));
         }
-        const browserPage = claimBrowserPage(sessionId);
+        // Only the chat on screen is beside the page; a hidden run never is.
+        const browserPage =
+          !current.ephemeral &&
+          !isHiddenRun(sessionId) &&
+          sessionId === activeSessionIdRef.current
+            ? claimBrowserPage(sessionId)
+            : null;
         if (browserPage) {
           // A slow page only costs the excerpt, never the message.
           const excerpt = await Promise.race([
@@ -2510,9 +2562,13 @@ export function submitSessionTurn(
       }
       // Any chat can read with the user's own command-line tools; it
       // hears which are installed, once.
+      // An Irgat (or its run or seat) hears of them only with Tools access.
+      const toolsOwner =
+        irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
       if (
         !rawCommand &&
         !orchestrator.forSession(sessionId) &&
+        (!toolsOwner || irgatToolsAccess(toolsOwner) === "all") &&
         claimMacToolsHint(sessionId)
       ) {
         const tools = macToolsContext(
@@ -2895,6 +2951,8 @@ export function submitSessionTurn(
             owner ? irgatLook(owner).name : ended.title || "A chat",
             sessionId,
             sessionWorkCwd(ended),
+            undefined,
+            owner?.id ?? owningIrgatId(sessionId),
           ),
         );
       }

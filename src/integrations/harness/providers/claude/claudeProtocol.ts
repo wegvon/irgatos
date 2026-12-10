@@ -253,6 +253,8 @@ export function buildClaudeSpawnArgs(input: {
   includePartialMessages?: boolean;
   maxTurns?: number;
   isolated?: boolean;
+  /** An ephemeral run: Claude writes no transcript for it. */
+  noSessionPersistence?: boolean;
   /** Shared MCP servers, added to the user's own (Settings > MCP). */
   mcpConfig?: string;
 }): string[] {
@@ -282,6 +284,7 @@ export function buildClaudeSpawnArgs(input: {
     args.push("--mcp-config", JSON.stringify({ mcpServers: {} }));
     args.push("--settings", JSON.stringify(settings));
   } else {
+    if (input.noSessionPersistence) args.push("--no-session-persistence");
     args.push(`--setting-sources=${CLAUDE_SETTING_SOURCES}`);
     args.push("--settings", JSON.stringify(settings));
     if (input.mcpConfig) args.push("--mcp-config", input.mcpConfig);

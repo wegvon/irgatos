@@ -586,6 +586,14 @@ export function recordAgentContext(
   }
 }
 
+/**
+ * `<app data>/irgats/<id>/workspace`, created on first use: the empty folder
+ * the Irgat's chats and runs start in, so none of them runs in `$HOME`.
+ */
+export function irgatWorkspaceDir(irgatId: string): Promise<string> {
+  return invoke<string>("irgat_workspace_dir", { irgatId });
+}
+
 /** Drop the context receipt when its conversation is deleted. */
 export function forgetAgentContext(sessionId: string): void {
   const handed = readHanded();

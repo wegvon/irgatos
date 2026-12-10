@@ -108,6 +108,24 @@ describe("resolveClaudeApiModelId", () => {
 });
 
 describe("buildClaudeSpawnArgs", () => {
+  it("keeps no transcript for an ephemeral run and does for a chat", () => {
+    const ephemeral = buildClaudeSpawnArgs({
+      noSessionPersistence: true,
+      sessionId: "run-1",
+    });
+    expect(ephemeral).toContain("--no-session-persistence");
+    expect(ephemeral).toContain("--permission-prompt-tool");
+    expect(buildClaudeSpawnArgs({ sessionId: "chat-1" })).not.toContain(
+      "--no-session-persistence",
+    );
+    const isolated = buildClaudeSpawnArgs({
+      isolated: true,
+      noSessionPersistence: true,
+    });
+    expect(
+      isolated.filter((arg) => arg === "--no-session-persistence"),
+    ).toHaveLength(1);
+  });
   it("adds shared MCP servers to interactive sessions only", () => {
     const config = '{"mcpServers":{}}';
     const args = buildClaudeSpawnArgs({ mcpConfig: config });

@@ -40,6 +40,8 @@ const PLAYBOOK_FILE: &str = "PLAYBOOK.md";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 const TASKS_FILE: &str = "tasks.json";
+/// The Irgat's own empty working folder, so its chats never run in `$HOME`.
+const WORKSPACE_DIR: &str = "workspace";
 /// The app keeps the ledger far smaller (it prunes closed tasks past this
 /// many); the backend only refuses a write that would grow past it.
 const TASKS_MAX: usize = 100;
@@ -222,6 +224,15 @@ fn agent_dir(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<P
     Ok(dir)
 }
 
+fn workspace_dir(root: &Path, irgat: &str) -> Result<PathBuf, String> {
+    if !valid_id(irgat) {
+        return Err("Not a Irgat id".into());
+    }
+    let dir = root.join(irgat).join(WORKSPACE_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Moves the folder the project's Irgat had to `dir`, once, and drops it from
 /// the index so no other Irgat can take it too.
 fn adopt_legacy_folder(root: &Path, dir: &Path, project: &str) -> Result<(), String> {
@@ -345,6 +356,18 @@ pub async fn irgat_load(
         .map_err(|e| e.to_string())?
 }
 
+/// Creates and returns `<app data>/irgats/<id>/workspace`, the folder every
+/// chat and run of the Irgat starts in.
+#[tauri::command]
+pub async fn irgat_workspace_dir(app: AppHandle, irgat_id: String) -> Result<String, String> {
+    let root = irgats_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace_dir(&root, &irgat_id).map(|dir| dir.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn irgat_read(
     app: AppHandle,
@@ -407,6 +430,20 @@ mod tests {
         assert_eq!(first.memory, "");
         assert!(Path::new(&first.dir).join("memory").is_dir());
         assert!(load(&root, "../x", None).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn each_irgat_gets_its_own_empty_workspace() {
+        let root = temp_root();
+        let a = workspace_dir(&root, "irgat-a").unwrap();
+        let b = workspace_dir(&root, "irgat-b").unwrap();
+        assert_ne!(a, b);
+        assert!(a.is_dir());
+        assert_eq!(a, root.join("irgat-a").join("workspace"));
+        assert_eq!(workspace_dir(&root, "irgat-a").unwrap(), a);
+        assert!(workspace_dir(&root, "../x").is_err());
+        assert!(workspace_dir(&root, "").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

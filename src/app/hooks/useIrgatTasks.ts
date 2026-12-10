@@ -9,6 +9,7 @@ import {
 } from "../../features/irgats/model/irgat";
 import { irgatCardsOf } from "../../features/irgats/model/irgatCards";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
 import {
   clearHabitRun,
   habitReport,
@@ -109,6 +110,8 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       const accountId = holdAccountId(irgatSession.harness, undefined, irgatSession.cwd);
       if (usageLimitRegistry.get(irgatSession.harness, accountId)) return;
       const files = await loadIrgatFiles(irgatId);
+      // The run starts in the Irgat's own folder, never the home folder.
+      const runCwd = await irgatWorkspaceCwd(irgatId, irgatSession.cwd);
       if (stopped) return;
       const now = Date.now();
       // Claim from the latest ledger: it may have been settled, moved or
@@ -150,7 +153,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
         // put to the user in the Irgat's chat (see watchRun).
         ...newSession(
           irgatSession.harness,
-          irgatSession.cwd,
+          runCwd,
           irgatSession.model,
           readOnlyUnsupported(irgatSession.harness) ? "full-access" : "auto-accept-edits",
           irgatSession.modelSettings,

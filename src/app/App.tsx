@@ -405,6 +405,7 @@ import {
   type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
+import { releaseSessionState } from "../features/sessions/model/sessionCleanup";
 
 import {
   canSteerQueuedMessage,
@@ -2714,6 +2715,10 @@ function Workspace({
       now: Date.now(),
       skip,
       persist: persistSession,
+      // A turn still running elsewhere keeps its generation to settle with.
+      removed: (last) => {
+        if (!last.busy) turnGen.current.delete(last.id);
+      },
     });
     if (delay === undefined) return;
 
@@ -5024,6 +5029,8 @@ function Workspace({
         if (!removed) return;
       }
       removeIrgat(irgatId);
+      // Even a chat that never reached storage leaves no handed/rotation entry.
+      for (const id of allIrgatSessionIds(irgat)) releaseSessionState(id);
       pruneIrgatGroupMembers();
       if (lastIrgatIdRef.current === irgatId) lastIrgatIdRef.current = undefined;
     },

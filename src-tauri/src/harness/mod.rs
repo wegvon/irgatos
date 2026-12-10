@@ -160,7 +160,22 @@ impl HarnessHost {
         if inner.children.get(session_id).map(|live| live.pid) != Some(pid) {
             return None;
         }
+        // A finished `parent#child` run is never respawned under its key.
+        if session_id.contains('#') {
+            inner.epochs.remove(session_id);
+        }
         inner.children.remove(session_id)
+    }
+
+    /// Drops the spawn stamps of a deleted session and its `session#…` child
+    /// runs. A key with a live child keeps its stamp, so a spawn is never lost.
+    pub(crate) fn forget_session(&self, session_id: &str) {
+        let prefix = format!("{session_id}#");
+        let mut inner = self.lock_inner();
+        let HarnessInner { children, epochs } = &mut *inner;
+        epochs.retain(|key, _| {
+            children.contains_key(key) || (key != session_id && !key.starts_with(&prefix))
+        });
     }
 
     fn kill_account(&self, provider: &str, account_id: &str) {

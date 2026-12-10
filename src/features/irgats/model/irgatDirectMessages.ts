@@ -89,6 +89,11 @@ export function assertRecipientAllowed(
   askedSinceUser.set(session.id, { turn, targets });
 }
 
+/** Forget who a deleted or finished chat asked. */
+export function forgetDirectMessagesSession(sessionId: string): void {
+  askedSinceUser.delete(sessionId);
+}
+
 /**
  * How many agent messages a Irgat chat may take part in before its user
  * writes again. Two Irgats that keep answering each other, or a ring of them,

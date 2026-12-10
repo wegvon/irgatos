@@ -18,6 +18,7 @@ import {
   subscribeIrgats,
 } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
 import {
   artifactCards,
   type ArtifactCard,
@@ -356,6 +357,8 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       }
       if (!(await passGuards(irgatId, habitId, irgat.cwd)) || stopped) return;
       const files = await loadIrgatFiles(irgatId);
+      // The run starts in the Irgat's own folder, never the home folder.
+      const runCwd = await irgatWorkspaceCwd(irgatId, irgat.cwd);
       if (stopped || !findIrgat(irgatId)) return;
       // Out of quota: wait for the reset instead of failing the run.
       const accountId = holdAccountId(irgat.harness, undefined, irgat.cwd);
@@ -408,7 +411,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         // each step. Anything the harness still asks goes to the user below.
         ...newSession(
           irgat.harness,
-          irgat.cwd,
+          runCwd,
           irgat.model,
           // A look-only run asks before each step so the app can refuse
           // what is not reading. Others edit freely and ask before commands,

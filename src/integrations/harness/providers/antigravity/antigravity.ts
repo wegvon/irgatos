@@ -339,6 +339,39 @@ function abortPendingSetup(sessionId: string): void {
 export async function forgetAntigravitySession(sessionId: string): Promise<void> {
   resumeByThread.delete(sessionId);
   await stopAntigravitySession(sessionId);
+  void dropThreadEpochs(sessionId);
+}
+
+/**
+ * A forgotten thread's epochs and lifecycle chain, once nothing queued for it
+ * can still read them: dropping them earlier would let a send that captured
+ * epoch 0 go ahead. Skipped when the thread was used again meanwhile.
+ */
+async function dropThreadEpochs(sessionId: string): Promise<void> {
+  const life = sessionEpoch.get(sessionId);
+  const lifecycle = lifecycleByThread.get(sessionId);
+  await Promise.allSettled([lifecycle, turnsByThread.get(sessionId)]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (
+    sessionEpoch.get(sessionId) !== life ||
+    lifecycleByThread.get(sessionId) !== lifecycle ||
+    turnsByThread.has(sessionId) ||
+    liveByThread.has(sessionId) ||
+    pendingSetupByThread.has(sessionId)
+  )
+    return;
+  cancelEpoch.delete(sessionId);
+  sessionEpoch.delete(sessionId);
+  lifecycleByThread.delete(sessionId);
+}
+
+/** Exported for tests: whether the thread still holds epochs or a chain. */
+export function __antigravityThreadTracked(sessionId: string): boolean {
+  return (
+    cancelEpoch.has(sessionId) ||
+    sessionEpoch.has(sessionId) ||
+    lifecycleByThread.has(sessionId)
+  );
 }
 
 export function bindAntigravitySession(
