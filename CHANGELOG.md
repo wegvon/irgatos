@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-10
+
 ### Changed
 
 - Internal: split the 1,658-line `local_engine.rs` into `process`, `engine`, `surface`, `setup`, `commands`, `surface_test_support` and `tests` submodules under `local_engine/`; no behavior change.
