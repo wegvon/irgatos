@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Internal: split the 1,771-line `automations.rs` into `store`, `commands`, `runs` and `tests` submodules under `automations/`; no behavior change.
+- Internal: split the 1,769-line `memory_bear.rs` into `endpoint`, `cache`, `client`, `recall`, `scrub`, `validate` and `tests` submodules under `memory_bear/`; no behavior change.
 
 ## [2.7.0] - 2026-12-10
 
