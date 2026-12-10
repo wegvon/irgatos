@@ -409,8 +409,8 @@ export function IrgatRailSection({
                   className="ml-5 border-l border-content/10 pl-2"
                   data-irgat-chats={irgat.id}
                 >
-                  {(irgat.childSessionIds ?? []).map((id, index) => {
-                    const title = chatTitles?.get(id) || `Chat ${index + 1}`;
+                  {(irgat.childSessionIds ?? []).map((id) => {
+                    const title = chatTitles?.get(id) || "Chat";
                     const state = chatStates?.get(id) ?? "idle";
                     const stateLabel = CHAT_STATE_LABEL[state];
                     const hasMenu = !!(

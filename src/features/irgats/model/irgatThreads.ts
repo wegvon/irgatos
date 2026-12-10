@@ -49,8 +49,8 @@ function latestReplyLine(session: Pick<Session, "blocks">): string {
     const line = redactSecrets(block.text)
       .replace(/```[\s\S]*?```/g, " ")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/[`*_#>]/g, "")
       .replace(/<[^>]*>/g, " ")
+      .replace(/[`*_#<>]/g, "")
       .replace(/\s+/g, " ")
       .trim();
     return line.length > SUMMARY_MAX_CHARS ? `${line.slice(0, SUMMARY_MAX_CHARS - 1).trimEnd()}…` : line;
@@ -58,8 +58,13 @@ function latestReplyLine(session: Pick<Session, "blocks">): string {
   return "";
 }
 
+/** Titles come from mail, cards or the model: no secrets, and no tags that could close the block. */
 function oneLine(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").replace(/"/g, "'").trim();
+  const line = redactSecrets(text)
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/"/g, "'")
+    .trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 

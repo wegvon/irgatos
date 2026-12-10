@@ -8,12 +8,14 @@ import {
 import { workspaceTabCwd } from "../../workspace/model/workspaceTabGroups";
 import { sameProjectPath } from "../../projects/model/recents";
 import {
+  archiveIrgatChildSession,
   findIrgat,
   isIrgatSession,
   irgatForSession,
   resolveIrgatChoice,
   saveIrgatSessionId,
   updateIrgat,
+  type Irgat,
 } from "./irgat";
 import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
@@ -139,9 +141,14 @@ export function createIrgatChildSession(
   const irgat = findIrgat(irgatId);
   if (!irgat || irgatForSession(parent.id)?.id !== irgatId)
     throw new Error("Irgat is no longer available");
-  // A deleted chat frees its number, so skip names still in use.
-  const taken = new Set((irgat.childSessionIds ?? []).map(titleOf));
-  let number = (irgat.childSessionIds?.length ?? 0) + 1;
+  // A deleted chat frees its number, so skip names still in use, archived
+  // ones included.
+  const children = [
+    ...(irgat.childSessionIds ?? []),
+    ...(irgat.archivedChildSessionIds ?? []),
+  ];
+  const taken = new Set(children.map(titleOf));
+  let number = children.length + 1;
   while (taken.has(`Chat ${number}`)) number += 1;
   const child = {
     ...sessionWithChoice(
@@ -158,6 +165,18 @@ export function createIrgatChildSession(
   return child;
 }
 
+/** Drops a child chat from both of the Irgat's lists. */
+function dropChild(sessionId: string) {
+  return ({ archivedChildSessionIds, ...irgat }: Irgat): Irgat => {
+    const archived = archivedChildSessionIds?.filter((id) => id !== sessionId);
+    return {
+      ...irgat,
+      childSessionIds: irgat.childSessionIds?.filter((id) => id !== sessionId),
+      ...(archived?.length ? { archivedChildSessionIds: archived } : {}),
+    };
+  };
+}
+
 /** Remove only this child after storage succeeds; shared Irgat files stay. */
 export async function deleteIrgatChildSession(
   irgatId: string,
@@ -171,17 +190,28 @@ export async function deleteIrgatChildSession(
   )
     return false;
   if (!(await remove())) return false;
-  updateIrgat(irgatId, ({ archivedChildSessionIds, ...current }) => {
-    const archived = archivedChildSessionIds?.filter((id) => id !== sessionId);
-    return {
-      ...current,
-      childSessionIds: current.childSessionIds?.filter((id) => id !== sessionId),
-      ...(archived?.length ? { archivedChildSessionIds: archived } : {}),
-    };
-  });
+  syncIrgatChildRemoval(sessionId, "delete");
+  return true;
+}
+
+/**
+ * Keeps the roster in step when a child chat is archived or deleted from
+ * anywhere (a tab, Fleet, history, the CLI). The main chat is left alone:
+ * it is reset or goes with its Irgat.
+ */
+export function syncIrgatChildRemoval(
+  sessionId: string,
+  mode: "archive" | "delete",
+): void {
+  const irgat = irgatForSession(sessionId);
+  if (!irgat || irgat.sessionId === sessionId) return;
+  if (mode === "archive") {
+    archiveIrgatChildSession(irgat.id, sessionId);
+    return;
+  }
+  updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
-  return true;
 }
 
 /** Reset only the Irgat's chat, keeping its identity, habits and memory. */
@@ -219,6 +249,14 @@ export async function resetIrgatSession(
             childSessionIds: irgat.childSessionIds?.map((id) =>
               id === current.id ? fresh.id : id,
             ),
+            // A chat reset after it was opened from the archive stays there.
+            ...(irgat.archivedChildSessionIds
+              ? {
+                  archivedChildSessionIds: irgat.archivedChildSessionIds.map(
+                    (id) => (id === current.id ? fresh.id : id),
+                  ),
+                }
+              : {}),
           },
     );
   host.replace(fresh);

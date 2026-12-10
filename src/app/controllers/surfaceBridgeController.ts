@@ -187,6 +187,7 @@ import {
 import { isGroupSeat } from "../../features/irgats/model/irgatGroupSeats";
 import {
   createIrgatChildSession,
+  deleteIrgatChildSession,
   ensureIrgatSession,
 } from "../../features/irgats/model/irgatWorkspace";
 import { NOTES_CHANGED_EVENT, upsertNote } from "../../features/notes";
@@ -1217,7 +1218,9 @@ export async function handleControlRequest(
           message,
           name,
         );
-        const accepted = await submitWithSettlement({
+        let accepted = false;
+        try {
+          accepted = await submitWithSettlement({
           submit: (onSettled) =>
             submitSessionRef.current(current.id, message, [], {
               appRequestId: requestId,
@@ -1230,7 +1233,14 @@ export async function handleControlRequest(
             }),
           onSettled,
           rejectionMessage: `${name} could not take the message.`,
-        });
+          });
+        } finally {
+          // A thread that never got its message is not left empty on the rail.
+          if (!accepted && current !== main)
+            await deleteIrgatChildSession(irgatId, current.id, () =>
+              removeSessionRef.current(current.id, "delete", true, "cli"),
+            ).catch(() => false);
+        }
         if (!accepted) {
           onSettled.discard();
           throw new Error(`${name} could not take the message`);

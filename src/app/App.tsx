@@ -440,6 +440,7 @@ import {
   deleteSession,
   getSession,
   listLinkedSessions,
+  listRecentSessions,
   listSessionsByProject,
   persistFingerprint,
   setSessionArchived,
@@ -502,7 +503,7 @@ import {
   type TabVisitHistory,
 } from "../features/workspace/model/tabVisitHistory";
 import {
-  archiveIrgatChildSession,
+  irgatActiveSessionIds,
   unarchiveIrgatChildSession,
   createIrgat,
   findIrgat,
@@ -1407,6 +1408,7 @@ function Workspace({
   );
   const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
   const irgatRoster = useSyncExternalStore(subscribeIrgats, irgatsView);
+  const irgatStoredTitlesRef = useRef<ReadonlyMap<string, string>>(new Map());
   // Rust enforces each Irgat's mailboxes by session, so every chat it owns
   // is synced whenever the roster changes. A chat's own turn syncs again
   // right before it reaches the provider.
@@ -4877,6 +4879,9 @@ function Workspace({
       if (removingSessionIds.current.has(sessionId)) return false;
       try {
         await setSessionArchived(sessionId, false);
+        // An archived Irgat chat goes back on its rail list.
+        const owner = irgatForSession(sessionId);
+        if (owner) unarchiveIrgatChildSession(owner.id, sessionId);
         setHistory((current) =>
           current.map((entry) =>
             entry.id === sessionId ? { ...entry, archived: false } : entry,
@@ -10129,12 +10134,58 @@ function Workspace({
         windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
       />
     ) : null;
+  // Irgat chats load only when opened: their stored titles keep the rail and
+  // the next "Chat N" number in step with what is saved.
+  const [irgatStoredTitles, setIrgatStoredTitles] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
+  irgatStoredTitlesRef.current = irgatStoredTitles;
+  // Refetched when the set of chats changes, not on every roster edit.
+  const irgatChatKey = irgatRoster
+    .map(
+      (irgat) =>
+        `${allIrgatSessionIds(irgat).join(",")}|${(irgat.archivedChildSessionIds ?? []).join(",")}`,
+    )
+    .join(";");
+  useEffect(() => {
+    const roster = listIrgats();
+    const ids = new Set(roster.flatMap(allIrgatSessionIds));
+    const archived = roster.flatMap(
+      (irgat) => irgat.archivedChildSessionIds ?? [],
+    );
+    if (!ids.size) return;
+    let live = true;
+    void Promise.all([
+      listRecentSessions(500),
+      // Archived chats are only found by id.
+      ...archived.map((id) => listRecentSessions(1, id)),
+    ])
+      .then((lists) => {
+        if (!live) return;
+        setIrgatStoredTitles(
+          new Map(
+            lists
+              .flat()
+              .filter((row) => ids.has(row.id))
+              .map((row) => [
+                row.id,
+                sessionDisplayTitle(row.title, row.harness),
+              ]),
+          ),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [irgatChatKey]);
   const irgatRailState = useMemo(() => {
     const states = new Map<string, IrgatState>();
     const alerts = new Map<string, RailAlertCounts>();
     for (const irgat of irgatRoster) {
+      // Archived chats have no row on the rail, so they raise no badge.
       const chats = sessions.filter((entry) =>
-        allIrgatSessionIds(irgat).includes(entry.id),
+        irgatActiveSessionIds(irgat).includes(entry.id),
       );
       const session =
         chats.find((entry) => irgatState(entry).status === "needs-you") ??
@@ -10199,7 +10250,9 @@ function Workspace({
       const child = createIrgatChildSession(
         irgatId,
         parent,
-        (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+        (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title ??
+          irgatStoredTitlesRef.current.get(id),
       );
       sessionsRef.current = [...sessionsRef.current, child];
       setSessions(sessionsRef.current);
@@ -10280,13 +10333,11 @@ function Workspace({
    */
   const onArchiveIrgatChat = useCallback(
     async (irgatId: string, sessionId: string, archived: boolean) => {
+      // The roster follows the store (see removeHistorySession and
+      // onArchiveHistorySession); here only the open view moves on.
       if (!(await onArchiveHistorySession(sessionId, archived))) return;
-      if (!archived) {
-        unarchiveIrgatChildSession(irgatId, sessionId);
-        return;
-      }
-      archiveIrgatChildSession(irgatId, sessionId);
-      if (irgatViewIdRef.current === sessionId) await onOpenIrgat(irgatId);
+      if (archived && irgatViewIdRef.current === sessionId)
+        await onOpenIrgat(irgatId);
     },
     [onArchiveHistorySession, onOpenIrgat],
   );
@@ -10426,12 +10477,16 @@ function Workspace({
               sessionId: string,
               archived: boolean,
             ) => void onArchiveIrgatChat(irgatId, sessionId, archived),
-            chatTitles: new Map(
-              sessions.map((session) => [
-                session.id,
-                sessionDisplayTitle(session.title, session.harness),
-              ]),
-            ),
+            chatTitles: new Map([
+              ...irgatStoredTitles,
+              ...sessions.map(
+                (session) =>
+                  [
+                    session.id,
+                    sessionDisplayTitle(session.title, session.harness),
+                  ] as const,
+              ),
+            ]),
             chatStates: new Map(
               sessions.map((session) => [
                 session.id,
@@ -10467,6 +10522,7 @@ function Workspace({
       onDeleteIrgatChat,
       onArchiveIrgatChat,
       onRenameHistorySession,
+      irgatStoredTitles,
       unseenFinishedIds,
       irgatReplies.counts,
       irgatViewId,
