@@ -1,9 +1,11 @@
 import { useEffect, useRef } from "react";
 import { listIrgats } from "../../features/irgats/model/irgat";
 import {
+  irgatPathScopeFor,
   irgatRulesFor,
   ruledApprovals,
 } from "../../features/irgats/model/irgatRules";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import type { Block, Session } from "../../features/sessions/model/session";
 
 /**
@@ -25,9 +27,11 @@ export function useIrgatApprovalRules(
   useEffect(() => {
     const irgats = listIrgats();
     if (!irgats.some((irgat) => irgat.rules)) return;
+    const chiefId = mainIrgatId();
     for (const session of sessions) {
       const rules = irgatRulesFor(session, irgats);
-      for (const { block, decision } of ruledApprovals(session, rules)) {
+      const scope = irgatPathScopeFor(session, chiefId, irgats);
+      for (const { block, decision } of ruledApprovals(session, rules, scope)) {
         const key = `${session.id}:${block.approval!.requestId}`;
         if (answered.current.has(key)) continue;
         answered.current.add(key);

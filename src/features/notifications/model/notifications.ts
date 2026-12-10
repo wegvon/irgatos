@@ -17,7 +17,12 @@ import {
   irgatLook,
   listIrgats,
 } from "../../irgats/model/irgat";
-import { irgatRulesFor, ruledApprovals } from "../../irgats/model/irgatRules";
+import {
+  irgatPathScopeFor,
+  irgatRulesFor,
+  ruledApprovals,
+} from "../../irgats/model/irgatRules";
+import { mainIrgatId } from "../../irgats/model/mainIrgat";
 import {
   decisionKey,
   decisionPlace,
@@ -157,7 +162,11 @@ export function pendingInputNotifications(
     // An Irgat's rules answer these at once; there is nothing to ask.
     const ruled = ruledIrgats
       ? new Set(
-          ruledApprovals(session, irgatRulesFor(session)).map(
+          ruledApprovals(
+            session,
+            irgatRulesFor(session),
+            irgatPathScopeFor(session, mainIrgatId()),
+          ).map(
             ({ block }) => block.id,
           ),
         )

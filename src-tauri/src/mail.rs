@@ -50,8 +50,8 @@ const MAX_AGENT_DRAFTS: usize = 50;
 /// What a `mail.list` or `mail.search` returns without a limit of its own.
 const DEFAULT_AGENT_LIMIT: usize = 10;
 const MAX_AGENT_LIMIT: usize = 25;
-/// Sessions the access file keeps a policy for; past this the lowest ids go,
-/// so the file cannot grow forever.
+/// Sessions the access file keeps a policy for; past this the ones recorded
+/// longest ago go, so the file cannot grow forever.
 const MAX_ACCESS_ENTRIES: usize = 500;
 /// An Irgat allowed no mailbox hears this, whatever action it tried.
 const NO_MAIL_ACCESS: &str =
@@ -92,6 +92,14 @@ pub struct MailAccessPolicy {
     mode: String,
     /// The mailboxes a "selected" policy allows, by id or address.
     accounts: Vec<String>,
+    /// When this entry was last recorded, in Unix ms: the access file drops
+    /// the stalest entries past its cap, never by session id order.
+    #[serde(skip_serializing_if = "is_zero")]
+    at: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl MailAccessPolicy {
@@ -99,6 +107,15 @@ impl MailAccessPolicy {
         MailAccessPolicy {
             mode: "all".into(),
             accounts: Vec::new(),
+            at: 0,
+        }
+    }
+
+    fn none() -> Self {
+        MailAccessPolicy {
+            mode: "none".into(),
+            accounts: Vec::new(),
+            at: 0,
         }
     }
 
@@ -141,7 +158,11 @@ impl MailAccessPolicy {
             .map(|account| account.trim().to_string())
             .filter(|account| !account.is_empty() && seen.insert(account.to_lowercase()))
             .collect();
-        MailAccessPolicy { mode, accounts }
+        MailAccessPolicy {
+            mode,
+            accounts,
+            at: 0,
+        }
     }
 }
 
@@ -1496,18 +1517,47 @@ fn load_access(dir: &Path) -> Result<HashMap<String, MailAccessPolicy>, String> 
     serde_json::from_str(&raw).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// One chat's policy; a chat that was never given one may use every mailbox,
-/// which is how Mail worked before Irgats had a policy.
-fn access_of(dir: &Path, session_id: &str) -> Result<MailAccessPolicy, String> {
-    Ok(load_access(dir)?
-        .remove(session_id)
-        .unwrap_or_else(MailAccessPolicy::all))
+/// One chat's policy. A chat an Irgat's chat started (`app-<parent>-<id>`)
+/// has its parent's. A plain chat that was never given one may use every
+/// mailbox, which is how Mail worked before Irgats had a policy; an Irgat's
+/// session without one fails closed and reaches none.
+fn access_of(
+    dir: &Path,
+    session_id: &str,
+    irgat_session: bool,
+) -> Result<MailAccessPolicy, String> {
+    let mut access = load_access(dir)?;
+    let own = access.remove(session_id).or_else(|| {
+        let rest = session_id.strip_prefix("app-")?;
+        access
+            .iter()
+            .filter(|(parent, _)| {
+                rest.len() > parent.len()
+                    && rest.starts_with(parent.as_str())
+                    && rest[parent.len()..].starts_with('-')
+            })
+            .max_by_key(|(parent, _)| parent.len())
+            .map(|(_, policy)| policy.clone())
+    });
+    let policy = own.unwrap_or_else(|| {
+        if irgat_session {
+            MailAccessPolicy::none()
+        } else {
+            MailAccessPolicy::all()
+        }
+    });
+    Ok(MailAccessPolicy { at: 0, ..policy })
 }
 
 /// The policy a `mail.*` action runs under, refused outright when the Irgat
 /// was allowed no mailbox at all.
-fn mail_access(dir: &Path, session_id: &str, action: &str) -> Result<MailAccessPolicy, String> {
-    let policy = access_of(dir, session_id)?;
+fn mail_access(
+    dir: &Path,
+    session_id: &str,
+    action: &str,
+    irgat_session: bool,
+) -> Result<MailAccessPolicy, String> {
+    let policy = access_of(dir, session_id, irgat_session)?;
     if action.starts_with("mail.") && policy.mode() == "none" {
         return Err(NO_MAIL_ACCESS.into());
     }
@@ -1521,19 +1571,29 @@ fn record_access(
 ) -> Result<(), String> {
     let _guard = ACCESS.lock().map_err(|error| error.to_string())?;
     let mut access = load_access(dir)?;
+    let now = now_millis();
     for (session_id, policy) in entries {
         let session_id = session_id.trim();
         if session_id.is_empty() || session_id.len() > 512 {
             continue;
         }
-        access.insert(session_id.to_string(), policy.normalized());
+        let policy = MailAccessPolicy {
+            at: now,
+            ..policy.normalized()
+        };
+        access.insert(session_id.to_string(), policy);
     }
-    // Past the cap the lowest session ids go, so which ones fall off never
-    // depends on the order of a HashMap.
+    // Past the cap the entries recorded longest ago go (the roster is
+    // re-recorded on every sync, so a live Irgat's never does), oldest id
+    // first only among ties, so which ones fall off never depends on the
+    // order of a HashMap.
     if access.len() > MAX_ACCESS_ENTRIES {
-        let mut ids: Vec<String> = access.keys().cloned().collect();
+        let mut ids: Vec<(u64, String)> = access
+            .iter()
+            .map(|(id, policy)| (policy.at, id.clone()))
+            .collect();
         ids.sort();
-        for id in ids.into_iter().take(access.len() - MAX_ACCESS_ENTRIES) {
+        for (_, id) in ids.into_iter().take(access.len() - MAX_ACCESS_ENTRIES) {
             access.remove(&id);
         }
     }
@@ -2362,7 +2422,8 @@ pub(crate) fn agent_action(
     let dir = data_dir(app)?;
     // Checked before anything is read: a chat allowed no mailbox learns
     // nothing about the mailboxes that are connected.
-    let policy = mail_access(&dir, session_id, action)?;
+    let irgat_session = crate::irgat_scope::is_irgat_session(app, session_id);
+    let policy = mail_access(&dir, session_id, action, irgat_session)?;
     let router = connect(&dir)?;
     let access = Access::new(router.accounts()?, policy);
     let link = link_of(&dir, session_id);
@@ -3072,6 +3133,7 @@ mod tests {
         MailAccessPolicy {
             mode: mode.into(),
             accounts: accounts.iter().map(|account| account.to_string()).collect(),
+            at: 0,
         }
     }
 
@@ -3179,18 +3241,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         record_session_access(dir.path(), "chat-1", policy("none", &[])).unwrap();
         for action in AGENT_ACTIONS {
-            let error = mail_access(dir.path(), "chat-1", action).unwrap_err();
+            let error = mail_access(dir.path(), "chat-1", action, false).unwrap_err();
             assert_eq!(error, NO_MAIL_ACCESS, "{action}");
         }
         // A chat with no policy of its own is not refused: it gets the
         // connection error, since no mailbox is set up in this folder.
         assert_eq!(
-            mail_access(dir.path(), "chat-2", "mail.accounts").unwrap(),
+            mail_access(dir.path(), "chat-2", "mail.accounts", false).unwrap(),
             MailAccessPolicy::all()
         );
         // And the file the other chats live in is untouched.
         assert_eq!(
-            access_of(dir.path(), "chat-1").unwrap().mode(),
+            access_of(dir.path(), "chat-1", false).unwrap().mode(),
             "none",
             "the refused turn never rewrote the policies"
         );
@@ -3214,7 +3276,7 @@ mod tests {
         record_session_access(dir.path(), "chat-1", policy("selected", &["a@b"])).unwrap();
         // A chat that was never given a policy may use every mailbox.
         assert_eq!(
-            access_of(dir.path(), "chat-3").unwrap(),
+            access_of(dir.path(), "chat-3", false).unwrap(),
             MailAccessPolicy::all()
         );
         let saved = load_access(dir.path()).unwrap();
@@ -3255,7 +3317,7 @@ mod tests {
         assert_eq!(saved["chat-2"].accounts, ["a@b"]);
         // The removed chat falls back to every mailbox, like a new chat.
         assert_eq!(
-            access_of(dir.path(), "chat-1").unwrap(),
+            access_of(dir.path(), "chat-1", false).unwrap(),
             MailAccessPolicy::all()
         );
         // An absent session is a no-op.
@@ -3269,7 +3331,7 @@ mod tests {
         let path = dir.path().join(ACCESS_FILE);
         std::fs::write(&path, "{not json").unwrap();
         assert!(load_access(dir.path()).is_err());
-        assert!(access_of(dir.path(), "chat-1").is_err());
+        assert!(access_of(dir.path(), "chat-1", false).is_err());
         // The file the user's policies live in is still there, untouched.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
         // A missing file is simply every chat on every mailbox.
@@ -3288,9 +3350,66 @@ mod tests {
         record_access(dir.path(), entries).unwrap();
         let saved = load_access(dir.path()).unwrap();
         assert_eq!(saved.len(), MAX_ACCESS_ENTRIES);
-        // The lowest session ids go, and the newest one stays.
-        assert!(!saved.contains_key("chat-0000"));
-        assert!(saved.contains_key(format!("chat-{:04}", MAX_ACCESS_ENTRIES - 1).as_str()));
+    }
+
+    #[test]
+    fn the_access_file_drops_the_stalest_entries_not_the_lowest_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        // A real Irgat whose id sorts first, recorded long ago and again now.
+        let mut stale: HashMap<String, MailAccessPolicy> = (0..MAX_ACCESS_ENTRIES)
+            .map(|index| {
+                let mut entry = policy("all", &[]);
+                entry.at = 100 + index as u64;
+                (format!("z-{index:04}"), entry)
+            })
+            .collect();
+        let mut irgat = policy("none", &[]);
+        irgat.at = 1;
+        stale.insert("0000-irgat".into(), irgat);
+        crate::state_file::write_json_atomic(&access_path(dir.path()), &stale, false).unwrap();
+        record_session_access(dir.path(), "0000-irgat", policy("none", &[])).unwrap();
+        let saved = load_access(dir.path()).unwrap();
+        assert_eq!(saved.len(), MAX_ACCESS_ENTRIES);
+        assert!(saved.contains_key("0000-irgat"));
+        assert!(!saved.contains_key("z-0000"));
+        assert_eq!(
+            access_of(dir.path(), "0000-irgat", true).unwrap().mode(),
+            "none"
+        );
+    }
+
+    #[test]
+    fn an_irgat_session_without_a_policy_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(access_of(dir.path(), "plain", false).unwrap().mode(), "all");
+        assert_eq!(access_of(dir.path(), "irgat", true).unwrap().mode(), "none");
+        assert_eq!(
+            mail_access(dir.path(), "irgat", "mail.list", true).unwrap_err(),
+            NO_MAIL_ACCESS
+        );
+    }
+
+    #[test]
+    fn a_started_chat_inherits_its_parents_mailboxes() {
+        let dir = tempfile::tempdir().unwrap();
+        record_session_access(dir.path(), "irgat-1", policy("none", &[])).unwrap();
+        record_session_access(dir.path(), "irgat-1-x", policy("selected", &["a@b"])).unwrap();
+        assert_eq!(
+            access_of(dir.path(), "app-irgat-1-req", false)
+                .unwrap()
+                .mode(),
+            "none"
+        );
+        assert_eq!(
+            access_of(dir.path(), "app-irgat-1-x-req", false)
+                .unwrap()
+                .mode(),
+            "selected"
+        );
+        assert_eq!(
+            mail_access(dir.path(), "app-irgat-1-req", "mail.search", false).unwrap_err(),
+            NO_MAIL_ACCESS
+        );
     }
 
     #[test]

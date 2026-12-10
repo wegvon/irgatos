@@ -159,8 +159,12 @@ import {
   irgatSessionIds as allIrgatSessionIds,
   irgatLook,
   irgatKnownProjects,
+  irgatMailAccess,
   irgatShowsStartedSessions,
 } from "../../features/irgats/model/irgat";
+import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
+import { setSessionMailAccess } from "../../features/mail/model/mail";
 import {
   loadIrgatFiles,
   readAgentFile,
@@ -1278,6 +1282,12 @@ export async function handleControlRequest(
         setSessions(sessionsRef.current);
         persistSession(updated);
       },
+      bindStartedSession: async (sessionId, irgatId) => {
+        const irgat = findIrgat(irgatId);
+        if (!irgat) throw new Error("That Irgat is no longer available.");
+        await setSessionMailAccess(sessionId, irgatMailAccess(irgat));
+        await bindIrgatSessionScope(sessionId, irgat, mainIrgatId());
+      },
       isHabitRun: (id) => isHabitRun(id),
       isGroupSeat: (id) => isGroupSeat(id),
       isReadOnlyRun: (id) => isReadOnlyHabitRun(id),
@@ -1286,6 +1296,7 @@ export async function handleControlRequest(
         return (
           irgat && {
             id: irgat.id,
+            chief: irgat.id === mainIrgatId(),
             projects: irgat.projects,
             sessionIds: allIrgatSessionIds(irgat),
             showStartedSessionsInSidebar: irgatShowsStartedSessions(irgat),
