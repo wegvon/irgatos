@@ -32,5 +32,5 @@ export function trustedCerts() {
 
 /** The note an agent gets when `browser.open` hits an untrusted certificate. */
 export function certErrorNote(host: string) {
-  return `The page did not open: ${host} uses a self-signed security certificate that the user has not trusted. Ask the user to click "Trust & Continue" in the Browser panel if they trust this server, then open it again. Do not try to get around the warning.`;
+  return `The page did not open: ${host} uses a self-signed or unverifiable security certificate that the user has not trusted. Ask the user to click "Trust & Continue" in the Browser panel if they trust this server, then open it again. Do not try to get around the warning.`;
 }

@@ -841,7 +841,7 @@ it("asks before trusting a self-signed server, and trusts only it", async () => 
     await flush();
     const card = panel.container.querySelector('[role="alertdialog"]')!;
     expect(card.textContent).toContain(
-      "This server uses a self-signed security certificate (185.98.60.9:8007)",
+      "This server uses a self-signed or unverifiable security certificate (185.98.60.9:8007)",
     );
     // The native view would cover the notice, so it is hidden.
     expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
@@ -872,6 +872,43 @@ it("asks before trusting a self-signed server, and trusts only it", async () => 
         '[aria-label^="Stop trusting the self-signed certificate"]',
       ),
     ).not.toBeNull();
+  } finally {
+    panel.unmount();
+  }
+});
+
+it("dismisses a certificate notice back to the last loaded page", async () => {
+  const panel = renderPanel();
+  try {
+    await panel.open("a.example");
+    const emit = listeners.at(-1)!;
+    act(() =>
+      emit({
+        payload: { id: "main", kind: "loaded", url: "https://a.example/" },
+      }),
+    );
+    await panel.open("https://185.98.60.9:8007/");
+    act(() =>
+      emit({
+        payload: { id: "main", kind: "cert-error", url: "185.98.60.9:8007" },
+      }),
+    );
+    await flush();
+    const dismiss = [
+      ...panel.container.querySelectorAll('[role="alertdialog"] button'),
+    ].find((button) => button.textContent === "Dismiss") as HTMLElement;
+    act(() => dismiss.click());
+    await flush();
+    expect(panel.container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      panel.container.querySelector<HTMLInputElement>(
+        'input[aria-label="Address"]',
+      )!.value,
+    ).toBe("https://a.example");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "browser_trust_cert",
+      expect.anything(),
+    );
   } finally {
     panel.unmount();
   }
@@ -971,7 +1008,9 @@ it("follows addresses the page sets itself and ends loading that never finishes"
     expect(address.value).toBe("https://a.example/inbox/2");
 
     act(() =>
-      emit({ payload: { id: "main", kind: "loading", url: "https://a.example/x" } }),
+      emit({
+        payload: { id: "main", kind: "loading", url: "https://a.example/x" },
+      }),
     );
     expect(spinning()).toBe(true);
     act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
@@ -985,11 +1024,15 @@ it("follows addresses the page sets itself and ends loading that never finishes"
 
     // A load that reports its page right after stopping is not a failure.
     act(() =>
-      emit({ payload: { id: "main", kind: "loading", url: "https://a.example/z" } }),
+      emit({
+        payload: { id: "main", kind: "loading", url: "https://a.example/z" },
+      }),
     );
     act(() => emit({ payload: { id: "main", kind: "stopped", url: "" } }));
     act(() =>
-      emit({ payload: { id: "main", kind: "loaded", url: "https://a.example/z" } }),
+      emit({
+        payload: { id: "main", kind: "loaded", url: "https://a.example/z" },
+      }),
     );
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 350));
@@ -1000,7 +1043,9 @@ it("follows addresses the page sets itself and ends loading that never finishes"
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       act(() =>
-        emit({ payload: { id: "main", kind: "loading", url: "https://a.example/y" } }),
+        emit({
+          payload: { id: "main", kind: "loading", url: "https://a.example/y" },
+        }),
       );
       expect(spinning()).toBe(true);
       act(() => vi.advanceTimersByTime(45_000));

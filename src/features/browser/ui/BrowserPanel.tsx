@@ -288,6 +288,8 @@ export function BrowserPanel({
   const [notice, setNotice] = useState<string | null>(null);
   /** `host:port` servers whose self-signed certificate the user trusted. */
   const [trusted, setTrusted] = useState<string[]>([]);
+  /** Each tab's last page that loaded, for dismissing a certificate notice. */
+  const lastLoaded = useRef(new Map<string, string>());
   const [onePassword, setOnePassword] = useState(false);
   const [filling, setFilling] = useState(false);
   /** Several 1Password logins fit the page: the user picks one. */
@@ -585,7 +587,7 @@ export function BrowserPanel({
       const id = event.id;
       if (!tabsRef.current.some((tab) => tab.id === id)) return;
       const isActive = id === activeIdRef.current;
-      // The system refused the page's self-signed certificate (url is its
+      // The system refused the page's certificate (url is its
       // host:port): the panel asks the user instead of showing a blank page.
       if ((event.kind as string) === "cert-error") {
         clearLoadingTimer(id);
@@ -610,6 +612,7 @@ export function BrowserPanel({
           break;
         case "loaded":
           clearLoadingTimer(id);
+          lastLoaded.current.set(id, event.url);
           updateTab(id, {
             loading: false,
             loadFailed: false,
@@ -754,6 +757,13 @@ export function BrowserPanel({
     } catch (reason) {
       setError(message(reason));
     }
+  };
+
+  /** Back to the tab's last loaded page, or an empty address when none. */
+  const dismissCertError = () => {
+    const previous = lastLoaded.current.get(active.id) ?? null;
+    updateTab(active.id, { certErrorHost: undefined, url: previous });
+    setAddress(previous ? displayAddress(previous) : "");
   };
 
   const removeTrust = async (key: string) => {
@@ -1452,32 +1462,31 @@ export function BrowserPanel({
                 id="browser-cert-title"
                 className="max-w-96 text-[13px] text-content/85"
               >
-                This server uses a self-signed security certificate (
-                <span className="font-mono">{certErrorHost}</span>)
+                This server uses a self-signed or unverifiable security
+                certificate (<span className="font-mono">{certErrorHost}</span>)
               </p>
               <p className="max-w-96 text-[12px] leading-5 text-content/50">
-                macOS can&apos;t confirm who runs it. That is normal for your
-                own admin panels, such as Proxmox or iDRAC. Only continue if you
-                know and trust this server; only {certErrorHost} will be
-                trusted.
+                {trusted.includes(certErrorHost)
+                  ? "You already trust this server, but the secure connection still failed. Its TLS setup may be too old for macOS."
+                  : `macOS can't confirm who runs it. That is normal for your own admin panels, such as Proxmox or iDRAC. Only continue if you know and trust this server; only ${certErrorHost} will be trusted.`}
               </p>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    updateTab(active.id, { certErrorHost: undefined })
-                  }
+                  onClick={dismissCertError}
                   className="rounded bg-content/[0.08] px-3 py-1.5 text-xs text-content/75 hover:bg-content/[0.12]"
                 >
-                  Go Back
+                  Dismiss
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void trustAndContinue()}
-                  className="rounded bg-content px-3 py-1.5 text-xs font-medium text-background-base hover:opacity-80"
-                >
-                  Trust &amp; Continue
-                </button>
+                {trusted.includes(certErrorHost) ? null : (
+                  <button
+                    type="button"
+                    onClick={() => void trustAndContinue()}
+                    className="rounded bg-content px-3 py-1.5 text-xs font-medium text-background-base hover:opacity-80"
+                  >
+                    Trust &amp; Continue
+                  </button>
+                )}
               </div>
             </div>
           ) : null}
