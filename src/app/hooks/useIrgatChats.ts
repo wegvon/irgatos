@@ -24,6 +24,12 @@ import {
   deleteIrgatChildSession,
 } from "../../features/irgats/model/irgatWorkspace";
 import {
+  forgetIrgatStoredSession,
+  rememberIrgatStoredTitle,
+  replaceIrgatStoredSessions,
+  storedIrgatSessionTitle,
+} from "../../features/irgats/model/irgatStoredTitles";
+import {
   listRecentSessions,
   upsertSession,
 } from "../../features/sessions/data/sessionStore";
@@ -139,15 +145,17 @@ export function useIrgatChats({
     ])
       .then((lists) => {
         if (!live) return;
+        // Shared, so the phone, forks and sibling threads see them too.
         setIrgatStoredTitles(
-          new Map(
+          replaceIrgatStoredSessions(
             lists
               .flat()
               .filter((row) => ids.has(row.id))
-              .map((row) => [
-                row.id,
-                sessionDisplayTitle(row.title, row.harness),
-              ]),
+              .map((row) => ({
+                id: row.id,
+                title: sessionDisplayTitle(row.title, row.harness),
+                updatedAt: row.updatedAt,
+              })),
           ),
         );
       })
@@ -168,7 +176,8 @@ export function useIrgatChats({
         parent,
         (id) =>
           sessionsRef.current.find((entry) => entry.id === id)?.title ??
-          irgatStoredTitlesRef.current.get(id),
+          irgatStoredTitlesRef.current.get(id) ??
+          storedIrgatSessionTitle(id),
       );
       sessionsRef.current = [...sessionsRef.current, child];
       setSessions(sessionsRef.current);
@@ -187,6 +196,7 @@ export function useIrgatChats({
         setSessions(sessionsRef.current);
         throw error;
       }
+      rememberIrgatStoredTitle(child.id, child.title, Date.now());
       if (beside) await onOpenBeside(child.id);
       else await onOpenIrgat(irgatId, child.id);
     },
@@ -211,6 +221,7 @@ export function useIrgatChats({
       const removed = await deleteIrgatChildSession(irgatId, sessionId, () =>
         onRemoveHistorySession(sessionId, "delete", true),
       );
+      if (removed) forgetIrgatStoredSession(sessionId);
       if (removed && irgatViewIdRef.current === sessionId)
         await onOpenIrgat(irgatId);
     },

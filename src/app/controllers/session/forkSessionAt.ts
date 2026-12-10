@@ -12,6 +12,7 @@ import { irgatForSession, updateIrgat } from "../../../features/irgats/model/irg
 import { isFreeChatSession } from "../../../features/freechat/model/freeChat";
 import { updateSessionState } from "../../model/sessionState";
 import { createIrgatChildSession } from "../../../features/irgats/model/irgatWorkspace";
+import { storedIrgatSessionTitle } from "../../../features/irgats/model/irgatStoredTitles";
 import { canForkSession, forkedSession, planFork } from "../../../features/sessions/model/forkSession";
 
 export type ForkSessionAtContext = {
@@ -80,7 +81,9 @@ export async function forkSessionAt(
     ? createIrgatChildSession(
         owner.id,
         source,
-        (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+        (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title ??
+          storedIrgatSessionTitle(id),
       )
     : newSession(
         source.harness,

@@ -10,6 +10,7 @@ import {
   createIrgatChildSession,
   ensureIrgatSession,
 } from "../../features/irgats/model/irgatWorkspace";
+import { storedIrgatSessionTitle } from "../../features/irgats/model/irgatStoredTitles";
 import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import { registerMainIrgatAsk } from "../../features/irgats/model/mainIrgatAsk";
 import {
@@ -108,8 +109,12 @@ export function useIrgatChildChats({
       const parent = await ensureOpenSession(irgat.sessionId);
       if (!parent) throw new Error("That Irgat's chat is no longer available");
       const chat = {
-        ...createIrgatChildSession(irgatId, parent, (id) =>
-          sessionsRef.current.find((entry) => entry.id === id)?.title,
+        ...createIrgatChildSession(
+          irgatId,
+          parent,
+          (id) =>
+            sessionsRef.current.find((entry) => entry.id === id)?.title ??
+            storedIrgatSessionTitle(id),
         ),
         title,
       };

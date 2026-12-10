@@ -1,6 +1,7 @@
 import type { Session } from "../../sessions/model/session";
 import { irgatActiveSessionIds, irgatState, type Irgat } from "./irgat";
 import { redactSecrets } from "./irgatMemory";
+import { storedIrgatSessionMeta, type StoredIrgatSessionMeta } from "./irgatStoredTitles";
 
 /** At most this many sibling chats are described in one turn. */
 export const ACTIVE_THREADS_MAX = 5;
@@ -68,18 +69,33 @@ function oneLine(text: string, max: number): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-/** The Irgat's other open chats that are loaded and have something in them, newest first. */
-function siblingSessions<T extends ThreadSession>(
+type SiblingThread<T> =
+  | { id: string; at: number; session: T; stored?: undefined }
+  | { id: string; at: number; session?: undefined; stored: StoredIrgatSessionMeta };
+
+/**
+ * The Irgat's other chats with something in them, newest first: loaded ones,
+ * plus saved ones not loaded yet (known only by their stored title).
+ */
+function siblingThreads<T extends ThreadSession>(
   irgat: Pick<Irgat, "sessionId" | "childSessionIds">,
   currentSessionId: string,
   sessions: readonly T[],
   now: number,
-): T[] {
+): SiblingThread<T>[] {
   const ids = new Set(irgatActiveSessionIds(irgat));
   ids.delete(currentSessionId);
-  return sessions
-    .filter((session) => ids.has(session.id) && hasConversation(session))
-    .sort((a, b) => lastActivityAt(b, now) - lastActivityAt(a, now));
+  const threads: SiblingThread<T>[] = [];
+  for (const id of ids) {
+    const session = sessions.find((entry) => entry.id === id);
+    if (session) {
+      if (hasConversation(session)) threads.push({ id, at: lastActivityAt(session, now), session });
+      continue;
+    }
+    const stored = storedIrgatSessionMeta(id);
+    if (stored?.title) threads.push({ id, at: stored.updatedAt ?? 0, stored });
+  }
+  return threads.sort((a, b) => b.at - a.at);
 }
 
 /**
@@ -93,9 +109,13 @@ export function siblingThreadsContext(
   sessions: readonly ThreadSession[],
   now: number,
 ): string {
-  const lines = siblingSessions(irgat, currentSessionId, sessions, now)
+  const lines = siblingThreads(irgat, currentSessionId, sessions, now)
     .slice(0, ACTIVE_THREADS_MAX)
-    .map((session) => {
+    .map(({ id, session, stored }) => {
+      const main = id === irgat.sessionId ? " (main chat)" : "";
+      // Not loaded yet: no reply to quote; the header says how to read it.
+      if (!session)
+        return `- "${oneLine(stored.title, 60)}"${main} [${id}] · ${stored.updatedAt ? relativeAge(stored.updatedAt, now) : "saved"}`;
       const state = irgatState(session).status;
       const status =
         state === "needs-you"
@@ -103,7 +123,6 @@ export function siblingThreadsContext(
           : state === "working"
             ? "working"
             : relativeAge(lastActivityAt(session), now);
-      const main = session.id === irgat.sessionId ? " (main chat)" : "";
       const reply = latestReplyLine(session);
       return `- "${oneLine(session.title, 60)}"${main} [${session.id}] · ${status}${reply ? ` · last reply: ${reply}` : ""}`;
     });
@@ -132,10 +151,12 @@ export function irgatActivity(
   );
   const main = sessions.find((session) => session.id === irgat.sessionId);
   const children = new Set(irgat.childSessionIds ?? []);
-  const threads = siblingSessions(irgat, irgat.sessionId ?? "", sessions, now)
-    .filter((session) => children.has(session.id))
+  const threads = siblingThreads(irgat, irgat.sessionId ?? "", sessions, now)
+    .filter((thread) => children.has(thread.id))
     .slice(0, ACTIVE_THREADS_MAX)
-    .map((session) => `${oneLine(session.title, 60)}${session.busy ? " (working)" : ""}`);
+    .map(({ session, stored }) =>
+      session ? `${oneLine(session.title, 60)}${session.busy ? " (working)" : ""}` : oneLine(stored.title, 60),
+    );
   return {
     busy,
     mainBusy: !!main?.busy || !!main?.queuedMessages?.length,

@@ -1,12 +1,31 @@
+// @vitest-environment happy-dom
+import { createElement, act } from "react";
+import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import type { Irgat } from "../../features/irgats/model/irgat";
+import {
+  createIrgat,
+  findIrgat,
+  listIrgats,
+  updateIrgat,
+  type Irgat,
+} from "../../features/irgats/model/irgat";
+import {
+  storedIrgatSessionMeta,
+  storedIrgatSessionTitle,
+} from "../../features/irgats/model/irgatStoredTitles";
 import {
   newSession,
   type Session,
 } from "../../features/sessions/model/session";
-import { irgatRailSummary } from "./useIrgatChats";
+import { irgatRailSummary, useIrgatChats } from "./useIrgatChats";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+const saved = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (command: string) =>
+    command === "session_list_recent" ? saved.rows : null,
+  ),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
 
 const irgat = (fields: Partial<Irgat>) => ({ id: "i1", ...fields }) as Irgat;
 const session = (id: string, fields: Partial<Session> = {}): Session => ({
@@ -68,4 +87,61 @@ it("leaves an Irgat with no open chats out", () => {
   );
   expect(summary.states.size).toBe(0);
   expect(summary.alerts.size).toBe(0);
+});
+
+it("shares stored chat titles and numbers a new chat past unloaded ones", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.clear();
+  const created = createIrgat(["/repo"]);
+  updateIrgat(created.id, (current) => ({
+    ...current,
+    sessionId: "main",
+    childSessionIds: ["c1", "c2"],
+  }));
+  const row = (id: string, title: string, updatedAt: number) => ({
+    ...session(id),
+    title,
+    updatedAt,
+    createdAt: 0,
+  });
+  // c1 was renamed into "Chat 3"; neither child is loaded.
+  saved.rows = [row("c1", "Chat 3", 10), row("c2", "Deploy", 20)];
+  const main = session("main");
+  const sessionsRef = { current: [main] };
+  let hook: ReturnType<typeof useIrgatChats> | undefined;
+  function Probe() {
+    hook = useIrgatChats({
+      irgatRoster: listIrgats(),
+      sessions: sessionsRef.current,
+      sessionsRef,
+      setSessions: () => undefined,
+      replyCounts: new Map(),
+      unseenFinishedIds: new Set(),
+      irgatViewId: null,
+      irgatViewIdRef: { current: null },
+      ensureOpenSession: async () => main,
+      onOpenIrgat: async () => undefined,
+      onOpenBeside: () => undefined,
+      onRemoveHistorySession: async () => true,
+      onArchiveHistorySession: async () => true,
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => {
+    root.render(createElement(Probe));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  expect(storedIrgatSessionMeta("c2")).toEqual({ title: "Deploy", updatedAt: 20 });
+  expect(hook?.irgatStoredTitles.get("c1")).toBe("Chat 3");
+
+  await act(async () => hook!.onCreateIrgatChat(created.id));
+  const childId = findIrgat(created.id)!.childSessionIds![2];
+  expect(sessionsRef.current.at(-1)?.title).toBe("Chat 4");
+  expect(storedIrgatSessionTitle(childId)).toBe("Chat 4");
+
+  await act(async () => hook!.onDeleteIrgatChat(created.id, "c2"));
+  expect(storedIrgatSessionTitle("c2")).toBeUndefined();
+  act(() => root.unmount());
 });

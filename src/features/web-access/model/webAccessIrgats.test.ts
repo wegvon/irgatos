@@ -6,7 +6,14 @@ import {
   updateIrgat,
   type Irgat,
 } from "../../irgats/model/irgat";
-import { shouldPersistSession } from "../../sessions/data/sessionStore";
+import {
+  clearIrgatStoredTitlesForTest,
+  storedIrgatSessionTitle,
+} from "../../irgats/model/irgatStoredTitles";
+import {
+  shouldPersistSession,
+  type SessionSummary,
+} from "../../sessions/data/sessionStore";
 import { newSession, type Session } from "../../sessions/model/session";
 import type { WebIrgats, WebSession } from "./protocol";
 import {
@@ -25,6 +32,13 @@ function mac(open: Session[], saved: Session[] = []) {
   const deps: WebAccessDeps = {
     ...webAccessDefaults,
     sessions: () => sessions,
+    // Saved chats, as the Mac's history lists them.
+    history: vi.fn(async () =>
+      saved.map(
+        (entry) =>
+          ({ ...entry, createdAt: 0, updatedAt: 1_000 }) as SessionSummary,
+      ),
+    ),
     submit: vi.fn(() => true),
     approve: vi.fn(),
     answerSecretApproval: vi.fn(async () => undefined),
@@ -61,7 +75,10 @@ function irgat(patch: Partial<Irgat> = {}): Irgat {
   return findIrgat(created.id)!;
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  clearIrgatStoredTitlesForTest();
+});
 
 describe("Irgats on the web page", () => {
   it("lists each Irgat with its look, projects and most pressing chat", async () => {
@@ -200,6 +217,45 @@ describe("Irgats on the web page", () => {
     expect(findIrgat(crab.id)?.childSessionIds).toEqual([sessionId]);
     expect(sessions).toHaveLength(2);
   });
+  it("names chats not loaded on the Mac by their saved titles", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1", "c2", "c3"] });
+    const { deps } = mac(
+      [stored("main")],
+      [stored("c1", { title: "Release notes" }), stored("c2", { title: "Deploy" })],
+    );
+
+    const result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+
+    expect(result.irgats[0].chats.map((chat) => chat.title)).toEqual([
+      "Release notes",
+      "Deploy",
+      // Never saved: named as the desktop rail names it.
+      "Chat 3",
+    ]);
+    expect(deps.history).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips chat numbers still held by chats not loaded on the Mac", async () => {
+    const crab = irgat({
+      sessionId: "main",
+      childSessionIds: ["c1"],
+      archivedChildSessionIds: ["c0"],
+    });
+    const { deps } = mac(
+      [stored("main", { title: "Crab" })],
+      [stored("c1", { title: "Chat 2" }), stored("c0", { title: "Chat 3" })],
+    );
+
+    const { sessionId } = (await handleWebAccess(deps, "irgatNewChat", {
+      irgatId: crab.id,
+    })) as { sessionId: string };
+
+    expect(deps.saveSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: sessionId, title: "Chat 4" }),
+    );
+    expect(storedIrgatSessionTitle(sessionId)).toBe("Chat 4");
+  });
+
   it("deletes an Irgat's other chats but leaves its own to the Mac", async () => {
     const crab = irgat({
       sessionId: "main",
