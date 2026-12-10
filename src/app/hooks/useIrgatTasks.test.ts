@@ -47,10 +47,16 @@ vi.mock("../../features/irgats/model/irgatFiles", async (original) => {
     }),
   };
 });
-const { ingest } = vi.hoisted(() => ({ ingest: vi.fn(async () => {}) }));
+const { ingest, recall } = vi.hoisted(() => ({
+  ingest: vi.fn(async () => {}),
+  recall: vi.fn(
+    async (_args: { query: string }): Promise<string | null> => null,
+  ),
+}));
 vi.mock("../../features/irgats/model/memoryBear", async (original) => ({
   ...(await original<object>()),
   ingestIrgatTurn: ingest,
+  recallForIrgatTurn: recall,
 }));
 
 const { dutyListeners } = vi.hoisted(() => ({
@@ -132,7 +138,12 @@ function mount(host: ReturnType<typeof makeHost>) {
 
 it("wakes a scheduled task in a hidden run, says which task, and posts what it found", async () => {
   stored = [task({})];
-  const host = makeHost("The SSL certificate on web-1 renewed; it is good until March.");
+  recall.mockResolvedValueOnce(
+    "<memory_recall>\nYour memory:\nweb-1 uses certbot\n</memory_recall>",
+  );
+  const host = makeHost(
+    "The SSL certificate on web-1 renewed; it is good until March.",
+  );
   mount(host);
   await vi.waitFor(() => expect(host.post).toHaveBeenCalled());
   const prompt = host.run.mock.calls[0][1] as string;
@@ -141,6 +152,13 @@ it("wakes a scheduled task in a hidden run, says which task, and posts what it f
   expect(prompt).toContain("Task t1: Check SSL renewal");
   expect(prompt).toContain("Target: web-1");
   expect(prompt).toContain("Next step: openssl");
+  expect(prompt).toContain("web-1 uses certbot");
+  expect(recall).toHaveBeenCalledWith(
+    expect.objectContaining({
+      irgatId: "irgat-1",
+      query: "Check SSL renewal web-1",
+    }),
+  );
   expect(host.add.mock.calls[0][0].ephemeral).toBe(true);
   const [irgatSessionId, source, text] = host.post.mock.calls[0];
   expect([irgatSessionId, source.id, text]).toEqual([
@@ -148,7 +166,9 @@ it("wakes a scheduled task in a hidden run, says which task, and posts what it f
     "task:t1",
     "The SSL certificate on web-1 renewed; it is good until March.",
   ]);
-  expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ irgatId: "irgat-1" }));
+  expect(ingest).toHaveBeenCalledWith(
+    expect.objectContaining({ irgatId: "irgat-1", sessionId: "task:t1" }),
+  );
   expect(stored[0]).toMatchObject({ wakeAttempts: 1 });
   expect(stored[0].lastWakeAt).toBeDefined();
   expect(host.remove).toHaveBeenCalled();
@@ -258,5 +278,8 @@ it("relays wake-up approvals and posts reports to sourceSessionId, never the Irg
   expect(host.askApproval.mock.calls[0][0]).toBe("child-chat");
   await vi.waitFor(() => expect(host.post).toHaveBeenCalled(), { timeout: 5_000 });
   expect(host.post.mock.calls[0][0]).toBe("child-chat");
-  expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "child-chat" }));
+  // Posted to the chat, but remembered in the task's own conversation.
+  expect(ingest).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: "task:t1" }),
+  );
 });

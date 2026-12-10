@@ -474,7 +474,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         void ingestHabitReport({
           irgatId,
           irgatName: look.name,
-          sessionId: irgatSessionId,
+          habitId: habit.id,
           habitName: habit.name,
           report,
         });

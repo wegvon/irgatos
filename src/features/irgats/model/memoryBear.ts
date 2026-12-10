@@ -5,7 +5,8 @@ import { redactSecrets } from "./irgatMemory";
 /**
  * MemoryBear, the self-hosted long-term memory behind every Irgat (see
  * `src-tauri/src/memory_bear.rs`). Before a turn the Irgat's message is
- * recalled against its own memory and the team's; after it, the exchange is
+ * recalled against its own memory only (the team's is read just when asked,
+ * through `memory.search {"team":true}`); after it, the exchange is
  * written in the background. Neither ever holds up or fails a turn: a slow,
  * offline or switched-off server just means nothing is added.
  */
@@ -227,16 +228,106 @@ export function formatMemoryRecall(
     "<memory_recall>",
     "What your long-term memory (MemoryBear) recalls about this message. It can be incomplete or out of date: STATE.md and what the user says now win over it. Use it quietly; do not mention this block.",
     ...(ownText ? [`Your memory:\n${ownText}`] : []),
-    ...(teamText ? [`Team memory:\n${teamText}`] : []),
+    ...(teamText
+      ? [`Shared team rules (not your own history):\n${teamText}`]
+      : []),
     "</memory_recall>",
   ];
   return parts.join("\n");
 }
 
-/** A raw slash command owns its arguments and gets nothing added. */
-function recallable(query: string): boolean {
+/**
+ * Acknowledgements and go-aheads that carry nothing to look up, folded
+ * (lower case, Turkish letters to ASCII, punctuation and emoji dropped).
+ */
+const NOISE = new Set([
+  "ok",
+  "okay",
+  "okey",
+  "oki",
+  "k",
+  "yes",
+  "no",
+  "yep",
+  "yup",
+  "nope",
+  "sure",
+  "done",
+  "go",
+  "go on",
+  "go ahead",
+  "continue",
+  "next",
+  "thanks",
+  "thank you",
+  "thx",
+  "ty",
+  "cool",
+  "nice",
+  "great",
+  "good",
+  "fine",
+  "right",
+  "got it",
+  "evet",
+  "hayir",
+  "yok",
+  "var",
+  "tamam",
+  "tamamdir",
+  "tmm",
+  "tm",
+  "olur",
+  "peki",
+  "onay",
+  "onayla",
+  "onayliyorum",
+  "onaylandi",
+  "devam",
+  "devam et",
+  "devam edelim",
+  "basla",
+  "baslat",
+  "basla bakalim",
+  "tesekkurler",
+  "tesekkur ederim",
+  "sag ol",
+  "sagol",
+  "sag olun",
+  "eyvallah",
+  "super",
+  "harika",
+  "guzel",
+  "anladim",
+  "aynen",
+  "olsun",
+  "hadi",
+  "yap",
+  "yapalim",
+]);
+
+function fold(text: string): string {
+  return text
+    .toLocaleLowerCase("tr")
+    .replace(/[çğıöşü]/g, (letter) => "cgiosu"["çğıöşü".indexOf(letter)])
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^\p{L}\p{N}#]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Whether a message is worth a recall: not empty, not a raw slash command
+ * (it owns its arguments) and not a bare acknowledgement like "ok",
+ * "tamam" or "👍", which would only pull in unrelated memory.
+ */
+export function recallable(query: string): boolean {
   const text = query.trim();
-  return !!text && !text.startsWith("/");
+  if (!text || text.startsWith("/")) return false;
+  const folded = fold(text);
+  if (!folded || NOISE.has(folded)) return false;
+  // Under 3 meaningful characters is never a question ("PR #130" is 6).
+  return folded.replace(/\s/g, "").length >= 3;
 }
 
 /**
@@ -255,7 +346,9 @@ export async function recallForIrgatTurn(args: {
     const recall = await withTimeout(
       recallMemoryBear({
         ...args,
-        includeTeam: true,
+        // Each Irgat recalls only its own memory; the team's rules already
+        // reach every turn through <team_memory>.
+        includeTeam: false,
         timeoutMs: AUTO_RECALL_TIMEOUT_MS,
         auto: true,
       }),
@@ -273,6 +366,8 @@ export async function searchMemoryBear(args: {
   irgatName: string;
   query: string;
   deep: boolean;
+  /** The shared team memory instead of the Irgat's own. */
+  team?: boolean;
 }): Promise<
   | { answer: string | null; teamAnswer: string | null; items: MemoryBearRecallItem[] }
   | { error: string }
@@ -285,15 +380,18 @@ export async function searchMemoryBear(args: {
       irgatId: args.irgatId,
       irgatName: args.irgatName,
       query: args.query,
-      includeTeam: true,
+      includeTeam: args.team === true,
       strategy: args.deep ? "deep" : "normal",
       timeoutMs: SEARCH_TIMEOUT_MS,
     });
-    return {
-      answer: recall.answer,
-      teamAnswer: recall.teamAnswer,
-      items: recall.items,
-    };
+    // A team search reports only the team's memory, never the Irgat's own.
+    return args.team
+      ? {
+          answer: null,
+          teamAnswer: recall.teamAnswer,
+          items: recall.items.filter((item) => item.source === "team"),
+        }
+      : { answer: recall.answer, teamAnswer: null, items: recall.items };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
@@ -348,18 +446,47 @@ export async function ingestIrgatTurn(args: {
   }
 }
 
-/** A habit's posted report, remembered like a reply in the Irgat's chat. */
+/**
+ * A team memory fact (`memory.add {"team":true}`) mirrored into MemoryBear's
+ * shared `irgat:team`, so the two never drift apart. Never throws.
+ */
+export async function rememberTeamFact(args: {
+  irgatId: string;
+  irgatName: string;
+  fact: string;
+}): Promise<void> {
+  try {
+    const fact = args.fact.trim();
+    if (!fact) return;
+    const settings = await memoryBearSettingsCached();
+    if (!settings?.enabled || !settings.autoIngest) return;
+    await ingestMemoryBear({
+      irgatId: args.irgatId,
+      irgatName: args.irgatName,
+      conversationId: "team-memory",
+      messages: [{ role: "user", content: `Team rule: ${fact}` }],
+      team: true,
+    });
+  } catch {
+    // Local team memory already has it.
+  }
+}
+
+/**
+ * A habit's posted report, remembered in its own conversation so it never
+ * mixes into the Irgat's chat history.
+ */
 export function ingestHabitReport(args: {
   irgatId: string;
   irgatName: string;
-  sessionId: string;
+  habitId: string;
   habitName: string;
   report: string;
 }): Promise<void> {
   return ingestIrgatTurn({
     irgatId: args.irgatId,
     irgatName: args.irgatName,
-    sessionId: args.sessionId,
+    sessionId: `habit:${args.habitId}`,
     userText: "",
     assistantText: `Report from my habit "${args.habitName}":\n${args.report}`,
   });

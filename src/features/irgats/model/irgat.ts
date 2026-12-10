@@ -20,6 +20,7 @@ import {
   PROJECT_MASCOTS,
   projectMascot,
 } from "../../projects/model/projectMascots";
+import { invoke } from "@tauri-apps/api/core";
 import { removeIrgatBackground } from "./irgatBackground";
 import { parseIrgatRules, type IrgatRules } from "./irgatRules";
 import { collectRailProjects, loadRecents } from "../../projects/model/recents";
@@ -502,6 +503,10 @@ export function updateIrgat(
 /** Forgets the Irgat and its background. Its folder of files stays on disk. */
 export function removeIrgat(id: string): void {
   removeIrgatBackground(id);
+  // Its MemoryBear end user leaves the backend's cache; memories stay on the server.
+  void Promise.resolve()
+    .then(() => invoke("memory_bear_forget_irgat", { irgatId: id }))
+    .catch(() => {});
   saveRoster(listIrgats().filter((irgat) => irgat.id !== id));
 }
 

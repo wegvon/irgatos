@@ -4,7 +4,10 @@
  * agents' own CLI (`control` and `app` requests). Each one is answered from
  * the same live state, fed in through one place.
  */
-import { searchMemoryBear } from "../../features/irgats/model/memoryBear";
+import {
+  rememberTeamFact,
+  searchMemoryBear,
+} from "../../features/irgats/model/memoryBear";
 import {
   respondSessionApproval,
   respondSessionQuestion,
@@ -1302,13 +1305,22 @@ export async function handleControlRequest(
       },
       habits: { load: loadHabits, update: updateHabits },
       agentFiles: (irgatId) => loadIrgatFiles(irgatId),
-      memoryBear: (irgatId, query, deep) => {
+      memoryBear: (irgatId, query, deep, team) => {
         const irgat = findIrgat(irgatId);
         return searchMemoryBear({
           irgatId,
           irgatName: irgat ? irgatLook(irgat).name : irgatId,
           query,
           deep,
+          team,
+        });
+      },
+      rememberTeamFact: (irgatId, fact) => {
+        const irgat = findIrgat(irgatId);
+        return rememberTeamFact({
+          irgatId,
+          irgatName: irgat ? irgatLook(irgat).name : irgatId,
+          fact,
         });
       },
       readAgentFile: (irgatId, path) => readAgentFile(irgatId, path),

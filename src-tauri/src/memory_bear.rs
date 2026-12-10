@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use time::format_description::well_known::Rfc3339;
 use url::{Host, Url};
@@ -38,6 +39,10 @@ const MAX_QUERY_CHARS: usize = 2_000;
 const MAX_ITEMS: usize = 12;
 const MAX_ITEM_CHARS: usize = 1_500;
 const MAX_ERROR_CHARS: usize = 200;
+/// Recalled items MemoryBear scores below this are noise, not memory.
+const MIN_ITEM_SCORE: f64 = 0.25;
+/// A negative synthesis ("no relevant memory found") is at most this long.
+const MAX_NON_ANSWER_CHARS: usize = 240;
 pub const STRATEGIES: [&str; 4] = ["express", "quick", "normal", "deep"];
 /// Sent to every window when the settings change, so none keeps a stale copy.
 pub const SETTINGS_EVENT: &str = "memory-bear:settings";
@@ -61,7 +66,7 @@ impl Default for Config {
             auto_recall: true,
             auto_ingest: true,
             recall_strategy: "quick".into(),
-            enable_rerank: false,
+            enable_rerank: true,
         }
     }
 }
@@ -233,30 +238,79 @@ fn api(base: &Url, route: &str) -> String {
     format!("{}/v1/{route}", base.as_str().trim_end_matches('/'))
 }
 
-/// `other_id -> end_user_id`, by endpoint, so a turn does not create its end
-/// user again. Cleared when the settings change.
-type EndUsers = HashMap<(String, String), String>;
+/// `other_id -> end_user_id`, by endpoint and key, so a turn does not create
+/// its end user again and another key or workspace never reuses an id.
+/// Cleared when the settings change.
+type EndUsers = HashMap<(String, String, String), String>;
 static END_USERS: Mutex<Option<EndUsers>> = Mutex::new(None);
 
-fn cached_end_user(base: &Url, other_id: &str) -> Option<String> {
+/// A short, one-way tag for the key; the key itself never sits in the cache.
+fn key_fingerprint(key: &str) -> String {
+    Sha256::digest(key.as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn cache_key(client: &Client, other_id: &str) -> (String, String, String) {
+    (
+        client.base.to_string(),
+        client.key_tag.clone(),
+        other_id.to_string(),
+    )
+}
+
+fn cached_end_user(client: &Client, other_id: &str) -> Option<String> {
     END_USERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()?
-        .get(&(base.to_string(), other_id.to_string()))
+        .get(&cache_key(client, other_id))
         .cloned()
 }
 
-fn remember_end_user(base: &Url, other_id: &str, id: &str) {
+fn remember_end_user(client: &Client, other_id: &str, id: &str) {
     END_USERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
-        .insert((base.to_string(), other_id.to_string()), id.to_string());
+        .insert(cache_key(client, other_id), id.to_string());
+}
+
+fn forget_end_user(client: &Client, other_id: &str) {
+    if let Some(users) = END_USERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        users.remove(&cache_key(client, other_id));
+    }
+}
+
+/// Drops `other_id` under every endpoint and key.
+fn forget_other_id(other_id: &str) {
+    if let Some(users) = END_USERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        users.retain(|(_, _, other), _| other != other_id);
+    }
 }
 
 fn forget_end_users() {
     *END_USERS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// MemoryBear no longer knows the end user a cached id points at (it was
+/// reset, or the user deleted it).
+fn missing_end_user(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("answered 404")
+        || ((error.contains("end_user") || error.contains("end user"))
+            && (error.contains("not found")
+                || error.contains("not exist")
+                || error.contains("invalid")))
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -281,6 +335,7 @@ const TIMED_OUT: &str = "MemoryBear did not answer in time";
 struct Client {
     base: Url,
     key: String,
+    key_tag: String,
     agent: ureq::Agent,
 }
 
@@ -302,6 +357,7 @@ impl Client {
         Ok(Self {
             base,
             key: key.to_string(),
+            key_tag: key_fingerprint(key),
             agent: agent.build(),
         })
     }
@@ -357,7 +413,7 @@ impl Client {
 
     /// The MemoryBear end user for `other_id`, created on first use.
     fn end_user(&self, other_id: &str, name: &str, deadline: Instant) -> Result<String, String> {
-        if let Some(id) = cached_end_user(&self.base, other_id) {
+        if let Some(id) = cached_end_user(self, other_id) {
             return Ok(id);
         }
         let data = self.post(
@@ -372,10 +428,56 @@ impl Client {
             .filter(|id| !id.is_empty())
             .ok_or("MemoryBear did not return an end user id")?
             .to_string();
-        remember_end_user(&self.base, other_id, &id);
+        remember_end_user(self, other_id, &id);
         Ok(id)
     }
 
+    /// Runs `call` with `other_id`'s end user. A cached id the server no
+    /// longer knows is dropped and created again, once.
+    fn with_end_user<T>(
+        &self,
+        other: (&str, &str),
+        deadline: Instant,
+        call: impl Fn(&str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let was_cached = cached_end_user(self, other.0).is_some();
+        let id = self.end_user(other.0, other.1, deadline)?;
+        match call(&id) {
+            Err(error) if was_cached && missing_end_user(&error) => {
+                forget_end_user(self, other.0);
+                let id = self.end_user(other.0, other.1, deadline)?;
+                call(&id)
+            }
+            result => result,
+        }
+    }
+
+    /// One end user's recall, attributed to `source` alone.
+    fn read_one(
+        &self,
+        other: (&str, &str),
+        query: &str,
+        strategy: &str,
+        rerank: bool,
+        deadline: Instant,
+    ) -> Result<(Option<String>, Vec<Value>), String> {
+        self.with_end_user(other, deadline, |id| {
+            let data = self.post(
+                "memory/read/sync",
+                &json!({
+                    "message": query,
+                    "search_switch": strategy,
+                    "end_user_id": id,
+                    "enable_rerank": rerank,
+                }),
+                deadline,
+            )?;
+            Ok(parse_part(&data, id))
+        })
+    }
+
+    /// The Irgat's own memory and, only when asked, the team's, each read on
+    /// its own so nothing from `irgat:team` is ever labelled as the Irgat's.
     fn recall(
         &self,
         irgat: (&str, &str),
@@ -386,28 +488,19 @@ impl Client {
         deadline: Instant,
     ) -> Result<MemoryBearRecallResult, String> {
         let started = Instant::now();
-        let own = self.end_user(irgat.0, irgat.1, deadline)?;
+        let own = self.read_one(irgat, query, strategy, rerank, deadline)?;
         let team = if include_team {
-            Some(self.end_user(TEAM_OTHER_ID, TEAM_NAME, deadline)?)
+            self.read_one(
+                (TEAM_OTHER_ID, TEAM_NAME),
+                query,
+                strategy,
+                rerank,
+                deadline,
+            )?
         } else {
-            None
+            (None, Vec::new())
         };
-        let body = match &team {
-            Some(team) => json!({
-                "message": query,
-                "search_switch": strategy,
-                "end_user_ids": [own, team],
-                "enable_rerank": rerank,
-            }),
-            None => json!({
-                "message": query,
-                "search_switch": strategy,
-                "end_user_id": own,
-                "enable_rerank": rerank,
-            }),
-        };
-        let data = self.post("memory/read/sync", &body, deadline)?;
-        let mut result = parse_recall(&data, &own, team.as_deref());
+        let mut result = combine_recall(own, team);
         result.latency_ms = started.elapsed().as_millis() as u64;
         Ok(result)
     }
@@ -419,17 +512,18 @@ impl Client {
         messages: &[OutgoingMessage],
         deadline: Instant,
     ) -> Result<(), String> {
-        let id = self.end_user(end_user.0, end_user.1, deadline)?;
-        self.post(
-            "memory/write",
-            &json!({
-                "end_user_id": id,
-                "conversation_id": conversation_id,
-                "messages": messages,
-            }),
-            deadline,
-        )
-        .map(|_| ())
+        self.with_end_user(end_user, deadline, |id| {
+            self.post(
+                "memory/write",
+                &json!({
+                    "end_user_id": id,
+                    "conversation_id": conversation_id,
+                    "messages": messages,
+                }),
+                deadline,
+            )
+            .map(|_| ())
+        })
     }
 }
 
@@ -460,31 +554,78 @@ fn clip_strings(value: &mut Value) {
     }
 }
 
-/// One user's `{answer, intermediate_outputs}`, or several keyed by end user id.
-fn parse_recall(data: &Value, own: &str, team: Option<&str>) -> MemoryBearRecallResult {
-    let part = |value: Option<&Value>| {
-        let answer = value
-            .and_then(|value| value.get("answer"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|answer| !answer.is_empty())
-            .map(str::to_string);
-        let items = value
-            .and_then(|value| value.get("intermediate_outputs"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        (answer, items)
-    };
-    let (own_part, team_part) = match team {
-        Some(team) if data.get("answer").is_none() => (part(data.get(own)), part(data.get(team))),
-        _ => (part(Some(data)), (None, Vec::new())),
-    };
-    let items = own_part
+/// A negative synthesis ("no relevant memory found", "I don't have
+/// information about …"): saying nothing beats injecting a non-answer.
+fn non_answer(answer: &str) -> bool {
+    const NEGATIVE: [&str; 14] = [
+        "no relevant memor",
+        "no relevant information",
+        "no relevant data",
+        "no memories found",
+        "no memory found",
+        "no related memor",
+        "no information available",
+        "no information about",
+        "nothing relevant",
+        "don't have information",
+        "don't have any information",
+        "do not have information",
+        "do not have any information",
+        "there is no information",
+    ];
+    let text = answer.to_lowercase().replace('\u{2019}', "'");
+    let text = text.trim();
+    text.is_empty()
+        || text == "none"
+        || text == "n/a"
+        || text.contains("没有相关")
+        || (text.chars().count() <= MAX_NON_ANSWER_CHARS
+            && NEGATIVE.iter().any(|phrase| text.contains(phrase)))
+}
+
+/// An item whose `score` / `rerank_score` / `relevance_score` is below the
+/// floor; items without a score are kept.
+fn low_relevance(item: &Value) -> bool {
+    ["rerank_score", "relevance_score", "score"]
+        .iter()
+        .find_map(|field| item.get(field).and_then(Value::as_f64))
+        .is_some_and(|score| score < MIN_ITEM_SCORE)
+}
+
+/// One end user's `{answer, intermediate_outputs}`. A reply keyed by the end
+/// user id is unwrapped; anything else is that user's alone, because only
+/// that user was asked.
+fn parse_part(data: &Value, id: &str) -> (Option<String>, Vec<Value>) {
+    let data = data.get(id).unwrap_or(data);
+    let answer = data
+        .get("answer")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|answer| !non_answer(answer))
+        .map(str::to_string);
+    let items = data
+        .get("intermediate_outputs")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| !low_relevance(item))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    (answer, items)
+}
+
+fn combine_recall(
+    own: (Option<String>, Vec<Value>),
+    team: (Option<String>, Vec<Value>),
+) -> MemoryBearRecallResult {
+    let items = own
         .1
         .into_iter()
         .map(|value| ("irgat", value))
-        .chain(team_part.1.into_iter().map(|value| ("team", value)))
+        .chain(team.1.into_iter().map(|value| ("team", value)))
         .take(MAX_ITEMS)
         .map(|(source, mut value)| {
             clip_strings(&mut value);
@@ -492,8 +633,8 @@ fn parse_recall(data: &Value, own: &str, team: Option<&str>) -> MemoryBearRecall
         })
         .collect();
     MemoryBearRecallResult {
-        answer: own_part.0,
-        team_answer: team_part.0,
+        answer: own.0,
+        team_answer: team.0,
         items,
         latency_ms: 0,
     }
@@ -566,6 +707,17 @@ fn scrub_recall(result: &mut MemoryBearRecallResult, scrub: &dyn Fn(&mut Value))
     }
     for item in &mut result.items {
         scrub(&mut item.value);
+        strip_credentials_in(&mut item.value);
+    }
+}
+
+/// `strip_credentials` on every string inside a recalled item.
+fn strip_credentials_in(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = strip_credentials(text),
+        Value::Array(items) => items.iter_mut().for_each(strip_credentials_in),
+        Value::Object(map) => map.values_mut().for_each(strip_credentials_in),
+        _ => {}
     }
 }
 
@@ -672,11 +824,7 @@ fn test_connection(endpoint: &str, key: &str) -> MemoryBearTestResult {
     let started = Instant::now();
     let outcome = Client::new(endpoint, key).and_then(|client| {
         // Ask the server itself rather than trusting an earlier answer.
-        if let Ok(mut users) = END_USERS.lock() {
-            if let Some(users) = users.as_mut() {
-                users.remove(&(client.base.to_string(), TEAM_OTHER_ID.to_string()));
-            }
-        }
+        forget_end_user(&client, TEAM_OTHER_ID);
         client.end_user(TEAM_OTHER_ID, TEAM_NAME, started + TEST_TIMEOUT)
     });
     let latency_ms = started.elapsed().as_millis() as u64;
@@ -692,6 +840,13 @@ fn test_connection(endpoint: &str, key: &str) -> MemoryBearTestResult {
             status: error,
         },
     }
+}
+
+/// A deleted Irgat's end user leaves the cache with it.
+#[tauri::command(async)]
+pub fn memory_bear_forget_irgat(irgat_id: String) -> Result<(), String> {
+    forget_other_id(&irgat_other_id(&irgat_id)?);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -913,19 +1068,10 @@ mod tests {
                     ok(json!({"end_user_id": format!("uuid-{other}")}))
                 }
                 "/v1/memory/read/sync" => {
-                    let (status, reply, _) = if let Some(ids) = body["end_user_ids"].as_array() {
-                        let mut data = serde_json::Map::new();
-                        for id in ids {
-                            let id = id.as_str().unwrap();
-                            data.insert(
-                                id.into(),
-                                json!({"answer": format!("answer for {id}"), "intermediate_outputs": [format!("item {id}")]}),
-                            );
-                        }
-                        ok(Value::Object(data))
-                    } else {
-                        ok(json!({"answer": "single answer", "intermediate_outputs": ["one"]}))
-                    };
+                    let id = body["end_user_id"].as_str().unwrap_or_default();
+                    let (status, reply, _) = ok(
+                        json!({"answer": format!("answer for {id}"), "intermediate_outputs": [format!("item {id}")]}),
+                    );
                     (status, reply, delay)
                 }
                 "/v1/memory/write" => ok(json!({"task_id": "t"})),
@@ -1031,14 +1177,25 @@ mod tests {
             Some("answer for uuid-irgat:team")
         );
         assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].source, "irgat");
+        assert_eq!(result.items[0].value, "item uuid-irgat:irgat-b");
         assert_eq!(result.items[1].source, "team");
-        let body = server.body("/v1/memory/read/sync");
-        assert_eq!(body["search_switch"], "deep");
-        assert_eq!(body["enable_rerank"], false);
-        assert_eq!(
-            body["end_user_ids"],
-            json!(["uuid-irgat:irgat-b", "uuid-irgat:team"])
-        );
+        assert_eq!(result.items[1].value, "item uuid-irgat:team");
+        // Each memory is read on its own, never as one combined query.
+        let reads: Vec<Value> = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _, _)| path == "/v1/memory/read/sync")
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        assert_eq!(reads.len(), 2);
+        assert!(reads.iter().all(|body| body.get("end_user_ids").is_none()));
+        assert_eq!(reads[0]["end_user_id"], "uuid-irgat:irgat-b");
+        assert_eq!(reads[1]["end_user_id"], "uuid-irgat:team");
+        assert_eq!(reads[1]["search_switch"], "deep");
+        assert_eq!(reads[1]["enable_rerank"], true);
     }
 
     #[test]
@@ -1056,7 +1213,10 @@ mod tests {
             &no_saved,
         )
         .unwrap();
-        assert_eq!(result.answer.as_deref(), Some("single answer"));
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("answer for uuid-irgat:irgat-c")
+        );
         assert_eq!(result.team_answer, None);
         let body = server.body("/v1/memory/read/sync");
         assert_eq!(body["end_user_id"], "uuid-irgat:irgat-c");
@@ -1335,6 +1495,185 @@ mod tests {
         let config: Config = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(config.auto_recall && config.auto_ingest);
         assert_eq!(config.recall_strategy, "quick");
-        assert!(!config.enable_rerank);
+        assert!(config.enable_rerank);
+        let off: Config = serde_json::from_str(r#"{"enableRerank":false}"#).unwrap();
+        assert!(!off.enable_rerank);
+    }
+
+    #[test]
+    fn a_flat_answer_is_only_ever_the_asked_users_own() {
+        // A server that ignores ids and answers flat: the team's reply must
+        // still land as team memory, never as "Your memory".
+        let server = mock(Box::new(|path, body| match path {
+            "/v1/end_user/create" => {
+                let other = body["other_id"].as_str().unwrap_or_default();
+                (
+                    200,
+                    json!({"code": 0, "data": {"end_user_id": format!("uuid-{other}")}}),
+                    Duration::ZERO,
+                )
+            }
+            _ => {
+                let id = body["end_user_id"].as_str().unwrap_or_default();
+                let answer = if id.ends_with("team") {
+                    "ripefy BGP is on AS 1234"
+                } else {
+                    "own disk is 80% full"
+                };
+                (
+                    200,
+                    json!({"code": 0, "data": {"answer": answer}}),
+                    Duration::ZERO,
+                )
+            }
+        }));
+        let result = recall_with(
+            &config(&server.url),
+            "k",
+            "irgat-flat",
+            "Flat",
+            "disk",
+            true,
+            None,
+            Some(5_000),
+            &no_saved,
+        )
+        .unwrap();
+        assert_eq!(result.answer.as_deref(), Some("own disk is 80% full"));
+        assert_eq!(
+            result.team_answer.as_deref(),
+            Some("ripefy BGP is on AS 1234")
+        );
+    }
+
+    #[test]
+    fn drops_non_answers_and_low_relevance_items() {
+        for empty in [
+            "",
+            "No relevant memory found.",
+            "I don’t have information about that.",
+            "I do not have any information on IBASE06.",
+            "There is no information about this in memory.",
+            "没有相关记忆",
+        ] {
+            assert!(non_answer(empty), "{empty}");
+        }
+        assert!(!non_answer("IBASE06 has a 2 TB disk, 80% used."));
+        let long = format!(
+            "{} I don't have information about the backup, though.",
+            "The disk on IBASE06 was replaced in March and runs ZFS. ".repeat(6)
+        );
+        assert!(!non_answer(&long));
+        let data = json!({
+            "answer": "No relevant memory found",
+            "intermediate_outputs": [
+                {"text": "keep", "score": 0.9},
+                {"text": "drop", "score": 0.1},
+                {"text": "drop rerank", "rerank_score": 0.2, "score": 0.9},
+                {"text": "no score"},
+                "plain string",
+            ],
+        });
+        let (answer, items) = parse_part(&data, "uuid-1");
+        assert_eq!(answer, None);
+        let texts: Vec<String> = items
+            .iter()
+            .map(|item| {
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| item.to_string(), str::to_string)
+            })
+            .collect();
+        assert_eq!(texts, vec!["keep", "no score", "\"plain string\""]);
+        // A reply keyed by the asked id is unwrapped.
+        let keyed = json!({"uuid-1": {"answer": "keyed answer"}});
+        assert_eq!(
+            parse_part(&keyed, "uuid-1").0.as_deref(),
+            Some("keyed answer")
+        );
+    }
+
+    #[test]
+    fn scrubs_prose_credentials_in_recalled_items() {
+        let mut result = MemoryBearRecallResult {
+            answer: Some("password: hunter2".into()),
+            team_answer: Some("parola = gizli123".into()),
+            items: vec![RecallItem {
+                source: "irgat",
+                value: json!({"text": "root şifre: s3cr3t!", "nested": ["api key: abcdef"]}),
+            }],
+            latency_ms: 0,
+        };
+        scrub_recall(&mut result, &no_saved);
+        assert_eq!(result.answer.as_deref(), Some("password: [REDACTED]"));
+        assert_eq!(result.team_answer.as_deref(), Some("parola = [REDACTED]"));
+        let item = result.items[0].value.to_string();
+        assert!(
+            !item.contains("s3cr3t") && !item.contains("abcdef"),
+            "{item}"
+        );
+        assert!(item.contains("[REDACTED]"), "{item}");
+    }
+
+    #[test]
+    fn the_end_user_cache_follows_the_key_and_heals_a_reset_server() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let reset = Arc::new(AtomicBool::new(false));
+        let created = Arc::new(AtomicUsize::new(0));
+        let (seen_reset, counter) = (reset.clone(), created.clone());
+        let server = mock(Box::new(move |path, body| match path {
+            "/v1/end_user/create" => {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                (
+                    200,
+                    json!({"code": 0, "data": {"end_user_id": format!("uuid-{n}")}}),
+                    Duration::ZERO,
+                )
+            }
+            _ if seen_reset.load(Ordering::SeqCst) && body["end_user_id"] == "uuid-1" => {
+                (404, json!({"msg": "end_user not found"}), Duration::ZERO)
+            }
+            _ => (
+                200,
+                json!({"code": 0, "data": {"answer": "ok"}}),
+                Duration::ZERO,
+            ),
+        }));
+        let recall = |key: &str| {
+            recall_with(
+                &config(&server.url),
+                key,
+                "irgat-cache",
+                "C",
+                "disk",
+                false,
+                None,
+                Some(5_000),
+                &no_saved,
+            )
+        };
+        recall("key-a").unwrap();
+        recall("key-a").unwrap();
+        assert_eq!(created.load(Ordering::SeqCst), 1);
+        // Another key is another workspace: its own end user.
+        recall("key-b").unwrap();
+        assert_eq!(created.load(Ordering::SeqCst), 2);
+        // The server forgot uuid-1: dropped, created again, retried once.
+        reset.store(true, Ordering::SeqCst);
+        assert_eq!(recall("key-a").unwrap().answer.as_deref(), Some("ok"));
+        assert_eq!(created.load(Ordering::SeqCst), 3);
+        recall("key-a").unwrap();
+        assert_eq!(created.load(Ordering::SeqCst), 3);
+        // A deleted Irgat leaves the cache under every key.
+        memory_bear_forget_irgat("irgat-cache".into()).unwrap();
+        recall("key-a").unwrap();
+        recall("key-b").unwrap();
+        assert_eq!(created.load(Ordering::SeqCst), 5);
+        assert!(memory_bear_forget_irgat("../x".into()).is_err());
+        assert!(missing_end_user("MemoryBear answered 404"));
+        assert!(missing_end_user(
+            "MemoryBear refused the request (4004): End user does not exist"
+        ));
+        assert!(!missing_end_user("MemoryBear did not answer in time"));
     }
 }

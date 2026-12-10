@@ -28,7 +28,10 @@ import {
   type TaskSessionState,
   type TaskWake,
 } from "../../features/irgats/model/irgatTasks";
-import { ingestIrgatTurn } from "../../features/irgats/model/memoryBear";
+import {
+  ingestIrgatTurn,
+  recallForIrgatTurn,
+} from "../../features/irgats/model/memoryBear";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
   holdAccountId,
@@ -160,7 +163,14 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       host.add(run);
       let outcome: ControlOutcome;
       try {
-        const prompt = `/operator ${taskWakePrompt(look, files, claim.task, claim.reason, now)}`;
+        // What this Irgat alone learned about the task's target; short timeout, never blocks.
+        const recall = await recallForIrgatTurn({
+          irgatId,
+          irgatName: look.name,
+          query: `${claim.task.title} ${claim.task.target ?? ""}`,
+        });
+        const wake = taskWakePrompt(look, files, claim.task, claim.reason, now);
+        const prompt = `/operator ${recall ? `${wake}\n\n${recall}` : wake}`;
         outcome = await watchRun(host, targetSessionId, source, run.id, () => host.run(run.id, prompt));
       } catch (error) {
         outcome = {
@@ -182,7 +192,8 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
         void ingestIrgatTurn({
           irgatId,
           irgatName: look.name,
-          sessionId: targetSessionId,
+          // Its own conversation, so the chat's history stays the chat's.
+          sessionId: `task:${claim.task.id}`,
           userText: "",
           assistantText: `Follow-up on my task "${claim.task.title}":\n${report}`,
         });

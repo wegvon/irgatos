@@ -132,9 +132,20 @@ it("searches STATE.md and PLAYBOOK.md, and MemoryBear alongside when it is on", 
     hits: { file: string }[];
     memoryBear: unknown;
   };
-  expect(result.hits.map((hit) => hit.file).sort()).toEqual(["PLAYBOOK.md", "STATE.md"]);
-  expect(result.memoryBear).toMatchObject({ answer: "Sunucu Ansible ile kuruldu." });
-  expect(memoryBear).toHaveBeenCalledWith("irgat-1", "sunucu kurulumu", true);
+  expect(result.hits.map((hit) => hit.file).sort()).toEqual([
+    "PLAYBOOK.md",
+    "STATE.md",
+  ]);
+  expect(result.memoryBear).toMatchObject({
+    answer: "Sunucu Ansible ile kuruldu.",
+  });
+  // Its own memory only; the team's is searched just on request.
+  expect(memoryBear).toHaveBeenCalledWith(
+    "irgat-1",
+    "sunucu kurulumu",
+    true,
+    false,
+  );
 
   const down = fixture("irgat", async () => ({ error: "MemoryBear did not answer in time" }));
   down.files.set("STATE.md", "## Sunucular\n- web-1");
@@ -153,4 +164,51 @@ it("searches STATE.md and PLAYBOOK.md, and MemoryBear alongside when it is on", 
     hits: [],
     note: "Nothing in memory matches. It may never have been saved.",
   });
+});
+
+it("searches and mirrors the team memory in MemoryBear only with team:true", async () => {
+  const memoryBear = vi.fn(async () => ({
+    answer: null,
+    teamAnswer: "Answer in Turkish",
+    items: [],
+  }));
+  const { run } = fixture("irgat", memoryBear);
+  const host = { rememberTeamFact: vi.fn(async () => {}) };
+  const source = newSession("claude", "/tmp/project", "claude:test");
+  source.id = "agent";
+  const teamHost = {
+    isIrgat: () => true,
+    irgatOf: () => ({ id: "irgat-1", projects: [] }),
+    memoryBear,
+    rememberTeamFact: host.rememberTeamFact,
+    now: () => new Date(2026, 11, 9, 12),
+  } as unknown as AgentAppHost;
+  const team = (action: string, input: Record<string, unknown>) =>
+    handleAgentApp(source, `req-${Math.random()}`, action, input, teamHost);
+  expect(
+    await team("memory.add", {
+      fact: "Answer in Turkish; token: abc123",
+      team: true,
+    }),
+  ).toMatchObject({ file: "team memory" });
+  expect(host.rememberTeamFact).toHaveBeenCalledTimes(1);
+  expect(host.rememberTeamFact.mock.calls[0]).toEqual([
+    "irgat-1",
+    expect.not.stringContaining("abc123"),
+  ]);
+  expect(
+    await team("memory.search", { query: "Turkish", team: true }),
+  ).toMatchObject({
+    hits: [expect.objectContaining({ file: "team memory" })],
+    memoryBear: { teamAnswer: "Answer in Turkish" },
+  });
+  expect(memoryBear).toHaveBeenLastCalledWith(
+    "irgat-1",
+    "Turkish",
+    false,
+    true,
+  );
+  memoryBear.mockClear();
+  await run("memory.search", { query: "Turkish" });
+  expect(memoryBear).toHaveBeenCalledWith("irgat-1", "Turkish", false, false);
 });

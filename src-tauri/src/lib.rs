@@ -596,6 +596,7 @@ pub fn run() {
             memory_bear::memory_bear_test,
             memory_bear::memory_bear_recall,
             memory_bear::memory_bear_ingest,
+            memory_bear::memory_bear_forget_irgat,
             semantic_index::semantic_index_settings,
             semantic_index::semantic_index_save_settings,
             semantic_index::semantic_index_status,

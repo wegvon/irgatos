@@ -2355,7 +2355,10 @@ export function submitSessionTurn(
           conversationId: groupSeat
             ? groupMemoryConversation(groupSeat.groupId)
             : sessionId,
-          userText: memoryQuery,
+          // Another Irgat's irgats.send is not the user speaking.
+          userText: options?.fromIrgat
+            ? `[Message from Irgat ${options.fromIrgat.name}]: ${memoryQuery}`
+            : memoryQuery,
         };
       const agentFiles = irgatRecord
         ? await loadIrgatFiles(irgatRecord.id).catch(() => undefined)
@@ -2720,7 +2723,13 @@ export function submitSessionTurn(
         if (finished && !isHiddenRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
         // Remembered in the background; the next turn never waits on it.
-        if (finished && memoryBearIrgat && controlOutcome.status === "completed")
+        // A newer turn already owns the transcript: its reply is not this prompt's.
+        if (
+          finished &&
+          memoryBearIrgat &&
+          controlOutcome.status === "completed" &&
+          turnGen.current.get(sessionId) === gen
+        )
           void ingestIrgatTurn({
             irgatId: memoryBearIrgat.id,
             irgatName: memoryBearIrgat.name,

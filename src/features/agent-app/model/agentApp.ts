@@ -280,11 +280,15 @@ export type AgentAppHost = {
     irgatId: string,
     query: string,
     deep: boolean,
+    /** Search the shared team memory instead of the Irgat's own. */
+    team?: boolean,
   ): Promise<
     | { answer: string | null; teamAnswer: string | null; items: unknown[] }
     | { error: string }
     | null
   >;
+  /** Mirrors a team memory fact into MemoryBear's shared memory; never throws. */
+  rememberTeamFact?(irgatId: string, fact: string): Promise<void>;
   readAgentFile(
     irgatId: string,
     path: AgentFilePath,
@@ -841,7 +845,8 @@ async function handleMemory(
         : {}),
     };
   };
-  if (input.team === true) return teamMemoryAction(action, input, irgatId, date, until);
+  if (input.team === true)
+    return teamMemoryAction(action, input, irgatId, date, until, host);
   switch (action) {
     case "memory.search": {
       const query =
@@ -871,12 +876,8 @@ async function handleMemory(
       // MemoryBear runs alongside the local search and never fails it. It
       // cannot filter by date, so a dated search stays local.
       const bear =
-        query.trim() && !since && host.memoryBear
-          ? host
-              .memoryBear(irgatId, query, input.deep === true)
-              .catch((error: unknown) => ({
-                error: error instanceof Error ? error.message : String(error),
-              }))
+        query.trim() && !since
+          ? searchBear(host, irgatId, query, input.deep === true, false)
           : Promise.resolve(null);
       const texts = await Promise.all(
         paths.map(async (file) => ({
@@ -887,28 +888,7 @@ async function handleMemory(
         })),
       );
       const hits = searchMemory(texts, query, { since });
-      const memoryBear = await bear;
-      const recalled =
-        !!memoryBear &&
-        !("error" in memoryBear) &&
-        !!(memoryBear.answer || memoryBear.teamAnswer || memoryBear.items.length);
-      return {
-        hits,
-        ...(memoryBear
-          ? {
-              memoryBear:
-                "error" in memoryBear
-                  ? {
-                      error: memoryBear.error,
-                      note: "MemoryBear could not be reached; these are local results only.",
-                    }
-                  : memoryBear,
-            }
-          : {}),
-        ...(hits.length || recalled
-          ? {}
-          : { note: "Nothing in memory matches. It may never have been saved." }),
-      };
+      return withBear(hits, await bear);
     }
     case "memory.read": {
       if (path !== "MEMORY.md") {
@@ -1028,13 +1008,59 @@ async function handleLiveFile(
   throw new Error(`Unknown app action: ${action}`);
 }
 
-/** The same memory actions on the team memory every Irgat reads. */
-function teamMemoryAction(
+type BearResult = Awaited<ReturnType<NonNullable<AgentAppHost["memoryBear"]>>>;
+
+/** MemoryBear's part of memory.search; an unreachable server is an error, not a throw. */
+function searchBear(
+  host: AgentAppHost,
+  irgatId: string,
+  query: string,
+  deep: boolean,
+  team: boolean,
+): Promise<BearResult> {
+  if (!host.memoryBear) return Promise.resolve(null);
+  return host
+    .memoryBear(irgatId, query, deep, team)
+    .catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+}
+
+function withBear<T>(hits: T[], memoryBear: BearResult) {
+  const recalled =
+    !!memoryBear &&
+    !("error" in memoryBear) &&
+    !!(memoryBear.answer || memoryBear.teamAnswer || memoryBear.items.length);
+  return {
+    hits,
+    ...(memoryBear
+      ? {
+          memoryBear:
+            "error" in memoryBear
+              ? {
+                  error: memoryBear.error,
+                  note: "MemoryBear could not be reached; these are local results only.",
+                }
+              : memoryBear,
+        }
+      : {}),
+    ...(hits.length || recalled
+      ? {}
+      : { note: "Nothing in memory matches. It may never have been saved." }),
+  };
+}
+
+/**
+ * The same memory actions on the team memory every Irgat reads. Search also
+ * asks MemoryBear's shared memory, and a new fact is mirrored there.
+ */
+async function teamMemoryAction(
   action: string,
   input: Record<string, unknown>,
   irgatId: string,
   date: string,
   until: string | undefined,
+  host: AgentAppHost,
 ) {
   const by = findIrgat(irgatId);
   const saver = by ? irgatLook(by).name : "an Irgat";
@@ -1045,15 +1071,31 @@ function teamMemoryAction(
     case "memory.read":
       return { file: "team memory", text };
     case "memory.search": {
-      const query = input.query === undefined ? "" : requiredString(input.query, "query", 500);
-      return { hits: searchMemory([{ file: "team memory", text }], query, {}) };
+      const query =
+        input.query === undefined
+          ? ""
+          : requiredString(input.query, "query", 500);
+      const bear = query.trim()
+        ? searchBear(host, irgatId, query, input.deep === true, true)
+        : Promise.resolve(null);
+      const hits = searchMemory([{ file: "team memory", text }], query, {});
+      return withBear(hits, await bear);
     }
     case "memory.add": {
       const line = entry();
       const next = addMemoryEntry(text, line);
       if (!next.added) return { file: "team memory", alreadyRemembered: true };
       saveTeamMemory(next.text);
-      return { file: "team memory", added: line, note: "Every Irgat reads this from its next turn." };
+      // Background and scrubbed by the backend; local team memory stays the source.
+      void host.rememberTeamFact?.(
+        irgatId,
+        redactSecrets(requiredString(input.fact, "fact")),
+      );
+      return {
+        file: "team memory",
+        added: line,
+        note: "Every Irgat reads this from its next turn.",
+      };
     }
     case "memory.replace": {
       const find = requiredString(input.find, "find", 2000);
