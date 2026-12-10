@@ -392,7 +392,16 @@ pub fn harness_spawn(
         thread::spawn(move || {
             let _ = child.wait();
         });
-        follow_kept(app, session_id, pid, files, 0, 0, stop);
+        follow_kept(
+            app,
+            session_id,
+            pid,
+            files,
+            0,
+            0,
+            stop,
+            output_coalesce(output_coalesce_ms),
+        );
         return Ok(pid);
     }
 

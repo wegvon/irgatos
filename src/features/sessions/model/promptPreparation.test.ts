@@ -31,6 +31,10 @@ vi.mock("../data/sessionReferenceDirectory", () => ({
 import { INTERACTIVE_QUESTION_RULES } from "./interactiveQuestion";
 
 import { preparePrompt } from "./promptPreparation";
+import {
+  markSilentAutoReview,
+  unmarkSilentAutoReview,
+} from "../../code-pipeline/model/silentAutoReview";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -57,6 +61,26 @@ beforeEach(() => {
 });
 
 describe("preparePrompt", () => {
+  it("sends a headless Auto Review's diff prompt without expanding mentions", async () => {
+    const diff = "Review this.\n@@ -1,2 +1,3 @@\n+ * @param cwd /review\n";
+    markSilentAutoReview("reviewer");
+    try {
+      await expect(
+        preparePrompt(diff, {
+          harness: "claude",
+          cwd: "/repo",
+          sessionId: "reviewer",
+        }),
+      ).resolves.toBe(diff + INTERACTIVE_QUESTION_RULES);
+    } finally {
+      unmarkSilentAutoReview("reviewer");
+    }
+    expect(mocks.warmNativeSkills).not.toHaveBeenCalled();
+    expect(mocks.applyFileMentionsToTurn).not.toHaveBeenCalled();
+    expect(mocks.applyNotesToTurn).not.toHaveBeenCalled();
+    expect(mocks.applySkillsToTurn).not.toHaveBeenCalled();
+    expect(mocks.applySessionReferencesToTurn).not.toHaveBeenCalled();
+  });
   it.each([
     "/workflow foo @README.md",
     "/Review_Code a:b",

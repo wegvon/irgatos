@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Auto Review no longer makes the app stutter.** A Claude reviewer now sends its output to the window about five times a second, as intended, instead of once per word, and its diff prompt is no longer scanned for `@file`, `/skill` and note mentions (which indexed the whole project on every review round).
+
 ## [2.0.0] - 2026-12-10
 
 ### Added

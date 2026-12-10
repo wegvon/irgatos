@@ -3,19 +3,22 @@ use super::*;
 pub(super) const KEPT_ENV: &str = "IRGAT_KEPT";
 
 /// Reads a kept agent's output and stderr for this app, and reports its exit
-/// once it ends. `stop` hands the agent on to a later app instead.
-pub(super) fn follow_kept(
-    app: AppHandle,
+/// once it ends. `stop` hands the agent on to a later app instead. `coalesce`
+/// is the spawn's output window: a headless Auto Review asks for a wider one.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn follow_kept<R: tauri::Runtime>(
+    app: AppHandle<R>,
     session_id: String,
     pid: u32,
     files: crate::kept::Files,
     out_from: u64,
     err_from: u64,
     stop: Arc<AtomicBool>,
+    coalesce: Duration,
 ) {
     let stdout_app = app.clone();
     let stdout_id = session_id.clone();
-    let (stdout_tx, stdout_drained) = spawn_output_batcher(OUTPUT_COALESCE, move |lines| {
+    let (stdout_tx, stdout_drained) = spawn_output_batcher(coalesce, move |lines| {
         let _ = stdout_app.emit(
             STDOUT_EVENT,
             HarnessLines {
@@ -182,6 +185,7 @@ pub fn harness_reattach(
         resume.out_from,
         err_from,
         stop,
+        OUTPUT_COALESCE,
     );
     Ok(KeptAttach {
         pid: resume.pid,

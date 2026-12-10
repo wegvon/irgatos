@@ -91,3 +91,57 @@ fn sse_events_split_on_blank_lines() {
     });
     assert_eq!(events, vec!["one".to_string(), "two\nlines".to_string()]);
 }
+
+/// A kept (macOS Claude) agent must honour the spawn's window too: a headless
+/// Auto Review reviewer asked for 200ms but used to stream at one hop per line.
+#[cfg(unix)]
+#[test]
+fn a_kept_agent_uses_the_requested_window() {
+    use tauri::Listener;
+
+    let dir = std::env::temp_dir().join(format!("irgat-kept-batch-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = crate::kept::Files { dir: dir.clone() };
+    std::fs::write(files.out(), "").unwrap();
+    std::fs::write(files.err(), "").unwrap();
+
+    let app = tauri::test::mock_app();
+    let emits = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let sink = emits.clone();
+    app.listen(STDOUT_EVENT, move |event| {
+        let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+        sink.lock()
+            .unwrap()
+            .push(payload["lines"].as_array().unwrap().len());
+    });
+
+    follow_kept(
+        app.handle().clone(),
+        "kept-batch".into(),
+        std::process::id(),
+        crate::kept::Files { dir: dir.clone() },
+        0,
+        0,
+        Arc::new(AtomicBool::new(false)),
+        output_coalesce(Some(200)),
+    );
+    // One token line every 20ms for ~300ms, like `--include-partial-messages`.
+    let mut out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(files.out())
+        .unwrap();
+    for i in 0..15 {
+        writeln!(out, "token {i}").unwrap();
+        out.flush().unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(files.exit(), "0").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while emits.lock().unwrap().iter().sum::<usize>() < 15 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let emits = emits.lock().unwrap();
+    assert_eq!(emits.iter().sum::<usize>(), 15);
+    assert!(emits.len() <= 4, "{} emits", emits.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
