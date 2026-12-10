@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Split the Azure DevOps backend (`azure_devops.rs`) into focused submodules under `azure_devops/` (HTTP, parsing, diffs, remotes, config); no behavior change.
 - Internal: split the 2,359-line `checkpoint.rs` into `store`, `diff`, `snapshot` and `tests` submodules with no behavior change.
+- **Internal: App.tsx slice 4.** About 1,000 lines of file, plan and artifact opening, history session actions (rename, pin, archive, delete, worktree removal), history loading and saving, Kanban card sessions, the sidebar's Irgat rail and Fleet row actions, Irgat Codex context migration and harness probing, Inbox/note/remote session starters and the add-to-chat listener moved out of `App.tsx` into hooks under `src/app/hooks/`, with unit tests for the extracted helpers. No change in behavior.
 
 ## [2.5.0] - 2026-12-10
 
