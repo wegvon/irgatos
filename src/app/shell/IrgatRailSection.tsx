@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
   ColumnInsert,
@@ -15,6 +16,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   UserGroup,
 } from "../../shared/ui/icons";
@@ -93,6 +95,8 @@ export type IrgatRailProps = {
   /** Starts a new chat under the Irgat next to the one open, in its own pane. */
   onCreateChatBeside?: (irgatId: string) => void;
   onDeleteChat?: (irgatId: string, sessionId: string) => void;
+  /** Moves a child chat to its Irgat's archived list, or back. */
+  onArchiveChat?: (irgatId: string, sessionId: string, archived: boolean) => void;
   onDelete: (irgatId: string) => void;
   /** Whether the intro may show now, when there is no Irgat yet. */
   introAvailable?: boolean;
@@ -170,6 +174,7 @@ export function IrgatRailSection({
   onCreateChat,
   onCreateChatBeside,
   onDeleteChat,
+  onArchiveChat,
   onDelete,
   introAvailable = false,
   groups,
@@ -190,6 +195,7 @@ export function IrgatRailSection({
     anchor: PopoverAnchor;
   }>();
   const [renamingChat, setRenamingChat] = useState<string>();
+  const [archivedOpen, setArchivedOpen] = useState<string>();
   const [background, setBackground] = useState<string>();
   const backgroundIrgat = background ? findIrgat(background) : undefined;
   const [newGroup, setNewGroup] = useState(false);
@@ -408,6 +414,7 @@ export function IrgatRailSection({
                     const state = chatStates?.get(id) ?? "idle";
                     const stateLabel = CHAT_STATE_LABEL[state];
                     const hasMenu = !!(
+                      onArchiveChat ||
                       onDeleteChat ||
                       onRenameChat ||
                       onOpenChatBeside
@@ -514,6 +521,21 @@ export function IrgatRailSection({
                       </div>
                     );
                   })}
+                  {onArchiveChat && irgat.archivedChildSessionIds?.length ? (
+                    <ArchivedChats
+                      irgatId={irgat.id}
+                      ids={irgat.archivedChildSessionIds}
+                      open={archivedOpen === irgat.id}
+                      onToggle={() =>
+                        setArchivedOpen((current) =>
+                          current === irgat.id ? undefined : irgat.id,
+                        )
+                      }
+                      titles={chatTitles}
+                      onOpen={onOpenChat}
+                      onRestore={(id) => onArchiveChat(irgat.id, id, false)}
+                    />
+                  ) : null}
                   <div className="group/chat relative flex items-center">
                     <button
                       type="button"
@@ -584,7 +606,8 @@ export function IrgatRailSection({
           onClose={() => setBackground(undefined)}
         />
       ) : null}
-      {chatMenu && (onDeleteChat || onRenameChat || onOpenChatBeside) ? (
+      {chatMenu &&
+      (onArchiveChat || onDeleteChat || onRenameChat || onOpenChatBeside) ? (
         <Popover
           anchor={chatMenu.anchor}
           side="right"
@@ -621,6 +644,19 @@ export function IrgatRailSection({
               <Pencil className="size-3.5" /> Rename
             </button>
           ) : null}
+          {onArchiveChat ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setChatMenu(undefined);
+                onArchiveChat(chatMenu.irgatId, chatMenu.sessionId, true);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-content/8"
+            >
+              <Archive className="size-3.5" /> Archive
+            </button>
+          ) : null}
           {onDeleteChat ? (
             <button
               type="button"
@@ -636,6 +672,71 @@ export function IrgatRailSection({
           ) : null}
         </Popover>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Finished chats, folded away under the Irgat's list: one quiet line that
+ * opens to show each, with a click to open it and one to put it back.
+ */
+export function ArchivedChats({
+  irgatId,
+  ids,
+  open,
+  onToggle,
+  titles,
+  onOpen,
+  onRestore,
+}: {
+  irgatId: string;
+  ids: readonly string[];
+  open: boolean;
+  onToggle: () => void;
+  titles?: ReadonlyMap<string, string>;
+  onOpen?: (irgatId: string, sessionId: string) => void;
+  onRestore: (sessionId: string) => void;
+}) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <div data-irgat-archived={irgatId}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-content/40 hover:bg-content/8 hover:text-content"
+      >
+        <Chevron className="size-3" /> Archived ({ids.length})
+      </button>
+      {open
+        ? ids.map((id) => {
+            const title = titles?.get(id) || "Archived chat";
+            return (
+              <div
+                key={id}
+                data-irgat-archived-chat={id}
+                className="group/chat relative flex items-center"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpen?.(irgatId, id)}
+                  className="flex h-7 w-full items-center rounded-md px-2 pr-7 text-left text-xs text-content/45 hover:bg-content/8 hover:text-content"
+                >
+                  <span className="min-w-0 flex-1 truncate">{title}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Restore ${title}`}
+                  title="Restore"
+                  onClick={() => onRestore(id)}
+                  className="absolute right-1 grid size-5 place-items-center rounded text-content/55 hover:bg-content/8 hover:text-content"
+                >
+                  <RotateCcw className="size-3.5" />
+                </button>
+              </div>
+            );
+          })
+        : null}
     </div>
   );
 }

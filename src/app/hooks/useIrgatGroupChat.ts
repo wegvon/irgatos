@@ -5,7 +5,10 @@ import {
   type Attachment,
   type Session,
 } from "../../features/sessions/model/session";
-import { findIrgat } from "../../features/irgats/model/irgat";
+import {
+  findIrgat,
+  resolveIrgatChoice,
+} from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import {
   markGroupSeat,
@@ -48,19 +51,22 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
   return {
     openSeat: async (irgatId, title, room) => {
       const own = await host.memberSession(irgatId);
-      if (!own || !findIrgat(irgatId)) return undefined;
+      const irgat = findIrgat(irgatId);
+      if (!own || !irgat) return undefined;
+      // Its own default model, else its main chat's.
+      const choice = resolveIrgatChoice(irgat, own);
       const seat: Session = {
         ...newSession(
-          own.harness,
+          choice.harness,
           own.cwd,
-          own.model,
-          own.runtimeMode,
-          own.modelSettings,
+          choice.model,
+          choice.runtimeMode,
+          choice.modelSettings,
         ),
         title,
         ephemeral: true,
-        ...(own.providerAccountId
-          ? { providerAccountId: own.providerAccountId }
+        ...(choice.providerAccountId
+          ? { providerAccountId: choice.providerAccountId }
           : {}),
       };
       markGroupSeat(seat.id, { ...room, irgatId });

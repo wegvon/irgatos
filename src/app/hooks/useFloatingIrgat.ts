@@ -17,6 +17,13 @@ import {
   type FloatingIrgatHost,
   type FloatingIrgatRequest,
 } from "../../features/irgats/model/floatingIrgat";
+import { pressingIrgatSessionId } from "../../features/irgats/model/irgatThreads";
+
+/** The Irgat chat the floating window shows: the one that needs it most. */
+function shownSessionId(irgatId: string, sessions: readonly Session[]) {
+  const irgat = findIrgat(irgatId);
+  return irgat ? pressingIrgatSessionId(irgat, sessions) : undefined;
+}
 
 type Host = Omit<FloatingIrgatHost, "create"> & {
   /** Add a Irgat to the roster and return its id. */
@@ -45,7 +52,7 @@ export function useFloatingIrgat(
     let unlisten: (() => void) | undefined;
     const lastSessions = new Map<string, Session>();
     const publishSession = (irgatId: string, fallback?: Session) => {
-      const sessionId = findIrgat(irgatId)?.sessionId;
+      const sessionId = shownSessionId(irgatId, current.current.sessions);
       const session =
         current.current.sessions.find((s) => s.id === sessionId) ?? fallback;
       if (!session) return;
@@ -63,8 +70,9 @@ export function useFloatingIrgat(
           lastSessions.delete(irgatId);
           continue;
         }
+        const sessionId = shownSessionId(irgatId, current.current.sessions);
         const session = current.current.sessions.find(
-          (s) => s.id === irgat.sessionId,
+          (s) => s.id === sessionId,
         );
         if (session && session !== lastSessions.get(irgatId)) {
           publishSession(irgatId);
@@ -86,7 +94,7 @@ export function useFloatingIrgat(
             try {
               const session = await deliverFloatingIrgatRequest(
                 request,
-                { ...current.current.host, create },
+                { ...current.current.host, open: openShown, create },
                 () =>
                   disposed
                     ? Promise.resolve(false)
@@ -105,6 +113,16 @@ export function useFloatingIrgat(
       } finally {
         draining = false;
       }
+    };
+    // Actions go to the chat it shows; its main chat when none is loaded.
+    const openShown = async (irgatId: string) => {
+      const irgat = findIrgat(irgatId);
+      const shown = shownSessionId(irgatId, current.current.sessions);
+      const loaded =
+        shown && shown !== irgat?.sessionId
+          ? current.current.sessions.find((s) => s.id === shown)
+          : undefined;
+      return loaded ?? current.current.host.open(irgatId);
     };
     const roster = () => {
       const irgats = floatingIrgatRoster(

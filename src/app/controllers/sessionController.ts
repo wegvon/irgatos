@@ -269,8 +269,10 @@ import {
   recordGoalContext,
 } from "../../features/goals/model/goalContext";
 import { shouldGenerateSessionTitle } from "../../features/sessions/model/sessionTitle";
+import { siblingThreadsContext } from "../../features/irgats/model/irgatThreads";
 import {
   providerAccountExists,
+  providerAccountLabel,
   selectedProviderAccountId,
   supportsProviderAccounts,
   DEFAULT_PROVIDER_ACCOUNT_ID,
@@ -2360,6 +2362,16 @@ export function submitSessionTurn(
         const outside = outsideActionsContextFor(sessionId);
         if (outside) appContext.push(outside);
       }
+      // What its other chats just did, so it is never a blind clone of them.
+      if (irgatRecord && !rawCommand && !proposalDraft && !options?.internal) {
+        const threads = siblingThreadsContext(
+          irgatRecord,
+          sessionId,
+          sessionsRef.current,
+          Date.now(),
+        );
+        if (threads) appContext.push(threads);
+      }
       if (
         agentFiles &&
         agentLook &&
@@ -4385,6 +4397,11 @@ export function selectProviderAccount(
           owner.id,
           current,
           (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+          {
+            // "Coolify (Work)", not "Coolify (Home) (Work)" on a second switch.
+            title: `${current.title.replace(/\s*\([^()]*\)$/, "")} (${providerAccountLabel(provider, accountId)})`,
+            keepParentModel: true,
+          },
         )
       : newSession(
           current.harness,
