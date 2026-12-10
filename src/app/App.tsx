@@ -61,7 +61,6 @@ import {
   useSessionStatusSets,
 } from "./hooks/useSessionStatus";
 import { useActiveProvider, useUsageSession } from "./hooks/useProviderSignIn";
-import { workspaceChatTarget } from "./model/chatTarget";
 import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
 import { submitWithSettlement } from "./model/managedSubmission";
 import type { SubmissionAcceptance } from "./model/submissionAcceptance";
@@ -94,26 +93,18 @@ import {
 } from "react";
 import { useStableValue } from "../shared/hooks/useStableValue";
 import { Sidebar } from "./shell/Sidebar";
-import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
-import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
-import { WhatsNewDialog } from "./shell/WhatsNewDialog";
-import { UpdateDialog } from "./shell/UpdateDialog";
-import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
-import { TitleBar, type Tab as TitleTab } from "./shell/TitleBar";
+import { type Tab as TitleTab } from "./shell/TitleBar";
 import {
   irgatSpawnedSessions,
 } from "../features/irgats/model/irgatSpawnedSessions";
 import { MenuBar } from "./shell/MenuBar";
-import { FilePicker } from "../features/files/ui/FilePicker";
 import {
-  DeleteSessionDialog,
   type SessionDeleteChoice,
 } from "../features/sessions/ui/DeleteSessionDialog";
 import {
   type WorktreeFocus,
   useWorktreeFocus,
 } from "../features/source-control/model/worktreeFocus";
-import { UsageFooter } from "./shell/UsageFooter";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import { useKanbanSessions } from "../features/kanban/hooks/useKanbanSessions";
@@ -141,14 +132,6 @@ import {
   MOD,
   SHIFT,
 } from "../platform/tauri/platform";
-import {
-  applyUiScale,
-  loadUiScale,
-  saveUiScale,
-  UI_SCALE_DEFAULT,
-  zoomInUiScale,
-  zoomOutUiScale,
-} from "../features/settings/model/uiScale";
 import {
   homeDir,
 } from "../platform/tauri/fs";
@@ -230,7 +213,6 @@ import {
 import {
   lastProjectPath,
   loadRecents,
-  isLocalProject,
   isRemoteProjectPath,
   looksLikeProject,
   normalizeProjectPath,
@@ -244,7 +226,38 @@ import {
 } from "../features/workspace/model/workspaceTabGroups";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
 import { pinnedTabWorkspace } from "./hooks/pinnedTabWorkspace";
-import { ChatInPanelNotice, DockedElsewhereNotice } from "./ui/ChatPlacementNotices";
+import {
+  WorkspaceMainArea,
+  type WorkspaceMainAreaProps,
+} from "./ui/WorkspaceMainArea";
+import {
+  WorkspaceOverlays,
+  type WorkspaceOverlaysProps,
+} from "./ui/WorkspaceOverlays";
+import {
+  WorkspaceFooter,
+  type WorkspaceFooterProps,
+} from "./ui/WorkspaceFooter";
+import {
+  FreeChatPage,
+  type FreeChatPageProps,
+} from "./ui/FreeChatPage";
+import {
+  WorkspaceTitleBar,
+  type WorkspaceTitleBarProps,
+} from "./ui/WorkspaceTitleBar";
+import {
+  renderDockedSurface,
+  type DockedSurfaceContext,
+  type FreeChatListProps,
+} from "./ui/dockedSurface";
+import { resetUiZoom, zoomUiIn, zoomUiOut } from "./ui/uiZoom";
+import {
+  answerHabitApproval,
+  renderSurfaceView,
+  type SurfaceViewDeps,
+  type SurfaceViewKind,
+} from "./ui/surfaceViews";
 import { useGoalSync } from "../features/goals/model/useGoalSync";
 import { linkSessionToGoal } from "../features/goals/model/goalStore";
 import type { Goal } from "../features/goals/model/goals";
@@ -289,8 +302,6 @@ import {
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
-import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
-import { InboxResurfaceNotices } from "../features/inbox/ui/InboxResurfaceNotices";
 import {
   cancelCheckCommand,
   createCompletionGateController,
@@ -342,7 +353,6 @@ import {
   irgatMailAccess,
   irgatsSnapshot,
   irgatsView,
-  irgatState,
   removeIrgat,
   saveOpenIrgat,
   subscribeIrgats,
@@ -364,7 +374,6 @@ import {
 } from "./hooks/sidebarSessionRows";
 import { mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { useIrgatApprovalRules } from "./hooks/useIrgatApprovalRules";
-import { decideHabitApproval } from "../features/irgats/model/habitApprovals";
 import {
   useIrgatGroupChat,
   useIrgatGroupWatch,
@@ -383,7 +392,6 @@ import {
   removeIrgatGroup,
 } from "../features/irgats/model/irgatGroups";
 import { groupSeatOf } from "../features/irgats/model/irgatGroupSeats";
-import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
 import {
   isHiddenRun,
@@ -409,7 +417,6 @@ import {
 import {
   ArtifactHostContext,
 } from "../features/artifacts/ui/artifactContext";
-import { RedlineReviewBadge } from "../features/redline/ui/RedlineReviewBadge";
 import {
   listAutomations,
 } from "../features/automations/model/automations";
@@ -425,25 +432,16 @@ import {
   turnUserRequest,
 } from "../features/sessions/model/secondOpinion";
 
-import { PaneTree } from "../features/workspace/ui/PaneTree";
 import { SessionPane } from "../features/sessions/ui/SessionPane";
 import { SessionSurface } from "../features/sessions/ui/SessionSurface";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
-import { DockHostSlot } from "../features/terminal/ui/DockHostSlot";
 import {
-  SearchView,
   SettingsView,
   InboxView,
   LinkedWorkItemPanel,
-  BrowserPanel,
   NotesView,
   AutomationsView,
-  KanbanView,
   FleetView,
-  FeedView,
-  MailView,
-  IdeasView,
-  FreeChatView,
 } from "./lazySurfaces";
 import {
   SurfaceDockFrame,
@@ -451,12 +449,7 @@ import {
 import {
   chatDockItem,
   dockKindsFromKey,
-  dockedChatId,
-  dockedIrgatId,
-  dockedProjectPath,
-  setDockedProjectChat,
   useDockedProjectChats,
-  revealDockedSurface,
   undockSurfaceNow,
   useDockedKindsKey,
 } from "../features/workspace/model/surfaceDock";
@@ -489,7 +482,6 @@ import {
   remoteProjectFor,
 } from "../features/connections/model/remoteProjects";
 import type { HostSession } from "../features/connections/model/protocol";
-import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
 import {
   syncMailAccess,
@@ -569,8 +561,6 @@ import {
   repairSessionChecks,
 } from "./controllers/sessionController";
 import {
-  NO_TITLE_TABS,
-  NO_USAGE_PROVIDERS,
   titleTabsEqual,
   selectedChangePath,
   selectedChangeKind,
@@ -5106,65 +5096,117 @@ function Workspace({
   const compactTitleNavigation =
     IS_MAC && compactRailActive && !chromeSurfaceOpen;
   const compactTitleBar = compactTitleNavigation && !irgatCovers;
-  const workspaceTitleBar = (
-    <TitleBar
-      // A Irgat in full view stands apart from the project's tabs.
-      tabs={irgatCovers ? NO_TITLE_TABS : titleTabs}
-      irgat={
-        irgatCovers && irgatViewIrgat && irgatViewSession
-          ? { look: irgatLook(irgatViewIrgat), state: irgatState(irgatViewSession) }
-          : undefined
-      }
-      onToggleIrgatOverview={
-        irgatCovers && irgatViewIrgat
-          ? () => {
-              setIrgatActivity(null);
-                      setIrgatOverviewOpen(!irgatOverviewShown);
-            }
-          : undefined
-      }
-      irgatOverviewOpen={irgatOverviewShown}
-      onNewIrgatChatBeside={
-        irgatCovers && irgatViewIrgat ? onNewChatBeside : undefined
-      }
-      onResetIrgatConversation={
-        irgatCovers && irgatViewIrgat && irgatViewSession
-          ? () => onResetIrgat(irgatViewSession.id)
-          : undefined
-      }
-      hideWindowControls={irgatCovers && irgatSidebarOpen && !!irgatOverviewPanel}
-      activeId={irgatViewSession ? "" : activeTabId}
-      cwd={sidebarCwd}
-      projectRailOpen={projectRailOpen}
-      sessionSidebarOpen={sessionSidebarOpen}
-      compactRail={compactTitleNavigation}
-      canGoBack={!!irgatViewId || tabVisitNav.canBack}
-      canGoForward={tabVisitNav.canForward}
-      onGoBack={onRailBack}
-      onGoForward={onRailForward}
-      onToggleSidebar={onToggleSidebar}
-      onToggleSessionSidebar={onToggleSessionSidebar}
-      onSelect={activateTab}
-      onNewTerminal={onNewTerminal}
-      onOpenSettings={onOpenSettings}
-      onOpenInbox={onOpenInbox}
-      onOpenNotes={notesEnabled ? onOpenNotes : undefined}
-      onClose={onCloseTitleTab}
-      onCloseMany={onCloseTabs}
-      onArchiveTab={onArchiveTitleTab}
-      onDeleteTab={onDeleteTitleTab}
-      onReorder={onReorderTabs}
-      onPlaceOnPane={onPlaceTabOnPane}
-      onPinFile={onPinFile}
-      recents={recents}
-      onSelectProject={onSelectProject}
-      reviewBadge={
-        activeReviewScope ? (
-          <RedlineReviewBadge scope={activeReviewScope} />
-        ) : undefined
-      }
-    />
-  );
+  const surfaceViews: SurfaceViewDeps = {
+    gitCwd, sidebarCwd, projectCwd, boardCwd, recents, projectHistory, sessions,
+    searchViewFocusToken, onOpenFile, requestTranscriptJump, onSelectHistorySession,
+    onSelectProject, onStartInboxItem, onAskInboxItem, onRestartInboxAsk, setInboxAskPortal,
+    inboxRelatedSessions, repairSessions, onRepairChecks, onOpenInboxSession,
+    onOpenInboxIntegrations, noteChatTargets, launchAutomation, onOpenAutomationSession,
+    kanbanFocus, freeChatDir, kanbanLiveSessions: kanbanSessions.live, promptableSessions,
+    onApproval, onShowTerminal, onStartCardSession, onSendToCardSession, onAskMainIrgat,
+    onRunCardWithIrgat, fleetSessions, unseenFinishedIds, interruptedSessionIds, fleetActions,
+    onOpenFleetSession, pipelineProjectPaths, openSettings, onOpenMailDraft, onRetryAgent,
+    onNewGoalChat, onOpenGoalChanges, orchestrationRuns, onUsageLimitResume,
+    onResumeInterrupted, onUsageLimitResumeAtReset, fleetGoalFocus, onQuestionReply,
+    onQuestionInteraction, habitApprovals, onFeedAskIrgat, describeMailChat, onLoadMailChat,
+    onAskMail, onOpenMailChat, mailOpenTarget, onResearchIdea,
+  };
+  // A workspace page drawn full-size, unless it is docked in a panel.
+  const pageView = (kind: SurfaceViewKind, open: boolean, onClose: () => void) =>
+    open && !dockedSurfaces.has(kind)
+      ? renderSurfaceView(kind, surfaceViews, {
+          besideRail: projectRailOpen || compactProjectRail,
+          compactRail: compactRailActive,
+          onToggleSidebar,
+          onClose,
+        })
+      : null;
+  const freeChatListProps: FreeChatListProps = {
+    rows: freeChatList,
+    loading: freeChatLoad.loading,
+    error: freeChatLoad.error,
+    onRetry: () => void refreshFreeChats(),
+    boardIds: kanbanSessions.linkedIds,
+    shortcut: NEW_CHAT_SHORTCUT,
+    onNewChat: () => void onNewChat(),
+    onShowList: () => setFreeChatId(undefined),
+    onRename: (id, title) => void onRenameFreeChat(id, title),
+    onPin: (id, pinned) => void onPinFreeChat(id, pinned),
+    onDelete: (id) => void onDeleteFreeChat(id),
+    onBoard: (id) => void onFreeChatBoard(id),
+    onOpenInPanel: onOpenChatInPanel,
+  };
+  const mainArea: WorkspaceMainAreaProps = {
+    dockGridRef, workspaceDocks, dockPath, projectTerminalFocused, focusProjectTerminal,
+    onHideProjectTerminal, onProjectTerminalSide, paintDockSize, commitDockSize,
+    onNewTerminal, onSelectProjectTerminal, onCloseProjectTerminal,
+    onCloseOtherProjectTerminals, onReorderProjectTerminals, onTerminalMetaChange, tabs,
+    activeTabId, irgatCovers, sessionPaneProps, inboxViewOpen, sessions, dirtyFiles,
+    fileErrorCounts, irgatViewId, active, composerFocused, composerFocusToken,
+    onSelectFileSurface, onCloseFile, onCloseOtherFiles, onPinFile, onReorderFiles,
+    onFileDirtyChange, onFileErrorCountChange, transcriptPool, onRatio, editorNavigation,
+    onUpdatePlan, onMovePane, onDetachPane, withSidePanes, irgatShownSessionActive,
+    sidePaneFocusId, onShowIrgatActivity, onOpenIrgatArtifact, onOpenIrgatDiff,
+    onCommitIrgatChanges, selectedIrgatActivity, onOpenIrgatSession, irgatLaunchedSessions,
+    shownIrgatSessionId, openIrgatGroupId, irgatGroups, openIrgatGroupSeat, onApproval,
+    onQuestionReply, onQuestionInteraction, onOpenFile, onOpenIrgat, linkedWorkItemPanels,
+    repairSessions, onRepairChecks, closeLinkedWorkItemPanel, onOpenInboxSession, recents,
+    chromeSurfaceOpen, activeLinkedWorkItemPanel, browserMounted, chatViewOpen, browserHost,
+    browserShown, setBrowserOpen, browserRequest, browserAgentName,
+  };
+  const overlays: WorkspaceOverlaysProps = {
+    filePickerOpen, filePickerResetToken, filesCwd, openFilePaths, filePickerInitialQuery,
+    onOpenFile, actions, setFilePickerOpen, sessionDeleteDialog, setSessionDeleteDialog,
+    reminderNoticesHeight, onOpenInbox, setInboxResurfaceHeight, inboxResurfaceHeight,
+    setHarnessUpdateHeight, hiddenApprovalToasts, harnessUpdateHeight,
+    onOpenApprovalSession, onApproval, onOpenFleet, sessionReminders, openSettings,
+    setReminderNoticesHeight, whatsNewVersion, setWhatsNewVersion, onOpenWhatsNew,
+    remoteProjectDialogOpen, setRemoteProjectDialogOpen, onSelectProject,
+    providerSignInRequest, setProviderSignInRequest,
+  };
+  const footer: WorkspaceFooterProps = {
+    chromeSurfaceOpen, irgatCovers, irgatViewSession, viewTerminalFooterProps, browserOpen,
+    onToggleBrowser, usageProviders, usageSession, active, projectCwd,
+    onSelectProviderAccount, openSettings, runningTerminals, runningTerminalOpen,
+    onToggleRunningTerminal, onNewTerminal, onShowProjectTerminal, currentProjectDock,
+  };
+  const freeChatInPanel = !!freeChat && dockedSurfaces.has(chatDockItem(freeChat.id));
+  const freeChatPage: FreeChatPageProps = {
+    freeChatListProps, freeChatId, freeChat, freeChatInPanel, withSidePanes,
+    sessionPaneProps, projectTerminalFocused, sidePaneFocusId, composerFocused,
+    composerFocusToken, usageProviders, freeChatUsage, onSelectProviderAccount,
+    openSettings, viewTerminalFooterProps, browserOpen, onToggleBrowser, browserMounted,
+    browserHost, currentViewDock, currentProjectDock, chatDockHost, projectRailOpen,
+    compactProjectRail, compactRailActive, setChatViewOpen, onToggleSidebar, openFreeChat,
+    onOpenBeside, onNewChatBeside,
+  };
+  const titleBar: WorkspaceTitleBarProps = {
+    irgatCovers, titleTabs, irgatViewIrgat, irgatViewSession, setIrgatActivity,
+    setIrgatOverviewOpen, irgatOverviewShown, onNewChatBeside, onResetIrgat,
+    irgatSidebarOpen, irgatOverviewPanel, activeTabId, sidebarCwd, projectRailOpen,
+    sessionSidebarOpen, compactTitleNavigation, irgatViewId, tabVisitNav, onRailBack,
+    onRailForward, onToggleSidebar, onToggleSessionSidebar, activateTab, onNewTerminal,
+    onOpenSettings, onOpenInbox, notesEnabled, onOpenNotes, onCloseTitleTab, onCloseTabs,
+    onArchiveTitleTab, onDeleteTitleTab, onReorderTabs, onPlaceTabOnPane, onPinFile,
+    recents, onSelectProject, activeReviewScope,
+  };
+  const dockedSurfaceContext: DockedSurfaceContext = {
+    sessions,
+    sessionPaneProps,
+    composerFocusToken,
+    pageOpen: chromeSurfaceOpen,
+    irgatViewId,
+    activeLayout: activeTab?.layout,
+    dockedProjectChats,
+    notesEnabled,
+    views: surfaceViews,
+    freeChat,
+    freeChatId,
+    freeChatInPanel,
+    freeChatList: freeChatListProps,
+    setFreeChatId,
+  };
+  const workspaceTitleBar = <WorkspaceTitleBar {...titleBar} />;
 
   return (
     <ArtifactHostContext.Provider value={artifactHost}>
@@ -5228,21 +5270,7 @@ function Workspace({
               onOpenTerminal={onOpenTerminal}
               onFileMoved={onFileMoved}
               onFileDeleted={onFileDeleted}
-              canGoBack={
-                !!irgatViewId ||
-                tabVisitNav.canBack ||
-                searchViewOpen ||
-                settingsOpen ||
-                inboxViewOpen ||
-                notesViewOpen ||
-                automationsViewOpen ||
-                kanbanViewOpen ||
-                fleetViewOpen ||
-                mailViewOpen ||
-                ideasViewOpen ||
-                feedViewOpen ||
-                chatViewOpen
-              }
+              canGoBack={!!irgatViewId || tabVisitNav.canBack || chromeSurfaceOpen}
               canGoForward={tabVisitNav.canForward}
               onGoBack={onRailBack}
               onGoForward={onRailForward}
@@ -5297,10 +5325,7 @@ function Workspace({
                   onQuestionReply={onQuestionReply}
                   onQuestionInteraction={onQuestionInteraction}
                   habitApprovals={habitApprovals}
-                  onHabitApproval={(entry, decision) =>
-                    void decideHabitApproval(entry.irgatId, entry.habit.id, decision)
-                      .catch((error) => console.warn("Could not answer the habit", error))
-                  }
+                  onHabitApproval={answerHabitApproval}
                 />
               }
               onOpenFleet={openSurface.fleet}
@@ -5364,346 +5389,9 @@ function Workspace({
               onExpand={onExpandDockedSurface}
               labelFor={dockedChatLabel}
               leadingInset={!(projectRailOpen || compactProjectRail)}
-              render={(kind, dockFocused) => {
-                // A chat already in front in the main area is not drawn a
-                // second time in a panel.
-                const pageOpen =
-                  searchViewOpen ||
-                  settingsOpen ||
-                  inboxViewOpen ||
-                  notesViewOpen ||
-                  automationsViewOpen ||
-                  kanbanViewOpen ||
-                  fleetViewOpen ||
-                  mailViewOpen ||
-                  ideasViewOpen ||
-                  feedViewOpen ||
-                  chatViewOpen;
-                const inMainArea = (sessionId: string) =>
-                  !pageOpen &&
-                  (irgatViewId
-                    ? irgatViewId === sessionId
-                    : !!activeTab &&
-                      leafIds(activeTab.layout).includes(sessionId));
-                const dockedPane = (session: Session) =>
-                  inMainArea(session.id) ? (
-                    <DockedElsewhereNotice />
-                  ) : (
-                    <SessionPane
-                      {...sessionPaneProps}
-                      key={session.id}
-                      session={session}
-                      visible
-                      focused={dockFocused}
-                      inSplit={false}
-                      addToChatTarget={false}
-                      composerFocused={dockFocused}
-                      composerFocusToken={composerFocusToken}
-                      onSecondOpinion={undefined}
-                      onHandoff={undefined}
-                    />
-                  );
-                const loading = (
-                  <div className="grid flex-1 place-items-center text-[12px] text-content/45">
-                    Loading chat…
-                  </div>
-                );
-                const panelIrgatId = dockedIrgatId(kind);
-                if (panelIrgatId) {
-                  const sessionId = findIrgat(panelIrgatId)?.sessionId;
-                  const irgatSession = sessionId
-                    ? sessions.find((session) => session.id === sessionId)
-                    : undefined;
-                  return irgatSession ? dockedPane(irgatSession) : loading;
-                }
-                const panelProject = dockedProjectPath(kind);
-                if (panelProject) {
-                  const choices = sessions.filter(
-                    (session) =>
-                      sameProjectPath(session.cwd, panelProject) &&
-                      !session.inboxAsk &&
-                      !session.ephemeral &&
-                      !isIrgatSession(session.id) &&
-                      !isFreeChatSession(session),
-                  );
-                  const chosen =
-                    choices.find(
-                      (session) =>
-                        session.id === dockedProjectChats[panelProject],
-                    ) ??
-                    choices.find((session) => session.busy) ??
-                    choices[choices.length - 1];
-                  return (
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                      {choices.length > 1 ? (
-                        <div className="flex h-8 shrink-0 items-center gap-2 border-b border-stroke px-2">
-                          <select
-                            aria-label="Chat shown in this panel"
-                            value={chosen?.id ?? ""}
-                            onChange={(event) =>
-                              setDockedProjectChat(
-                                panelProject,
-                                event.target.value,
-                              )
-                            }
-                            className="min-w-0 flex-1 truncate rounded bg-transparent text-[12px] text-content/80 outline-none hover:bg-content/5"
-                          >
-                            {choices.map((session) => (
-                              <option key={session.id} value={session.id}>
-                                {(session.busy ? "● " : "") +
-                                  sessionDisplayTitle(
-                                    session.title,
-                                    session.harness,
-                                  )}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : null}
-                      {chosen ? (
-                        dockedPane(chosen)
-                      ) : (
-                        <div className="grid flex-1 place-items-center p-6 text-center text-[12px] text-content/50">
-                          No open chats in this project yet. Open one from the
-                          sidebar and it shows here.
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-                const panelChatId = dockedChatId(kind);
-                if (panelChatId) {
-                  const chat = sessions.find(
-                    (session) => session.id === panelChatId,
-                  );
-                  if (chat && !isFreeChatSession(chat)) return dockedPane(chat);
-                  return chat ? (
-                    <SessionPane
-                      {...sessionPaneProps}
-                      key={chat.id}
-                      session={chat}
-                      visible
-                      focused={dockFocused}
-                      inSplit={false}
-                      composerFocused={dockFocused}
-                      composerFocusToken={composerFocusToken}
-                      onSecondOpinion={undefined}
-                      onHandoff={undefined}
-                    />
-                  ) : (
-                    <div className="grid flex-1 place-items-center text-[12px] text-content/45">
-                      Loading chat…
-                    </div>
-                  );
-                }
-                // A docked view closes from its own header; Escape or a
-                // view's back action inside it should not drop it.
-                const close = () => {};
-                switch (kind) {
-                  case "search":
-                    return (
-                      <SearchView
-                        open
-                        cwd={gitCwd}
-                        recents={recents}
-                        history={projectHistory}
-                        sessions={sessions.filter(
-                          (session) => !session.inboxAsk,
-                        )}
-                        focusToken={searchViewFocusToken}
-                        besideRail
-                        onClose={close}
-                        onOpenFile={onOpenFile}
-                        onOpenSession={(sessionId, blockId, query) => {
-                          if (blockId)
-                            requestTranscriptJump(sessionId, blockId, query);
-                          void onSelectHistorySession(sessionId);
-                        }}
-                        onOpenProject={onSelectProject}
-                      />
-                    );
-                  case "inbox":
-                    return (
-                      <InboxView
-                        cwd={sidebarCwd}
-                        recents={recents}
-                        besideRail
-                        onClose={close}
-                        onStart={onStartInboxItem}
-                        onAsk={onAskInboxItem}
-                        onAskRestart={onRestartInboxAsk}
-                        onAskMount={setInboxAskPortal}
-                        sessions={inboxRelatedSessions}
-                        repairSessions={repairSessions}
-                        onRepairChecks={onRepairChecks}
-                        onOpenSession={onOpenInboxSession}
-                        onOpenIntegrations={onOpenInboxIntegrations}
-                      />
-                    );
-                  case "notes":
-                    return notesEnabled ? (
-                      <NotesView
-                        besideRail
-                        docked
-                        cwd={projectCwd}
-                        chatTargets={noteChatTargets}
-                        recents={recents}
-                        onClose={close}
-                      />
-                    ) : null;
-                  case "automations":
-                    return (
-                      <AutomationsView
-                        besideRail
-                        cwd={projectCwd}
-                        recents={recents}
-                        onClose={close}
-                        onLaunch={(automation, run) =>
-                          launchAutomation(automation, run, true)
-                        }
-                        onOpenSession={onOpenAutomationSession}
-                      />
-                    );
-                  case "kanban":
-                    return (
-                      <KanbanView
-                        besideRail
-                        docked
-                        cwd={boardCwd}
-                        recents={recents}
-                        focusRequest={kanbanFocus}
-                        chatBoard={freeChatDir}
-                        liveSessions={kanbanSessions.live}
-                        traceSessions={promptableSessions}
-                        onApproval={onApproval}
-                        onOpenTerminal={onShowTerminal}
-                        onStartSession={onStartCardSession}
-                        onOpenSession={onOpenAutomationSession}
-                        onSendToSession={onSendToCardSession}
-                        onAskMainIrgat={onAskMainIrgat}
-                        onRunCardWithIrgat={onRunCardWithIrgat}
-                        openOnAllProjects
-                        onClose={close}
-                      />
-                    );
-                  case "fleet":
-                    return (
-                      <FleetView
-                        sessions={fleetSessions}
-                        unseenFinishedIds={unseenFinishedIds}
-                        interruptedSessionIds={interruptedSessionIds}
-                        actions={fleetActions}
-                        besideRail
-                        onClose={close}
-                        onOpenSession={onOpenFleetSession}
-                        projects={pipelineProjectPaths}
-                        onOpenPipelineSettings={() => openSettings("code-pipeline")}
-                        onOpenMailDraft={onOpenMailDraft}
-                        onRetryAgent={onRetryAgent}
-                        onNewGoalChat={onNewGoalChat}
-                        onOpenGoalChanges={onOpenGoalChanges}
-                        orchestrationRuns={orchestrationRuns}
-                        onResumeGoalSession={(sessionId, cause) =>
-                          cause === "limit"
-                            ? onUsageLimitResume(sessionId)
-                            : onResumeInterrupted(sessionId)
-                        }
-                        onResumeGoalAtReset={onUsageLimitResumeAtReset}
-                        focusGoalId={fleetGoalFocus}
-                        onApproval={onApproval}
-                        onQuestionReply={onQuestionReply}
-                        onQuestionInteraction={onQuestionInteraction}
-                        habitApprovals={habitApprovals}
-                        onHabitApproval={(entry, decision) =>
-                          void decideHabitApproval(
-                            entry.irgatId,
-                            entry.habit.id,
-                            decision,
-                          ).catch((error) =>
-                            console.warn("Could not answer the habit", error),
-                          )
-                        }
-                      />
-                    );
-                  case "feed":
-                    return (
-                      <FeedView besideRail docked onClose={close} onAskIrgat={onFeedAskIrgat} />
-                    );
-                  case "mail":
-                    return (
-                      <MailView
-                        besideRail
-                        describeChat={describeMailChat}
-                        onLoadChat={onLoadMailChat}
-                        onAsk={onAskMail}
-                        onOpenSession={onOpenMailChat}
-                        openTarget={mailOpenTarget}
-                        onClose={close}
-                      />
-                    );
-                  case "ideas":
-                    return (
-                      <IdeasView
-                        besideRail
-                        docked
-                        recents={recents}
-                        onOpenSettings={() =>
-                          openSettings("semantic-search", "semantic-search-service")
-                        }
-                        onResearchIdea={onResearchIdea}
-                        onOpenSession={onOpenMailChat}
-                        onClose={close}
-                      />
-                    );
-                  case "chat":
-                    return (
-                      <FreeChatView
-                        rows={freeChatList}
-                        activeId={freeChatId}
-                        pane={
-                          freeChat &&
-                          dockedSurfaces.has(chatDockItem(freeChat.id)) ? (
-                            <ChatInPanelNotice
-                              onShow={() =>
-                                revealDockedSurface(chatDockItem(freeChat.id))
-                              }
-                            />
-                          ) : freeChat ? (
-                            <SessionPane
-                              {...sessionPaneProps}
-                              key={freeChat.id}
-                              session={freeChat}
-                              visible
-                              focused={dockFocused}
-                              inSplit={false}
-                              composerFocused={dockFocused}
-                              composerFocusToken={composerFocusToken}
-                              onSecondOpinion={undefined}
-                              onHandoff={undefined}
-                            />
-                          ) : undefined
-                        }
-                        loading={freeChatLoad.loading}
-                        error={freeChatLoad.error}
-                        onRetry={() => void refreshFreeChats()}
-                        boardIds={kanbanSessions.linkedIds}
-                        shortcut={NEW_CHAT_SHORTCUT}
-                        besideRail
-                        onClose={close}
-                        onNewChat={() => void onNewChat()}
-                        onSelect={(id) => setFreeChatId(id)}
-                        onShowList={() => setFreeChatId(undefined)}
-                        onRename={(id, title) =>
-                          void onRenameFreeChat(id, title)
-                        }
-                        onPin={(id, pinned) => void onPinFreeChat(id, pinned)}
-                        onDelete={(id) => void onDeleteFreeChat(id)}
-                        onBoard={(id) => void onFreeChatBoard(id)}
-                        onOpenInPanel={onOpenChatInPanel}
-                      />
-                    );
-                }
-              }}
+              render={(kind, dockFocused) =>
+                renderDockedSurface(kind, dockFocused, dockedSurfaceContext)
+              }
             >
             <div
               data-main-surface
@@ -5711,47 +5399,10 @@ function Workspace({
             >
               <div
                 className={
-                  searchViewOpen ||
-                  settingsOpen ||
-                  inboxViewOpen ||
-                  notesViewOpen ||
-                  automationsViewOpen ||
-                  kanbanViewOpen ||
-                  fleetViewOpen ||
-                  mailViewOpen ||
-                  ideasViewOpen ||
-                  feedViewOpen ||
-                  chatViewOpen
-                    ? "hidden"
-                    : "flex min-h-0 min-w-0 flex-1 flex-col"
+                  chromeSurfaceOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"
                 }
-                aria-hidden={
-                  searchViewOpen ||
-                  settingsOpen ||
-                  inboxViewOpen ||
-                  notesViewOpen ||
-                  automationsViewOpen ||
-                  kanbanViewOpen ||
-                  fleetViewOpen ||
-                  mailViewOpen ||
-                  ideasViewOpen ||
-                  feedViewOpen ||
-                  chatViewOpen
-                }
-                inert={
-                  searchViewOpen ||
-                  settingsOpen ||
-                  inboxViewOpen ||
-                  notesViewOpen ||
-                  automationsViewOpen ||
-                  kanbanViewOpen ||
-                  fleetViewOpen ||
-                  mailViewOpen ||
-                  ideasViewOpen ||
-                  feedViewOpen ||
-                  chatViewOpen ||
-                  undefined
-                }
+                aria-hidden={chromeSurfaceOpen}
+                inert={chromeSurfaceOpen || undefined}
               >
                 {!IS_MAC ? (
                   <MenuBar
@@ -5772,304 +5423,22 @@ function Workspace({
                     onSearch={onOpenSearch}
                     onOpenInbox={onOpenInbox}
                     onOpenNotes={notesEnabled ? onOpenNotes : undefined}
-                    onZoomIn={() => {
-                      const next = saveUiScale(zoomInUiScale(loadUiScale()));
-                      void applyUiScale(next);
-                    }}
-                    onZoomOut={() => {
-                      const next = saveUiScale(zoomOutUiScale(loadUiScale()));
-                      void applyUiScale(next);
-                    }}
-                    onZoomReset={() => {
-                      saveUiScale(UI_SCALE_DEFAULT);
-                      void applyUiScale(UI_SCALE_DEFAULT);
-                    }}
+                    onZoomIn={zoomUiIn}
+                    onZoomOut={zoomUiOut}
+                    onZoomReset={resetUiZoom}
                   />
                 ) : null}
                 <div className="flex min-h-0 min-w-0 flex-1">
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                     {compactTitleBar ? null : workspaceTitleBar}
 
-                    <main className="relative flex min-h-0 min-w-0 flex-1">
-                      <div
-                        ref={dockGridRef}
-                        className="grid h-full min-h-0 min-w-0 flex-1"
-                      >
-                        {workspaceDocks.map((dock) => {
-                          const show =
-                            dock.open &&
-                            sameProjectPath(dock.projectPath, dockPath);
-                          return (
-                            <div
-                              key={dock.projectPath}
-                              className={
-                                show
-                                  ? "h-full min-h-0 min-w-0 w-full overflow-hidden"
-                                  : "hidden"
-                              }
-                              style={show ? { gridArea: "dock" } : undefined}
-                              aria-hidden={!show}
-                            >
-                              <ProjectTerminalDock
-                                dock={dock}
-                                focused={show && projectTerminalFocused}
-                                onFocus={focusProjectTerminal}
-                                onHide={onHideProjectTerminal}
-                                onSideChange={onProjectTerminalSide}
-                                onSizePaint={paintDockSize}
-                                onSizeCommit={commitDockSize}
-                                onAddTerminal={onNewTerminal}
-                                onSelectTerminal={onSelectProjectTerminal}
-                                onCloseTerminal={onCloseProjectTerminal}
-                                onCloseOtherTerminals={
-                                  onCloseOtherProjectTerminals
-                                }
-                                onReorderTerminals={onReorderProjectTerminals}
-                                onTerminalMetaChange={onTerminalMetaChange}
-                              />
-                            </div>
-                          );
-                        })}
-                        <div
-                          className="relative flex min-h-0 min-w-0 flex-row"
-                          style={{ gridArea: "main" }}
-                        >
-                          <div className="relative min-h-0 min-w-0 flex-1">
-                            {tabs.map((tab) => (
-                              <div
-                                key={tab.id}
-                                aria-hidden={
-                                  tab.id !== activeTabId || irgatCovers
-                                }
-                                className={
-                                  tab.id === activeTabId && !irgatCovers
-                                    ? "absolute inset-0 flex h-full min-h-0 flex-col"
-                                    : "hidden"
-                                }
-                              >
-                                <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-                                  <PaneTree
-                                    {...sessionPaneProps}
-                                    visible={
-                                      tab.id === activeTabId &&
-                                      !inboxViewOpen &&
-                                      !irgatCovers
-                                    }
-                                    layout={tab.layout}
-                                    sessions={sessions}
-                                    editorPanes={[
-                                      ...tab.editorPanes,
-                                      ...(tab.terminalPanes ?? []),
-                                    ]}
-                                    dirtyFileIds={dirtyFiles}
-                                    fileErrorCounts={fileErrorCounts}
-                                    focusedId={
-                                      tab.id === activeTabId &&
-                                      !irgatViewId &&
-                                      !inboxViewOpen &&
-                                      !tab.diffFocused &&
-                                      !projectTerminalFocused
-                                        ? tab.focusedId
-                                        : ""
-                                    }
-                                    addToChatSessionId={workspaceChatTarget({
-                                      tabId: tab.id,
-                                      activeTabId,
-                                      activeSessionId: active?.id,
-                                      irgatViewId,
-                                    })}
-                                    composerFocused={
-                                      composerFocused &&
-                                      !projectTerminalFocused &&
-                                      !irgatViewId
-                                    }
-                                    composerFocusToken={composerFocusToken}
-                                    onSelectFile={onSelectFileSurface}
-                                    onCloseFile={onCloseFile}
-                                    onCloseOtherFiles={onCloseOtherFiles}
-                                    onPinFile={onPinFile}
-                                    onReorderFiles={onReorderFiles}
-                                    onFileDirtyChange={onFileDirtyChange}
-                                    onFileErrorCountChange={
-                                      onFileErrorCountChange
-                                    }
-                                    transcriptPool={transcriptPool}
-                                    onRatio={(splitId, index, ratio) =>
-                                      onRatio(tab.id, splitId, index, ratio)
-                                    }
-                                    editorNavigation={editorNavigation}
-                                    onUpdatePlan={onUpdatePlan}
-                                    onMovePane={onMovePane}
-                                    onDetachPane={onDetachPane}
-                                    onTerminalMetaChange={onTerminalMetaChange}
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                            {sessions
-                              .filter((session) => isIrgatSession(session.id))
-                              .map((session) => {
-                                const visible = irgatViewId === session.id;
-                                return (
-                                  <div
-                                    key={session.id}
-                                    data-irgat-view={session.id}
-                                    aria-hidden={!visible}
-                                    inert={!visible || undefined}
-                                    className={
-                                      visible
-                                        ? "absolute inset-0 flex h-full min-h-0 flex-col"
-                                        : "hidden"
-                                    }
-                                  >
-                                    {withSidePanes(
-                                    <SessionPane
-                                      {...sessionPaneProps}
-                                      session={session}
-                                      visible={visible}
-                                      focused={
-                                        visible &&
-                                        !projectTerminalFocused &&
-                                        !irgatShownSessionActive &&
-                                        !sidePaneFocusId
-                                      }
-                                      inSplit={false}
-                                      addToChatTarget={visible}
-                                      composerFocused={
-                                        visible &&
-                                        composerFocused &&
-                                        !projectTerminalFocused &&
-                                        !irgatShownSessionActive &&
-                                        !sidePaneFocusId
-                                      }
-                                      composerFocusToken={composerFocusToken}
-                                      onShowIrgatActivity={onShowIrgatActivity}
-                                      onOpenArtifact={onOpenIrgatArtifact}
-                                      onOpenDiff={onOpenIrgatDiff}
-                                      onCommitChanges={onCommitIrgatChanges}
-                                      irgatActivityTurnId={
-                                        selectedIrgatActivity?.turnId
-                                      }
-                                      onOpenIrgatSession={onOpenIrgatSession}
-                                      irgatLaunchedSessions={
-                                        visible
-                                          ? irgatLaunchedSessions
-                                          : undefined
-                                      }
-                                      openIrgatSessionId={shownIrgatSessionId}
-                                    />,
-                                    session.id,
-                                    visible,
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            {openIrgatGroupId ? (
-                              <div
-                                data-irgat-group-pane={openIrgatGroupId}
-                                className="absolute inset-0 flex h-full min-h-0 flex-col"
-                              >
-                                <IrgatGroupView
-                                  key={openIrgatGroupId}
-                                  groupId={openIrgatGroupId}
-                                  runner={irgatGroups}
-                                  liveSeat={openIrgatGroupSeat}
-                                  visible={
-                                    !projectTerminalFocused && composerFocused
-                                  }
-                                  focusToken={composerFocusToken}
-                                  onApproval={onApproval}
-                                  onQuestionReply={onQuestionReply}
-                                  onQuestionInteraction={onQuestionInteraction}
-                                  onOpenFile={onOpenFile}
-                                  onOpenArtifact={(irgatId, artifactId) =>
-                                    void onOpenIrgat(irgatId).then(() =>
-                                      onOpenIrgatArtifact("", artifactId),
-                                    )
-                                  }
-                                />
-                              </div>
-                            ) : null}
-                          </div>
-                        </div>
-                      </div>
-                      {[...linkedWorkItemPanels.values()].map((panel) => (
-                        <LinkedWorkItemPanel
-                          repairSessions={repairSessions}
-                          onRepairChecks={onRepairChecks}
-                          onOpenSession={(sessionId) => {
-                            closeLinkedWorkItemPanel(panel.sessionId);
-                            onOpenInboxSession(sessionId);
-                          }}
-                          key={panel.sessionId}
-                          target={panel.item}
-                          cwd={panel.cwd}
-                          recents={recents}
-                          visible={
-                            !searchViewOpen &&
-                            !settingsOpen &&
-                            !inboxViewOpen &&
-                            !notesViewOpen &&
-                            !automationsViewOpen &&
-                            !kanbanViewOpen &&
-                            !fleetViewOpen &&
-                            !mailViewOpen &&
-                            !ideasViewOpen &&
-                            !feedViewOpen &&
-                            !chatViewOpen &&
-                            !irgatViewId &&
-                            activeLinkedWorkItemPanel?.sessionId ===
-                              panel.sessionId
-                          }
-                          onClose={() =>
-                            closeLinkedWorkItemPanel(panel.sessionId)
-                          }
-                        />
-                      ))}
-                      {browserMounted && !chatViewOpen ? (
-                        <DockHostSlot host={browserHost} className="contents" />
-                      ) : null}
-                      {browserMounted
-                        ? // One browser for the whole window: it sits beside
-                          // the session, or beside the open chat, and keeps
-                          // its pages while it moves between them.
-                          createPortal(
-                        <BrowserPanel
-                          visible={browserShown}
-                          onClose={() => setBrowserOpen(false)}
-                          openRequest={browserRequest}
-                          agentName={browserAgentName}
-                        />,
-                            browserHost,
-                          )
-                        : null}
-                    </main>
+                    <WorkspaceMainArea {...mainArea} />
                   </div>
                   {irgatCovers ? irgatOverviewPanel : null}
                   {irgatCovers ? irgatActivityPanel : null}
                 </div>
               </div>
-              {searchViewOpen && !dockedSurfaces.has("search") ? (
-                <SearchView
-                  open
-                  cwd={gitCwd}
-                  recents={recents}
-                  history={projectHistory}
-                  sessions={sessions.filter((session) => !session.inboxAsk)}
-                  focusToken={searchViewFocusToken}
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  onClose={onLeaveSearch}
-                  onToggleSidebar={onToggleSidebar}
-                  onOpenFile={onOpenFile}
-                  onOpenSession={(sessionId, blockId, query) => {
-                    if (blockId)
-                      requestTranscriptJump(sessionId, blockId, query);
-                    void onSelectHistorySession(sessionId);
-                  }}
-                  onOpenProject={onSelectProject}
-                />
-              ) : null}
+              {pageView("search", searchViewOpen, onLeaveSearch)}
               <SessionReferenceHost onOpenSession={openReferencedSession} />
               <div className="hidden" aria-hidden>
                 {sessions
@@ -6096,236 +5465,16 @@ function Workspace({
                     );
                   })}
               </div>
-              {inboxViewOpen && !dockedSurfaces.has("inbox") ? (
-                <InboxView
-                  cwd={sidebarCwd}
-                  recents={recents}
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  onClose={onLeaveInbox}
-                  onToggleSidebar={onToggleSidebar}
-                  onStart={onStartInboxItem}
-                  onAsk={onAskInboxItem}
-                  onAskRestart={onRestartInboxAsk}
-                  onAskMount={setInboxAskPortal}
-                  sessions={inboxRelatedSessions}
-                  repairSessions={repairSessions}
-                  onRepairChecks={onRepairChecks}
-                  onOpenSession={onOpenInboxSession}
-                  onOpenIntegrations={onOpenInboxIntegrations}
-                />
-              ) : null}
-              {notesViewOpen && !dockedSurfaces.has("notes") ? (
-                <NotesView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  cwd={projectCwd}
-                  chatTargets={noteChatTargets}
-                  recents={recents}
-                  onClose={onLeaveNotes}
-                  onToggleSidebar={onToggleSidebar}
-                />
-              ) : null}
-              {automationsViewOpen && !dockedSurfaces.has("automations") ? (
-                <AutomationsView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  cwd={projectCwd}
-                  recents={recents}
-                  onClose={onLeaveAutomations}
-                  onToggleSidebar={onToggleSidebar}
-                  onLaunch={(automation, run) =>
-                    launchAutomation(automation, run, true)
-                  }
-                  onOpenSession={onOpenAutomationSession}
-                />
-              ) : null}
-              {kanbanViewOpen && !dockedSurfaces.has("kanban") ? (
-                <KanbanView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  cwd={boardCwd}
-                  recents={recents}
-                  focusRequest={kanbanFocus}
-                  chatBoard={freeChatDir}
-                  liveSessions={kanbanSessions.live}
-                  traceSessions={promptableSessions}
-                  onApproval={onApproval}
-                  onOpenTerminal={onShowTerminal}
-                  onStartSession={onStartCardSession}
-                  onOpenSession={onOpenAutomationSession}
-                  onSendToSession={onSendToCardSession}
-                  onAskMainIrgat={onAskMainIrgat}
-                  onRunCardWithIrgat={onRunCardWithIrgat}
-                  openOnAllProjects
-                  onClose={onLeaveKanban}
-                  onToggleSidebar={onToggleSidebar}
-                />
-              ) : null}
-              {fleetViewOpen && !dockedSurfaces.has("fleet") ? (
-                <FleetView
-                  sessions={fleetSessions}
-                  unseenFinishedIds={unseenFinishedIds}
-                  interruptedSessionIds={interruptedSessionIds}
-                  actions={fleetActions}
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  onClose={onLeaveFleet}
-                  onToggleSidebar={onToggleSidebar}
-                  onOpenSession={onOpenFleetSession}
-                  projects={pipelineProjectPaths}
-                  onOpenPipelineSettings={() => openSettings("code-pipeline")}
-                  onOpenMailDraft={onOpenMailDraft}
-                  onRetryAgent={onRetryAgent}
-                  onNewGoalChat={onNewGoalChat}
-                  onOpenGoalChanges={onOpenGoalChanges}
-                  orchestrationRuns={orchestrationRuns}
-                  onResumeGoalSession={(sessionId, cause) =>
-                    cause === "limit"
-                      ? onUsageLimitResume(sessionId)
-                      : onResumeInterrupted(sessionId)
-                  }
-                  onResumeGoalAtReset={onUsageLimitResumeAtReset}
-                  focusGoalId={fleetGoalFocus}
-                  onApproval={onApproval}
-                  onQuestionReply={onQuestionReply}
-                  onQuestionInteraction={onQuestionInteraction}
-                  habitApprovals={habitApprovals}
-                  onHabitApproval={(entry, decision) =>
-                    void decideHabitApproval(
-                      entry.irgatId,
-                      entry.habit.id,
-                      decision,
-                    ).catch((error) =>
-                      console.warn("Could not answer the habit", error),
-                    )
-                  }
-                />
-              ) : null}
-              {feedViewOpen && !dockedSurfaces.has("feed") ? (
-                <FeedView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  onClose={onLeaveFeed}
-                  onToggleSidebar={onToggleSidebar}
-                  onAskIrgat={onFeedAskIrgat}
-                />
-              ) : null}
-              {mailViewOpen && !dockedSurfaces.has("mail") ? (
-                <MailView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  describeChat={describeMailChat}
-                  onLoadChat={onLoadMailChat}
-                  onAsk={onAskMail}
-                  onOpenSession={onOpenMailChat}
-                  openTarget={mailOpenTarget}
-                  onClose={onLeaveMail}
-                  onToggleSidebar={onToggleSidebar}
-                />
-              ) : null}
-              {ideasViewOpen && !dockedSurfaces.has("ideas") ? (
-                <IdeasView
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  recents={recents}
-                  onOpenSettings={() =>
-                    openSettings("semantic-search", "semantic-search-service")
-                  }
-                  onResearchIdea={onResearchIdea}
-                  onOpenSession={onOpenMailChat}
-                  onClose={onLeaveIdeas}
-                  onToggleSidebar={onToggleSidebar}
-                />
-              ) : null}
+              {pageView("inbox", inboxViewOpen, onLeaveInbox)}
+              {pageView("notes", notesViewOpen, onLeaveNotes)}
+              {pageView("automations", automationsViewOpen, onLeaveAutomations)}
+              {pageView("kanban", kanbanViewOpen, onLeaveKanban)}
+              {pageView("fleet", fleetViewOpen, onLeaveFleet)}
+              {pageView("feed", feedViewOpen, onLeaveFeed)}
+              {pageView("mail", mailViewOpen, onLeaveMail)}
+              {pageView("ideas", ideasViewOpen, onLeaveIdeas)}
               {chatViewOpen && !settingsOpen && !dockedSurfaces.has("chat") ? (
-                <FreeChatView
-                  rows={freeChatList}
-                  activeId={freeChatId}
-                  pane={
-                    freeChat &&
-                    dockedSurfaces.has(chatDockItem(freeChat.id)) ? (
-                      <ChatInPanelNotice
-                        onShow={() =>
-                          revealDockedSurface(chatDockItem(freeChat.id))
-                        }
-                      />
-                    ) : freeChat
-                      ? withSidePanes(
-                          <SessionPane
-                            {...sessionPaneProps}
-                            key={freeChat.id}
-                            session={freeChat}
-                            visible
-                            focused={!projectTerminalFocused && !sidePaneFocusId}
-                            inSplit={false}
-                            composerFocused={
-                              composerFocused &&
-                              !projectTerminalFocused &&
-                              !sidePaneFocusId
-                            }
-                            composerFocusToken={composerFocusToken}
-                            onSecondOpinion={undefined}
-                            onHandoff={undefined}
-                          />,
-                          freeChat.id,
-                          true,
-                        )
-                      : undefined
-                  }
-                  footer={
-                    freeChat ? (
-                      <UsageFooter
-                          hideUsage
-                          providers={usageProviders}
-                        session={freeChatUsage}
-                        adhd={{ session: freeChat }}
-                        project={freeChat.cwd}
-                        onSelectAccount={onSelectProviderAccount}
-                        onManageAccounts={() =>
-                          openSettings("providers", "provider-accounts")
-                        }
-                        {...viewTerminalFooterProps}
-                        browserOpen={browserOpen}
-                        onToggleBrowser={onToggleBrowser}
-                      />
-                    ) : undefined
-                  }
-                  aside={
-                    freeChat && browserMounted ? (
-                      <DockHostSlot host={browserHost} className="contents" />
-                    ) : undefined
-                  }
-                  dock={
-                    freeChat &&
-                    currentViewDock.kind === "chat" &&
-                    currentProjectDock?.open ? (
-                      <DockHostSlot
-                        host={chatDockHost(currentProjectDock.projectPath)}
-                        height={currentProjectDock.size}
-                      />
-                    ) : undefined
-                  }
-                  loading={freeChatLoad.loading}
-                  error={freeChatLoad.error}
-                  onRetry={() => void refreshFreeChats()}
-                  boardIds={kanbanSessions.linkedIds}
-                  shortcut={NEW_CHAT_SHORTCUT}
-                  besideRail={projectRailOpen || compactProjectRail}
-                  compactRail={compactRailActive}
-                  onClose={() => setChatViewOpen(false)}
-                  onToggleSidebar={onToggleSidebar}
-                  onNewChat={() => void onNewChat()}
-                  onSelect={openFreeChat}
-                  onShowList={() => setFreeChatId(undefined)}
-                  onRename={(id, title) => void onRenameFreeChat(id, title)}
-                  onPin={(id, pinned) => void onPinFreeChat(id, pinned)}
-                  onDelete={(id) => void onDeleteFreeChat(id)}
-                  onBoard={(id) => void onFreeChatBoard(id)}
-                  onOpenBeside={(id) => void onOpenBeside(id)}
-                  onOpenInPanel={onOpenChatInPanel}
-                  onNewChatBeside={onNewChatBeside}
-                />
+                <FreeChatPage {...freeChatPage} />
               ) : null}
               {chatDocks.map((dock) =>
                 createPortal(
@@ -6381,146 +5530,12 @@ function Workspace({
                   onCollapsedProjectRailModeChange={setCollapsedProjectRailMode}
                 />
               ) : null}
-              {searchViewOpen ||
-              inboxViewOpen ||
-              notesViewOpen ||
-              automationsViewOpen ||
-              kanbanViewOpen ||
-              fleetViewOpen ||
-              mailViewOpen ||
-              ideasViewOpen ||
-              feedViewOpen ||
-              chatViewOpen ||
-              settingsOpen ? null : irgatCovers ? (
-                // The Irgat's composer already shows its usage; its terminal
-                // opens in the Irgat's own folder, beside the Irgat.
-                <UsageFooter
-                    hideUsage
-                    providers={NO_USAGE_PROVIDERS}
-                  adhd={{ session: irgatViewSession }}
-                  {...viewTerminalFooterProps}
-                  browserOpen={browserOpen}
-                  onToggleBrowser={onToggleBrowser}
-                />
-              ) : (
-                <UsageFooter
-                    hideUsage
-                    providers={usageProviders}
-                  session={usageSession}
-                  adhd={{ session: active }}
-                  project={active?.cwd ?? projectCwd}
-                  onSelectAccount={onSelectProviderAccount}
-                  onManageAccounts={() =>
-                    openSettings("providers", "provider-accounts")
-                  }
-                  terminals={runningTerminals}
-                  terminalOpen={runningTerminalOpen}
-                  onToggleTerminal={onToggleRunningTerminal}
-                  onNewTerminal={
-                    isLocalProject(projectCwd) ? onNewTerminal : undefined
-                  }
-                  onShowTerminal={
-                    isLocalProject(projectCwd)
-                      ? onShowProjectTerminal
-                      : undefined
-                  }
-                  projectTerminalActive={
-                    !!currentProjectDock &&
-                    currentProjectDock.pane.files.length > 0
-                  }
-                  browserOpen={browserOpen}
-                  onToggleBrowser={onToggleBrowser}
-                />
-              )}
+              <WorkspaceFooter {...footer} />
             </div>
             </SurfaceDockFrame>
           </div>
 
-          {filePickerOpen ? (
-            <FilePicker
-              key={filePickerResetToken}
-              open
-              cwd={filesCwd}
-              openPaths={openFilePaths}
-              initialQuery={filePickerInitialQuery}
-              onOpenFile={onOpenFile}
-              onRunAction={(id) => {
-                if (id === "reload") actions.current.onReload();
-              }}
-              onClose={() => setFilePickerOpen(false)}
-            />
-          ) : null}
-
-          {sessionDeleteDialog && (
-            <DeleteSessionDialog
-              title={sessionDeleteDialog.title}
-              unusedWorktree={sessionDeleteDialog.unusedWorktree}
-              onClose={(choice) => {
-                sessionDeleteDialog.resolve(choice);
-                setSessionDeleteDialog(undefined);
-              }}
-            />
-          )}
-          <InboxResurfaceNotices
-            topOffset={
-              12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
-            }
-            onOpenInbox={onOpenInbox}
-            onHeightChange={setInboxResurfaceHeight}
-          />
-          <HarnessUpdateNotice
-            topOffset={
-              12 +
-              (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
-              (inboxResurfaceHeight ? inboxResurfaceHeight + 8 : 0)
-            }
-            onHeightChange={setHarnessUpdateHeight}
-          />
-          <ApprovalToasts
-            notices={hiddenApprovalToasts}
-            topOffset={
-              12 +
-              (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
-              (inboxResurfaceHeight ? inboxResurfaceHeight + 8 : 0) +
-              (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)
-            }
-            onFocusSession={onOpenApprovalSession}
-            onApproval={onApproval}
-            onOpenFleet={onOpenFleet}
-          />
-          <ReminderNotices
-            reminders={sessionReminders.due}
-            error={sessionReminders.error}
-            onOpen={sessionReminders.open}
-            onSnooze={sessionReminders.schedule}
-            onDismiss={sessionReminders.cancel}
-            onRetry={sessionReminders.refresh}
-            onOpenSettings={() => openSettings("general", "notifications")}
-            onHeightChange={setReminderNoticesHeight}
-          />
-          {whatsNewVersion ? (
-            <WhatsNewDialog
-              version={whatsNewVersion}
-              onClose={() => setWhatsNewVersion(null)}
-            />
-          ) : null}
-          <UpdateDialog onOpenWhatsNew={onOpenWhatsNew} />
-          {remoteProjectDialogOpen ? (
-            <AddRemoteProjectDialog
-              onCancel={() => setRemoteProjectDialogOpen(false)}
-              onOpen={(key) => {
-                setRemoteProjectDialogOpen(false);
-                onSelectProject(key);
-              }}
-            />
-          ) : null}
-          {providerSignInRequest ? (
-            <ProviderSignInDialog
-              key={providerSignInRequest.key}
-              harness={providerSignInRequest.harness}
-              onClose={() => setProviderSignInRequest(null)}
-            />
-          ) : null}
+          <WorkspaceOverlays {...overlays} />
         </div>
         <TranscriptPoolOutlet pool={transcriptPool} />
       </OrchestrationWorkers.Provider>

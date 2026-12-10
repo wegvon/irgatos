@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal: App.tsx slice 7.** About 1,000 lines of the workspace's JSX moved out of `App.tsx` (6,530 → 5,545 lines) into components under `src/app/ui/`: the main area, the title bar, the Chat page, the usage footer, the dialogs and corner notices, and one shared renderer for the workspace pages (Search, Inbox, Notes, Automations, Kanban, Fleet, Feed, Mail, Ideas) that both the full-size page and the docked panel now use. The docked panel's chat picking and the notice stacking are pure helpers with unit tests. No change in behavior.
+
 ## [2.8.0] - 2026-12-10
 
 ### Changed
