@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { setComposerDraft } from "../../features/sessions/model/draftCache";
+import { newTab, type WorkspaceTab } from "../../features/workspace/model/layout";
 import { IrgatSessionCompletionBatches } from "../../features/irgats/model/irgatSessionCompletion";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import { newSession, type Block, type Session } from "../../features/sessions/model/session";
@@ -44,6 +46,27 @@ it("archives a thread whose delegated turn finished with nothing for the user", 
       done,
     ),
   ).toBe(true);
+});
+
+it("keeps a thread with an open question or usage limit even once its worktree is gone", () => {
+  const gone = { worktreeRemoved: true };
+  expect(
+    delegatedThreadSettledQuietly(
+      thread({ ...gone, pendingQuestion: { questions: [{ prompt: "Which?" }] } as never }),
+      done,
+    ),
+  ).toBe(false);
+  expect(
+    delegatedThreadSettledQuietly(thread({ ...gone, usageLimit: { resetsAt: 1 } as never }), done),
+  ).toBe(false);
+});
+
+it("keeps a thread with unsent text in its composer", () => {
+  const session = thread();
+  setComposerDraft(session.id, "Actually, also check");
+  expect(delegatedThreadSettledQuietly(session, done)).toBe(false);
+  setComposerDraft(session.id, "");
+  expect(delegatedThreadSettledQuietly(session, done)).toBe(true);
 });
 
 it("keeps a thread the user is writing a draft in", () => {
@@ -192,7 +215,14 @@ afterEach(() => {
 });
 
 /** Sends Muhasebe a message from Asistan while its main chat is busy. */
-async function sendWhileBusy(thread: { topic?: string } = {}) {
+async function sendWhileBusy(
+  thread: { topic?: string } = {},
+  screen = {
+    tabsRef: { current: [] as WorkspaceTab[] },
+    irgatViewIdRef: { current: null as string | null },
+    shownIrgatSessionIdRef: { current: undefined as string | undefined },
+  },
+) {
   const source: Session = { ...newSession("claude", "/irgat"), id: "asistan-chat" };
   const sessionsRef = { current: [source, mainChat] };
   let settleTurn!: (outcome: ControlOutcome) => void;
@@ -219,6 +249,7 @@ async function sendWhileBusy(thread: { topic?: string } = {}) {
     removeSessionRef: { current: removeSession },
     launchQuickSessionRef: { current: vi.fn() },
     flushHarnessEvents: vi.fn(),
+    screen,
   } as unknown as ControlRequestContext;
   await handleControlRequest(ctx, {
     id: "r",
@@ -250,7 +281,7 @@ async function sendWhileBusy(thread: { topic?: string } = {}) {
       session.id === delegated.id ? { ...session, busy: false, ...patch } : session,
     );
   };
-  return { sent, finish, removeSession };
+  return { sent, finish, removeSession, sessionsRef, screen };
 }
 
 it("archives a busy-fallback From thread through the app's archive once its turn ends quietly", async () => {
@@ -284,6 +315,42 @@ it("never archives a thread the sender opened under a topic", async () => {
   const { finish, removeSession } = await sendWhileBusy({ topic: "Backups" });
   vi.useFakeTimers();
   finish(done);
+  vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS);
+  expect(removeSession).not.toHaveBeenCalled();
+});
+
+it("keeps a From thread the user has open in a tab or the Irgat view", async () => {
+  const tab = await sendWhileBusy();
+  tab.screen.tabsRef.current = [newTab(tab.sent.sessionId)];
+  vi.useFakeTimers();
+  tab.finish(done);
+  vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS);
+  expect(tab.removeSession).not.toHaveBeenCalled();
+  vi.useRealTimers();
+  irgats.recipient.childSessionIds = [];
+  const view = await sendWhileBusy();
+  view.screen.shownIrgatSessionIdRef.current = view.sent.sessionId;
+  vi.useFakeTimers();
+  view.finish(done);
+  vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS);
+  expect(view.removeSession).not.toHaveBeenCalled();
+});
+
+it("archives once when the turn reports settling twice", async () => {
+  const { finish, removeSession } = await sendWhileBusy();
+  vi.useFakeTimers();
+  finish(done);
+  vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS / 2);
+  finish(done);
+  vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS * 3);
+  expect(removeSession).toHaveBeenCalledTimes(1);
+});
+
+it("does not archive a thread that is gone before the check runs", async () => {
+  const { sent, finish, removeSession, sessionsRef } = await sendWhileBusy();
+  vi.useFakeTimers();
+  finish(done);
+  sessionsRef.current = sessionsRef.current.filter((session) => session.id !== sent.sessionId);
   vi.advanceTimersByTime(DELEGATED_THREAD_ARCHIVE_MS);
   expect(removeSession).not.toHaveBeenCalled();
 });

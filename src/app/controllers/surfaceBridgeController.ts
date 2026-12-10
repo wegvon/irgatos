@@ -88,6 +88,8 @@ import {
   irgatSpawnedSessions,
   recordIrgatSpawnedSession,
 } from "../../features/irgats/model/irgatSpawnedSessions";
+import { getComposerDraft } from "../../features/sessions/model/draftCache";
+import { leafIds, type WorkspaceTab } from "../../features/workspace/model/layout";
 import { groupIrgatTurns } from "../../features/sessions/model/transcriptActivity";
 import { projectAccessBlock } from "../../features/irgats/model/irgatProjectAccess";
 import { recordIrgatCard } from "../../features/irgats/model/irgatCards";
@@ -297,11 +299,15 @@ export function delegatedThreadSettledQuietly(
     outcome.status === "completed" &&
     !!session &&
     !session.busy &&
+    // Checked directly: the helpers below skip these once a worktree is gone.
+    !session.pendingQuestion &&
+    !session.usageLimit &&
     irgatState(session).status === "idle" &&
     !sessionNeedsInput(session) &&
     !session.queuedMessages?.length &&
-    // A draft means the user is writing there.
+    // A draft, or text in its composer, means the user is writing there.
     !sessionDraftBlock(session) &&
+    !getComposerDraft(session.id)?.trim() &&
     session.blocks.every(
       (block) =>
         (block.role !== "user" || !!block.fromIrgat) &&
@@ -595,7 +601,25 @@ export type ControlRequestContext = AgentRequestContext & {
   removeSessionRef: RefObject<RemoveSession>;
   launchQuickSessionRef: RefObject<LaunchQuickSession>;
   flushHarnessEvents: () => void;
+  /** What the window shows, so a thread the user has open is never archived. */
+  screen?: ScreenRefs;
 };
+
+type ScreenRefs = {
+  tabsRef: RefObject<WorkspaceTab[]>;
+  irgatViewIdRef: RefObject<string | null>;
+  shownIrgatSessionIdRef: RefObject<string | undefined>;
+};
+
+/** Whether the user has this chat open: in any tab, or the Irgat view. */
+export function sessionOnScreen(sessionId: string, screen?: ScreenRefs): boolean {
+  if (!screen) return false;
+  return (
+    screen.irgatViewIdRef.current === sessionId ||
+    screen.shownIrgatSessionIdRef.current === sessionId ||
+    screen.tabsRef.current.some((tab) => leafIds(tab.layout).includes(sessionId))
+  );
+}
 
 /** Answers one `control` or `app` namespace request. */
 export async function handleControlRequest(
@@ -619,6 +643,7 @@ export async function handleControlRequest(
     removeSessionRef,
     launchQuickSessionRef,
     flushHarnessEvents,
+    screen,
   } = ctx;
   if (payload.namespace === "control") {
     return orchestrator.handle(
@@ -1269,7 +1294,11 @@ export async function handleControlRequest(
                     const settled = sessionsRef.current.find(
                       (session) => session.id === delegated.id,
                     );
-                    if (!delegatedThreadSettledQuietly(settled, outcome)) return;
+                    if (
+                      !delegatedThreadSettledQuietly(settled, outcome) ||
+                      sessionOnScreen(delegated.id, screen)
+                    )
+                      return;
                     // The app's own archive: tabs, history, store, then roster.
                     void removeSessionRef
                       .current(delegated.id, "archive", true, "cli")
