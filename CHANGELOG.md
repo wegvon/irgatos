@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal: App.tsx slice 2.** About 1,000 lines of side-question threads, the terminal dock, page navigation, keyboard shortcuts, the Chat page list, Irgat chat badges and docked panels moved out of `App.tsx` into hooks under `src/app/hooks/`. No change in behavior.
+
 ## [2.0.0] - 2026-12-10
 
 ### Added

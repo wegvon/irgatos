@@ -12,7 +12,6 @@ import {
   mergeLocalEngineTurn,
 } from "../features/local-engine/model/localEngineTransport";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
-import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
   noteBrowserShown,
 } from "../features/browser/model/browserAgent";
@@ -32,6 +31,16 @@ import {
   useWindowFocusSync,
 } from "./hooks/useWindowLifecycle";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
+import { useBtwThreads } from "./hooks/useBtwThreads";
+import { useProjectTerminalDock } from "./hooks/useProjectTerminalDock";
+import { useSurfacePageNavigation } from "./hooks/useSurfacePageNavigation";
+import { useWorkspaceShortcuts } from "./hooks/useWorkspaceShortcuts";
+import { useFreeChats } from "./hooks/useFreeChats";
+import { useIrgatChats } from "./hooks/useIrgatChats";
+import { useDockedPanels } from "./hooks/useDockedPanels";
+import { useGoalChangesRequest } from "./hooks/useGoalChangesRequest";
+import { useCardSessionsPublisher } from "./hooks/useCardSessionsPublisher";
+import { useSidebarListNavigation } from "./hooks/useSidebarListNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { LocalEngineUpdateQueue } from "./model/localEngineFlush";
@@ -95,9 +104,6 @@ import { IrgatActivityPanel } from "../features/irgats/ui/IrgatActivityPanel";
 import {
   irgatSpawnedSessions,
 } from "../features/irgats/model/irgatSpawnedSessions";
-import {
-  publishCardSessions,
-} from "../features/irgats/model/irgatCards";
 import {
   resolveIrgatActivity,
   type IrgatActivitySelection,
@@ -195,7 +201,6 @@ import {
   newFileTab,
   newPlanTab,
   newTab,
-  newTerminalFile,
   openChangesTab,
   openCommitTab,
   newAgentTab,
@@ -205,7 +210,6 @@ import {
   setSplitRatio,
   splitPane,
   surfacePanes,
-  updateTerminalTab,
   withSurfacePanes,
   type FilePaneTab,
   type FocusDir,
@@ -227,22 +231,13 @@ import { SidePaneRow } from "../features/workspace/ui/SidePaneRow";
 import { releaseNotesForVersion } from "./model/releaseNotes";
 import { mergeOrderedSubset, orderByIds } from "../shared/lib/reorder";
 import {
-  addTerminalToDock,
   applyDockGridStyle,
   canOpenDockTerminal,
-  closeTerminalInDock,
-  createProjectTerminal,
   findProjectTerminal,
   focusedDockTerminalId,
   mapProjectTerminal,
-  nextDockTerminalTitle,
-  patchProjectTerminals,
-  reorderDockTerminals,
-  selectDockTerminal,
   viewDock,
   withDockOpen,
-  withDockSide,
-  withDockSize,
   type DockSide,
   type ProjectTerminalDock as ProjectTerminal,
 } from "../features/projects/model/projectTerminal";
@@ -252,13 +247,8 @@ import {
 } from "../features/workspace/model/tabGroups";
 import { type WindowTransferPayload } from "./model/windowTransfer";
 import {
-  confirmCloseTerminal,
-  confirmCloseTerminals,
-} from "../features/terminal/model/terminalClose";
-import {
   listRunningTerminals,
   newTerminalCwd,
-  type TerminalMetaPatch,
 } from "../features/terminal/model/terminalTab";
 import {
   applyHarnessEvents,
@@ -278,7 +268,6 @@ import {
   startHarnessBridge,
   stopHarnessSession,
   configureHarnessIdlePark,
-  stopHarnessTextPrompts,
   pickTextHarness,
   type ApprovalDecision,
   type UserQuestionReply,
@@ -291,11 +280,6 @@ import {
   sessionChildHarnesses,
   sessionThroughTurn,
 } from "../features/sessions/model/handoff";
-import {
-  btwTurnHarness,
-  replaceBtwThread,
-  supportsBtwHarness,
-} from "../features/sessions/model/btw";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
@@ -333,7 +317,6 @@ import {
   isRemoteProjectPath,
   looksLikeProject,
   normalizeProjectPath,
-  projectRailItems,
   rememberProject,
   sameProjectPath,
 } from "../features/projects/model/recents";
@@ -350,7 +333,6 @@ import { newWorkspaceSession } from "./model/newWorkspaceSession";
 import { useGoalSync } from "../features/goals/model/useGoalSync";
 import { linkSessionToGoal } from "../features/goals/model/goalStore";
 import type { Goal } from "../features/goals/model/goals";
-import { OPEN_GOAL_EVENT } from "../features/goals/ui/GoalLine";
 import {
   ADD_TO_CHAT_EVENT,
   appendComposerInsert,
@@ -376,7 +358,6 @@ import {
   sessionWorkCwd,
   type Attachment,
   type Block,
-  type BtwThread,
   type HarnessId,
   type LinkedWorkItem,
   type ModelTarget,
@@ -404,7 +385,6 @@ import {
   deleteSession,
   getSession,
   listLinkedSessions,
-  listRecentSessions,
   listSessionsByProject,
   persistFingerprint,
   setSessionArchived,
@@ -445,7 +425,6 @@ import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenF
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
 import {
   projectAlertsFromSessions,
-  type RailAlertCounts,
 } from "./shell/RailAlert";
 import { useUnseenReplyCounts } from "../features/sessions/hooks/useUnseenReplyCounts";
 import {
@@ -457,7 +436,6 @@ import { useInputNotifications } from "../features/notifications/hooks/useInputN
 import { useTerminalAgentNotifications } from "../features/terminal/hooks/useTerminalAgentNotifications";
 import { archiveFocusedSession } from "../features/sessions/model/archiveShortcut";
 import {
-  adjacentItemId,
   deferUnhandledEscape,
   focusedBusyAgentSessionId,
   shouldStopFocusedTurnOnEscape,
@@ -473,7 +451,6 @@ import {
   type TabVisitHistory,
 } from "../features/workspace/model/tabVisitHistory";
 import {
-  irgatActiveSessionIds,
   unarchiveIrgatChildSession,
   createIrgat,
   findIrgat,
@@ -494,7 +471,6 @@ import {
   saveOpenIrgat,
   subscribeIrgats,
   type IrgatMailAccess,
-  type IrgatState,
 } from "../features/irgats/model/irgat";
 import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
 import { useIrgatTasks } from "./hooks/useIrgatTasks";
@@ -633,7 +609,6 @@ import { DockHostSlot } from "../features/terminal/ui/DockHostSlot";
 import { lazySurface } from "../shared/ui/lazySurface";
 import {
   SurfaceDockFrame,
-  defaultDockLabel,
 } from "../features/workspace/ui/SurfaceDocks";
 import {
   chatDockItem,
@@ -641,7 +616,6 @@ import {
   dockedChatId,
   dockedIrgatId,
   dockedProjectPath,
-  irgatDockItem,
   setDockedProjectChat,
   useDockedProjectChats,
   getDockLayout,
@@ -717,7 +691,6 @@ import type { LinkedSessionUpdate } from "../features/inbox/model/linkedSessionU
 import { markLinkedSessionUpdateSeen } from "../features/inbox/model/linkedSessionSeen";
 import { inboxTrackerDescription } from "../features/inbox/model/inboxContext";
 import {
-  loadAutosave,
   loadLocalEngineMode,
   loadCollapsedProjectRailMode,
   loadFileTabMode,
@@ -726,7 +699,6 @@ import {
   loadIrgatsEnabled,
   subscribeIrgatsEnabled,
   loadIdleAgentLimit,
-  loadKeybindingOverrides,
   loadSettingsSection,
   saveSettingsSection,
   subscribeLiveAgentsEnabled,
@@ -763,14 +735,11 @@ import {
 } from "../features/projects/model/lastConversation";
 import type { InstalledUpdate } from "./model/updateNotice";
 import {
-  freeChatBadge,
-  freeChatRows,
   isFreeChatCwd,
   isFreeChatSession,
   loadFreeChatView,
   newFreeChatSession,
   resolveFreeChatDir,
-  saveFreeChatView,
 } from "../features/freechat/model/freeChat";
 import {
   bindResumedSessions,
@@ -790,11 +759,9 @@ import {
   useInFlightSessionSync,
   submitSessionTurn,
   removeHistorySession,
-  runSideQuestion,
   launchAutomationRun,
   answerApproval,
   removeSessionWorktree,
-  submitSideQuestion,
   compactSessionContext,
   launchQuickComposerSession,
   selectProviderAccount,
@@ -805,14 +772,11 @@ import {
   takeOverKeptSessionTurn,
   takeOverLocalEngineTurn,
   saveSessionDraft,
-  retrySideQuestion,
   resumeSessionQueue,
   changeSessionModel,
   forkSessionAt,
   linkSessionWorkItem,
   dispatchQueuedMessages,
-  stopSideQuestion,
-  changeSideQuestionModel,
   selectHistorySession,
   repairSessionChecks,
 } from "./controllers/sessionController";
@@ -845,8 +809,6 @@ import {
   moveProjectLocation,
   revealTerminalTab,
   type LinkedWorkItemPanelState,
-  listenWorkspaceMenu,
-  handleWorkspaceShortcuts,
   activateWorkspaceTab,
   focusWorkspacePane,
   openBesideInWorkspace,
@@ -854,7 +816,6 @@ import {
   placeTabOnPane,
   openTerminalInWorkspace,
   railBack,
-  navigateSessionList,
   useWorkspaceIsland,
 } from "./controllers/workspaceLayoutController";
 import {
@@ -1292,7 +1253,6 @@ function Workspace({
   );
   const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
   const irgatRoster = useSyncExternalStore(subscribeIrgats, irgatsView);
-  const irgatStoredTitlesRef = useRef<ReadonlyMap<string, string>>(new Map());
   // Rust enforces each Irgat's mailboxes by session, so every chat it owns
   // is synced whenever the roster changes. A chat's own turn syncs again
   // right before it reaches the provider.
@@ -1365,9 +1325,6 @@ function Workspace({
    * ref: `sidebarCwd` is derived during render, so the frame that first shows
    * a new project must already know the listing has not arrived yet.
    */
-  const btwRequestsRef = useRef(
-    new Map<string, { sessionId: string; controller: AbortController }>(),
-  );
   const [loadedProjects, setLoadedProjects] = useState<ReadonlySet<string>>(
     () =>
       bootHistoryCwd
@@ -1598,31 +1555,10 @@ function Workspace({
   feedViewOpenRef.current = feedViewOpen;
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
-  const sessionNavigationIdsRef = useRef<readonly string[]>([]);
   const filePickerOpenRef = useRef(filePickerOpen);
   filePickerOpenRef.current = filePickerOpen;
   const whatsNewVersionRef = useRef(whatsNewVersion);
   whatsNewVersionRef.current = whatsNewVersion;
-  useEffect(() => {
-    const liveSessionIds = new Set(sessions.map((session) => session.id));
-    for (const [key, request] of btwRequestsRef.current) {
-      if (liveSessionIds.has(request.sessionId)) continue;
-      request.controller.abort();
-      btwRequestsRef.current.delete(key);
-    }
-  }, [sessions]);
-
-  useEffect(
-    () => () => {
-      for (const request of btwRequestsRef.current.values()) {
-        request.controller.abort();
-      }
-      btwRequestsRef.current.clear();
-      void stopHarnessTextPrompts();
-    },
-    [],
-  );
-
   useEffect(() => {
     if (notesEnabled) return;
     setNotesViewOpen(false);
@@ -2978,45 +2914,29 @@ function Workspace({
     [activeTab, closeIrgatView, projectCwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode],
   );
 
-  const focusProjectTerminal = useCallback(() => {
-    setProjectTerminalFocused(true);
-    setComposerFocused(false);
-  }, []);
-
-  const openProjectTerminal = useCallback(
-    (cwd: string) => {
-      const projectPath = viewDockRef.current.path;
-      const workdir = cwd || projectPath;
-      if (!canOpenDockTerminal(viewDockRef.current)) return false;
-      setProjectTerminals((prev) => {
-        const existing = findProjectTerminal(prev, projectPath);
-        const file = newTerminalFile(
-          workdir,
-          existing ? nextDockTerminalTitle(existing, workdir) : undefined,
-          projectPath,
-        );
-        if (!existing) {
-          return [
-            ...prev,
-            createProjectTerminal(
-              projectPath,
-              file,
-              // A chat's dock sits under its conversation and cannot move.
-              viewDockRef.current.kind === "chat"
-                ? "bottom"
-                : (lastDockSideRef.current ?? "bottom"),
-            ),
-          ];
-        }
-        return mapProjectTerminal(prev, projectPath, (dock) =>
-          addTerminalToDock(dock, file),
-        );
-      });
-      focusProjectTerminal();
-      return true;
-    },
-    [focusProjectTerminal],
-  );
+  const {
+    focusProjectTerminal,
+    openProjectTerminal,
+    onToggleProjectTerminal,
+    onHideProjectTerminal,
+    onProjectTerminalSide,
+    onProjectTerminalSize,
+    onSelectProjectTerminal,
+    onReorderProjectTerminals,
+    onCloseProjectTerminal,
+    onCloseOtherProjectTerminals,
+    onTerminalMetaChange,
+  } = useProjectTerminalDock({
+    viewDockRef,
+    projectTerminalsRef,
+    lastDockSideRef,
+    terminalCwd,
+    setProjectTerminals,
+    setProjectTerminalFocused,
+    setComposerFocused,
+    setLastDockSide,
+    setTabs,
+  });
 
   const onOpenTerminal = useCallback(
     (cwd: string, asWorkspaceTab = false, occupySessionId?: string) =>
@@ -3080,131 +3000,6 @@ function Workspace({
       );
     },
     [onOpenTerminal, projectCwd],
-  );
-
-  const onToggleProjectTerminal = useCallback(() => {
-    const view = viewDockRef.current;
-    if (!canOpenDockTerminal(view)) return;
-    const dock = findProjectTerminal(projectTerminalsRef.current, view.path);
-    if (!dock) {
-      openProjectTerminal(view.kind === "project" ? terminalCwd : view.path);
-      return;
-    }
-    const nextOpen = !dock.open;
-    setProjectTerminals((prev) =>
-      mapProjectTerminal(prev, view.path, (entry) =>
-        withDockOpen(entry, nextOpen),
-      ),
-    );
-    if (nextOpen) focusProjectTerminal();
-    else setProjectTerminalFocused(false);
-  }, [terminalCwd, focusProjectTerminal, openProjectTerminal]);
-
-  const onHideProjectTerminal = useCallback(() => {
-    setProjectTerminals((prev) =>
-      mapProjectTerminal(prev, viewDockRef.current.path, (dock) =>
-        withDockOpen(dock, false),
-      ),
-    );
-    setProjectTerminalFocused(false);
-  }, []);
-
-  const onProjectTerminalSide = useCallback((side: DockSide) => {
-    setLastDockSide(side);
-    setProjectTerminals((prev) =>
-      mapProjectTerminal(prev, viewDockRef.current.path, (dock) =>
-        withDockSide(dock, side, {
-          width: window.innerWidth,
-          height: window.innerHeight,
-        }),
-      ),
-    );
-  }, []);
-
-  const onProjectTerminalSize = useCallback((size: number) => {
-    setProjectTerminals((prev) =>
-      mapProjectTerminal(prev, viewDockRef.current.path, (dock) =>
-        withDockSize(dock, size, {
-          width: window.innerWidth,
-          height: window.innerHeight,
-        }),
-      ),
-    );
-  }, []);
-
-  const onSelectProjectTerminal = useCallback(
-    (fileId: string) => {
-      setProjectTerminals((prev) =>
-        mapProjectTerminal(prev, viewDockRef.current.path, (dock) =>
-          selectDockTerminal(dock, fileId),
-        ),
-      );
-      focusProjectTerminal();
-    },
-    [focusProjectTerminal],
-  );
-
-  const onReorderProjectTerminals = useCallback((ids: string[]) => {
-    setProjectTerminals((prev) =>
-      mapProjectTerminal(prev, viewDockRef.current.path, (dock) =>
-        reorderDockTerminals(dock, orderByIds(dock.pane.files, ids)),
-      ),
-    );
-  }, []);
-
-  const onCloseProjectTerminal = useCallback((fileId: string) => {
-    const dock = findProjectTerminal(
-      projectTerminalsRef.current,
-      viewDockRef.current.path,
-    );
-    const file = dock?.pane.files.find((entry) => entry.id === fileId);
-    if (!file) return;
-    const finishClose = () => {
-      setProjectTerminals((prev) =>
-        mapProjectTerminal(prev, viewDockRef.current.path, (entry) =>
-          closeTerminalInDock(entry, fileId),
-        ),
-      );
-    };
-    void confirmCloseTerminal(file).then((ok) => ok && finishClose());
-  }, []);
-
-  const onCloseOtherProjectTerminals = useCallback((fileId: string) => {
-    const projectPath = viewDockRef.current.path;
-    const dock = findProjectTerminal(projectTerminalsRef.current, projectPath);
-    if (!dock?.pane.files.some((file) => file.id === fileId)) return;
-    const closingFiles = dock.pane.files.filter((file) => file.id !== fileId);
-    if (closingFiles.length === 0) return;
-    const closingIds = new Set(closingFiles.map((file) => file.id));
-
-    const finishClose = () => {
-      setProjectTerminals((prev) =>
-        mapProjectTerminal(prev, projectPath, (entry) => {
-          if (!entry.pane.files.some((file) => file.id === fileId)) {
-            return entry;
-          }
-          const files = entry.pane.files.filter(
-            (file) => !closingIds.has(file.id),
-          );
-          return {
-            ...entry,
-            pane: { ...entry.pane, files, activeFileId: fileId },
-          };
-        }),
-      );
-    };
-
-    void confirmCloseTerminals(closingFiles).then((ok) => ok && finishClose());
-  }, []);
-
-  const onTerminalMetaChange = useCallback(
-    (fileId: string, patch: TerminalMetaPatch) => {
-      setProjectTerminals((prev) => patchProjectTerminals(prev, fileId, patch));
-      setTabs((prev) =>
-        prev.map((tab) => updateTerminalTab(tab, fileId, patch)),
-      );
-    },
-    [],
   );
 
   /** Bring a running terminal forward; with `toggle`, a showing one hides. */
@@ -6610,200 +6405,8 @@ function Workspace({
     },
     [onSubmit, openSessionBeside],
   );
-  const updateBtwThread = useCallback(
-    (
-      sessionId: string,
-      userBlockId: string,
-      threadId: string,
-      update: (thread: BtwThread | undefined) => BtwThread | undefined,
-    ): Session | undefined => {
-      const previous = sessionsRef.current;
-      let updatedSession: Session | undefined;
-      const next = previous.map((session) => {
-        if (session.id !== sessionId) return session;
-        const blockIndex = session.blocks.findIndex(
-          (block) => block.id === userBlockId && block.role === "user",
-        );
-        if (blockIndex < 0) return session;
-        const block = session.blocks[blockIndex];
-        const current = block.btwThreads?.find(
-          (thread) => thread.id === threadId,
-        );
-        const nextThread = update(current);
-        if (!nextThread) return session;
-        const nextBlock = current
-          ? replaceBtwThread(block, nextThread)
-          : {
-              ...block,
-              btwThreads: [...(block.btwThreads ?? []), nextThread],
-            };
-        const blocks = session.blocks.slice();
-        blocks[blockIndex] = nextBlock;
-        updatedSession = { ...session, blocks };
-        return updatedSession;
-      });
-      if (!updatedSession) return undefined;
-      sessionsRef.current = next;
-      setSessions(next);
-      persistSession(updatedSession);
-      return updatedSession;
-    },
-    [persistSession],
-  );
-
-  const removeBtwThread = useCallback(
-    (
-      sessionId: string,
-      userBlockId: string,
-      threadId: string,
-    ): Session | undefined => {
-      const previous = sessionsRef.current;
-      let updatedSession: Session | undefined;
-      const next = previous.map((session) => {
-        if (session.id !== sessionId) return session;
-        const blockIndex = session.blocks.findIndex(
-          (block) => block.id === userBlockId && block.role === "user",
-        );
-        if (blockIndex < 0) return session;
-        const block = session.blocks[blockIndex];
-        const threads = block.btwThreads ?? [];
-        if (!threads.some((thread) => thread.id === threadId)) return session;
-        const nextThreads = threads.filter((thread) => thread.id !== threadId);
-        const nextBlock = {
-          ...block,
-          btwThreads: nextThreads.length > 0 ? nextThreads : undefined,
-        };
-        const blocks = session.blocks.slice();
-        blocks[blockIndex] = nextBlock;
-        updatedSession = { ...session, blocks };
-        return updatedSession;
-      });
-      if (!updatedSession) return undefined;
-      sessionsRef.current = next;
-      setSessions(next);
-      persistSession(updatedSession);
-      return updatedSession;
-    },
-    [persistSession],
-  );
-
-  const runBtwRequest = useCallback(
-    (input: {
-      sessionId: string;
-      userBlockId: string;
-      source: Session;
-      thread: BtwThread;
-      harness: HarnessId;
-    }) =>
-      runSideQuestion(
-        {
-          updateBtwThread,
-          btwRequestsRef,
-        },
-        input,
-      ),
-    [updateBtwThread],
-  );
-
-  const onBtwSubmit = useCallback(
-    (sessionId: string, turn: Block[], threadId: string, messageId: string, text: string, model?: string, modelSettings?: Record<string, string>) =>
-      submitSideQuestion(
-        {
-          sessionsRef,
-          updateBtwThread,
-          runBtwRequest,
-        },
-        sessionId,
-        turn,
-        threadId,
-        messageId,
-        text,
-        model,
-        modelSettings,
-      ),
-    [runBtwRequest, updateBtwThread],
-  );
-
-  const onBtwModelChange = useCallback(
-    (sessionId: string, turn: Block[], threadId: string, model: string, modelSettings: Record<string, string>) =>
-      changeSideQuestionModel(
-        {
-          sessionsRef,
-          updateBtwThread,
-        },
-        sessionId,
-        turn,
-        threadId,
-        model,
-        modelSettings,
-      ),
-    [updateBtwThread],
-  );
-
-  const onBtwDelete = useCallback(
-    (sessionId: string, turn: Block[], threadId: string) => {
-      const source = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      const sourceUserId = turn.find((block) => block.role === "user")?.id;
-      const turnHarness = source
-        ? harnessForTurn(source.blocks, turn, source.harness)
-        : undefined;
-      const sourceBlock = source?.blocks.find(
-        (block) => block.id === sourceUserId && block.role === "user",
-      );
-      const threadHarness = source
-        ? (sourceBlock?.btwThreads?.find((thread) => thread.id === threadId)
-            ?.harness ??
-          btwTurnHarness(source.blocks, turn, source.harness) ??
-          turnHarness)
-        : undefined;
-      if (
-        !source ||
-        !supportsBtwHarness(threadHarness) ||
-        source.worktreeRemoved ||
-        !sourceUserId
-      ) {
-        return;
-      }
-      const requestKey = `${sessionId}:${threadId}`;
-      btwRequestsRef.current.get(requestKey)?.controller.abort();
-      btwRequestsRef.current.delete(requestKey);
-      removeBtwThread(sessionId, sourceUserId, threadId);
-    },
-    [removeBtwThread],
-  );
-
-  // Stopping keeps whatever the side answer had streamed, like stopping a
-  // main turn, and leaves the thread ready for the next question.
-  const onBtwStop = useCallback(
-    (sessionId: string, turn: Block[], threadId: string) =>
-      stopSideQuestion(
-        {
-          btwRequestsRef,
-          updateBtwThread,
-        },
-        sessionId,
-        turn,
-        threadId,
-      ),
-    [updateBtwThread],
-  );
-
-  const onBtwRetry = useCallback(
-    (sessionId: string, turn: Block[], threadId: string) =>
-      retrySideQuestion(
-        {
-          sessionsRef,
-          updateBtwThread,
-          runBtwRequest,
-        },
-        sessionId,
-        turn,
-        threadId,
-      ),
-    [runBtwRequest, updateBtwThread],
-  );
+  const { onBtwSubmit, onBtwModelChange, onBtwDelete, onBtwStop, onBtwRetry } =
+    useBtwThreads({ sessions, sessionsRef, setSessions, persistSession });
 
   const onHandoff = useCallback(
     (sourceId: string, target: ModelTarget, turn: Block[]) => {
@@ -7630,38 +7233,45 @@ function Workspace({
     setSearchFocusToken((token) => token + 1);
   }, [setFleetViewOpen, setSidebarTab]);
 
-  const onOpenSearch = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setSearchViewOpen(true);
-      setSearchViewFocusToken((token) => token + 1);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveSearch = useCallback(() => {
-    setSearchViewOpen(false);
-  }, []);
-
-  const onOpenInbox = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setInboxViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
+  const {
+    onOpenSearch,
+    onLeaveSearch,
+    onOpenInbox,
+    onLeaveInbox,
+    onOpenNotes,
+    onLeaveNotes,
+    onOpenAutomations,
+    onLeaveAutomations,
+    onOpenKanban,
+    onLeaveKanban,
+    onOpenFleet,
+    onLeaveFleet,
+    onOpenMail,
+    onOpenMailDraft,
+    onLeaveMail,
+    onOpenIdeas,
+    onLeaveIdeas,
+    onOpenFeed,
+    onLeaveFeed,
+    fleetGoalFocus,
+  } = useSurfacePageNavigation({
+    cancelWorkspaceNavigation,
+    fleetViewOpen,
+    setFleetViewOpen,
+    setFilePickerOpen,
+    setSettingsOpen,
+    setSearchViewOpen,
+    setSearchViewFocusToken,
+    setInboxViewOpen,
+    setNotesViewOpen,
+    setAutomationsViewOpen,
+    setKanbanViewOpen,
+    setKanbanFocus,
+    setMailViewOpen,
+    setMailOpenTarget,
+    setIdeasViewOpen,
+    setFeedViewOpen,
+  });
 
   const onOpenLinkedWorkItem = useCallback(
     (item: LinkedWorkItem, sessionId: string) => {
@@ -7696,10 +7306,6 @@ function Workspace({
     },
     [history, onSelectHistorySession, setFleetViewOpen, sidebarCwd],
   );
-
-  const onLeaveInbox = useCallback(() => {
-    setInboxViewOpen(false);
-  }, []);
 
   const onOpenInboxSession = useCallback(
     (sessionId: string) => {
@@ -7740,25 +7346,6 @@ function Workspace({
       setSidebarTab,
     ],
   );
-
-  const onOpenNotes = useCallback(() => {
-    cancelWorkspaceNavigation();
-    if (!loadNotesEnabled()) return;
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setNotesViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveNotes = useCallback(() => {
-    setNotesViewOpen(false);
-  }, []);
 
   const [artifactScope, setArtifactScopeState] =
     useState<ArtifactScope>(loadArtifactScope);
@@ -7874,104 +7461,11 @@ function Workspace({
     ],
   );
 
-  const onOpenAutomations = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setAutomationsViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveAutomations = useCallback(() => {
-    setAutomationsViewOpen(false);
-  }, []);
-
-  const onOpenKanban = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setFleetViewOpen(false);
-      setKanbanFocus(null);
-      setKanbanViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveKanban = useCallback(() => {
-    setKanbanViewOpen(false);
-  }, []);
-
-  const onOpenFleet = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveFleet = useCallback(() => {
-    setFleetViewOpen(false);
-  }, [setFleetViewOpen]);
-
-  // A chat's goal line opens Fleet on that goal.
-  const [fleetGoalFocus, setFleetGoalFocus] = useState<string>();
-  useEffect(() => {
-    const onOpenGoal = (event: Event) => {
-      const goalId = (event as CustomEvent<{ goalId?: string }>).detail?.goalId;
-      if (!goalId) return;
-      setFleetGoalFocus(goalId);
-      onOpenFleet();
-    };
-    window.addEventListener(OPEN_GOAL_EVENT, onOpenGoal);
-    return () => window.removeEventListener(OPEN_GOAL_EVENT, onOpenGoal);
-  }, [onOpenFleet]);
-  useEffect(() => {
-    if (!fleetViewOpen) setFleetGoalFocus(undefined);
-  }, [fleetViewOpen]);
-
-  // A goal's "View changes": open its chat, then its changes once it is active.
-  const [goalChangesRequest, setGoalChangesRequest] = useState<{
-    sessionId: string;
-    cwd: string;
-    at: number;
-  } | null>(null);
-  const onOpenGoalChanges = useCallback(
-    (sessionId: string, workCwd: string) => {
-      setGoalChangesRequest({ sessionId, cwd: workCwd, at: Date.now() });
-      onOpenFleetSession(sessionId);
-    },
-    [onOpenFleetSession],
-  );
-  useEffect(() => {
-    if (!goalChangesRequest) return;
-    // A chat that never opened does not get its diff later by surprise.
-    if (Date.now() - goalChangesRequest.at > 10_000) {
-      setGoalChangesRequest(null);
-      return;
-    }
-    if (activeSessionId !== goalChangesRequest.sessionId) return;
-    setGoalChangesRequest(null);
-    onOpenDiff(undefined, {
-      sessionId: goalChangesRequest.sessionId,
-      cwd: goalChangesRequest.cwd,
-    });
-  }, [activeSessionId, goalChangesRequest, onOpenDiff]);
+  const onOpenGoalChanges = useGoalChangesRequest({
+    activeSessionId,
+    onOpenFleetSession,
+    onOpenDiff,
+  });
 
   // A fresh chat in the goal's project that joins the goal on its first send.
   const onNewGoalChat = useCallback(
@@ -7993,81 +7487,6 @@ function Workspace({
     },
     [appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen],
   );
-
-  const onOpenMail = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setMailViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  // A fresh nonce each time, so clicking the same draft twice jumps again.
-  const mailTargetNonce = useRef(0);
-
-  /** Opens Mail straight on a draft or a thread, e.g. from Fleet. */
-  const onOpenMailDraft = useCallback(
-    (target: { account: string; threadId?: string }) => {
-      mailTargetNonce.current += 1;
-      setMailOpenTarget({
-        account: target.account,
-        ...(target.threadId ? { threadId: target.threadId } : {}),
-        folder: target.threadId ? "all" : "drafts",
-        nonce: mailTargetNonce.current,
-      });
-      onOpenMail();
-    },
-    [onOpenMail],
-  );
-
-  const onLeaveMail = useCallback(() => {
-    setMailViewOpen(false);
-  }, []);
-
-  const onOpenIdeas = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setIdeasViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveIdeas = useCallback(() => {
-    setIdeasViewOpen(false);
-  }, []);
-
-  const onOpenFeed = useCallback(() => {
-    cancelWorkspaceNavigation();
-    startTransition(() => {
-      setFilePickerOpen(false);
-      setSettingsOpen(false);
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setFleetViewOpen(false);
-      setFeedViewOpen(true);
-    });
-  }, [cancelWorkspaceNavigation, setFleetViewOpen]);
-
-  const onLeaveFeed = useCallback(() => {
-    setFeedViewOpen(false);
-  }, []);
 
   const describeMailChat = useCallback(
     (sessionId: string): MailChat | undefined => {
@@ -8472,59 +7891,37 @@ function Workspace({
     [cancelWorkspaceNavigation, dockedSurfaces, setFleetViewOpen, sidebarHistory],
   );
 
-  const [freeChatDir, setFreeChatDir] = useState<string | null>(null);
-  const [freeChatHistory, setFreeChatHistory] = useState<SessionSummary[]>([]);
-  const [freeChatLoad, setFreeChatLoad] = useState<{
-    loading: boolean;
-    error: string | null;
-  }>({ loading: true, error: null });
-  const refreshFreeChats = useCallback(async () => {
-    setFreeChatLoad((current) => ({ ...current, loading: true }));
-    try {
-      const dir = await resolveFreeChatDir();
-      setFreeChatDir(dir);
-      setFreeChatHistory(await listSessionsByProject(dir));
-      setFreeChatLoad({ loading: false, error: null });
-    } catch (error) {
-      console.warn("Could not load chats", error);
-      setFreeChatLoad({ loading: false, error: "Couldn’t load your chats." });
-    }
-  }, []);
-  useEffect(() => {
-    void refreshFreeChats();
-  }, [chatViewOpen, refreshFreeChats]);
-  useEffect(() => {
-    saveFreeChatView({
-      open: chatViewOpen,
-      ...(freeChatId ? { activeId: freeChatId } : {}),
-    });
-  }, [chatViewOpen, freeChatId]);
-  // Reopen the chat that was in front before a restart; a blank one was
-  // never saved, so it is simply forgotten.
-  useEffect(() => {
-    if ((!chatViewOpen && !dockedSurfaces.has("chat")) || !freeChatId) return;
-    if (sessionsRef.current.some((session) => session.id === freeChatId))
-      return;
-    const id = freeChatId;
-    void ensureOpenSession(id).then((session) => {
-      if (!session && freeChatIdRef.current === id) setFreeChatId(undefined);
-    });
-  }, [chatViewOpen, dockedSurfaces, freeChatId, ensureOpenSession]);
+  const {
+    freeChatDir,
+    freeChatLoad,
+    refreshFreeChats,
+    freeChatList,
+    freeChatIndicator,
+    onNewChat,
+    onRenameFreeChat,
+    onPinFreeChat,
+    onDeleteFreeChat,
+    onFreeChatBoard,
+  } = useFreeChats({
+    chatViewOpen,
+    freeChatId,
+    setFreeChatId,
+    freeChatIdRef,
+    dockedSurfaces,
+    sessionsRef,
+    setSessions,
+    promptableSessions,
+    unseenFinishedIds,
+    runtimeMode: sessionDefaults?.runtimeMode,
+    ensureOpenSession,
+    openFreeChat,
+    onOpenBeside,
+    onRenameHistorySession,
+    onPinHistorySession,
+    onRemoveHistorySession,
+    onSessionBoard,
+  });
   const freeChatUsage = useUsageSession(freeChat);
-  const freeChatList = useMemo(
-    () =>
-      freeChatRows({
-        stored: freeChatHistory,
-        live: promptableSessions,
-        unseen: unseenFinishedIds,
-      }),
-    [freeChatHistory, promptableSessions, unseenFinishedIds],
-  );
-  const freeChatIndicator = useMemo(
-    () => freeChatBadge(freeChatList),
-    [freeChatList],
-  );
-
   const onOpenChat = useCallback(() => {
     if (chatViewOpenRef.current) return;
     openFreeChat();
@@ -8632,152 +8029,17 @@ function Workspace({
   const onOpenChatInPanel = useCallback((id: string) => {
     openInDock(chatDockItem(id));
   }, []);
-  // Chats pinned in panels of their own: load each one, and let a panel
-  // whose chat no longer exists go.
-  const dockedChatIds = useMemo(
-    () =>
-      [...dockedSurfaces]
-        .map(dockedChatId)
-        .filter((id): id is string => !!id),
-    [dockedSurfaces],
-  );
-  useEffect(() => {
-    for (const id of dockedChatIds) {
-      if (sessionsRef.current.some((session) => session.id === id)) continue;
-      void ensureOpenSession(id).then((session) => {
-        if (!session) undockSurfaceNow(chatDockItem(id));
-      });
-    }
-  }, [dockedChatIds, ensureOpenSession]);
-  // Irgats pinned in panels: load each one's main chat (making it, as
-  // opening the Irgat would); a panel whose Irgat is gone goes too.
-  const dockedIrgatIds = useMemo(
-    () =>
-      [...dockedSurfaces]
-        .map(dockedIrgatId)
-        .filter((id): id is string => !!id),
-    [dockedSurfaces],
-  );
-  useEffect(() => {
-    for (const irgatId of dockedIrgatIds) {
-      const sessionId = findIrgat(irgatId)?.sessionId;
-      if (
-        sessionId &&
-        sessionsRef.current.some((session) => session.id === sessionId)
-      )
-        continue;
-      void ensureIrgatSession(irgatId, {
-        home: homeDir,
-        load: ensureOpenSession,
-        create: (path) => newDefaultSession(path),
-        add: (created) => {
-          sessionsRef.current = [...sessionsRef.current, created];
-          setSessions(sessionsRef.current);
-        },
-      }).then((session) => {
-        if (!session && !findIrgat(irgatId))
-          undockSurfaceNow(irgatDockItem(irgatId));
-      });
-    }
-  }, [dockedIrgatIds, ensureOpenSession, irgatsSnap]);
+  const dockedChatLabel = useDockedPanels({
+    dockedSurfaces,
+    sessions,
+    sessionsRef,
+    setSessions,
+    ensureOpenSession,
+    irgatsSnap,
+    irgatRoster,
+    freeChatList,
+  });
   const dockedProjectChats = useDockedProjectChats();
-  const dockedChatLabel = useCallback(
-    (item: DockItem) => {
-      const irgatId = dockedIrgatId(item);
-      if (irgatId) {
-        const irgat = irgatRoster.find((entry) => entry.id === irgatId);
-        return irgat ? irgatLook(irgat).name : "Irgat";
-      }
-      const projectPath = dockedProjectPath(item);
-      if (projectPath) return projectName(projectPath);
-      const chatId = dockedChatId(item);
-      if (!chatId) return defaultDockLabel(item);
-      return (
-        freeChatList.find((row) => row.id === chatId)?.title ||
-        sessions.find((session) => session.id === chatId)?.title ||
-        "Chat"
-      );
-    },
-    [freeChatList, sessions, irgatRoster],
-  );
-
-  /** Opens a fresh chat on the Chat page, or `beside` the one open there. */
-  const onNewChat = useCallback(async (beside = false) => {
-    const show = (id: string) =>
-      beside ? void onOpenBeside(id) : openFreeChat(id);
-    // A blank chat is reused rather than piling up empty ones. One holding
-    // a typed draft or a board card's prompt is not blank. Beside, the blank
-    // chat already open on the left does not count.
-    const blank = sessionsRef.current.find(
-      (session) =>
-        isFreeChatSession(session) &&
-        !session.ephemeral &&
-        !session.busy &&
-        session.blocks.length === 0 &&
-        !session.composerSeed &&
-        !getComposerDraft(session.id)?.trim() &&
-        !(beside && session.id === freeChatIdRef.current),
-    );
-    if (blank) {
-      show(blank.id);
-      return;
-    }
-    const dir = await resolveFreeChatDir().catch((error) => {
-      console.warn("Could not create the chat folder", error);
-      return null;
-    });
-    if (!dir) {
-      setFreeChatLoad({
-        loading: false,
-        error: "Couldn’t create the private folder chats run in.",
-      });
-      openFreeChat();
-      return;
-    }
-    setFreeChatDir(dir);
-    const session = newFreeChatSession(dir, sessionDefaults?.runtimeMode);
-    const next = [...sessionsRef.current, session];
-    sessionsRef.current = next;
-    setSessions(next);
-    show(session.id);
-  }, [onOpenBeside, openFreeChat, sessionDefaults?.runtimeMode]);
-
-  const onRenameFreeChat = useCallback(
-    async (id: string, title: string) => {
-      await onRenameHistorySession(id, title);
-      void refreshFreeChats();
-    },
-    [onRenameHistorySession, refreshFreeChats],
-  );
-  const onPinFreeChat = useCallback(
-    async (id: string, pinned: boolean) => {
-      await onPinHistorySession(id, pinned);
-      void refreshFreeChats();
-    },
-    [onPinHistorySession, refreshFreeChats],
-  );
-  const onDeleteFreeChat = useCallback(
-    async (id: string) => {
-      const confirmed = await ask(
-        "Delete this chat? This can’t be undone.",
-        { title: "Irgatos", kind: "warning" },
-      );
-      if (!confirmed) return;
-      const removed = await onRemoveHistorySession(id, "delete", true);
-      if (!removed) return;
-      undockSurfaceNow(chatDockItem(id));
-      if (freeChatIdRef.current === id) setFreeChatId(undefined);
-      void refreshFreeChats();
-    },
-    [onRemoveHistorySession, refreshFreeChats],
-  );
-  const onFreeChatBoard = useCallback(
-    async (id: string) => {
-      if (!(await ensureOpenSession(id))) return;
-      await onSessionBoard(id);
-    },
-    [ensureOpenSession, onSessionBoard],
-  );
 
   const onOpenAutomationSession = useCallback(
     async (sessionId: string) => {
@@ -8820,41 +8082,7 @@ function Workspace({
     [closeIrgatView, ensureOpenSession, onSelectHistorySession, onSelectRemoteSession, openFreeChat, setFleetViewOpen, setSidebarTab],
   );
 
-  // Session cards in Irgat chats show each session's current state, at most
-  // once a second rather than on every streamed word.
-  const cardSessionsPublishedAt = useRef(0);
-  useEffect(() => {
-    const publish = () => {
-      cardSessionsPublishedAt.current = Date.now();
-      publishCardSessions(
-        promptableSessions.map((session) => {
-          const said = session.blocks
-            .slice()
-            .reverse()
-            .find((block) => block.role === "assistant" && block.text.trim());
-          const line = said?.text.trim().split("\n")[0].trim() ?? "";
-          return {
-            id: session.id,
-            title: sessionDisplayTitle(session.title, session.harness),
-            harness: session.harness,
-            busy: !!session.busy,
-            needsInput: sessionNeedsInput(session),
-            ...(line
-              ? { lastLine: line.length > 140 ? `${line.slice(0, 139)}…` : line }
-              : {}),
-          };
-        }),
-        (sessionId) => void onOpenAutomationSession(sessionId).catch(() => undefined),
-      );
-    };
-    const wait = 1_000 - (Date.now() - cardSessionsPublishedAt.current);
-    if (wait <= 0) {
-      publish();
-      return;
-    }
-    const timer = window.setTimeout(publish, wait);
-    return () => window.clearTimeout(timer);
-  }, [onOpenAutomationSession, promptableSessions]);
+  useCardSessionsPublisher(promptableSessions, onOpenAutomationSession);
 
   const openSettings = useCallback(
     (section?: SettingsSectionId, anchor?: SettingsAnchor) => {
@@ -9028,175 +8256,79 @@ function Workspace({
     );
   }, []);
 
-  const onSessionNavigationOrder = useCallback((ids: readonly string[]) => {
-    sessionNavigationIdsRef.current = ids;
-  }, []);
-
-  const onNavigateSessionList = useCallback(
-    (delta: number, inCurrentTab = false) =>
-      navigateSessionList(
-        {
-          tabsRef,
-          activeTabIdRef,
-          sessionsRef,
-          sessionNavigationIdsRef,
-          setComposerFocused,
-          onSelectRemoteSession,
-          onPrefetchHistorySession,
-          onSelectHistorySession,
-          ensureOpenSession,
-          setTabs,
-          linkedSessionUpdatesRef,
-          revealLinkedSessionUpdate,
-        },
-        delta,
-        inCurrentTab,
-      ),
-    [
-      ensureOpenSession,
-      onPrefetchHistorySession,
-      onSelectHistorySession,
-      onSelectRemoteSession,
-      revealLinkedSessionUpdate,
-    ],
-  );
-
-  const onNavigateProjectList = useCallback(
-    (delta: number) => {
-      const current = normalizeProjectPath(projectCwdRef.current);
-      const ids = projectRailItems(loadRecents(), current).map(
-        (project) => project.path,
-      );
-      const next = adjacentItemId(ids, current, delta);
-      if (!next || sameProjectPath(next, current)) return;
-      onSelectProject(next);
-    },
-    [onSelectProject],
-  );
-
-  const actions = useRef({
-    onNewFocused,
-    onArchiveFocusedSession,
-    onCloseOtherTabs,
-    onCloseAllTabs,
-    onCloseFocused,
-    onNext,
-    onPrev,
-    onVisitBack,
-    onVisitForward,
-    onActivate,
-    onSplit,
-    onFocusDir,
-    onToggleSidebar,
-    onToggleSessionSidebar,
-    onToggleIrgat,
-    onGoToFile,
-    onOpenCommandPalette,
-    onReload,
-    onFindInProject,
-    onOpenSearch,
-    onOpenInbox,
-    onOpenNotes,
-    pickProject,
-    onNewTerminal,
-    onNewTerminalTab,
-    onToggleProjectTerminal,
+  const {
+    onSessionNavigationOrder,
     onNavigateSessionList,
     onNavigateProjectList,
-    openSettings,
-    onOpenApprovalSession,
-    onOpenIrgat,
-    onShowTerminal,
-    onNewChat,
+  } = useSidebarListNavigation({
+    tabsRef,
+    activeTabIdRef,
+    sessionsRef,
+    setComposerFocused,
+    onSelectRemoteSession,
+    onPrefetchHistorySession,
+    onSelectHistorySession,
+    ensureOpenSession,
+    setTabs,
+    linkedSessionUpdatesRef,
+    revealLinkedSessionUpdate,
+    projectCwdRef,
+    onSelectProject,
   });
-  actions.current = {
-    onNewFocused,
-    onArchiveFocusedSession,
-    onCloseOtherTabs,
-    onCloseAllTabs,
-    onCloseFocused,
-    onNext,
-    onPrev,
-    onVisitBack,
-    onVisitForward,
-    onActivate,
-    onSplit,
-    onFocusDir,
-    onToggleSidebar,
-    onToggleSessionSidebar,
-    onToggleIrgat,
-    onGoToFile,
-    onOpenCommandPalette,
-    onReload,
-    onFindInProject,
-    onOpenSearch,
-    onOpenInbox,
-    onOpenNotes,
-    pickProject,
-    onNewTerminal,
-    onNewTerminalTab,
-    onToggleProjectTerminal,
-    onNavigateSessionList,
-    onNavigateProjectList,
-    openSettings,
-    onOpenApprovalSession,
-    onOpenIrgat,
-    onShowTerminal,
-    onNewChat,
-  };
 
-  const debounce = useRef({ name: "", at: 0 });
-  const run = useCallback((name: string, fn: () => void) => {
-    const now = performance.now();
-    if (name === debounce.current.name && now - debounce.current.at < 80)
-      return;
-    debounce.current = { name, at: now };
-    // Tab shortcuts act on Browser tabs while Browser has focus.
-    if (runBrowserTabCommand(name)) return;
-    fn();
-  }, []);
-
-  useEffect(() => {
-    if (!IS_MAC) return;
-    void invoke("autosave_set_enabled", { enabled: loadAutosave() }).catch(
-      console.error,
-    );
-    void invoke("keybindings_set_overrides", {
-      overrides: loadKeybindingOverrides(),
-    }).catch(console.error);
-  }, []);
-
-  useEffect(() =>
-              handleWorkspaceShortcuts(
-                {
-                  actions,
-                  searchViewOpenRef,
-                  inboxViewOpenRef,
-                  notesViewOpenRef,
-                  automationsViewOpenRef,
-                  kanbanViewOpenRef,
-                  fleetViewOpenRef,
-                  mailViewOpenRef,
-                  ideasViewOpenRef,
-                  feedViewOpenRef,
-                  chatViewOpenRef,
-                  settingsOpenRef,
-                  filePickerOpenRef,
-                  whatsNewVersionRef,
-                  run,
-                },
-              ), [run]);
-
-  useEffect(() =>
-              listenWorkspaceMenu(
-                {
-                  run,
-                  actions,
-                  projectTerminalsRef,
-                  tabsRef,
-                  sessionsRef,
-                },
-              ), [run]);
+  const actions = useWorkspaceShortcuts({
+    actions: {
+      onNewFocused,
+      onArchiveFocusedSession,
+      onCloseOtherTabs,
+      onCloseAllTabs,
+      onCloseFocused,
+      onNext,
+      onPrev,
+      onVisitBack,
+      onVisitForward,
+      onActivate,
+      onSplit,
+      onFocusDir,
+      onToggleSidebar,
+      onToggleSessionSidebar,
+      onToggleIrgat,
+      onGoToFile,
+      onOpenCommandPalette,
+      onReload,
+      onFindInProject,
+      onOpenSearch,
+      onOpenInbox,
+      onOpenNotes,
+      pickProject,
+      onNewTerminal,
+      onNewTerminalTab,
+      onToggleProjectTerminal,
+      onNavigateSessionList,
+      onNavigateProjectList,
+      openSettings,
+      onOpenApprovalSession,
+      onOpenIrgat,
+      onShowTerminal,
+      onNewChat,
+    },
+    pageRefs: {
+      searchViewOpenRef,
+      inboxViewOpenRef,
+      notesViewOpenRef,
+      automationsViewOpenRef,
+      kanbanViewOpenRef,
+      fleetViewOpenRef,
+      mailViewOpenRef,
+      ideasViewOpenRef,
+      feedViewOpenRef,
+      chatViewOpenRef,
+      settingsOpenRef,
+      filePickerOpenRef,
+      whatsNewVersionRef,
+    },
+    menuRefs: { projectTerminalsRef, tabsRef, sessionsRef },
+  });
 
   const dockGridRef = useRef<HTMLDivElement>(null);
   const dockDragSize = useRef<number | null>(null);
@@ -9647,87 +8779,27 @@ function Workspace({
         windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
       />
     ) : null;
-  // Irgat chats load only when opened: their stored titles keep the rail and
-  // the next "Chat N" number in step with what is saved.
-  const [irgatStoredTitles, setIrgatStoredTitles] = useState<
-    ReadonlyMap<string, string>
-  >(() => new Map());
-  irgatStoredTitlesRef.current = irgatStoredTitles;
-  // Refetched when the set of chats changes, not on every roster edit.
-  const irgatChatKey = irgatRoster
-    .map(
-      (irgat) =>
-        `${allIrgatSessionIds(irgat).join(",")}|${(irgat.archivedChildSessionIds ?? []).join(",")}`,
-    )
-    .join(";");
-  useEffect(() => {
-    const roster = listIrgats();
-    const ids = new Set(roster.flatMap(allIrgatSessionIds));
-    const archived = roster.flatMap(
-      (irgat) => irgat.archivedChildSessionIds ?? [],
-    );
-    if (!ids.size) return;
-    let live = true;
-    void Promise.all([
-      listRecentSessions(500),
-      // Archived chats are only found by id.
-      ...archived.map((id) => listRecentSessions(1, id)),
-    ])
-      .then((lists) => {
-        if (!live) return;
-        setIrgatStoredTitles(
-          new Map(
-            lists
-              .flat()
-              .filter((row) => ids.has(row.id))
-              .map((row) => [
-                row.id,
-                sessionDisplayTitle(row.title, row.harness),
-              ]),
-          ),
-        );
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [irgatChatKey]);
-  const irgatRailState = useMemo(() => {
-    const states = new Map<string, IrgatState>();
-    const alerts = new Map<string, RailAlertCounts>();
-    for (const irgat of irgatRoster) {
-      // Archived chats have no row on the rail, so they raise no badge.
-      const chats = sessions.filter((entry) =>
-        irgatActiveSessionIds(irgat).includes(entry.id),
-      );
-      const session =
-        chats.find((entry) => irgatState(entry).status === "needs-you") ??
-        chats.find((entry) => entry.busy) ??
-        chats[0];
-      if (session) states.set(irgat.id, irgatState(session));
-      // Chats, not replies: one busy chat must not read as thousands.
-      // Only the chat on screen is read; its siblings still count.
-      let needsYou = 0;
-      let unread = 0;
-      for (const chat of chats) {
-        if (sessionNeedsInput(chat)) needsYou += 1;
-        else if (
-          chat.id !== irgatViewId &&
-          ((irgatReplies.counts.get(chat.id) ?? 0) > 0 ||
-            unseenFinishedIds.has(chat.id))
-        )
-          unread += 1;
-      }
-      if (needsYou || unread) alerts.set(irgat.id, { needsYou, unread });
-    }
-    return { states, alerts };
-  }, [
+  const {
+    irgatStoredTitles,
+    irgatRailState,
+    onCreateIrgatChat,
+    onDeleteIrgatChat,
+    onArchiveIrgatChat,
+  } = useIrgatChats({
     irgatRoster,
     sessions,
-    irgatReplies.counts,
+    sessionsRef,
+    setSessions,
+    replyCounts: irgatReplies.counts,
     unseenFinishedIds,
     irgatViewId,
-  ]);
+    irgatViewIdRef,
+    ensureOpenSession,
+    onOpenIrgat,
+    onOpenBeside,
+    onRemoveHistorySession,
+    onArchiveHistorySession,
+  });
   const irgatRail = useStableValue(irgatRailState);
   const busyProjectPaths = useStableValue([
     ...promptableSessions.flatMap((session) =>
@@ -9752,42 +8824,6 @@ function Workspace({
   const onOpenRailIrgat = useCallback(
     (irgatId: string) => void onOpenIrgat(irgatId),
     [onOpenIrgat],
-  );
-  const onCreateIrgatChat = useCallback(
-    async (irgatId: string, beside = false) => {
-      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
-      const irgat = findIrgat(irgatId);
-      if (!irgat?.sessionId) return;
-      const parent = await ensureOpenSession(irgat.sessionId);
-      if (!parent) return;
-      const child = createIrgatChildSession(
-        irgatId,
-        parent,
-        (id) =>
-          sessionsRef.current.find((entry) => entry.id === id)?.title ??
-          irgatStoredTitlesRef.current.get(id),
-      );
-      sessionsRef.current = [...sessionsRef.current, child];
-      setSessions(sessionsRef.current);
-      try {
-        await upsertSession(child);
-      } catch (error) {
-        updateIrgat(irgatId, (current) => ({
-          ...current,
-          childSessionIds: current.childSessionIds?.filter(
-            (id) => id !== child.id,
-          ),
-        }));
-        sessionsRef.current = sessionsRef.current.filter(
-          (session) => session.id !== child.id,
-        );
-        setSessions(sessionsRef.current);
-        throw error;
-      }
-      if (beside) await onOpenBeside(child.id);
-      else await onOpenIrgat(irgatId, child.id);
-    },
-    [ensureOpenSession, onOpenBeside, onOpenIrgat],
   );
   /**
    * Starts a new chat beside the one open: under the same Irgat on its page,
@@ -9815,44 +8851,6 @@ function Workspace({
   const onDeleteRailIrgat = useCallback(
     (irgatId: string) => void onDeleteIrgat(irgatId),
     [onDeleteIrgat],
-  );
-  const onDeleteIrgatChat = useCallback(
-    async (irgatId: string, sessionId: string) => {
-      const irgat = findIrgat(irgatId);
-      if (
-        !irgat?.childSessionIds?.includes(sessionId) &&
-        !irgat?.archivedChildSessionIds?.includes(sessionId)
-      )
-        return;
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      const confirmed = await ask(
-        `Delete ${session?.title || "this chat"}? Only this conversation will be deleted. The Irgat, its memory and other chats stay. This can’t be undone.`,
-        { title: "Delete chat", kind: "warning" },
-      );
-      if (!confirmed) return;
-      const removed = await deleteIrgatChildSession(irgatId, sessionId, () =>
-        onRemoveHistorySession(sessionId, "delete", true),
-      );
-      if (removed && irgatViewIdRef.current === sessionId)
-        await onOpenIrgat(irgatId);
-    },
-    [onRemoveHistorySession, onOpenIrgat],
-  );
-  /**
-   * Archives a finished child chat (off its rail list, still the Irgat's) or
-   * brings it back. The main chat is never archived.
-   */
-  const onArchiveIrgatChat = useCallback(
-    async (irgatId: string, sessionId: string, archived: boolean) => {
-      // The roster follows the store (see removeHistorySession and
-      // onArchiveHistorySession); here only the open view moves on.
-      if (!(await onArchiveHistorySession(sessionId, archived))) return;
-      if (archived && irgatViewIdRef.current === sessionId)
-        await onOpenIrgat(irgatId);
-    },
-    [onArchiveHistorySession, onOpenIrgat],
   );
   // What a Fleet row offers on right-click, as the sidebar's card does.
   // An Irgat's chats are deleted through the Irgat; its main chat is only
