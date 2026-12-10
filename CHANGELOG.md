@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the computer-use (Cua Driver) backend into focused modules (driver, window grants, actions, updates); no behavior change.
+
 ## [2.8.0] - 2026-12-10
 
 ### Changed
