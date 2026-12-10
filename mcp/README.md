@@ -42,9 +42,11 @@ The same block works for Claude Desktop, Cursor and others.
 | `irgatos_instances` | Irgatos apps it can reach and how many chats each has, by state |
 | `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses, models and their effort levels |
 | `irgatos_delegate` | Start an agent chat in a project (local or remote host), optionally on a `model` (id, short or display name) and `effort` → `sessionId` |
-| `irgatos_wait` | Block up to 50 s until the chat finishes or needs input (woken by the app's `/api/events` stream, polling every 1.5 s without it) |
-| `irgatos_status` | State, current step, pending approvals/questions, last reply, transcript |
-| `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count); filter by host |
+| `irgatos_wait` | Block up to 50 s until the chat finishes (including active Auto Review rounds by default) or needs input (woken by `/api/events`, polling every 1.5 s without it) |
+| `irgatos_status` | State, current step, pending approvals/questions, Auto Review status/findings/`reviewerSessionId`, last reply, transcript |
+| `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count), with Auto Review status per chat; filter by host |
+| `irgatos_auto_review` | Inspect Auto Review settings, per-project defaults, active/recent chat reviews (score, findings, `reviewerSessionId`), and Code Pipeline runs |
+| `irgatos_set_auto_review` | Toggle Auto Review per chat (`inherit`/`on`/`off`), stop/clear an active review, or toggle a project default |
 | `irgatos_send` | Follow-up message to a chat |
 | `irgatos_respond` | Allow / deny / allowAll an approval |
 | `irgatos_answer` | Answer an agent's question |

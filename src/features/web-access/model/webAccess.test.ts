@@ -1564,3 +1564,78 @@ describe("chats and projects on another machine", () => {
     expect(local.harnesses.map((entry) => entry.harness)).toEqual(["claude", "codex"]);
   });
 });
+
+describe("webAccess Auto Review", () => {
+  it("exposes and updates per-chat and per-project Auto Review over Web Access", async () => {
+    const s = chat("ar-1", { cwd: "/Users/me/code/shop", blocks: [sent] });
+    const d = deps([s]);
+
+    // Toggle project default on.
+    await handleWebAccess(d, "setAutoReview", {
+      cwd: "/Users/me/code/shop",
+      enabled: true,
+    });
+    const projects = (await handleWebAccess(d, "projects", {})) as WebProjects;
+    expect(
+      projects.projects.find((p) => p.path === "/Users/me/code/shop")?.autoReview,
+    ).toBe(true);
+
+    // Session view reflects inherited project default.
+    const view1 = (await handleWebAccess(d, "session", {
+      id: "ar-1",
+    })) as WebSession;
+    expect(view1.autoReview).toMatchObject({
+      enabled: true,
+      mode: "inherit",
+      projectEnabled: true,
+      globalEnabled: true,
+    });
+
+    // Per-chat override to off.
+    await handleWebAccess(d, "setAutoReview", { id: "ar-1", mode: "off" });
+    const view2 = (await handleWebAccess(d, "session", {
+      id: "ar-1",
+    })) as WebSession;
+    expect(view2.autoReview).toMatchObject({
+      enabled: false,
+      mode: "off",
+      projectEnabled: true,
+    });
+
+    // Overview read endpoint returns settings, projects and overridden session.
+    const report = (await handleWebAccess(d, "autoReview", {})) as {
+      settings: { enabled: boolean };
+      projects: { path: string; autoReview: boolean }[];
+      sessions: { sessionId: string; mode: string; enabled: boolean }[];
+    };
+    expect(report.settings.enabled).toBe(true);
+    expect(
+      report.projects.find((p) => p.path === "/Users/me/code/shop")?.autoReview,
+    ).toBe(true);
+    expect(report.sessions).toContainEqual(
+      expect.objectContaining({ sessionId: "ar-1", mode: "off", enabled: false }),
+    );
+
+    // newChat persists per-chat autoReview override before launch.
+    const created = (await handleWebAccess(d, "newChat", {
+      cwd: "/Users/me/code/shop",
+      text: "Check it",
+      autoReview: "on",
+    })) as { sessionId: string };
+    const createdReport = (await handleWebAccess(d, "autoReview", {
+      id: created.sessionId,
+    })) as { sessions: { sessionId: string; mode: string; enabled: boolean }[] };
+    expect(createdReport.sessions[0]).toMatchObject({
+      sessionId: created.sessionId,
+      mode: "on",
+      enabled: true,
+    });
+
+    // Clean up localStorage state for sibling tests.
+    await handleWebAccess(d, "setAutoReview", {
+      cwd: "/Users/me/code/shop",
+      enabled: false,
+    });
+    await handleWebAccess(d, "setAutoReview", { id: "ar-1", mode: "inherit" });
+  });
+});

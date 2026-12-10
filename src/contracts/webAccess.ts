@@ -69,6 +69,102 @@ export type WebRequestWire = {
   prompt?: { title?: string; questions?: WebQuestionWire[] };
 };
 
+export type WebAutoReviewFindingWire = {
+  severity?: string;
+  file?: string;
+  line?: number;
+  issue?: string;
+  suggestion?: string;
+};
+
+export type WebAutoReviewStatusWire = {
+  state: "reviewing" | "patching" | "approved" | "needs_attention" | "error";
+  round?: number;
+  maxRounds?: number;
+  summary?: string;
+  findingsCount?: number;
+  findings?: WebAutoReviewFindingWire[];
+  score?: number;
+  dqReasons?: string[];
+  reviewerHarness?: string;
+  reviewerModel?: string;
+  reviewerSessionId?: string;
+  message?: string;
+};
+
+export type WebAutoReviewInfoWire = {
+  enabled: boolean;
+  mode: "inherit" | "on" | "off";
+  projectEnabled: boolean;
+  globalEnabled: boolean;
+  status?: WebAutoReviewStatusWire;
+};
+
+export type WebPipelineReviewWire = {
+  round?: number;
+  verdict?: string;
+  summary?: string;
+  findingsCount?: number;
+  findings?: WebAutoReviewFindingWire[];
+  score?: number;
+  dqReasons?: string[];
+  at?: number;
+};
+
+export type WebPipelineRunWire = {
+  id: string;
+  title?: string;
+  mode?: string;
+  projectCwd?: string;
+  worktreeCwd?: string;
+  branch?: string;
+  baseBranch?: string;
+  status?: string;
+  statusDetail?: string;
+  round?: number;
+  maxRounds?: number;
+  builderSessionId?: string;
+  reviewerSessionId?: string;
+  reviews?: WebPipelineReviewWire[];
+  pr?: {
+    repo?: string;
+    number?: number;
+    url?: string;
+    title?: string;
+    state?: string;
+  };
+  error?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  finishedAt?: number;
+};
+
+export type WebAutoReviewOverviewWire = {
+  settings?: {
+    enabled?: boolean;
+    reviewerHarness?: string;
+    reviewerModel?: string;
+    maxPatchRounds?: number;
+    targetScore?: number;
+  };
+  projects?: {
+    path: string;
+    label?: string;
+    autoReview: boolean;
+  }[];
+  sessions?: {
+    sessionId: string;
+    title?: string;
+    project?: string;
+    projectLabel?: string;
+    branch?: string;
+    mode: "inherit" | "on" | "off";
+    enabled: boolean;
+    status?: WebAutoReviewStatusWire;
+  }[];
+  pipelines?: WebPipelineRunWire[];
+};
+
 export type WebFleetEntryWire = {
   sessionId?: string;
   bucket?: string;
@@ -82,6 +178,7 @@ export type WebFleetEntryWire = {
   activity?: string;
   requests?: WebRequestWire[];
   editedPaths?: string[];
+  autoReview?: WebAutoReviewStatusWire;
 };
 
 export type WebOverviewWire = Partial<
@@ -110,6 +207,7 @@ export type WebSessionWire = {
   requests?: WebRequestWire[];
   omitted?: number;
   blocks?: WebBlockWire[];
+  autoReview?: WebAutoReviewInfoWire;
 };
 
 export type WebModelsWire = {
@@ -129,6 +227,7 @@ export type WebProjectsWire = {
     path?: string;
     label?: string;
     choice?: { harness?: string; model?: string };
+    autoReview?: boolean;
   }[];
   mode?: string;
 };

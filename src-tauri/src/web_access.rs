@@ -77,7 +77,7 @@ const PUBLIC_FILES: [&str; 5] = [
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://generativelanguage.googleapis.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Reads relayed with GET; everything else changes state and needs POST.
-const READ_ACTIONS: [&str; 25] = [
+const READ_ACTIONS: [&str; 26] = [
     "overview",
     "session",
     "projects",
@@ -105,8 +105,10 @@ const READ_ACTIONS: [&str; 25] = [
     "worktrees",
     // The desktop's Goals: each request with its progress and result.
     "goals",
+    // Per-chat Auto Review & Code Pipeline status and settings.
+    "autoReview",
 ];
-const WRITE_ACTIONS: [&str; 42] = [
+const WRITE_ACTIONS: [&str; 43] = [
     "upload",
     "send",
     "approval",
@@ -150,6 +152,7 @@ const WRITE_ACTIONS: [&str; 42] = [
     "goalDone",
     "goalResume",
     "reviewMark",
+    "setAutoReview",
 ];
 
 /// Feed, Notes, Board and Artifacts, as the desktop rail shows them.

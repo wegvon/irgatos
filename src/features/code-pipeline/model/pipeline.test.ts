@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   PIPELINE_COMMENT_MARKER,
+  REVIEW_PROMPT_MAX_FILES,
   buildGithubReplyComment,
   buildPipelineBranchName,
+  buildReviewerPrompt,
   formatScoreProgression,
   isAllowedGithubAuthor,
   parseGithubCommand,
@@ -68,6 +70,50 @@ describe("code-pipeline settings", () => {
 });
 
 describe("code-pipeline prompts & parsers", () => {
+  it("keeps the reviewer prompt bounded for a branch with hundreds of files", () => {
+    const changedFiles = Array.from({ length: 700 }, (_, i) => `src/file-${i}.ts`);
+    const prompt = buildReviewerPrompt({
+      title: "Huge drift",
+      instruction: "Review it",
+      diff: {
+        base: "main",
+        head: "feature",
+        summary: "x | 1 +\n".repeat(5_000),
+        patch: "+line\n".repeat(20_000),
+        changedFiles,
+        truncated: false,
+      },
+      round: 1,
+      maxRounds: 3,
+    });
+    expect(prompt.length).toBeLessThan(55_000);
+    expect(prompt).toContain(`Changed files (700)`);
+    expect(prompt).toContain(`and ${700 - REVIEW_PROMPT_MAX_FILES} more`);
+    expect(prompt).not.toContain("src/file-699.ts");
+    expect(prompt).toContain("summary truncated");
+    expect(prompt).toContain("Unified diff (truncated");
+    expect(prompt).toContain("irgat-review");
+  });
+
+  it("leaves a small review prompt untouched", () => {
+    const prompt = buildReviewerPrompt({
+      title: "Small",
+      instruction: "Review it",
+      diff: {
+        base: "main",
+        head: "feature",
+        summary: "a.ts | 1 +",
+        patch: "+one",
+        changedFiles: ["a.ts"],
+        truncated: false,
+      },
+      round: 1,
+      maxRounds: 3,
+    });
+    expect(prompt).toContain("Changed files (1): a.ts\n");
+    expect(prompt).toContain("Unified diff:\n```diff\n+one\n```");
+    expect(prompt).not.toContain("omitted");
+  });
   it("parses fenced irgat-review APPROVE and CHANGES_REQUESTED verdicts", () => {
     const approved = parseReviewVerdict(`
 Looks clean!
