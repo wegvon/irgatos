@@ -12,6 +12,7 @@ const sent: string[] = [];
 const spawned: string[][] = [];
 let onLine: ((line: string) => void) | undefined;
 let onExit: ((code?: number | null) => void) | undefined;
+let onStderr: ((line: string) => void) | undefined;
 const writeChild = vi.fn(async (_id: string, line: string) => {
   sent.push(line);
 });
@@ -27,9 +28,11 @@ vi.mock("../../core/child", () => ({
     _id: string,
     line: (l: string) => void,
     exit: (code?: number | null) => void,
+    stderr?: (l: string) => void,
   ) => {
     onLine = line;
     onExit = exit;
+    onStderr = stderr;
   },
   writeChild,
 }));
@@ -260,6 +263,7 @@ beforeEach(() => {
   spawned.length = 0;
   onLine = undefined;
   onExit = undefined;
+  onStderr = undefined;
   writeChild.mockClear();
   __claudeTestReset();
 });
@@ -905,6 +909,145 @@ describe("claude model switching", () => {
     );
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await second;
+  });
+});
+
+describe("claude stale resume recovery", () => {
+  const gone = "No conversation found with session ID: dead-session";
+  const count = (kind: string) =>
+    parse().filter((m) =>
+      kind === "initialize"
+        ? (m.request as Record<string, unknown> | undefined)?.subtype ===
+          kind
+        : m.type === kind,
+    ).length;
+
+  /** Sends a turn on a chat bound to a conversation Claude no longer has. */
+  async function startStaleTurn() {
+    bindClaudeSession("s1", "dead-session", "/repo");
+    const events: HarnessEvent[] = [];
+    const turn = sendClaudeTurn({
+      sessionId: "s1",
+      cwd: "/repo",
+      model: "claude:claude-sonnet-5",
+      modelSettings: {},
+      runtimeMode: "supervised",
+      text: "hello",
+      attachments: [],
+      onEvent: (event) => events.push(event),
+    });
+    await waitFor(() => count("initialize") === 1, "initialize");
+    expect(spawned[0]).toEqual(
+      expect.arrayContaining(["--resume", "dead-session"]),
+    );
+    return { events, turn };
+  }
+
+  async function answerFreshStart(attempt: number, prompts = attempt) {
+    await waitFor(() => count("initialize") === attempt, "fresh initialize");
+    emit({ type: "system", subtype: "init", session_id: "fresh-session" });
+    emit({
+      type: "control_response",
+      response: { subtype: "success", request_id: "irgat_2" },
+    });
+    await waitFor(() => count("user") === prompts, "fresh prompt");
+  }
+
+  const errors = (events: HarnessEvent[]) =>
+    events.filter((event) => event.type === "session.error");
+
+  it("starts a fresh conversation when the resumed one is gone (result line)", async () => {
+    const { events, turn } = await startStaleTurn();
+    emit({
+      type: "control_response",
+      response: { subtype: "success", request_id: "irgat_2" },
+    });
+    await waitFor(() => count("user") === 1, "prompt");
+    emit({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [gone],
+    });
+    await answerFreshStart(2);
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).not.toContain("--resume");
+    emit({
+      type: "assistant",
+      session_id: "fresh-session",
+      message: { content: [{ type: "text", text: "hi" }] },
+    });
+    emit({ type: "result", subtype: "success", session_id: "fresh-session" });
+    await turn;
+    expect(errors(events)).toEqual([]);
+    expect(events).toContainEqual({
+      type: "session.providerBound",
+      providerSessionId: "fresh-session",
+    });
+    expect(parse().filter((m) => m.type === "user")).toHaveLength(2);
+  });
+
+  it("starts a fresh conversation when Claude exits with the error on stderr", async () => {
+    const { events, turn } = await startStaleTurn();
+    onStderr!(gone);
+    onExit!(1);
+    // It died before the prompt went out; the fresh start sends the only one.
+    await answerFreshStart(2, 1);
+    expect(spawned[1]).not.toContain("--resume");
+    emit({ type: "result", subtype: "success", session_id: "fresh-session" });
+    await turn;
+    expect(errors(events)).toEqual([]);
+    expect(events).not.toContainEqual({
+      type: "session.providerBound",
+      providerSessionId: "dead-session",
+    });
+    expect(events).toContainEqual({
+      type: "session.providerBound",
+      providerSessionId: "fresh-session",
+    });
+  });
+
+  it("retries only once and shows the error when the fresh start fails too", async () => {
+    const { events, turn } = await startStaleTurn();
+    onStderr!(gone);
+    onExit!(1);
+    // It died before the prompt went out; the fresh start sends the only one.
+    await answerFreshStart(2, 1);
+    emit({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [gone],
+    });
+    await turn;
+    expect(spawned).toHaveLength(2);
+    expect(errors(events)).toEqual([{ type: "session.error", message: gone }]);
+  });
+
+  it("does not retry once Claude has already answered", async () => {
+    const { events, turn } = await startStaleTurn();
+    emit({
+      type: "control_response",
+      response: { subtype: "success", request_id: "irgat_2" },
+    });
+    await waitFor(() => count("user") === 1, "prompt");
+    emit({
+      type: "stream_event",
+      event: {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "Working on it" },
+      },
+    });
+    emit({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [gone],
+    });
+    await turn;
+    expect(spawned).toHaveLength(1);
+    expect(errors(events)).toEqual([{ type: "session.error", message: gone }]);
   });
 });
 

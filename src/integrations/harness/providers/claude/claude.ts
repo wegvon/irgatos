@@ -75,6 +75,7 @@ import {
   toolStartFromEvent,
   toolTitle,
   tryParseJsonRecord,
+  isMissingConversationError,
   turnStatusFromResult,
   usageLimitFromRateLimitEvent,
   type ClaudeAgentTaskNotification,
@@ -193,6 +194,10 @@ type Live = {
   compactionConfirmed: boolean;
   /** `total_cost_usd` adds up over the process; the last one seen, to report each turn's share. */
   reportedCostUsd: number;
+  /** Launched with `--resume`. */
+  resumed: boolean;
+  /** The resumed conversation is gone; the turn runs again in a fresh one. */
+  staleResume: boolean;
 };
 
 type Resume = {
@@ -202,6 +207,8 @@ type Resume = {
 };
 
 const INIT_TIMEOUT_MS = 8_000;
+/** stderr and the exit arrive on separate channels; how long the line may trail. */
+const STDERR_GRACE_MS = 500;
 /**
  * How long a finished background task may take to wake Claude before the turn
  * is let go anyway. The follow-up turn normally starts within a second or two.
@@ -234,6 +241,17 @@ export function setClaudeBinaryResolver(
 }
 
 export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
+  const live = await queueTurn(input);
+  if (!live?.staleResume || live.cancelled) return;
+  // The saved conversation is gone (deleted, or begun in another folder).
+  // Start a fresh one once; it resumes nothing, so it cannot end up here again.
+  resumeByThread.delete(input.sessionId);
+  tasksByThread.delete(input.sessionId);
+  await stopClaudeSession(input.sessionId);
+  await queueTurn(input);
+}
+
+async function queueTurn(input: SendTurnInput): Promise<Live | undefined> {
   let live: Live;
   try {
     live = await ensureLive(input);
@@ -241,7 +259,7 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (cancelledThreads.delete(input.sessionId)) return undefined;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -258,6 +276,7 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
       }
     });
   await live.turns;
+  return live;
 }
 
 /**
@@ -596,6 +615,8 @@ async function ensureLive(
     manualCompaction: false,
     reportedCostUsd: 0,
     compactionConfirmed: false,
+    resumed: canResume && !attach,
+    staleResume: false,
   };
   liveRef.current = live;
 
@@ -618,7 +639,11 @@ async function ensureLive(
     }
     exited(code);
   };
-  watchChild(input.sessionId, onLine, onExit);
+  const onStderr = (line: string) => {
+    const current = liveRef.current;
+    if (current && !held) holdStaleResume(current, line);
+  };
+  watchChild(input.sessionId, onLine, onExit, onStderr);
   if (attach) {
     try {
       const { inputs } = await reattachChild(input.sessionId);
@@ -648,7 +673,7 @@ async function ensureLive(
   function exited(code: number | null) {
     liveByThread.delete(input.sessionId);
     const current = liveRef.current;
-    if (!current?.muteUpdates) {
+    if (!current?.muteUpdates && !current?.staleResume) {
       (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
     }
     current?.turnFailed?.(new Error("Claude Code exited"));
@@ -690,6 +715,7 @@ async function ensureLive(
       buildControlRequest(nextControlId(live), { subtype: "initialize" }),
     );
     await waitForInit(live, INIT_TIMEOUT_MS);
+    if (live.staleResume) return live;
     live.onEvent({
       type: "session.providerBound",
       providerSessionId: live.claudeSessionId,
@@ -711,6 +737,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   });
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
+  if (live.staleResume) return;
 
   resetTurnState(live);
 
@@ -727,7 +754,10 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     settlePendingTurn(live);
     await turnPromise;
   } catch (error) {
-    if (live.cancelled) return;
+    if (live.resumed && !live.staleResume && !producedOutput(live)) {
+      await new Promise((resolve) => setTimeout(resolve, STDERR_GRACE_MS));
+    }
+    if (live.cancelled || live.staleResume) return;
     live.onEvent({
       type: "session.error",
       message: error instanceof Error ? error.message : String(error),
@@ -737,6 +767,29 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     live.turnDone = null;
     live.turnFailed = null;
   }
+}
+
+function producedOutput(live: Live): boolean {
+  return (
+    live.emittedAssistant !== "" ||
+    live.emittedReasoning !== "" ||
+    live.toolsById.size > 0
+  );
+}
+
+/**
+ * Claude cannot find the conversation it was told to resume. Before the turn
+ * said or did anything this is held back, and `sendClaudeTurn` runs the turn
+ * again in a fresh conversation. True when held.
+ */
+function holdStaleResume(live: Live, text: string | undefined): boolean {
+  if (!text || !isMissingConversationError(text)) return false;
+  if (live.staleResume) return true;
+  if (!live.resumed || live.cancelled || producedOutput(live)) return false;
+  live.staleResume = true;
+  markInitialized(live);
+  if (live.turnDone) finishActiveTurn(live);
+  return true;
 }
 
 function resetTurnState(live: Live): void {
@@ -1110,6 +1163,8 @@ function settleInlineAgentTask(live: Live, toolUseId: string): void {
 
 function handleResult(live: Live, rec: Record<string, unknown>): void {
   if (isSubagentMessage(rec)) return;
+  const status = turnStatusFromResult(rec);
+  if (status.status === "failed" && holdStaleResume(live, status.error)) return;
   // A /compact result reports the summarizer call's usage, not the rebuilt
   // conversation level. The next real turn will provide the fresh reading.
   if (!live.manualCompaction) {
@@ -1137,7 +1192,7 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
       ...(costUsd != null ? { costUsd } : {}),
     });
 
-  const result = turnStatusFromResult(rec);
+  const result = status;
   if (result.status === "failed" && result.error && !live.cancelled) {
     live.onEvent({ type: "session.error", message: result.error });
   }

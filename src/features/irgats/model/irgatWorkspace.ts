@@ -63,6 +63,24 @@ export async function migratedIrgatCwd(
 }
 
 /**
+ * The chat as it is after moving to `cwd`, with `note` said once. Its provider
+ * conversation stays behind: Claude resumes only in the folder it began in, so
+ * keeping the id would fail with "No conversation found" on every turn.
+ */
+export function movedIrgatSession(
+  session: Session,
+  cwd: string,
+  note: Session["blocks"][number],
+): Session {
+  return {
+    ...session,
+    cwd,
+    providerSessionId: undefined,
+    blocks: [...session.blocks, note],
+  };
+}
+
+/**
  * Load the Irgat's conversation without opening or replacing a workspace tab.
  * A new one starts with Auto permissions in the Irgat's own workspace
  * folder: no single project is its own.

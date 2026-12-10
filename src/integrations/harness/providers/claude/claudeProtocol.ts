@@ -486,6 +486,11 @@ export function statusTextFromSystem(
   return compact ? "Compacted context" : undefined;
 }
 
+/** Claude was told to resume a conversation it has no transcript for. */
+export function isMissingConversationError(text: string): boolean {
+  return /no conversation found with session id/i.test(text);
+}
+
 export function turnStatusFromResult(rec: Record<string, unknown>): {
   status: "completed" | "failed" | "interrupted" | "cancelled";
   error?: string;

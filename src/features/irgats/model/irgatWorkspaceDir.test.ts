@@ -6,8 +6,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const { newSession } = await import("../../sessions/model/session");
 const { createIrgat, findIrgat, saveIrgatSessionId } = await import("./irgat");
-const { ensureIrgatSession, migratedIrgatCwd, resetIrgatSession } =
-  await import("./irgatWorkspace");
+const {
+  ensureIrgatSession,
+  migratedIrgatCwd,
+  movedIrgatSession,
+  resetIrgatSession,
+} = await import("./irgatWorkspace");
 
 beforeEach(() => {
   const stored = new Map<string, string>();
@@ -79,4 +83,17 @@ it("resets a legacy home-folder chat into the Irgat's workspace", async () => {
   });
   expect(fresh.cwd).toBe(`/data/irgats/${irgatId}/workspace`);
   expect(findIrgat(irgatId)!.sessionId).toBe(fresh.id);
+});
+
+it("drops the home-folder Claude conversation when a chat moves to its workspace", () => {
+  const legacy = {
+    ...newSession("claude", "/Users/me"),
+    providerSessionId: "old-home-session",
+  };
+  const note = { id: "n", role: "system" as const, text: "moved" };
+  const moved = movedIrgatSession(legacy, "/data/irgats/a/workspace", note);
+  expect(moved.cwd).toBe("/data/irgats/a/workspace");
+  expect(moved.providerSessionId).toBeUndefined();
+  expect(moved.blocks.at(-1)).toBe(note);
+  expect(legacy.providerSessionId).toBe("old-home-session");
 });

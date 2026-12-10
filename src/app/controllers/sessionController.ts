@@ -458,6 +458,7 @@ import { updateSessionState } from "../model/sessionState";
 import {
   createIrgatChildSession,
   migratedIrgatCwd,
+  movedIrgatSession,
   resetIrgatSession,
   syncIrgatChildRemoval,
 } from "../../features/irgats/model/irgatWorkspace";
@@ -1979,8 +1980,10 @@ export function submitSessionTurn(
       };
       const moved = (session: Session) =>
         session.id === sessionId
-          ? { ...session, cwd: movedCwd, blocks: [...session.blocks, note] }
+          ? movedIrgatSession(session, movedCwd, note)
           : session;
+      if (current.providerSessionId)
+        await forgetHarnessSession(current.harness, sessionId);
       current = moved(current);
       sessionsRef.current = sessionsRef.current.map(moved);
       setSessions((prev) => prev.map(moved));
