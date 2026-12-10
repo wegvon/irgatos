@@ -20,6 +20,7 @@ import {
   loadCodePipelineSettings,
   type CodePipelineSettings,
 } from "./pipelineSettings";
+import type { PatchRoundEffort } from "./patchRoundEffort";
 import { setChildOutputCoalesce } from "../../../integrations/harness/core/child";
 import {
   isSilentAutoReview,
@@ -307,7 +308,11 @@ export type AutoReviewController = {
 };
 
 export type AutoReviewControllerDeps = {
-  submitPatch: (sessionId: string, prompt: string) => void;
+  submitPatch: (
+    sessionId: string,
+    prompt: string,
+    patchRoundEffort: PatchRoundEffort,
+  ) => void;
   getReviewDiff?: (cwd: string) => Promise<GitWorktreeReviewDiff>;
   getHost?: () => PipelineAgentHost | null;
   getSettings?: () => CodePipelineSettings;
@@ -568,6 +573,7 @@ export function createAutoReviewController(
             targetScore: settings.targetScore,
             verdict,
           }),
+          settings.patchRoundEffort,
         );
         return;
       }

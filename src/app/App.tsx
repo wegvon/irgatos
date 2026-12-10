@@ -1521,9 +1521,10 @@ function Workspace({
 
   const autoReview = useRef(
     createAutoReviewController({
-      submitPatch: (sessionId, prompt) => {
+      submitPatch: (sessionId, prompt, patchRoundEffort) => {
         completionGateSubmitRef.current(sessionId, prompt, [], {
           autoReviewBounce: true,
+          patchRoundEffort,
         });
       },
     }),

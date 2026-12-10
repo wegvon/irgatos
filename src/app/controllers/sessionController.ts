@@ -384,6 +384,7 @@ import {
   nudgeOpenEditors,
 } from "./session/sessionHelpers";
 import { SessionPersistence } from "./session/sessionPersistence";
+import { patchRoundModelSettings } from "../../features/code-pipeline/model/patchRoundEffort";
 
 export {
   sessionProviderHold,
@@ -1813,6 +1814,9 @@ export function submitSessionTurn(
           return;
         }
       }
+      const turnModelSettings = options?.autoReviewBounce
+        ? patchRoundModelSettings(current.modelSettings, options.patchRoundEffort)
+        : current.modelSettings;
       const sendTurn = (
         text: string,
         turnAttachments = prepared,
@@ -1826,7 +1830,7 @@ export function submitSessionTurn(
                 cwd: workCwd,
                 harness: current.harness as LocalEngineHarness,
                 model: current.model,
-                modelSettings: current.modelSettings,
+                modelSettings: turnModelSettings,
                 runtimeMode: current.runtimeMode,
                 providerAccountId,
                 providerSessionId:
@@ -1855,7 +1859,7 @@ export function submitSessionTurn(
               sessionId,
               cwd: workCwd,
               model: current.model,
-              modelSettings: current.modelSettings,
+              modelSettings: turnModelSettings,
               providerAccountId,
               runtimeMode: current.runtimeMode,
               ephemeral: current.ephemeral === true,

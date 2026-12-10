@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Auto Review "Patch-round effort" setting (Low / Medium / Same as chat, default Medium): review-fix turns step a high, xhigh, max, ultracode or ultrathink chat down to the chosen effort to save quota, and never raise a chat already on low.
+
 ## [2.4.0] - 2026-12-10
 
 ### Changed
