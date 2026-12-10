@@ -6,6 +6,7 @@ import { isSilentAutoReview } from "../../features/code-pipeline/model/silentAut
 import {
   type LocalEngineHarness,
   type LocalEngineUpdate,
+  foldLocalEngineUpdates,
   localEngineTransport,
   mergeLocalEngineTurn,
   prepareLocalEngineResume,
@@ -2265,15 +2266,19 @@ export function submitSessionTurn(
           return;
         }
       }
-      const heldEngineUpdates: LocalEngineUpdate[] = [];
-      const applyEngineUpdates = (updates: LocalEngineUpdate[]) =>
+      // An off-screen silent reviewer's pushes, folded into one update.
+      let heldEngineUpdate: LocalEngineUpdate | undefined;
+      const applyEngineUpdate = (update: LocalEngineUpdate) => {
+        const merged = foldLocalEngineUpdates(heldEngineUpdate, update);
+        heldEngineUpdate = undefined;
         setSessions((prev) =>
           prev.map((session) =>
             session.id === sessionId
-              ? updates.reduce(mergeLocalEngineTurn, session)
+              ? mergeLocalEngineTurn(session, merged)
               : session,
           ),
         );
+      };
       const sendTurn = (text: string, turnAttachments = prepared) =>
         engineTurn
           ? localEngineTransport()
@@ -2301,11 +2306,14 @@ export function submitSessionTurn(
                     isSilentAutoReview(sessionId) &&
                     sessionId !== activeSessionIdRef.current
                   ) {
-                    heldEngineUpdates.push(update);
+                    heldEngineUpdate = foldLocalEngineUpdates(
+                      heldEngineUpdate,
+                      update,
+                    );
                     return;
                   }
                   flushHarnessEvents();
-                  applyEngineUpdates([...heldEngineUpdates.splice(0), update]);
+                  applyEngineUpdate(update);
                 },
               })
               .then(({ text: reply }) => {
@@ -2315,9 +2323,11 @@ export function submitSessionTurn(
                   controlText = (controlText + reply + "\n").slice(-20_000);
               })
               .finally(() => {
-                if (heldEngineUpdates.length === 0) return;
+                if (!heldEngineUpdate) return;
                 flushHarnessEvents();
-                applyEngineUpdates(heldEngineUpdates.splice(0));
+                const held = heldEngineUpdate;
+                heldEngineUpdate = undefined;
+                applyEngineUpdate(held);
               })
           : sendHarnessTurn({
               harness: current.harness,

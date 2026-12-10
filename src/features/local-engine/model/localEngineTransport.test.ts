@@ -11,6 +11,7 @@ import type {
   LocalEngineEventHandlers,
 } from "./localEngine";
 import {
+  foldLocalEngineUpdates,
   LocalEngineTransport,
   mergeLocalEngineTurn,
   prepareLocalEngineResume,
@@ -645,5 +646,29 @@ describe("mergeLocalEngineTurn", () => {
     );
     expect(resumed.blocks.map((block) => block.id)).toEqual(["u1"]);
     expect(resumed.busy).toBe(true);
+  });
+});
+
+describe("foldLocalEngineUpdates", () => {
+  it("holds a streaming turn in one update that merges like every push in order", () => {
+    const base = local([{ id: "u1", role: "user", text: "Review" }]);
+    const updates: LocalEngineUpdate[] = [];
+    let text = "";
+    for (let i = 0; i < 200; i++) {
+      text += `t${i} `;
+      // The engine re-sends the still-streaming block on every push.
+      updates.push({
+        blocks: [assistant("a1", text), ...(i > 150 ? [assistant("a2", "tool")] : [])],
+        shownIds: new Set(i > 150 ? ["a1", "a2"] : ["a1"]),
+        session: { turnReady: i === 199 } as LocalEngineUpdate["session"],
+      });
+    }
+    let held: LocalEngineUpdate | undefined;
+    for (const update of updates) held = foldLocalEngineUpdates(held, update);
+    // Flat: one copy of each block, not one per push.
+    expect(held!.blocks.map((block) => block.id)).toEqual(["a1", "a2"]);
+    expect(mergeLocalEngineTurn(base, held!)).toEqual(
+      updates.reduce(mergeLocalEngineTurn, base),
+    );
   });
 });

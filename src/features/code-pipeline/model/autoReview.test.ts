@@ -19,7 +19,11 @@ import {
 } from "./pipelineSettings";
 import type { PipelineAgentHost } from "./pipelineRunner";
 import type { ControlOutcome } from "../../orchestration/model/orchestration";
-import { claimAutoReviewSweep, idleAutoReviewIds } from "./silentAutoReview";
+import {
+  autoReviewSweepDone,
+  idleAutoReviewIds,
+  markAutoReviewSweepDone,
+} from "./silentAutoReview";
 
 const changedDiff = async () => ({
   base: "main",
@@ -359,7 +363,7 @@ describe("cleanup of reviewer chats left by older builds", () => {
     expect(idleAutoReviewIds(rows, (id) => id === "busy")).toEqual(["r1", "r2"]);
   });
 
-  it("keeps a reviewer hidden when its archive fails", async () => {
+  it("unhides a reviewer whose archive failed, so it is kept as a chat", async () => {
     saveSessionAutoReview("chat", "on");
     const added: string[] = [];
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -379,17 +383,18 @@ describe("cleanup of reviewer chats left by older builds", () => {
       getReviewDiff: changedDiff,
     });
     await ctrl.afterTurn(turn("chat"));
-    expect(isSilentAutoReview(added[0])).toBe(true);
+    expect(isSilentAutoReview(added[0])).toBe(false);
     expect(autoReviewStatus("chat")).toMatchObject({ state: "approved" });
     warn.mockRestore();
   });
 });
 
-describe("one-time sweep claim", () => {
-  it("is granted once per project", () => {
+describe("one-time sweep record", () => {
+  it("is set only when marked done, per project", () => {
     localStorage.clear();
-    expect(claimAutoReviewSweep("/work/app")).toBe(true);
-    expect(claimAutoReviewSweep("/work/app")).toBe(false);
-    expect(claimAutoReviewSweep("/work/other")).toBe(true);
+    expect(autoReviewSweepDone("/work/app")).toBe(false);
+    markAutoReviewSweepDone("/work/app");
+    expect(autoReviewSweepDone("/work/app")).toBe(true);
+    expect(autoReviewSweepDone("/work/other")).toBe(false);
   });
 });

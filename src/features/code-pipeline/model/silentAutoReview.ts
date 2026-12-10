@@ -41,15 +41,29 @@ export function idleAutoReviewIds(
 
 const SWEEP_KEY = "irgat.codePipeline.autoReview.sweptProjects.v1";
 
-/** True the first time for a project, then never again (stored locally). */
-export function claimAutoReviewSweep(projectKey: string): boolean {
+function sweptProjects(): string[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(SWEEP_KEY) ?? "[]");
-    const swept = Array.isArray(parsed) ? parsed : [];
-    if (swept.includes(projectKey)) return false;
-    localStorage.setItem(SWEEP_KEY, JSON.stringify([...swept, projectKey]));
-    return true;
+    return Array.isArray(parsed)
+      ? parsed.filter((key): key is string => typeof key === "string")
+      : [];
   } catch {
-    return false;
+    return [];
+  }
+}
+
+/** Whether this project's old reviewer chats were all archived already. */
+export function autoReviewSweepDone(projectKey: string): boolean {
+  return sweptProjects().includes(projectKey);
+}
+
+/** Record a finished sweep; call only once every row was archived. */
+export function markAutoReviewSweepDone(projectKey: string) {
+  const swept = sweptProjects();
+  if (swept.includes(projectKey)) return;
+  try {
+    localStorage.setItem(SWEEP_KEY, JSON.stringify([...swept, projectKey]));
+  } catch {
+    // Storage full: the sweep simply runs again next time.
   }
 }

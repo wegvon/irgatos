@@ -598,7 +598,8 @@ export function createAutoReviewController(
         await host.archive?.(reviewerSession.id);
         unmarkSilentAutoReview(reviewerSession.id);
       } catch (err) {
-        // Stay hidden and unsaved rather than surface as an ordinary chat.
+        // The host kept it as an ordinary saved chat; it shows in the sidebar.
+        unmarkSilentAutoReview(reviewerSession.id);
         console.warn("[auto-review] archive failed", err);
       }
     }

@@ -472,9 +472,11 @@ import {
   registerAutoReviewController,
 } from "../features/code-pipeline/model/autoReview";
 import {
-  claimAutoReviewSweep,
+  autoReviewSweepDone,
   idleAutoReviewIds,
   isSilentAutoReview,
+  markAutoReviewSweepDone,
+  unmarkSilentAutoReview,
 } from "../features/code-pipeline/model/silentAutoReview";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
@@ -2671,14 +2673,14 @@ function Workspace({
       // Reviewer chats older builds left in the sidebar move to Archived,
       // once per project, so a chat the user unarchives later stays put.
       const staleReviews = new Set(
-        claimAutoReviewSweep(key)
+        !autoReviewSweepDone(key)
           ? idleAutoReviewIds(rows, (id) =>
               sessionsRef.current.some((session) => session.id === id),
             )
           : [],
       );
+      const archived = new Set<string>();
       if (staleReviews.size > 0) {
-        const archived = new Set<string>();
         await Promise.all(
           [...staleReviews].map((id) =>
             setSessionArchived(id, true).then(
@@ -2691,6 +2693,8 @@ function Workspace({
           archived.has(row.id) ? { ...row, archived: true } : row,
         );
       }
+      // A failed row is retried on the next load.
+      if (archived.size === staleReviews.size) markAutoReviewSweepDone(key);
       if (cwd !== sidebarCwdRef.current) return;
       setHistory((current) => replaceProjectHistory(current, cwd, rows));
       setLoadedProjects((prev) =>
@@ -6199,6 +6203,13 @@ function Workspace({
           forget: forgetHarnessSession,
           archive: (sessionId) =>
             onRemoveHistorySession(sessionId, "archive", true, "cli"),
+          keep: (sessionId) => {
+            unmarkSilentAutoReview(sessionId);
+            const open = sessionsRef.current.find(
+              (session) => session.id === sessionId,
+            );
+            if (open) persistSession(open);
+          },
         }),
     },
     pipelineProjectPaths,

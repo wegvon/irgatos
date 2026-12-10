@@ -87,6 +87,25 @@ export function mergeLocalEngineTurn(
   return next;
 }
 
+/**
+ * One update equal to applying `held` then `next`: later copies of a block
+ * replace earlier ones, so holding a whole turn's updates stays flat in size.
+ */
+export function foldLocalEngineUpdates(
+  held: LocalEngineUpdate | undefined,
+  next: LocalEngineUpdate,
+): LocalEngineUpdate {
+  if (!held) return next;
+  return {
+    blocks: [
+      ...held.blocks.filter((block) => !next.shownIds.has(block.id)),
+      ...next.blocks,
+    ],
+    shownIds: new Set([...held.shownIds, ...next.shownIds]),
+    session: next.session,
+  };
+}
+
 export type LocalEngineTurn = {
   sessionId: string;
   /** The chat's project folder. */

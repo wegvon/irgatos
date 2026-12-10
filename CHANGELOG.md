@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Auto Review runs in the background without slowing the app.** Reviewer chats no longer appear in the sidebar or redraw the window while they work; the review pill on your chat shows progress, and says "Review sırada…" when a review waits its turn. At most two reviews run at once. When a review ends, its reviewer stops and the chat moves to **Archived**, where you can still open it. Reviewer chats left in the sidebar by earlier versions move to Archived once, the first time each project loads; nothing is deleted.
+
 - **Adding a Linux container over SSH.** Setup no longer fails on hosts without systemd, such as Coder workspaces: the host then runs as a background process that survives SSH disconnects, and the next connection starts it again after a restart. Unpacking the Node.js runtime as root inside a container no longer fails with "Cannot change ownership".
 
 - **Adding a machine over SSH works without a GitHub release.** For macOS and Linux hosts, **Settings › Connections › Add machine** and **Update Host** now send the host code built into the installed app over SSH, and the host fetches its pinned Node.js runtime from nodejs.org. Before, setup downloaded the host package from a GitHub release for the app's version, and failed because no such release existed. The machine needs HTTPS access to nodejs.org the first time. Windows hosts still use the release package.

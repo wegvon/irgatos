@@ -9,6 +9,8 @@ export type ReviewerArchiveDeps = {
   forget: (harness: HarnessId, sessionId: string) => Promise<void>;
   /** Save once as archived and drop from the live list; false when refused. */
   archive: (sessionId: string) => Promise<boolean>;
+  /** The archive failed: make it an ordinary saved chat so nothing is lost. */
+  keep: (sessionId: string) => void;
 };
 
 /** Ends a finished Auto Review reviewer: no agent left running, chat in Archived. */
@@ -25,6 +27,12 @@ export async function archiveReviewerSession(
         await deps.forget(harness, sessionId).catch(() => undefined);
       }),
     );
-  if (!(await deps.archive(sessionId)))
+  const archived = await deps.archive(sessionId).catch((error: unknown) => {
+    deps.keep(sessionId);
+    throw error;
+  });
+  if (!archived) {
+    deps.keep(sessionId);
     throw new Error("The reviewer chat could not be archived.");
+  }
 }
