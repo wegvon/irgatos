@@ -72,7 +72,10 @@ pub(crate) fn command_line_runs(signature: &[String], command_line: &str) -> boo
 
 /// `pid command…` for every process, from `ps`.
 fn process_list() -> Vec<(u32, String)> {
-    let Ok(output) = Command::new(crate::harness::tool("ps")).args(["-axo", "pid=,command="]).output() else {
+    let Ok(output) = Command::new(crate::harness::tool("ps"))
+        .args(["-axo", "pid=,command="])
+        .output()
+    else {
         return Vec::new();
     };
     String::from_utf8_lossy(&output.stdout)

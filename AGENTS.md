@@ -16,3 +16,12 @@
 
 - `npx vite --host 127.0.0.1 --port 1436` then open `tests/browser/app-preview.html?project=1&ui=studio&palette=ember` (add `&scheme=light`; `ui` is `classic`, `v2` or `studio`). `tests/browser/theme-preview.html` takes the same `ui`/`palette`/`scheme` params for a transcript. Restart Vite after adding a new CSS `@import`: the Tailwind plugin caches a failed resolve.
 - Interface looks live in `src/styles/v2.css` / `src/styles/studio.css`, every selector behind `html.ui-v2` / `html.ui-studio` (`appearance.test.ts` enforces Studio's scope). They load before `index.css`'s own rules, so a look's selector must out-rank the rule it replaces.
+
+## Architecture guardrails
+
+- **God-file freeze:** Do not add new feature state, `useEffect` listeners, business logic, or large JSX blocks to `src/app/App.tsx`, `src/app/controllers/sessionController.ts`, or `src/app/shell/Sidebar.tsx`. Implement new behavior inside `src/features/<feature>/` (dedicated hooks, state, and components) and wire it into the shell with minimal glue. When you must edit one of these files, leave it smaller than you found it by extracting a self-contained hook or helper when practical.
+- **File size ceiling:** Keep newly created TS/TSX files under ~500 lines and Rust files under ~1,500 lines. When extending an already-large Rust module (`kanban.rs`, `mail.rs`, `notes.rs`, `ideas.rs`, `web_access.rs`, etc.), split new work into submodules (`<module>/mod.rs`) instead of growing a single file further.
+- **Styles:** Do not append new feature styles to `src/styles/index.css`. Prefer Tailwind utilities or feature-scoped stylesheets.
+- **Data safety & backwards compatibility:** Persistent local stores (`tasks.json`, `notes`, `kanban`, `ideas`, `mail`, `session_store`, `memory_bear`, `secrets`) hold live personal/business data. Use atomic writes (write to temp file + rename), keep schema additions backwards-compatible (`#[serde(default)]` / optional fields), and add a read/write migration test whenever changing a persisted format.
+- **24/7 core isolation:** Changes to workspace surfaces (Mail, Feed, Ideas, Notes, Kanban) must never stall or crash the 24/7 agent/duty core (`local_engine.rs`, `duty.rs`, `harness/`, `worktrees.rs`). Keep background loops fault-isolated.
+- **Incremental refactors only:** Never attempt a big-bang rewrite of a large monolith in one pass. Split structural cleanups into small, independently tested slices that pass local verification after each step.

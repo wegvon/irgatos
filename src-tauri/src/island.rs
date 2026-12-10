@@ -76,7 +76,11 @@ fn origin(spot: Spot, width: i32, height: i32, area: Option<Area>) -> (i32, i32)
 /// The pin for an island the user dropped at this frame on this screen.
 fn spot_of(x: i32, y: i32, width: i32, height: i32, area: Area) -> Spot {
     let up = y + height / 2 > area.1 + area.3 / 2;
-    Spot { x: x + width / 2, y: if up { y + height } else { y }, up }
+    Spot {
+        x: x + width / 2,
+        y: if up { y + height } else { y },
+        up,
+    }
 }
 
 fn count(snapshot: &Value, key: &str) -> u64 {
@@ -89,14 +93,27 @@ fn merged(windows: &BTreeMap<String, Value>) -> Value {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for snapshot in windows.values() {
-        for item in snapshot.get("items").and_then(Value::as_array).into_iter().flatten() {
-            let id = item.get("sessionId").and_then(Value::as_str).unwrap_or_default();
+        for item in snapshot
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = item
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if !id.is_empty() && seen.insert(id.to_string()) {
                 items.push(item.clone());
             }
         }
     }
-    let total = |key: &str| windows.values().map(|snapshot| count(snapshot, key)).sum::<u64>();
+    let total = |key: &str| {
+        windows
+            .values()
+            .map(|snapshot| count(snapshot, key))
+            .sum::<u64>()
+    };
     json!({
         "needsYou": total("needsYou"),
         "working": total("working"),
@@ -132,29 +149,30 @@ fn wanted(inner: &Inner) -> bool {
 }
 
 fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
-    let window = WebviewWindowBuilder::new(app, ISLAND_LABEL, WebviewUrl::App("island.html".into()))
-        .title("Irgatos island")
-        .inner_size(WIDTH, HEIGHT)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .decorations(false)
-        .transparent(true)
-        .background_color(tauri::window::Color(0, 0, 0, 0))
-        // The page draws its own card and shadow on the clear window.
-        .shadow(false)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .skip_taskbar(true)
-        .accept_first_mouse(true)
-        .visible(false)
-        .focused(false)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let window =
+        WebviewWindowBuilder::new(app, ISLAND_LABEL, WebviewUrl::App("island.html".into()))
+            .title("Irgatos island")
+            .inner_size(WIDTH, HEIGHT)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .decorations(false)
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            // The page draws its own card and shadow on the clear window.
+            .shadow(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .accept_first_mouse(true)
+            .visible(false)
+            .focused(false)
+            .build()
+            .map_err(|e| e.to_string())?;
     // An Objective-C exception must not unwind into Tauri's event loop.
-    if let Err(exception) =
-        objc2::exception::catch(AssertUnwindSafe(|| crate::quick_composer::make_panel(&window)))
-    {
+    if let Err(exception) = objc2::exception::catch(AssertUnwindSafe(|| {
+        crate::quick_composer::make_panel(&window)
+    })) {
         let _ = window.destroy();
         return Err(format!("Could not prepare the island: {exception:?}"));
     }
@@ -174,15 +192,26 @@ fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
 const SPOT_FILE: &str = "island.json";
 
 fn spot_path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|dir| dir.join(SPOT_FILE))
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(SPOT_FILE))
 }
 
 fn area_at(app: &AppHandle, spot: Spot) -> Option<Area> {
     // A bottom edge at the very bottom of a screen is just outside it.
     let y = if spot.up { spot.y - 1 } else { spot.y };
-    let monitor = app.monitor_from_point(f64::from(spot.x), f64::from(y)).ok().flatten()?;
+    let monitor = app
+        .monitor_from_point(f64::from(spot.x), f64::from(y))
+        .ok()
+        .flatten()?;
     let (position, size) = (monitor.position(), monitor.size());
-    Some((position.x, position.y, size.width as i32, size.height as i32))
+    Some((
+        position.x,
+        position.y,
+        size.width as i32,
+        size.height as i32,
+    ))
 }
 
 /// The saved spot, if a screen still shows it (a display may be gone).
@@ -285,10 +314,12 @@ fn apply(app: &AppHandle) {
         return;
     }
     // In front of other apps, without taking the keyboard from them.
-    let _ = objc2::exception::catch(AssertUnwindSafe(|| match crate::macos::ns_window(&window) {
-        Some(native) => native.orderFrontRegardless(),
-        None => {
-            let _ = window.show();
+    let _ = objc2::exception::catch(AssertUnwindSafe(|| {
+        match crate::macos::ns_window(&window) {
+            Some(native) => native.orderFrontRegardless(),
+            None => {
+                let _ = window.show();
+            }
         }
     }));
 }
@@ -403,10 +434,19 @@ pub fn island_moved(
         monitor.size().width as i32,
         monitor.size().height as i32,
     );
-    let spot = spot_of(position.x, position.y, size.width as i32, size.height as i32, area);
+    let spot = spot_of(
+        position.x,
+        position.y,
+        size.width as i32,
+        size.height as i32,
+        area,
+    );
     state.0.lock().map_err(|_| "Island unavailable")?.spot = Some(spot);
-    std::fs::write(path, json!({ "x": spot.x, "y": spot.y, "up": spot.up }).to_string())
-        .map_err(|e| e.to_string())
+    std::fs::write(
+        path,
+        json!({ "x": spot.x, "y": spot.y, "up": spot.up }).to_string(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Something the user did on the island: `{kind, sessionId, ...}` goes to the
@@ -422,7 +462,11 @@ pub fn island_action(
     if window.label() != ISLAND_LABEL {
         return Err("Only the island sends its actions".into());
     }
-    let kind = action.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+    let kind = action
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let kind = kind.as_str();
     if !matches!(kind, "open" | "approval" | "question" | "app") {
         return Err(format!("The island has no action {kind}"));
@@ -430,7 +474,10 @@ pub fn island_action(
     let target = if kind == "app" {
         workspace_windows(&app).into_iter().next()
     } else {
-        let session_id = action.get("sessionId").and_then(Value::as_str).unwrap_or_default();
+        let session_id = action
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let label = {
             let inner = state.0.lock().map_err(|_| "Island unavailable")?;
             owner(&inner.windows, session_id)
@@ -470,20 +517,33 @@ mod tests {
     use super::*;
 
     fn windows(list: &[(&str, Value)]) -> BTreeMap<String, Value> {
-        list.iter().map(|(label, value)| (label.to_string(), value.clone())).collect()
+        list.iter()
+            .map(|(label, value)| (label.to_string(), value.clone()))
+            .collect()
     }
 
     #[test]
     fn windows_are_merged_and_a_shared_chat_is_shown_once() {
         let all = windows(&[
-            ("main", json!({"needsYou": 1, "working": 2, "finished": 0, "items": [{"sessionId": "a"}, {"sessionId": "r"}]})),
-            ("w2", json!({"needsYou": 1, "working": 0, "finished": 3, "items": [{"sessionId": "r"}, {"sessionId": "b"}]})),
+            (
+                "main",
+                json!({"needsYou": 1, "working": 2, "finished": 0, "items": [{"sessionId": "a"}, {"sessionId": "r"}]}),
+            ),
+            (
+                "w2",
+                json!({"needsYou": 1, "working": 0, "finished": 3, "items": [{"sessionId": "r"}, {"sessionId": "b"}]}),
+            ),
         ]);
         let view = merged(&all);
         assert_eq!(view["needsYou"], 2);
         assert_eq!(view["working"], 2);
         assert_eq!(view["finished"], 3);
-        let ids: Vec<&str> = view["items"].as_array().unwrap().iter().map(|i| i["sessionId"].as_str().unwrap()).collect();
+        let ids: Vec<&str> = view["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["sessionId"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["a", "r", "b"]);
         assert_eq!(owner(&all, "b").as_deref(), Some("w2"));
         assert_eq!(owner(&all, "r").as_deref(), Some("main"));
@@ -495,18 +555,52 @@ mod tests {
         let screen: Area = (0, 0, 5120, 1440);
         // Dropped near the top: pinned by its top edge.
         let top = spot_of(2379, 36, 363, 68, screen);
-        assert_eq!(top, Spot { x: 2560, y: 36, up: false });
+        assert_eq!(
+            top,
+            Spot {
+                x: 2560,
+                y: 36,
+                up: false
+            }
+        );
         assert_eq!(origin(top, 363, 68, Some(screen)), (2379, 36));
         assert_eq!(origin(top, 548, 400, Some(screen)).1, 36, "grows downwards");
         // Dropped near the bottom: pinned by its bottom edge.
         let bottom = spot_of(1442, 1365, 363, 68, screen);
-        assert_eq!(bottom, Spot { x: 1623, y: 1433, up: true });
+        assert_eq!(
+            bottom,
+            Spot {
+                x: 1623,
+                y: 1433,
+                up: true
+            }
+        );
         assert_eq!(origin(bottom, 363, 68, Some(screen)), (1442, 1365));
-        assert_eq!(origin(bottom, 548, 400, Some(screen)), (1349, 1033), "grows upwards");
+        assert_eq!(
+            origin(bottom, 548, 400, Some(screen)),
+            (1349, 1033),
+            "grows upwards"
+        );
         // It never leaves the screen, whatever its size.
-        let corner = Spot { x: 20, y: 1440, up: true };
+        let corner = Spot {
+            x: 20,
+            y: 1440,
+            up: true,
+        };
         assert_eq!(origin(corner, 548, 400, Some(screen)), (0, 1040));
-        assert_eq!(origin(Spot { x: 5100, y: 10, up: false }, 548, 2000, Some(screen)), (4572, 0));
+        assert_eq!(
+            origin(
+                Spot {
+                    x: 5100,
+                    y: 10,
+                    up: false
+                },
+                548,
+                2000,
+                Some(screen)
+            ),
+            (4572, 0)
+        );
         // A second screen to the left has negative coordinates.
         let left: Area = (-1920, 0, 1920, 1080);
         assert!(spot_of(-1000, 900, 363, 68, left).up);
@@ -514,9 +608,15 @@ mod tests {
 
     #[test]
     fn it_steps_away_while_a_workspace_is_in_front() {
-        let mut inner = Inner { enabled: true, ..Default::default() };
+        let mut inner = Inner {
+            enabled: true,
+            ..Default::default()
+        };
         assert!(!wanted(&inner), "nothing has reported yet");
-        inner.windows = windows(&[("main", json!({"focused": false})), ("w2", json!({"focused": false}))]);
+        inner.windows = windows(&[
+            ("main", json!({"focused": false})),
+            ("w2", json!({"focused": false})),
+        ]);
         assert!(wanted(&inner));
         inner.windows.insert("w2".into(), json!({"focused": true}));
         assert!(!wanted(&inner));

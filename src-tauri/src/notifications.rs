@@ -72,8 +72,16 @@ pub async fn show_notification(
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        platform::show_tagged(&app, &session_id, &title, &subtitle, &body, sound, tag.as_deref())
-            .await
+        platform::show_tagged(
+            &app,
+            &session_id,
+            &title,
+            &subtitle,
+            &body,
+            sound,
+            tag.as_deref(),
+        )
+        .await
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -307,8 +315,10 @@ mod platform {
         if identifiers.is_empty() {
             return;
         }
-        let identifiers: Vec<Retained<NSString>> =
-            identifiers.iter().map(|id| NSString::from_str(id)).collect();
+        let identifiers: Vec<Retained<NSString>> = identifiers
+            .iter()
+            .map(|id| NSString::from_str(id))
+            .collect();
         let identifiers = NSArray::from_retained_slice(&identifiers);
         let center = UNUserNotificationCenter::currentNotificationCenter();
         center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
@@ -445,7 +455,10 @@ mod platform {
                 vec!["session:a/1".to_string(), "session:a/3".to_string()]
             );
             assert!(take_tagged("decision:a:approval:1").is_empty());
-            assert_eq!(take_tagged("decision:a:approval:2"), vec!["session:a/2".to_string()]);
+            assert_eq!(
+                take_tagged("decision:a:approval:2"),
+                vec!["session:a/2".to_string()]
+            );
         }
 
         #[test]

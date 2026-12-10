@@ -79,9 +79,17 @@ describe('protocol', () => {
     )) as { result: { protocolVersion: string; capabilities: unknown } };
     expect(init.result.protocolVersion).toBe('2025-03-26');
     const list = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, ctx)) as {
-      result: { tools: { name: string }[] };
+      result: { tools: { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }[] };
     };
     expect(list.result.tools.map((tool) => tool.name)).toContain('irgatos_delegate');
+    for (const tool of list.result.tools) {
+      expect(typeof tool.annotations?.destructiveHint).toBe('boolean');
+    }
+    const destructive = list.result.tools
+      .filter((tool) => tool.annotations?.destructiveHint)
+      .map((tool) => tool.name)
+      .sort();
+    expect(destructive).toEqual(['irgatos_delete', 'irgatos_remove_worktree']);
     expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, ctx)).toBeNull();
   });
 
@@ -462,7 +470,14 @@ describe('tools', () => {
     const { ctx, calls } = fakeApp({ models, newChat: { sessionId: 's9' } });
     const result = await callTool(ctx, 'irgatos_delegate', { prompt: 'go', model, effort: 'high' });
     expect(result.isError).toBe(false);
-    expect(calls.at(-1)!.body).toEqual({ text: 'go', harness, model: id, effort: 'high' });
+    expect(calls.at(-1)!.body).toEqual({ text: 'go', mode: 'auto', harness, model: id, effort: 'high' });
+  });
+
+  it('defaults delegate access mode to auto unless specified', async () => {
+    const { ctx, calls } = fakeApp({ newChat: { sessionId: 's9' } });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go' });
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'go', mode: 'supervised' });
+    expect(calls.map((call) => (call.body as { mode?: string }).mode)).toEqual(['auto', 'supervised']);
   });
 
   it('refuses a model it cannot find instead of starting on another', async () => {

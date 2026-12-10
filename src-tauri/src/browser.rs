@@ -262,9 +262,10 @@ fn configure<'a>(
     let popup = (window.clone(), id.to_string(), app_origin);
     let download = (window.clone(), id.to_string());
     let downloaded = (window.clone(), id.to_string());
-    let saving = std::sync::Arc::new(std::sync::Mutex::new(
-        std::collections::HashMap::<String, std::path::PathBuf>::new(),
-    ));
+    let saving = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        std::path::PathBuf,
+    >::new()));
     let started = saving.clone();
     builder
         .with_url(url.as_str())
@@ -303,7 +304,12 @@ fn configure<'a>(
         // Files save to the user's Downloads folder, under the name the site
         // suggests (wry picks a free one). The panel says where each went.
         .with_download_started_handler(move |value, path| {
-            emit(&download.0, &download.1, "download", path.to_string_lossy().into_owned());
+            emit(
+                &download.0,
+                &download.1,
+                "download",
+                path.to_string_lossy().into_owned(),
+            );
             if let Ok(mut saving) = started.lock() {
                 saving.insert(value, path.clone());
             }
@@ -319,7 +325,11 @@ fn configure<'a>(
                 .or(path)
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let kind = if success { "downloaded" } else { "download-failed" };
+            let kind = if success {
+                "downloaded"
+            } else {
+                "download-failed"
+            };
             emit(&downloaded.0, &downloaded.1, kind, path);
         })
 }
@@ -1205,7 +1215,9 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
             {
                 continue;
             }
-            let same_site = cookie.sameSitePolicy().map(|policy| policy.to_string().to_lowercase());
+            let same_site = cookie
+                .sameSitePolicy()
+                .map(|policy| policy.to_string().to_lowercase());
             let kept = web_cookie(WebCookie {
                 name: &cookie.name().to_string(),
                 value: &cookie.value().to_string(),
@@ -1214,7 +1226,9 @@ fn keep_session_cookies(window: &WebviewWindow, id: &str, url: &str) {
                 expires: until,
                 secure: cookie.isSecure(),
                 http_only: cookie.isHTTPOnly(),
-                same_site: same_site.as_deref().filter(|policy| matches!(*policy, "lax" | "strict")),
+                same_site: same_site
+                    .as_deref()
+                    .filter(|policy| matches!(*policy, "lax" | "strict")),
             });
             if let Some(kept) = kept {
                 unsafe { target.setCookie_completionHandler(&kept, None) };

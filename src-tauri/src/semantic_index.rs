@@ -464,7 +464,11 @@ fn indexed_project(store: &Store, project: &str) -> Result<String, String> {
         )),
         _ => Err(format!(
             "More than one indexed project is called {project}; pass its path: {}",
-            named.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            named
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -914,7 +918,10 @@ mod code_meaning_tests {
             .collect();
         assert_eq!(got, [("src/mail.rs", 1), ("src/feed.rs", 1)]);
         assert_eq!(hits[0].preview, "fn parse_mail()");
-        assert_eq!(code_meaning(&chunks, &[1.0, 0.0], "app/", &folder, 1).len(), 1);
+        assert_eq!(
+            code_meaning(&chunks, &[1.0, 0.0], "app/", &folder, 1).len(),
+            1
+        );
         // Nothing clears the floor for an unrelated query.
         assert!(code_meaning(&chunks, &[0.6, -0.8], "app/", &folder, 5).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -935,11 +942,19 @@ mod code_meaning_tests {
             "remote://env/home/boss/Documents/GitHub/penduses"
         );
         assert_eq!(
-            indexed_project(&store, "remote://env/home/boss/Documents/GitHub/penduses/web/").unwrap(),
+            indexed_project(
+                &store,
+                "remote://env/home/boss/Documents/GitHub/penduses/web/"
+            )
+            .unwrap(),
             "remote://env/home/boss/Documents/GitHub/penduses/web"
         );
-        assert!(indexed_project(&store, "app").unwrap_err().contains("More than one"));
+        assert!(indexed_project(&store, "app")
+            .unwrap_err()
+            .contains("More than one"));
         assert!(indexed_project(&store, "remote://env/home/boss/other").is_err());
-        assert!(indexed_project(&store, "nothing").unwrap_err().contains("no semantic index"));
+        assert!(indexed_project(&store, "nothing")
+            .unwrap_err()
+            .contains("no semantic index"));
     }
 }

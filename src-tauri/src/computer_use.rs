@@ -530,7 +530,9 @@ const SPARSE_TREE_NOTE: &str = "The accessibility tree is nearly empty for this 
 #[derive(Debug, PartialEq)]
 enum Delivery {
     /// Nothing reached the app; repeating cannot double the effect.
-    NotDelivered { foreground: bool },
+    NotDelivered {
+        foreground: bool,
+    },
     /// It may have applied; repeating could do it twice.
     Unconfirmed,
     Other,
@@ -709,7 +711,12 @@ fn parse_update_check(output: &str) -> Option<(bool, Option<String>)> {
     let available = value.get("update_available").and_then(Value::as_bool)?;
     let latest = version_field(
         &value,
-        &["latest_version", "latest", "available_version", "remote_version"],
+        &[
+            "latest_version",
+            "latest",
+            "available_version",
+            "remote_version",
+        ],
     );
     Some((available, latest))
 }
@@ -746,7 +753,9 @@ fn update_driver(forced: bool) -> Result<DriverUpdate, String> {
     let binary = require_binary()?;
     if !inside_app_bundle(&binary) {
         return Ok(DriverUpdate {
-            detail: Some("This driver is not CuaDriver.app; update it the way it was installed.".into()),
+            detail: Some(
+                "This driver is not CuaDriver.app; update it the way it was installed.".into(),
+            ),
             ..DriverUpdate::new("skipped")
         });
     }
@@ -759,8 +768,8 @@ fn update_driver(forced: bool) -> Result<DriverUpdate, String> {
         check.push("--no-cache");
     }
     let output = run(&binary, &check, Duration::from_secs(30))?;
-    let (available, latest) = parse_update_check(&output)
-        .ok_or("Cua Driver returned an unreadable update check")?;
+    let (available, latest) =
+        parse_update_check(&output).ok_or("Cua Driver returned an unreadable update check")?;
     if !available {
         return Ok(DriverUpdate {
             from,
@@ -771,7 +780,9 @@ fn update_driver(forced: bool) -> Result<DriverUpdate, String> {
         return Ok(DriverUpdate {
             from,
             to: latest,
-            detail: Some("A window is shared with a chat; the update waits until sharing stops.".into()),
+            detail: Some(
+                "A window is shared with a chat; the update waits until sharing stops.".into(),
+            ),
             ..DriverUpdate::new("skipped")
         });
     }
@@ -994,7 +1005,8 @@ mod tests {
                 calls.lock().unwrap().push(args.clone());
                 if args.get("delivery_mode").is_none() {
                     Err(json!({"isError":true,"error":{"code":"delivery_failed"},
-                        "escalation":{"recommended":"foreground"},"route":"synthetic_events"}).to_string())
+                        "escalation":{"recommended":"foreground"},"route":"synthetic_events"})
+                    .to_string())
                 } else {
                     Ok(json!({"effect":"confirmed"}))
                 }
@@ -1013,8 +1025,10 @@ mod tests {
         let count = std::sync::atomic::AtomicUsize::new(0);
         let unverifiable = |_: Value| {
             count.fetch_add(1, Ordering::SeqCst);
-            Ok(json!({"structuredContent":{"effect":"unverifiable","route":"accessibility",
-                "escalation":{"recommended":"foreground","reason":"Electron"}}}))
+            Ok(
+                json!({"structuredContent":{"effect":"unverifiable","route":"accessibility",
+                "escalation":{"recommended":"foreground","reason":"Electron"}}}),
+            )
         };
         let result = act_with_fallback(json!({"x":1,"y":2}), unverifiable, || true).unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -1027,7 +1041,9 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             Err(json!({"effect":"refused","escalation":{"recommended":"foreground"}}).to_string())
         };
-        assert!(act_with_fallback(json!({"delivery_mode":"background"}), refused, || true).is_err());
+        assert!(
+            act_with_fallback(json!({"delivery_mode":"background"}), refused, || true).is_err()
+        );
         assert!(act_with_fallback(json!({}), refused, || false).is_err());
         assert_eq!(count.load(Ordering::SeqCst), 3);
 
@@ -1067,7 +1083,10 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 2);
 
         let empty = read_window(json!({}), Duration::ZERO, |_| Ok(tree(1))).unwrap();
-        assert!(empty["irgatos"]["note"].as_str().unwrap().contains("screenshot"));
+        assert!(empty["irgatos"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("screenshot"));
 
         reads.store(0, Ordering::SeqCst);
         let counted = |_: Value| {
@@ -1192,7 +1211,9 @@ mod tests {
     #[test]
     fn parses_update_checks() {
         assert_eq!(
-            parse_update_check(r#"{"update_available":true,"current_version":"0.23.2","latest_version":"v0.27.1","channel":"stable"}"#),
+            parse_update_check(
+                r#"{"update_available":true,"current_version":"0.23.2","latest_version":"v0.27.1","channel":"stable"}"#
+            ),
             Some((true, Some("0.27.1".into())))
         );
         assert_eq!(

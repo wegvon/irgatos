@@ -104,9 +104,33 @@ fn placeholder() -> Regex {
 /// Shells and interpreters run whatever their arguments say, so handing one
 /// a value hands it to any script the agent writes.
 const INTERPRETERS: [&str; 27] = [
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env", "xargs", "node", "deno",
-    "bun", "python", "python3", "perl", "ruby", "php", "osascript", "lua", "tclsh", "awk",
-    "cmd", "powershell", "pwsh", "wscript", "cscript",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "csh",
+    "tcsh",
+    "env",
+    "xargs",
+    "node",
+    "deno",
+    "bun",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "php",
+    "osascript",
+    "lua",
+    "tclsh",
+    "awk",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wscript",
+    "cscript",
 ];
 
 /// macOS finds `BASH` as `bash`, so names compare without case.
@@ -162,8 +186,8 @@ pub fn template(input: RunInput) -> Result<Template, String> {
             "env names 1-{MAX_ENV} variables, each set to one {{{{secret:NAME}}}}, or stdin is one {{{{secret:NAME}}}}"
         ));
     }
-    let whole = Regex::new(r"^\{\{\s*secret:([A-Za-z_][A-Za-z0-9_]{0,63})\s*\}\}$")
-        .expect("valid regex");
+    let whole =
+        Regex::new(r"^\{\{\s*secret:([A-Za-z_][A-Za-z0-9_]{0,63})\s*\}\}$").expect("valid regex");
     let stdin = match &input.stdin {
         None => None,
         Some(value) => Some(
@@ -181,7 +205,9 @@ pub fn template(input: RunInput) -> Result<Template, String> {
             ));
         }
         if BLOCKED_VARS.contains(&var.as_str())
-            || BLOCKED_PREFIXES.iter().any(|prefix| var.starts_with(prefix))
+            || BLOCKED_PREFIXES
+                .iter()
+                .any(|prefix| var.starts_with(prefix))
         {
             return Err(format!("{var} cannot carry a secret"));
         }
@@ -296,7 +322,11 @@ pub fn run(
     command
         .args(&template.args)
         .current_dir(cwd)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (var, value) in env {
@@ -333,8 +363,18 @@ pub fn run(
             String::from_utf8_lossy(&bytes).into_owned()
         })
     };
-    let stdout = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
     let started = Instant::now();
     let (code, timed_out) = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -401,15 +441,26 @@ mod tests {
 
     #[test]
     fn values_go_in_env_only_and_programs_are_bare_names() {
-        let ok = input(json!({"command": ["gh", "api", "user"], "env": {"GH_TOKEN": "{{secret:GH_TOKEN}}"}})).unwrap();
+        let ok = input(
+            json!({"command": ["gh", "api", "user"], "env": {"GH_TOKEN": "{{secret:GH_TOKEN}}"}}),
+        )
+        .unwrap();
         assert_eq!(ok.program, "gh");
         assert_eq!(ok.env, vec![("GH_TOKEN".into(), "GH_TOKEN".into())]);
         let piped = input(json!({"command": ["ssh", "hawk", "sudo", "-S", "poweroff"], "stdin": "{{secret:HAWK_SUDO}}"})).unwrap();
         assert_eq!(piped.stdin.as_deref(), Some("HAWK_SUDO"));
         assert!(piped.env.is_empty());
-        assert_eq!(command_line(&piped), "ssh hawk sudo -S poweroff <<< {{secret:HAWK_SUDO}}");
-        let quoted = input(json!({"command": ["bash", "-c", "echo 'hi' $X"], "env": {"X": "{{secret:X}}"}})).unwrap();
-        assert_eq!(command_line(&quoted), "X={{secret:X}} bash -c 'echo '\\''hi'\\'' $X'");
+        assert_eq!(
+            command_line(&piped),
+            "ssh hawk sudo -S poweroff <<< {{secret:HAWK_SUDO}}"
+        );
+        let quoted =
+            input(json!({"command": ["bash", "-c", "echo 'hi' $X"], "env": {"X": "{{secret:X}}"}}))
+                .unwrap();
+        assert_eq!(
+            command_line(&quoted),
+            "X={{secret:X}} bash -c 'echo '\\''hi'\\'' $X'"
+        );
         for bad in [
             json!({"command": ["/bin/sh", "-c", "env"], "env": {"A": "{{secret:A}}"}}),
             json!({"command": ["./gh"], "env": {"A": "{{secret:A}}"}}),
@@ -430,17 +481,24 @@ mod tests {
     #[test]
     fn runs_with_the_value_in_env_and_stops_at_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
-        let t = input(json!({"command": ["sh", "-c", "printf %s \"$TOKEN\" | wc -c; echo oops >&2"],
-            "env": {"TOKEN": "{{secret:A}}"}}))
+        let t = input(
+            json!({"command": ["sh", "-c", "printf %s \"$TOKEN\" | wc -c; echo oops >&2"],
+            "env": {"TOKEN": "{{secret:A}}"}}),
+        )
         .unwrap();
-        let env = vec![("TOKEN".to_string(), Zeroizing::new("FAKE-12345".to_string()))];
+        let env = vec![(
+            "TOKEN".to_string(),
+            Zeroizing::new("FAKE-12345".to_string()),
+        )];
         let done = run(Path::new("/bin/sh"), &t, &env, None, dir.path()).unwrap();
         assert_eq!(done.code, Some(0));
         assert_eq!(done.stdout.trim(), "10");
         assert_eq!(done.stderr.trim(), "oops");
 
-        let slow = input(json!({"command": ["sh", "-c", "sleep 5"], "env": {"TOKEN": "{{secret:A}}"},
-            "timeoutSeconds": 1}))
+        let slow = input(
+            json!({"command": ["sh", "-c", "sleep 5"], "env": {"TOKEN": "{{secret:A}}"},
+            "timeoutSeconds": 1}),
+        )
         .unwrap();
         let started = Instant::now();
         let done = run(Path::new("/bin/sh"), &slow, &env, None, dir.path()).unwrap();
@@ -453,17 +511,25 @@ mod tests {
         .unwrap();
         let value = Zeroizing::new("FAKE-12345".to_string());
         let done = run(Path::new("/bin/sh"), &piped, &[], Some(&value), dir.path()).unwrap();
-        assert_eq!(done.stdout.split_whitespace().collect::<Vec<_>>(), vec!["10", "none"]);
+        assert_eq!(
+            done.stdout.split_whitespace().collect::<Vec<_>>(),
+            vec!["10", "none"]
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn the_program_cannot_send_mail() {
         let dir = tempfile::tempdir().unwrap();
-        let t = input(json!({"command": ["sh", "-c", "printenv GOG_GMAIL_NO_SEND"],
-            "env": {"TOKEN": "{{secret:A}}"}}))
+        let t = input(
+            json!({"command": ["sh", "-c", "printenv GOG_GMAIL_NO_SEND"],
+            "env": {"TOKEN": "{{secret:A}}"}}),
+        )
         .unwrap();
-        let env = vec![("TOKEN".to_string(), Zeroizing::new("FAKE-12345".to_string()))];
+        let env = vec![(
+            "TOKEN".to_string(),
+            Zeroizing::new("FAKE-12345".to_string()),
+        )];
         let done = run(Path::new("/bin/sh"), &t, &env, None, dir.path()).unwrap();
         assert_eq!(done.stdout.trim(), "1");
     }

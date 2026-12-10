@@ -289,7 +289,11 @@ pub(crate) struct Rgba {
 impl Rgba {
     /// `pixels` holds width * height RGBA quadruples.
     pub(crate) fn from_parts(width: u32, height: u32, pixels: Vec<u8>) -> Self {
-        Rgba { width, height, pixels }
+        Rgba {
+            width,
+            height,
+            pixels,
+        }
     }
 }
 

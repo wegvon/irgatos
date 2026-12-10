@@ -29,7 +29,10 @@ fn file_name(session_id: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .take(80)
         .collect();
-    format!("handoff-{}.md", if safe.is_empty() { "chat" } else { &safe })
+    format!(
+        "handoff-{}.md",
+        if safe.is_empty() { "chat" } else { &safe }
+    )
 }
 
 fn write_in(dir: &Path, session_id: &str, content: &str) -> Result<PathBuf, String> {

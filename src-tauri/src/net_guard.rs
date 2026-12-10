@@ -116,7 +116,11 @@ mod tests {
             ("http://localhost.attacker.example/", false),
             ("http://10.0.0.1/", false),
         ] {
-            assert_eq!(is_loopback_host(&Url::parse(raw).unwrap()), loopback, "{raw}");
+            assert_eq!(
+                is_loopback_host(&Url::parse(raw).unwrap()),
+                loopback,
+                "{raw}"
+            );
         }
     }
 }

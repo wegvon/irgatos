@@ -105,7 +105,11 @@ impl Folder {
                 Ok(files
                     .iter()
                     .filter_map(Value::as_str)
-                    .filter_map(|file| file.replace('\\', "/").strip_prefix(sub.as_str()).map(str::to_string))
+                    .filter_map(|file| {
+                        file.replace('\\', "/")
+                            .strip_prefix(sub.as_str())
+                            .map(str::to_string)
+                    })
                     .collect())
             }
         }

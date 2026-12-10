@@ -732,6 +732,25 @@ async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
 
+const READ_ONLY_ANNOTATIONS: JsonObject = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+};
+const WRITE_ANNOTATIONS: JsonObject = {
+  readOnlyHint: false,
+  destructiveHint: false,
+};
+const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+};
+const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
+  readOnlyHint: false,
+  destructiveHint: true,
+};
+
 export const TOOLS: Tool[] = [
   {
     name: 'irgatos_instances',
@@ -739,7 +758,7 @@ export const TOOLS: Tool[] = [
       'List the Irgatos apps this server can reach (the local Mac plus any configured over ' +
       'Tailscale) and whether each answers. Start here when unsure which instance to use.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (_args, ctx) =>
       Promise.all(
         ctx.instances().map(async (instance) => {
@@ -763,7 +782,7 @@ export const TOOLS: Tool[] = [
       '(id, name and thinking-effort levels). ' +
       'Use a project path from here as irgatos_delegate\'s "project".',
     inputSchema: { type: 'object', properties: { ...instanceProp }, additionalProperties: false },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const [projects, models] = await Promise.all([
@@ -827,7 +846,9 @@ export const TOOLS: Tool[] = [
         mode: {
           type: 'string',
           enum: ['supervised', 'auto-accept-edits', 'auto', 'full-access'],
-          description: 'Access mode. Supervised asks for approvals, which you answer with irgatos_respond.',
+          description:
+            'Access mode. Default "auto". Supervised asks for approvals, which you answer with ' +
+            'irgatos_respond.',
         },
         worktree: {
           type: 'string',
@@ -849,11 +870,13 @@ export const TOOLS: Tool[] = [
       required: ['prompt'],
       additionalProperties: false,
     },
+    annotations: WRITE_ANNOTATIONS,
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const body: JsonObject = { text: str(args, 'prompt') };
       for (const key of ['harness', 'mode', 'worktree', 'effort', 'autoReview'] as const)
         if (str(args, key, false)) body[key] = args[key];
+      body.mode ??= 'auto';
       const asked = str(args, 'model', false);
       const project = str(args, 'project', false);
       // A remote project runs what its own machine offers, not the local catalog.
@@ -896,7 +919,7 @@ export const TOOLS: Tool[] = [
       required: ['project'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) => {
       const project = str(args, 'project');
       const listed = await ctx
@@ -926,7 +949,7 @@ export const TOOLS: Tool[] = [
       required: ['project', 'path'],
       additionalProperties: false,
     },
-    annotations: { destructiveHint: true },
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('removeWorktree', {
         cwd: str(args, 'project'),
@@ -948,7 +971,7 @@ export const TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) =>
       shapeOverview(
         await ctx.client(instanceArg(args)).read<WebOverviewWire>('overview'),
@@ -972,7 +995,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) => {
       const limit = Math.min(200, Math.max(1, Math.floor(Number(args.limit) || 30)));
       return readSession(ctx, args, limit);
@@ -1000,7 +1023,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) => {
       const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
       const waitForAutoReview = args.waitForAutoReview !== false;
@@ -1067,7 +1090,7 @@ export const TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_ANNOTATIONS,
     run: async (args, ctx) => {
       const params: Record<string, string> = {};
       const sessionId = str(args, 'sessionId', false);
@@ -1139,6 +1162,7 @@ export const TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
+    annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const project = str(args, 'project', false);
@@ -1171,6 +1195,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId', 'text'],
       additionalProperties: false,
     },
+    annotations: WRITE_ANNOTATIONS,
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('send', {
         id: str(args, 'sessionId'),
@@ -1193,6 +1218,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId', 'requestId', 'decision'],
       additionalProperties: false,
     },
+    annotations: WRITE_ANNOTATIONS,
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('approval', {
         id: str(args, 'sessionId'),
@@ -1222,6 +1248,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId', 'requestId'],
       additionalProperties: false,
     },
+    annotations: WRITE_ANNOTATIONS,
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const id = str(args, 'sessionId');
@@ -1249,7 +1276,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId'],
       additionalProperties: false,
     },
-    annotations: { destructiveHint: true },
+    annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     run: async (args, ctx) => ctx.client(instanceArg(args)).write('stop', { id: str(args, 'sessionId') }),
   },
   {
@@ -1268,6 +1295,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId'],
       additionalProperties: false,
     },
+    annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const id = str(args, 'sessionId');
@@ -1297,7 +1325,7 @@ export const TOOLS: Tool[] = [
       required: ['sessionId'],
       additionalProperties: false,
     },
-    annotations: { destructiveHint: true },
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },

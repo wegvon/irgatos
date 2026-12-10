@@ -758,7 +758,13 @@ impl RemoteProject {
         };
         params.insert("projectId".into(), Value::String(self.project_id.clone()));
         let state = self.app.state::<RemoteConnections>();
-        request(&self.app, &state, &self.machine_id, method, Value::Object(params))
+        request(
+            &self.app,
+            &state,
+            &self.machine_id,
+            method,
+            Value::Object(params),
+        )
     }
 }
 
@@ -794,7 +800,13 @@ pub(crate) fn open_remote_project(app: &AppHandle, path: &str) -> Result<RemoteP
     });
     let project = match found {
         Some(project) => project.clone(),
-        None => request(app, &state, &machine.id, "projects.open", json!({"cwd": host_path}))?,
+        None => request(
+            app,
+            &state,
+            &machine.id,
+            "projects.open",
+            json!({"cwd": host_path}),
+        )?,
     };
     let project_id = project
         .get("id")

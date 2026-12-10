@@ -158,7 +158,8 @@ fn explain(stderr: &str) -> String {
     {
         return format!("1Password is not connected: {first}. In the 1Password app, turn on Settings > Developer > \"Integrate with 1Password CLI\" and unlock it, then try again.");
     }
-    if lower.contains("dismissed") || lower.contains("authorization") || lower.contains("canceled") {
+    if lower.contains("dismissed") || lower.contains("authorization") || lower.contains("canceled")
+    {
         return format!("1Password access was not allowed: {first}. Ask the user to approve the 1Password prompt, then try again.");
     }
     format!("1Password: {first}")
@@ -231,7 +232,12 @@ pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
         let sites = if item.hosts.is_empty() {
             "no website".to_string()
         } else {
-            item.hosts.iter().filter(|h| !h.starts_with("*.")).cloned().collect::<Vec<_>>().join(", ")
+            item.hosts
+                .iter()
+                .filter(|h| !h.starts_with("*."))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         return Err(format!(
             "Blocked: the 1Password item \"{}\" is for {sites}; the browser is on {}. Nothing was filled.",
@@ -279,7 +285,10 @@ mod tests {
             hosts_of("https://www.coolify.io/login"),
             vec!["www.coolify.io", "*.www.coolify.io", "coolify.io"]
         );
-        assert_eq!(hosts_of("panel.example.com"), vec!["panel.example.com", "*.panel.example.com"]);
+        assert_eq!(
+            hosts_of("panel.example.com"),
+            vec!["panel.example.com", "*.panel.example.com"]
+        );
         assert_eq!(
             hosts_of("https://panel.example.com:8443"),
             vec!["panel.example.com:8443", "*.panel.example.com:8443"]
@@ -320,7 +329,9 @@ mod tests {
 
     #[test]
     fn explains_a_missing_app_link() {
-        assert!(explain("[ERROR] account is not signed in").contains("Integrate with 1Password CLI"));
+        assert!(
+            explain("[ERROR] account is not signed in").contains("Integrate with 1Password CLI")
+        );
         assert!(explain("authorization prompt dismissed").contains("approve"));
     }
 }

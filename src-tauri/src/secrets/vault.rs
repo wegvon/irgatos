@@ -564,8 +564,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         ("commands", "TEXT NOT NULL DEFAULT '[]'"),
     ] {
         if !columns.iter().any(|c| c == column) {
-            conn.execute_batch(&format!("ALTER TABLE secrets ADD COLUMN {column} {definition}"))
-                .map_err(sql)?;
+            conn.execute_batch(&format!(
+                "ALTER TABLE secrets ADD COLUMN {column} {definition}"
+            ))
+            .map_err(sql)?;
         }
     }
     Ok(())
@@ -695,15 +697,24 @@ mod tests {
         edit.policy = "ask".into();
         let renamed = vault.update(&meta.id, &edit, None, 5).unwrap();
         assert_eq!(
-            (renamed.name.as_str(), renamed.username.as_str(), renamed.policy.as_str(), renamed.updated_at),
+            (
+                renamed.name.as_str(),
+                renamed.username.as_str(),
+                renamed.policy.as_str(),
+                renamed.updated_at
+            ),
             ("GITHUB_TOKEN", "turel", "ask", 5)
         );
         assert_eq!(renamed.expires_at, None, "an edit does not add a lapse");
         assert_eq!(&*vault.reveal(&meta.id).unwrap(), "first-value");
-        vault.update(&meta.id, &edit, Some("second-value"), 6).unwrap();
+        vault
+            .update(&meta.id, &edit, Some("second-value"), 6)
+            .unwrap();
         assert_eq!(&*vault.reveal(&meta.id).unwrap(), "second-value");
         // Two saved values cannot share a name.
-        let other = vault.insert(&new_secret("OTHER", None), "other-value", 1).unwrap();
+        let other = vault
+            .insert(&new_secret("OTHER", None), "other-value", 1)
+            .unwrap();
         assert!(vault.update(&other.id, &edit, None, 7).is_err());
     }
 
@@ -727,7 +738,11 @@ mod tests {
         let vault = Vault::open(&path, &KEY).unwrap();
         let meta = vault.get("a").unwrap().unwrap();
         assert_eq!(
-            (meta.kind.as_str(), meta.username.as_str(), meta.policy.as_str()),
+            (
+                meta.kind.as_str(),
+                meta.username.as_str(),
+                meta.policy.as_str()
+            ),
             ("key", "", "free")
         );
     }

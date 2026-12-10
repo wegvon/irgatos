@@ -419,7 +419,10 @@ enum SetupGate {
     Run(String),
     /// From the repository's committed `.irgatos/worktree.json`, and not
     /// trusted in this clone in this exact form.
-    NeedsTrust { command: String, sha256: String },
+    NeedsTrust {
+        command: String,
+        sha256: String,
+    },
 }
 
 /// The setup command a new worktree may run. This clone's own settings are
@@ -810,9 +813,11 @@ fn run_setup(
                 return finish(
                     SetupStatus::Failed,
                     None,
-                    format!("{output}\nStopped: the worktree is being removed or Irgatos is quitting.")
-                        .trim()
-                        .to_owned(),
+                    format!(
+                        "{output}\nStopped: the worktree is being removed or Irgatos is quitting."
+                    )
+                    .trim()
+                    .to_owned(),
                 );
             }
             Ok(None) if Instant::now() >= deadline => {
@@ -1223,7 +1228,9 @@ pub fn worktree_setup_run(
     let trust = match (trust.unwrap_or(false), sha256.as_deref()) {
         (false, _) => None,
         (true, Some(sha256)) => Some(sha256),
-        (true, None) => return Err("Trusting a setup command needs the hash of the command shown".into()),
+        (true, None) => {
+            return Err("Trusting a setup command needs the hash of the command shown".into())
+        }
     };
     Ok(start_setup(app, &location.root, trust))
 }
@@ -1692,7 +1699,10 @@ mod tests {
         let trusted = worktree_setup_trust(path_to_js(&lead), sha256).unwrap();
         assert_eq!(trusted.setup_awaiting_trust, None);
         let env = prepare_worker(&lead, &worker, Duration::from_secs(30)).unwrap();
-        assert_eq!(env.setup_command.as_deref(), Some("echo ran >> setup-count.txt"));
+        assert_eq!(
+            env.setup_command.as_deref(),
+            Some("echo ran >> setup-count.txt")
+        );
     }
 
     #[test]
@@ -1760,7 +1770,12 @@ mod tests {
         let root = location.root.clone();
         let running = std::thread::spawn(move || {
             let _reservation = reserve_spawn(&root).unwrap();
-            run_setup(&locate(&root).unwrap(), "sleep 30", None, Duration::from_secs(60))
+            run_setup(
+                &locate(&root).unwrap(),
+                "sleep 30",
+                None,
+                Duration::from_secs(60),
+            )
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while RUNNING_SETUPS
