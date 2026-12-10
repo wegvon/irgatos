@@ -25,3 +25,13 @@
 - **Data safety & backwards compatibility:** Persistent local stores (`tasks.json`, `notes`, `kanban`, `ideas`, `mail`, `session_store`, `memory_bear`, `secrets`) hold live personal/business data. Use atomic writes (write to temp file + rename), keep schema additions backwards-compatible (`#[serde(default)]` / optional fields), and add a read/write migration test whenever changing a persisted format.
 - **24/7 core isolation:** Changes to workspace surfaces (Mail, Feed, Ideas, Notes, Kanban) must never stall or crash the 24/7 agent/duty core (`local_engine.rs`, `duty.rs`, `harness/`, `worktrees.rs`). Keep background loops fault-isolated.
 - **Incremental refactors only:** Never attempt a big-bang rewrite of a large monolith in one pass. Split structural cleanups into small, independently tested slices that pass local verification after each step.
+
+## Versioning, Releases & Changelog
+
+- **Changelog on every change:** Every user-facing feature, behavior change, or bug fix MUST add a concise entry under `## [Unreleased]` in `CHANGELOG.md` (`Added`, `Changed`, `Fixed`, or `Removed`).
+- **Bump & tag on every release/update:** Do not ship or rebuild a new local app update (`npm run update:local` / `Irgatos-Guncelle.command`) without bumping the version (semver starting from `2.0.0`: `patch` for fixes, `minor` for features, `major` for breaking/milestone jumps).
+- **Release checklist:**
+  1. Run `npm run version:bump -- <patch|minor|major|x.y.z>` (updates `package.json`, `src-tauri/tauri.conf.json`, `Cargo.toml`, lockfiles, and moves `## [Unreleased]` into `## [<version>] - YYYY-MM-DD` in `CHANGELOG.md`).
+  2. Verify with `npm run version:check`.
+  3. Commit as `release: v<x.y.z>` and create the git tag `git tag v<x.y.z>`.
+  4. Push branch and tag together (`git push origin <branch> v<x.y.z>`).

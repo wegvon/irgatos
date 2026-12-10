@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-10
+
 ### Added
 
 - **Daily data backups.** Irgatos now copies its own data (chats, Irgats with their tasks and memory, notes, kanban, ideas, settings) into `backups/` inside its data folder once a day, in the background, and keeps the newest 10. Live databases are copied consistently while the app keeps running. Caches, logs, downloaded binaries, the rebuildable search index, provider API keys and tokens, the secrets vault and phone pairing keys are left out by design (re-enter keys and re-pair phones after a restore), as are symlinks, executables and files over 512 MB (counted as "skipped"). A copy that failed to save a file it tried to copy, or that would leave less than 1 GB free, is never counted as a finished backup and never pushes out a good one. **Settings › Diagnostics › Data backups** shows the last backup, why the last attempt failed if it did, and has **Back Up Now** (within an hour of the last backup it returns that one, so repeated requests cannot push out the daily history); agents can run `app backups.list` and `app backups.create`.
