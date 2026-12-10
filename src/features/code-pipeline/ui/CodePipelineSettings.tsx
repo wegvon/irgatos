@@ -34,6 +34,13 @@ import {
   subscribeAutoReviewConfig,
 } from "../model/autoReview";
 import { parseRemotePath } from "../../connections/model/remoteProjects";
+import type { PatchRoundEffort } from "../model/patchRoundEffort";
+
+const PATCH_ROUND_EFFORT_OPTIONS: [PatchRoundEffort, string][] = [
+  ["low", "Düşük"],
+  ["medium", "Orta"],
+  ["inherit", "Sohbetle aynı"],
+];
 
 const MERGE_METHODS: { id: PipelineMergeMethod; label: string; desc: string }[] = [
   { id: "squash", label: "Squash & Merge", desc: "Tek temiz commit olarak birleştirir (önerilen)" },
@@ -388,6 +395,33 @@ export function CodePipelineSettings({
                 }`}
               >
                 {n}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[12.5px] font-medium">Patch Turu Düşünme Seviyesi</div>
+            <div className="text-[11.5px] text-content/50">
+              Review bulgularını düzeltirken daha düşük seviye kullanarak kotadan tasarruf eder. Zaten
+              düşük olan sohbeti yükseltmez.
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+            {PATCH_ROUND_EFFORT_OPTIONS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={settings.patchRoundEffort === value}
+                onClick={() => update({ patchRoundEffort: value })}
+                className={`h-7 rounded-md border px-2.5 text-[12px] font-medium transition-colors ${
+                  settings.patchRoundEffort === value
+                    ? "border-accent bg-accent text-white"
+                    : "border-stroke text-content/70 hover:bg-content/5"
+                }`}
+              >
+                {label}
               </button>
             ))}
           </div>

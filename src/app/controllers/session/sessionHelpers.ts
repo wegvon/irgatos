@@ -45,6 +45,7 @@ import {
 import { queueHold } from "../../../features/quotas/model/usageLimitRegistry";
 import { dropContextWindow } from "../../../features/sessions/model/contextUsage";
 import { noteCardMeta, type NoteComposerCard } from "../../../features/notes";
+import type { PatchRoundEffort } from "../../../features/code-pipeline/model/patchRoundEffort";
 import type { FollowUpBehavior } from "../../../features/settings/model/settings";
 
 export type SubmitOptions = ComposerTurnOptions & {
@@ -70,6 +71,8 @@ export type SubmitOptions = ComposerTurnOptions & {
   completionGateBounce?: boolean;
   /** An automatic patch turn requested by per-chat Auto Review. */
   autoReviewBounce?: boolean;
+  /** Effort cap for that Auto Review patch turn. */
+  patchRoundEffort?: PatchRoundEffort;
   onSettled?: (outcome: ControlOutcome) => void;
   /** Generate a fresh title even when this is not the session's first turn. */
   refreshTitle?: boolean;

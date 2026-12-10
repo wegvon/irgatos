@@ -189,6 +189,7 @@ describe("per-chat & per-project Auto Review", () => {
     });
 
     expect(submitPatch).toHaveBeenCalledTimes(1);
+    expect(submitPatch).toHaveBeenCalledWith("chat-2", expect.any(String), "medium");
     expect(autoReviewStatus("chat-2")).toMatchObject({
       state: "patching",
       reviewerSessionId: added[0],

@@ -3,6 +3,11 @@ import {
   preferredModelId,
 } from "../../sessions/model/models";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import {
+  DEFAULT_PATCH_ROUND_EFFORT,
+  parsePatchRoundEffort,
+  type PatchRoundEffort,
+} from "./patchRoundEffort";
 
 export type PipelineModelChoice = {
   harness: HarnessId;
@@ -32,6 +37,8 @@ export type CodePipelineSettings = {
   patcherMode: PipelinePatcherMode;
   patcher: PipelineModelChoice;
   maxPatchRounds: number;
+  /** Caps thinking effort on Auto Review patch turns to save quota. */
+  patchRoundEffort: PatchRoundEffort;
   /** Minimum 0-10 review score required to approve (Kaggle-Lite). */
   targetScore: number;
   /** Start a fresh Patcher session on round 2+ to avoid context bloat. */
@@ -159,6 +166,7 @@ export function defaultCodePipelineSettings(): CodePipelineSettings {
     patcherMode: "builder",
     patcher: { ...builder },
     maxPatchRounds: DEFAULT_PATCH_ROUNDS,
+    patchRoundEffort: DEFAULT_PATCH_ROUND_EFFORT,
     targetScore: DEFAULT_TARGET_SCORE,
     freshPatchOnRetry: true,
     verificationCommand: "",
@@ -208,6 +216,7 @@ export function parseCodePipelineSettings(raw: unknown): CodePipelineSettings {
       MAX_PATCH_ROUNDS,
       defaults.maxPatchRounds,
     ),
+    patchRoundEffort: parsePatchRoundEffort(obj.patchRoundEffort),
     targetScore: clampScore(obj.targetScore, defaults.targetScore),
     freshPatchOnRetry:
       typeof obj.freshPatchOnRetry === "boolean"
