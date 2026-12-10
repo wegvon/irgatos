@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A calm notice above the composer when an idle chat passes ~100K tokens (or 60% of the model's context window), with "Start fresh with summary" (copies a short recap to paste into a new chat) and a per-chat Dismiss.
+
 ## [2.4.0] - 2026-12-10
 
 ### Changed
