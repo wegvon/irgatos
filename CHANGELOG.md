@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the self-update backend (`src-tauri/src/self_update.rs`, 2,114 lines) into submodules under `src-tauri/src/self_update/` (versions, GitHub releases, processes, source checkout, macOS install, tests); no behavior change.
+
 ## [2.3.0] - 2026-12-10
 
 ### Changed
