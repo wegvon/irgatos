@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Internal: session controller slice 4. `submitSessionTurn`'s remote-host turns, busy-session follow-ups, turn commit and title generation, the per-turn app context (Irgat soul and memory, MemoryBear recall, mode prompts and tool hints) and the turn settle step (Completion Gate, Auto Review, usage) moved out of `sessionController.ts` (2,559 → 1,584 lines) into seven modules under `src/app/controllers/session/`, with unit tests for the turn commit. No behavior change.
+
 ## [2.7.0] - 2026-12-10
 
 ### Changed
