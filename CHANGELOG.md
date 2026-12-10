@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split the Settings screen code into smaller section files (shared controls, color pickers, voice, keybindings and integrations); no visible change.
+- **Internal: AgentTranscript.tsx slice 1.** About 1,900 lines of the transcript's activity phases, subagent rows, activity rows, tool-call cards, approval controls, fork/handoff/interjection dividers and scroll helpers moved out of `AgentTranscript.tsx` (5,515 → 3,616 lines) into files under `src/features/sessions/ui/transcript/`. No change in behavior.
 
 ## [2.9.0] - 2026-12-10
 
