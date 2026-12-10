@@ -2,13 +2,9 @@ import {
   respondSessionApproval,
   steerSessionTurn,
 } from "../../features/local-engine/model/localEngineRouting";
-import { isSilentAutoReview } from "../../features/code-pipeline/model/silentAutoReview";
 import {
   type LocalEngineHarness,
-  type LocalEngineUpdate,
-  foldLocalEngineUpdates,
   localEngineTransport,
-  mergeLocalEngineTurn,
   prepareLocalEngineResume,
   routesToLocalEngine,
 } from "../../features/local-engine/model/localEngineTransport";
@@ -220,6 +216,7 @@ import { takeIrgatReport } from "../../features/irgats/model/irgatSessionComplet
 import { irgatMessagePrompt } from "../../features/irgats/model/irgatDirectMessages";
 import { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
 import { HarnessEventQueue } from "../model/harnessFlush";
+import type { LocalEngineUpdateQueue } from "../model/localEngineFlush";
 import { invoke } from "@tauri-apps/api/core";
 import {
   claimCodeSearchHint,
@@ -934,6 +931,8 @@ export type SessionTurnContext = {
   turnGen: RefObject<Map<string, number>>;
   flushHarnessEvents: HarnessEventQueue["flush"];
   enqueueHarnessEvent: HarnessEventQueue["enqueue"];
+  enqueueEngineUpdate: LocalEngineUpdateQueue["enqueue"];
+  flushEngineUpdates: LocalEngineUpdateQueue["flushSession"];
   projectLocationSyncs: RefObject<
     Map<string, ReturnType<typeof synchronizeProjectLocation>>
   >;
@@ -974,6 +973,8 @@ export function submitSessionTurn(
     turnGen,
     flushHarnessEvents,
     enqueueHarnessEvent,
+    enqueueEngineUpdate,
+    flushEngineUpdates,
     projectLocationSyncs,
     dismissNoticesForContinuedSession,
     editedResends,
@@ -2275,19 +2276,6 @@ export function submitSessionTurn(
           return;
         }
       }
-      // An off-screen silent reviewer's pushes, folded into one update.
-      let heldEngineUpdate: LocalEngineUpdate | undefined;
-      const applyEngineUpdate = (update: LocalEngineUpdate) => {
-        const merged = foldLocalEngineUpdates(heldEngineUpdate, update);
-        heldEngineUpdate = undefined;
-        setSessions((prev) =>
-          prev.map((session) =>
-            session.id === sessionId
-              ? mergeLocalEngineTurn(session, merged)
-              : session,
-          ),
-        );
-      };
       const sendTurn = (
         text: string,
         turnAttachments = prepared,
@@ -2313,20 +2301,8 @@ export function submitSessionTurn(
                 intent: intent === "orchestrate" ? "plan" : intent,
                 onEvent: routeTurnEvent,
                 onUpdate: (update) => {
-                  if (turnGen.current.get(sessionId) !== gen) return;
-                  // A headless Auto Review off screen renders once, at turn end.
-                  if (
-                    isSilentAutoReview(sessionId) &&
-                    sessionId !== activeSessionIdRef.current
-                  ) {
-                    heldEngineUpdate = foldLocalEngineUpdates(
-                      heldEngineUpdate,
-                      update,
-                    );
-                    return;
-                  }
-                  flushHarnessEvents();
-                  applyEngineUpdate(update);
+                  if (turnGen.current.get(sessionId) === gen)
+                    enqueueEngineUpdate(sessionId, update);
                 },
               })
               .then(({ text: reply }) => {
@@ -2335,13 +2311,8 @@ export function submitSessionTurn(
                 if (options?.onSettled && reply)
                   controlText = (controlText + reply + "\n").slice(-20_000);
               })
-              .finally(() => {
-                if (!heldEngineUpdate) return;
-                flushHarnessEvents();
-                const held = heldEngineUpdate;
-                heldEngineUpdate = undefined;
-                applyEngineUpdate(held);
-              })
+              // The turn's last blocks land before its end (or error) does.
+              .finally(() => flushEngineUpdates(sessionId))
           : sendHarnessTurn({
               harness: current.harness,
               sessionId,
@@ -5075,6 +5046,11 @@ export type TakeOverKeptSessionTurnContext = {
   activeSessionIdRef: RefObject<string | undefined>;
 };
 
+export type TakeOverLocalEngineTurnContext = TakeOverKeptSessionTurnContext & {
+  enqueueEngineUpdate: LocalEngineUpdateQueue["enqueue"];
+  flushEngineUpdates: LocalEngineUpdateQueue["flushSession"];
+};
+
 export async function takeOverKeptSessionTurn(
   ctx: TakeOverKeptSessionTurnContext,
   sessionId: string,
@@ -5150,7 +5126,7 @@ export async function takeOverKeptSessionTurn(
  * turn for the chat.
  */
 export async function takeOverLocalEngineTurn(
-  ctx: TakeOverKeptSessionTurnContext,
+  ctx: TakeOverLocalEngineTurnContext,
   sessionId: string,
 ): Promise<boolean> {
   const {
@@ -5159,6 +5135,8 @@ export async function takeOverLocalEngineTurn(
     turnGen,
     enqueueHarnessEvent,
     flushHarnessEvents,
+    enqueueEngineUpdate,
+    flushEngineUpdates,
     activeSessionIdRef,
   } = ctx;
   const session = sessionsRef.current.find((s) => s.id === sessionId);
@@ -5185,16 +5163,13 @@ export async function takeOverLocalEngineTurn(
           enqueueHarnessEvent(sessionId, event);
       },
       onUpdate: (update) => {
-        if (turnGen.current.get(sessionId) !== gen) return;
-        flushHarnessEvents();
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === sessionId ? mergeLocalEngineTurn(s, update) : s,
-          ),
-        );
+        if (turnGen.current.get(sessionId) === gen)
+          enqueueEngineUpdate(sessionId, update);
       },
     });
   } catch (error) {
+    // The turn's last blocks land before its error does.
+    flushEngineUpdates(sessionId);
     if (attached && turnGen.current.get(sessionId) === gen)
       enqueueHarnessEvent(sessionId, {
         type: "session.error",
@@ -5203,6 +5178,7 @@ export async function takeOverLocalEngineTurn(
     return attached;
   } finally {
     if (attached && turnGen.current.get(sessionId) === gen) {
+      flushEngineUpdates(sessionId);
       flushHarnessEvents();
       await flushSessionCheckpoint(sessionId);
       setSessions((prev) =>
