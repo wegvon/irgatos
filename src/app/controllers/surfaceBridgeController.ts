@@ -146,7 +146,6 @@ import {
   sessionWorkCwd,
 } from "../../features/sessions/model/session";
 import {
-  setSessionArchived,
   getSession,
   listSessionsByProject,
   upsertSession,
@@ -157,7 +156,6 @@ import {
 import { completionGateStatus } from "../../features/sessions/model/completionGate";
 import { operatorEnabledInThread } from "../../features/sessions/model/operatorCommand";
 import {
-  archiveIrgatChildSession,
   findIrgat,
   irgatState,
   isIrgatSession,
@@ -302,14 +300,21 @@ export function delegatedThreadSettledQuietly(
     irgatState(session).status === "idle" &&
     !sessionNeedsInput(session) &&
     !session.queuedMessages?.length &&
+    // A draft means the user is writing there.
+    !sessionDraftBlock(session) &&
     session.blocks.every(
       (block) =>
-        (block.role !== "user" || block.draft || !!block.fromIrgat) &&
-        !block.irgatProjectAccess &&
-        !block.irgatProposal,
+        (block.role !== "user" || !!block.fromIrgat) &&
+        (!!block.approval?.decided ||
+          (!block.irgatProjectAccess && !block.irgatProposal)),
     )
   );
 }
+
+/** How long after its turn a quiet busy-fallback thread leaves the rail. */
+export const DELEGATED_THREAD_ARCHIVE_MS = 1_000;
+/** One pending archive check per thread; a later settle replaces it. */
+const delegatedArchiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function buildWebAccessDeps(ctx: WebAccessContext): WebAccessDeps {
   const {
@@ -1251,26 +1256,30 @@ export async function handleControlRequest(
           name,
         );
         const delegated = current;
-        const onSettled =
-          autoBusyThread && delegated !== main
-            ? Object.assign(
-                (outcome: ControlOutcome) => {
-                  report(outcome);
-                  // The ref catches up with the turn's end on the next render.
-                  window.setTimeout(() => {
+        const onSettled = autoBusyThread
+          ? Object.assign(
+              (outcome: ControlOutcome) => {
+                report(outcome);
+                clearTimeout(delegatedArchiveTimers.get(delegated.id));
+                // The ref catches up with the turn's end on the next render.
+                delegatedArchiveTimers.set(
+                  delegated.id,
+                  setTimeout(() => {
+                    delegatedArchiveTimers.delete(delegated.id);
                     const settled = sessionsRef.current.find(
                       (session) => session.id === delegated.id,
                     );
                     if (!delegatedThreadSettledQuietly(settled, outcome)) return;
-                    archiveIrgatChildSession(irgatId, delegated.id);
-                    void setSessionArchived(delegated.id, true).catch(
-                      () => undefined,
-                    );
-                  }, 1_000);
-                },
-                { accept: report.accept, discard: report.discard },
-              )
-            : report;
+                    // The app's own archive: tabs, history, store, then roster.
+                    void removeSessionRef
+                      .current(delegated.id, "archive", true, "cli")
+                      .catch(() => false);
+                  }, DELEGATED_THREAD_ARCHIVE_MS),
+                );
+              },
+              { accept: report.accept, discard: report.discard },
+            )
+          : report;
         let accepted = false;
         try {
           accepted = await submitWithSettlement({

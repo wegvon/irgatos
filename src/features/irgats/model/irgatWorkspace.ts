@@ -20,8 +20,6 @@ import {
 } from "./irgat";
 import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
-import { removeIrgatSessionScope } from "./irgatScope";
-import { removeSessionMailAccess } from "../../mail/model/mail";
 import { setSessionArchived } from "../../sessions/data/sessionStore";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
@@ -234,13 +232,6 @@ export function syncIrgatChildRemoval(
   updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
-  forgetSessionGrants(sessionId);
-}
-
-/** A gone chat's scope and mail access must not linger for a reused id. */
-function forgetSessionGrants(sessionId: string): void {
-  void removeIrgatSessionScope(sessionId).catch(() => undefined);
-  void removeSessionMailAccess(sessionId).catch(() => undefined);
 }
 
 /**
@@ -283,7 +274,6 @@ export async function resetIrgatSession(
   await host.remove(stopped);
   forgetAgentContext(current.id);
   forgetIrgatRotation(current.id);
-  forgetSessionGrants(current.id);
   if (irgatId)
     updateIrgat(irgatId, (irgat) =>
       irgat.sessionId === current.id

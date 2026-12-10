@@ -10,8 +10,6 @@ import {
   saveIrgatName,
   saveIrgatSessionId,
 } from "./irgat";
-import { removeIrgatSessionScope } from "./irgatScope";
-import { removeSessionMailAccess } from "../../mail/model/mail";
 import { setSessionArchived } from "../../sessions/data/sessionStore";
 import { planAgentContext, recordAgentContext } from "./irgatFiles";
 import { loadIrgatRotation, saveIrgatRotation } from "./irgatRotation";
@@ -22,17 +20,8 @@ import {
   deleteIrgatChildSession,
   resetIrgatSession,
   revealArchivedIrgatChildSession,
-  syncIrgatChildRemoval,
 } from "./irgatWorkspace";
 
-vi.mock("./irgatScope", async (original) => ({
-  ...(await original<typeof import("./irgatScope")>()),
-  removeIrgatSessionScope: vi.fn(async () => undefined),
-}));
-vi.mock("../../mail/model/mail", async (original) => ({
-  ...(await original<typeof import("../../mail/model/mail")>()),
-  removeSessionMailAccess: vi.fn(async () => undefined),
-}));
 vi.mock("../../sessions/data/sessionStore", async (original) => ({
   ...(await original<typeof import("../../sessions/data/sessionStore")>()),
   setSessionArchived: vi.fn(async () => undefined),
@@ -47,8 +36,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.mocked(removeIrgatSessionScope).mockClear();
-  vi.mocked(removeSessionMailAccess).mockClear();
   vi.mocked(setSessionArchived).mockClear();
 });
 
@@ -466,34 +453,4 @@ it("brings an archived child back onto the rail, and nothing else", () => {
   expect(findIrgat(irgatId)?.childSessionIds).toEqual([child.id]);
   expect(findIrgat(irgatId)?.archivedChildSessionIds).toBeUndefined();
   expect(setSessionArchived).toHaveBeenCalledWith(child.id, false);
-});
-
-it("forgets a deleted child's scope and mail access, but not an archived one's", () => {
-  const parent = chat("parent");
-  const irgatId = irgatFor(parent.cwd, parent.id);
-  const kept = createIrgatChildSession(irgatId, parent);
-  const gone = createIrgatChildSession(irgatId, parent);
-  syncIrgatChildRemoval(kept.id, "archive");
-  expect(removeIrgatSessionScope).not.toHaveBeenCalled();
-  expect(removeSessionMailAccess).not.toHaveBeenCalled();
-  syncIrgatChildRemoval(gone.id, "delete");
-  expect(removeIrgatSessionScope).toHaveBeenCalledWith(gone.id);
-  expect(removeSessionMailAccess).toHaveBeenCalledWith(gone.id);
-  expect(findIrgat(irgatId)?.childSessionIds).toEqual([]);
-});
-
-it("forgets a reset chat's scope and mail access after it is removed", async () => {
-  const current = chat("before-reset");
-  irgatFor(current.cwd, current.id);
-  const remove = vi.fn(async () => {
-    expect(removeIrgatSessionScope).not.toHaveBeenCalled();
-  });
-  await resetIrgatSession(current, {
-    stop: async () => current,
-    remove,
-    replace: () => undefined,
-  });
-  expect(remove).toHaveBeenCalled();
-  expect(removeIrgatSessionScope).toHaveBeenCalledWith(current.id);
-  expect(removeSessionMailAccess).toHaveBeenCalledWith(current.id);
 });
