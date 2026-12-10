@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the `irgat control` / `irgat app` command-line client (`control_cli.rs`) into focused submodules for help text, argument parsing and the app connection; no behavior change.
+
 ## [2.8.0] - 2026-12-10
 
 ### Changed
