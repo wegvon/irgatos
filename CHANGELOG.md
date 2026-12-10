@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Internal: split the 1,658-line `local_engine.rs` into `process`, `engine`, `surface`, `setup`, `commands`, `surface_test_support` and `tests` submodules under `local_engine/`; no behavior change.
 - Split the computer-use (Cua Driver) backend into focused modules (driver, window grants, actions, updates); no behavior change.
 - Split the `irgat control` / `irgat app` command-line client (`control_cli.rs`) into focused submodules for help text, argument parsing and the app connection; no behavior change.
+- **Internal: App.tsx slice 7.** About 1,000 lines of the workspace's JSX moved out of `App.tsx` (6,530 → 5,545 lines) into components under `src/app/ui/`: the main area, the title bar, the Chat page, the usage footer, the dialogs and corner notices, and one shared renderer for the workspace pages (Search, Inbox, Notes, Automations, Kanban, Fleet, Feed, Mail, Ideas) that both the full-size page and the docked panel now use. The docked panel's chat picking and the notice stacking are pure helpers with unit tests. No change in behavior.
 
 ## [2.8.0] - 2026-12-10
 
