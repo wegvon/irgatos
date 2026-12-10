@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the iPhone link backend (`phone_link.rs`, 2,137 lines) into `projection`, `actions`, `backend`, `config` and `tests` submodules under `src-tauri/src/phone_link/`; no behavior change.
+
 ## [2.3.0] - 2026-12-10
 
 ### Changed
