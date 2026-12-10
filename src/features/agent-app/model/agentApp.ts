@@ -115,7 +115,11 @@ import {
   supersedeMemoryEntry,
   topicName,
 } from "../../irgats/model/irgatMemory";
-import { loadTeamMemory, saveTeamMemory } from "../../irgats/model/teamMemory";
+import {
+  TEAM_MEMORY_MAX_LINES,
+  loadTeamMemory,
+  saveTeamMemory,
+} from "../../irgats/model/teamMemory";
 import {
   addTask,
   applyTaskPatch,
@@ -1064,9 +1068,19 @@ async function teamMemoryAction(
 ) {
   const by = findIrgat(irgatId);
   const saver = by ? irgatLook(by).name : "an Irgat";
-  const entry = () =>
-    `${memoryEntry(requiredString(input.fact, "fact"), date, until)} · saved by ${saver}`;
+  const fact = () => requiredString(input.fact, "fact");
+  // Attribution before `until`, so the expiry stays at the end where it is read.
+  const entry = () => memoryEntry(`${fact()} · saved by ${saver}`, date, until);
   const text = loadTeamMemory();
+  // Kept to what loads, struck and expired entries going first, like MEMORY.md.
+  const save = (next: string, keep: string | undefined) => {
+    const fitted = fitMemoryBudget(next, keep, date, TEAM_MEMORY_MAX_LINES);
+    saveTeamMemory(fitted.text);
+    return fitted.moved.length ? { droppedOld: fitted.moved.length } : {};
+  };
+  // MemoryBear's shared memory follows every change, in the background.
+  const mirror = (message: string) =>
+    void host.rememberTeamFact?.(irgatId, redactSecrets(message));
   switch (action) {
     case "memory.read":
       return { file: "team memory", text };
@@ -1085,28 +1099,31 @@ async function teamMemoryAction(
       const line = entry();
       const next = addMemoryEntry(text, line);
       if (!next.added) return { file: "team memory", alreadyRemembered: true };
-      saveTeamMemory(next.text);
-      // Background and scrubbed by the backend; local team memory stays the source.
-      void host.rememberTeamFact?.(
-        irgatId,
-        redactSecrets(requiredString(input.fact, "fact")),
-      );
+      const dropped = save(next.text, line);
+      mirror(`Team rule: ${fact()}`);
       return {
         file: "team memory",
         added: line,
+        ...dropped,
         note: "Every Irgat reads this from its next turn.",
       };
     }
     case "memory.replace": {
       const find = requiredString(input.find, "find", 2000);
       const line = entry();
-      saveTeamMemory(supersedeMemoryEntry(text, find, line, date));
-      return { file: "team memory", superseded: find, added: line };
+      const dropped = save(supersedeMemoryEntry(text, find, line, date), line);
+      mirror(
+        `Team rule changed: "${fact()}" now replaces the earlier rule about "${find}", which no longer applies.`,
+      );
+      return { file: "team memory", superseded: find, added: line, ...dropped };
     }
     case "memory.remove": {
       const find = requiredString(input.find, "find", 2000);
       const next = removeMemoryEntry(text, find);
-      saveTeamMemory(next.text);
+      save(next.text, undefined);
+      mirror(
+        `Team rule withdrawn, it no longer applies: ${next.removed.replace(/^- \d{4}-\d{2}-\d{2} · /, "")}`,
+      );
       return { file: "team memory", removed: next.removed };
     }
   }

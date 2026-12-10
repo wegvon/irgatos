@@ -67,12 +67,20 @@ it("adds nothing and calls nothing more while MemoryBear is off", async () => {
 });
 
 it("recalls only the Irgat's own memory into one capped block", async () => {
-  backend(settings());
+  // The backend answers an own-only recall with no team part.
+  backend(settings(), async () => ({
+    answer: "web-1 runs nginx",
+    teamAnswer: null,
+    items: [],
+    latencyMs: 12,
+  }));
   const block = await recallForIrgatTurn(turn);
   expect(block).toContain("<memory_recall>");
   expect(block).toContain("Your memory:\nweb-1 runs nginx");
-  // Team memory is never labelled as the Irgat's own.
-  expect(block).toContain(
+  expect(block).not.toContain("Shared team rules");
+  expect(block).not.toContain("Deploys need approval");
+  // Where a team part is shown, it is never labelled as the Irgat's own.
+  expect(formatMemoryRecall({ answer: null, teamAnswer: "Deploys need approval" })).toContain(
     "Shared team rules (not your own history):\nDeploys need approval",
   );
   expect(invoke).toHaveBeenCalledWith("memory_bear_recall", {
@@ -83,6 +91,7 @@ it("recalls only the Irgat's own memory into one capped block", async () => {
     strategy: null,
     timeoutMs: 3000,
     auto: true,
+    teamOnly: null,
   });
   expect(await recallForIrgatTurn({ ...turn, query: "/compact" })).toBeNull();
   expect(
@@ -195,7 +204,7 @@ it("searches deeper for memory.search and reports an unreachable server", async 
   });
   expect(invoke).toHaveBeenLastCalledWith(
     "memory_bear_recall",
-    expect.objectContaining({ includeTeam: true }),
+    expect.objectContaining({ includeTeam: true, teamOnly: true }),
   );
   backend(settings(), async () => {
     throw "Could not reach MemoryBear";

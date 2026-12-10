@@ -132,6 +132,8 @@ export function recallMemoryBear(args: {
   timeoutMs?: number;
   /** A turn's automatic recall, which the backend refuses while it is off. */
   auto?: boolean;
+  /** Only the team's memory: the Irgat's own is not read at all. */
+  teamOnly?: boolean;
 }): Promise<MemoryBearRecall> {
   return invoke<MemoryBearRecall>("memory_bear_recall", {
     irgatId: args.irgatId,
@@ -141,6 +143,7 @@ export function recallMemoryBear(args: {
     strategy: args.strategy ?? null,
     timeoutMs: args.timeoutMs ?? null,
     auto: args.auto ?? null,
+    teamOnly: args.teamOnly ?? null,
   });
 }
 
@@ -381,6 +384,7 @@ export async function searchMemoryBear(args: {
       irgatName: args.irgatName,
       query: args.query,
       includeTeam: args.team === true,
+      teamOnly: args.team === true,
       strategy: args.deep ? "deep" : "normal",
       timeoutMs: SEARCH_TIMEOUT_MS,
     });
@@ -447,8 +451,9 @@ export async function ingestIrgatTurn(args: {
 }
 
 /**
- * A team memory fact (`memory.add {"team":true}`) mirrored into MemoryBear's
- * shared `irgat:team`, so the two never drift apart. Never throws.
+ * A team memory change (`memory.add/replace/remove {"team":true}`), already
+ * worded as a rule, mirrored into MemoryBear's shared `irgat:team` so the two
+ * never drift apart. Never throws.
  */
 export async function rememberTeamFact(args: {
   irgatId: string;
@@ -464,7 +469,7 @@ export async function rememberTeamFact(args: {
       irgatId: args.irgatId,
       irgatName: args.irgatName,
       conversationId: "team-memory",
-      messages: [{ role: "user", content: `Team rule: ${fact}` }],
+      messages: [{ role: "user", content: fact }],
       team: true,
     });
   } catch {

@@ -11,7 +11,10 @@ import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES } from "./irgatFiles";
 export const MEMORY_ENTRY_MAX = 1000;
 
 const DATED = /^- (?:~~)?(\d{4}-\d{2}-\d{2}) · /;
-const UNTIL = / · until (\d{4}-\d{2}-\d{2})\s*$/;
+/** `· until DATE` at the end, or before a team entry's older `· saved by …` tail. */
+const UNTIL = / · until (\d{4}-\d{2}-\d{2})(?: · saved by [^·]*)?\s*$/;
+/** A team entry's attribution, which is not part of its fact. */
+const SAVED_BY = / · saved by [^·]*$/;
 
 /** Local calendar date, the way entries are dated. */
 export function memoryDate(now = new Date()): string {
@@ -68,9 +71,16 @@ function factOf(line: string): string {
     .replace(DATED, "")
     .replace(/^- /, "")
     .replace(UNTIL, "")
+    .replace(SAVED_BY, "")
     .replace(/~~/g, "")
     .replace(/ · superseded \d{4}-\d{2}-\d{2}$/, "")
     .trim();
+}
+
+/** Whether a dated entry's `until` has passed. */
+export function memoryExpired(line: string, date: string): boolean {
+  const until = line.match(UNTIL)?.[1];
+  return !!until && until < date;
 }
 
 /** Appends the entry unless the same fact is already there. */
@@ -132,9 +142,9 @@ export function removeMemoryEntry(
   return { text: join(list), removed };
 }
 
-function overBudget(list: string[]): boolean {
+function overBudget(list: string[], maxLines = MEMORY_MAX_LINES): boolean {
   const bytes = new TextEncoder().encode(join(list)).length;
-  return list.length > MEMORY_MAX_LINES || bytes > MEMORY_MAX_BYTES;
+  return list.length > maxLines || bytes > MEMORY_MAX_BYTES;
 }
 
 /**
@@ -147,21 +157,18 @@ export function fitMemoryBudget(
   text: string,
   keep: string | undefined,
   date: string,
+  maxLines = MEMORY_MAX_LINES,
 ): { text: string; moved: string[] } {
   const list = lines(text);
   const moved: string[] = [];
   const movable = (line: string) => DATED.test(line) && line !== keep;
-  const expired = (line: string) => {
-    const until = line.match(UNTIL)?.[1];
-    return !!until && until < date;
-  };
   const passes = [
     (line: string) => movable(line) && line.includes("~~"),
-    (line: string) => movable(line) && expired(line),
+    (line: string) => movable(line) && memoryExpired(line, date),
     movable,
   ];
   for (const pick of passes) {
-    while (overBudget(list)) {
+    while (overBudget(list, maxLines)) {
       const index = list.findIndex(pick);
       if (index < 0) break;
       moved.push(...list.splice(index, 1));

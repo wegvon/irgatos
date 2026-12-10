@@ -212,3 +212,65 @@ it("searches and mirrors the team memory in MemoryBear only with team:true", asy
   await run("memory.search", { query: "Turkish" });
   expect(memoryBear).toHaveBeenCalledWith("irgat-1", "Turkish", false, false);
 });
+
+it("keeps team memory tidy: expiry, one entry per fact, mirrored changes, a budget", async () => {
+  const { saveTeamMemory, loadTeamMemory, teamMemoryForTurn } = await import(
+    "../../irgats/model/teamMemory"
+  );
+  const rememberTeamFact = vi.fn(async () => {});
+  const source = newSession("claude", "/tmp/project", "claude:test");
+  source.id = "agent";
+  const host = {
+    isIrgat: () => true,
+    irgatOf: () => ({ id: "irgat-1", projects: [] }),
+    rememberTeamFact,
+    now: () => new Date(2026, 11, 9, 12),
+  } as unknown as AgentAppHost;
+  const team = (action: string, input: Record<string, unknown>) =>
+    handleAgentApp(source, `req-${Math.random()}`, action, { ...input, team: true }, host);
+
+  // An older entry with attribution after its until still counts as that fact.
+  saveTeamMemory("- 2026-11-01 · Speak Turkish · until 2026-12-31 · saved by Asistan\n");
+  expect(await team("memory.add", { fact: "Speak Turkish" })).toMatchObject({
+    alreadyRemembered: true,
+  });
+  // The same rule from another Irgat or with another until is not added twice.
+  const added = (await team("memory.add", { fact: "Use metric units", until: "2026-12-01" })) as {
+    added: string;
+  };
+  expect(added.added).toMatch(/· Use metric units · saved by .+ · until 2026-12-01$/);
+  expect(await team("memory.add", { fact: "Use metric units" })).toMatchObject({
+    alreadyRemembered: true,
+  });
+  // Expired entries stop loading; live ones, in either shape, still load.
+  const turn = teamMemoryForTurn(undefined, "2026-12-09");
+  expect(turn).toContain("Speak Turkish");
+  expect(turn).not.toContain("metric");
+  expect(teamMemoryForTurn(undefined, "2026-11-30")).toContain("metric");
+
+  // Replace and remove reach MemoryBear's shared memory too.
+  rememberTeamFact.mockClear();
+  await team("memory.replace", { find: "Speak Turkish", fact: "Speak English" });
+  expect(rememberTeamFact).toHaveBeenLastCalledWith(
+    "irgat-1",
+    expect.stringMatching(/^Team rule changed: "Speak English".*"Speak Turkish".*no longer applies/),
+  );
+  await team("memory.remove", { find: "Speak English" });
+  expect(rememberTeamFact).toHaveBeenLastCalledWith(
+    "irgat-1",
+    expect.stringMatching(/^Team rule withdrawn, it no longer applies: Speak English/),
+  );
+
+  // Over the budget, struck entries go first.
+  const live = Array.from({ length: 60 }, (_, i) => `- 2026-11-01 · rule ${i}`);
+  const struck = Array.from(
+    { length: 5 },
+    (_, i) => `- ~~2026-10-01 · old ${i}~~ · superseded 2026-11-01`,
+  );
+  saveTeamMemory(`${[...struck, ...live].join("\n")}\n`);
+  expect(await team("memory.add", { fact: "brand new rule" })).toMatchObject({ droppedOld: 6 });
+  const kept = loadTeamMemory();
+  expect(kept).not.toContain("~~");
+  expect(kept).toContain("brand new rule");
+  expect(kept.trim().split("\n")).toHaveLength(60);
+});

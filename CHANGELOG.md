@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MemoryBear long-term memory and team memory.** Point **Settings › Connections › MemoryBear** at your own MemoryBear server and save its key. Each Irgat then remembers past conversations in its own memory and recalls what matters before it answers; a plain "ok", "tamam" or "devam" does not trigger a recall, and one Irgat never sees another's memory. Tell any Irgat that something holds for all of them ("herkes hatırlasın") and it goes into the team memory every Irgat reads from its next turn, for your general preferences only, never a single project's details; rules with an end date stop loading after it. Habit reports and task wake-ups are remembered on their own, apart from the chat, and passwords and keys are removed before anything is saved or recalled.
+
 - **Ponytail mode.** Turn on [Ponytail](https://github.com/DietrichGebert/ponytail) (`lite`, `full`, or `ultra`) in **Settings › ADHD mode**, from the status bar switch beside **ADHD**, or per chat with `/ponytail [lite|full|ultra|off]` and `"stop ponytail"`. Project sessions and sessions started by an Irgat get the ruleset once per conversation and end each reply with what was skipped and any risk.
 
 - **Semantic code search for agents.** Point **Settings › Providers › Semantic search** at an EmbeddingGemma server, save its key and index a project. Indexing runs in the background and only re-embeds changed files. Agents then run `app code.search` to find code by meaning and by name: results from the index are merged with `git grep` on the query's identifiers. It is read-only, works in any agent turn without `/operator`, and falls back to grep alone while a project is unindexed or still indexing.

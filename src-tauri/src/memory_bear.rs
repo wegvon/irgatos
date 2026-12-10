@@ -332,6 +332,14 @@ fn server_message(raw: &str) -> Option<String> {
 
 const TIMED_OUT: &str = "MemoryBear did not answer in time";
 
+/// Whose memory a recall reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scope {
+    Own,
+    OwnAndTeam,
+    Team,
+}
+
 struct Client {
     base: Url,
     key: String,
@@ -476,29 +484,33 @@ impl Client {
         })
     }
 
-    /// The Irgat's own memory and, only when asked, the team's, each read on
-    /// its own so nothing from `irgat:team` is ever labelled as the Irgat's.
+    /// The memories `scope` asks for, each read on its own so nothing from
+    /// `irgat:team` is ever labelled as the Irgat's, and a team-only search
+    /// never depends on the Irgat's own end user.
     fn recall(
         &self,
         irgat: (&str, &str),
-        include_team: bool,
+        scope: Scope,
         query: &str,
         strategy: &str,
         rerank: bool,
         deadline: Instant,
     ) -> Result<MemoryBearRecallResult, String> {
         let started = Instant::now();
-        let own = self.read_one(irgat, query, strategy, rerank, deadline)?;
-        let team = if include_team {
-            self.read_one(
+        let none = || (None, Vec::new());
+        let own = match scope {
+            Scope::Team => none(),
+            _ => self.read_one(irgat, query, strategy, rerank, deadline)?,
+        };
+        let team = match scope {
+            Scope::Own => none(),
+            _ => self.read_one(
                 (TEAM_OTHER_ID, TEAM_NAME),
                 query,
                 strategy,
                 rerank,
                 deadline,
-            )?
-        } else {
-            (None, Vec::new())
+            )?,
         };
         let mut result = combine_recall(own, team);
         result.latency_ms = started.elapsed().as_millis() as u64;
@@ -860,25 +872,32 @@ pub fn memory_bear_recall(
     strategy: Option<String>,
     timeout_ms: Option<u64>,
     auto: Option<bool>,
+    team_only: Option<bool>,
 ) -> Result<MemoryBearRecallResult, String> {
     let (config, key) = active(&data_dir(&app)?)?;
     if auto == Some(true) && !config.auto_recall {
         return Err("Automatic recall is off in Settings".into());
     }
     let scrub = |value: &mut Value| crate::secrets::scrub_for_model(&app, value);
-    recall_with(
+    let scope = match (team_only == Some(true), include_team) {
+        (true, _) => Scope::Team,
+        (false, true) => Scope::OwnAndTeam,
+        (false, false) => Scope::Own,
+    };
+    recall_scoped(
         &config,
         &key,
         &irgat_id,
         &irgat_name,
         &query,
-        include_team,
+        scope,
         strategy.as_deref(),
         timeout_ms,
         &scrub,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn recall_with(
     config: &Config,
@@ -887,6 +906,28 @@ fn recall_with(
     irgat_name: &str,
     query: &str,
     include_team: bool,
+    strategy: Option<&str>,
+    timeout_ms: Option<u64>,
+    scrub: &dyn Fn(&mut Value),
+) -> Result<MemoryBearRecallResult, String> {
+    let scope = if include_team {
+        Scope::OwnAndTeam
+    } else {
+        Scope::Own
+    };
+    recall_scoped(
+        config, key, irgat_id, irgat_name, query, scope, strategy, timeout_ms, scrub,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recall_scoped(
+    config: &Config,
+    key: &str,
+    irgat_id: &str,
+    irgat_name: &str,
+    query: &str,
+    scope: Scope,
     strategy: Option<&str>,
     timeout_ms: Option<u64>,
     scrub: &dyn Fn(&mut Value),
@@ -904,7 +945,7 @@ fn recall_with(
     let name = display_name(irgat_name, &other_id);
     let mut result = client.recall(
         (&other_id, &name),
-        include_team,
+        scope,
         &query,
         &strategy,
         config.enable_rerank,
@@ -1543,6 +1584,48 @@ mod tests {
         assert_eq!(
             result.team_answer.as_deref(),
             Some("ripefy BGP is on AS 1234")
+        );
+    }
+
+    #[test]
+    fn a_team_only_search_reads_just_the_team() {
+        // The Irgat's own end user is broken; a team search must not care.
+        let server = mock(Box::new(|path, body| match path {
+            "/v1/end_user/create" if body["other_id"] == "irgat:team" => (
+                200,
+                json!({"code": 0, "data": {"end_user_id": "uuid-team-only"}}),
+                Duration::ZERO,
+            ),
+            "/v1/end_user/create" => (500, json!({"msg": "own broken"}), Duration::ZERO),
+            _ => (
+                200,
+                json!({"code": 0, "data": {"answer": "Answer in Turkish"}}),
+                Duration::ZERO,
+            ),
+        }));
+        let result = recall_scoped(
+            &config(&server.url),
+            "k",
+            "irgat-team-only",
+            "T",
+            "language",
+            Scope::Team,
+            None,
+            Some(5_000),
+            &no_saved,
+        )
+        .unwrap();
+        assert_eq!(result.answer, None);
+        assert_eq!(result.team_answer.as_deref(), Some("Answer in Turkish"));
+        let reads = server
+            .paths()
+            .iter()
+            .filter(|path| *path == "/v1/memory/read/sync")
+            .count();
+        assert_eq!(reads, 1);
+        assert_eq!(
+            server.body("/v1/memory/read/sync")["end_user_id"],
+            "uuid-team-only"
         );
     }
 

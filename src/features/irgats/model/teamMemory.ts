@@ -1,4 +1,4 @@
-import { redactSecrets } from "./irgatMemory";
+import { memoryDate, memoryExpired, redactSecrets } from "./irgatMemory";
 
 /**
  * Memory every Irgat reads: what the user wants all of them to keep in mind
@@ -47,16 +47,16 @@ export function subscribeTeamMemory(listener: () => void): () => void {
 }
 
 /** A short fingerprint, so a session is handed the team memory once per change. */
-export function teamMemoryHash(text = loadTeamMemory()): string {
+export function teamMemoryHash(text = teamMemoryForTurn()): string {
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
   return (hash >>> 0).toString(36);
 }
 
-/** The live entries that load, newest kept when it is too long. */
-export function teamMemoryForTurn(text = loadTeamMemory()): string {
+/** The live, unexpired entries that load, newest kept when it is too long. */
+export function teamMemoryForTurn(text = loadTeamMemory(), date = memoryDate()): string {
   const live = text
     .split("\n")
-    .filter((line) => line.trim() && !line.includes("~~"));
+    .filter((line) => line.trim() && !line.includes("~~") && !memoryExpired(line, date));
   return live.slice(-TEAM_MEMORY_MAX_LINES).join("\n");
 }
