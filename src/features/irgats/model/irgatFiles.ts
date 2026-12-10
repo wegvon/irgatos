@@ -453,9 +453,14 @@ function handedSoul(soulHash: string): string {
   return `${soulHash}:v${CONTEXT_VERSION}`;
 }
 
-/** The agent's own memory and the team's: a change to either is handed again. */
-function handedMemory(memoryHash: string): string {
-  return `${memoryHash}|team:${teamMemoryHash()}`;
+/**
+ * The agent's own memory, its topic note names and the team's: a change to
+ * any is handed again. No topics adds nothing, so older receipts stay valid.
+ */
+function handedMemory(memoryHash: string, topics?: readonly string[]): string {
+  const base = `${memoryHash}|team:${teamMemoryHash()}`;
+  const names = topics?.map((topic) => topic.trim()).filter(Boolean).sort() ?? [];
+  return names.length ? `${base}|topics:${names.join(",")}` : base;
 }
 
 /** Open tasks count only while there are any, so an empty ledger changes nothing. */
@@ -503,7 +508,7 @@ type ContextFiles = Pick<IrgatFiles, "soulHash" | "memoryHash"> &
   Partial<
     Pick<
       IrgatFiles,
-      "stateHash" | "playbookHash" | "state" | "playbook" | "tasks" | "tasksHash"
+      "stateHash" | "playbookHash" | "state" | "playbook" | "tasks" | "tasksHash" | "topics"
     >
   >;
 
@@ -549,7 +554,7 @@ export function planAgentContext(
   );
   return {
     soul,
-    memory: soul || handed.memoryHash !== handedMemory(files.memoryHash),
+    memory: soul || handed.memoryHash !== handedMemory(files.memoryHash, files.topics),
     state,
     ...(state && cleared.length ? { cleared } : {}),
   };
@@ -573,7 +578,7 @@ export function recordAgentContext(
     [sessionId]: {
       ...(providerSessionId ? { provider: providerSessionId } : {}),
       soulHash: handedSoul(files.soulHash),
-      memoryHash: handedMemory(files.memoryHash),
+      memoryHash: handedMemory(files.memoryHash, files.topics),
       stateHash: stateHanded ? handedState(files) : previous?.stateHash,
       turnsSinceState: stateHanded ? 0 : (previous?.turnsSinceState ?? 0) + 1,
       liveShown: stateHanded ? shown(files) : previous?.liveShown,

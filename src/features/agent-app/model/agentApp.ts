@@ -247,6 +247,8 @@ export type AgentAppHost = {
     projects: readonly string[];
     /** Main and child chats belonging to this Irgat, independent of projects. */
     sessionIds?: readonly string[];
+    /** The Irgat's main chat, where reports from its group seats land. */
+    mainSessionId?: string;
     showStartedSessionsInSidebar?: boolean;
     /** Files the sessions it starts into a folder named after it. */
     folder?: { name: string; color: string };
@@ -2282,7 +2284,23 @@ function speaksAsIrgat(source: Session, host: AgentAppHost): boolean {
 }
 
 /** Where a report for this session lands: a group seat's in its Irgat's own chat. */
+const NO_MAIN_CHAT =
+  "Open this Irgat's main chat once before starting background work that reports back from a group room";
+
+/**
+ * Where a report lands: the caller, or for a group seat (deleted when its turn
+ * ends) the Irgat's main chat. Never a child chat, never the seat itself.
+ */
 function reportTarget(source: Session, host: AgentAppHost): string {
   if (!host.isGroupSeat?.(source.id)) return source.id;
-  return host.irgatOf?.(source.id)?.sessionIds?.[0] ?? source.id;
+  const owner = host.irgatOf?.(source.id);
+  if (owner?.mainSessionId) return owner.mainSessionId;
+  const record = owner ? findIrgat(owner.id) : undefined;
+  if (record) {
+    if (record.sessionId) return record.sessionId;
+    throw new Error(NO_MAIN_CHAT);
+  }
+  const candidate = owner?.sessionIds?.find((id) => id && id !== source.id);
+  if (candidate) return candidate;
+  throw new Error(NO_MAIN_CHAT);
 }
