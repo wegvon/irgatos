@@ -109,14 +109,26 @@ impl Inner {
         self.workers.remove(session);
         self.workers.retain(|_, lead| lead != session);
         let workers = &self.workers;
-        self.scratch.retain(|id, _| workers.contains_key(id));
+        self.scratch.retain(|id, path| {
+            let keep = workers.contains_key(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
     }
     fn close_window(&mut self, label: &str) -> Vec<String> {
         let ids = self.window_sessions(label);
         self.grants.retain(|id, _| !ids.contains(id));
         self.app_grants.retain(|id, _| !ids.contains(id));
         self.workers.retain(|id, _| !ids.contains(id));
-        self.scratch.retain(|id, _| !ids.contains(id));
+        self.scratch.retain(|id, path| {
+            let keep = !ids.contains(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
         self.active.retain(|id, _| !ids.contains(id));
         self.pending.retain(|_, pending| {
             if pending.window != label {
@@ -783,7 +795,13 @@ pub fn control_disable(
         inner.grants.remove(&session_id);
         inner.workers.retain(|_, parent| parent != &session_id);
         let workers = inner.workers.clone();
-        inner.scratch.retain(|id, _| workers.contains_key(id));
+        inner.scratch.retain(|id, path| {
+            let keep = workers.contains_key(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
     }
     Ok(())
 }
@@ -814,6 +832,17 @@ pub fn control_attach_worker(
     inner.app_grants.remove(&session_id);
     inner.scratch.insert(session_id, scratch.clone());
     Ok(scratch.to_string_lossy().into_owned())
+}
+
+/// Only folders this app made for a worker, so a bad entry never deletes more.
+fn remove_worker_scratch(path: &Path) {
+    let ours = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("irgat-worker-"));
+    if ours {
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 fn create_worker_scratch() -> Result<PathBuf, String> {
@@ -1194,6 +1223,21 @@ mod tests {
         assert!(inner.active.is_empty());
         assert!(inner.workers.is_empty());
         assert!(inner.scratch.is_empty());
+    }
+    #[test]
+    fn releasing_a_lead_removes_its_workers_scratch_folders_only() {
+        let scratch = create_worker_scratch().unwrap();
+        let foreign = std::env::temp_dir().join(format!("keep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&foreign).unwrap();
+        let mut inner = Inner::default();
+        inner.workers.insert("w1".into(), "lead".into());
+        inner.workers.insert("w2".into(), "lead".into());
+        inner.scratch.insert("w1".into(), scratch.clone());
+        inner.scratch.insert("w2".into(), foreign.clone());
+        inner.release_session("lead");
+        assert!(!scratch.exists());
+        assert!(foreign.exists());
+        std::fs::remove_dir_all(foreign).unwrap();
     }
     #[test]
     fn local_engine_tokens_are_scoped_to_the_named_active_session() {

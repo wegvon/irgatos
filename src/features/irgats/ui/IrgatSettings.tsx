@@ -474,7 +474,6 @@ function SettingRow({
   );
 }
 
-/** The Irgat's face, which opens its mascots and colors in a popover. */
 /** One switch: whether it is told about servers, sites, deploys and payments. */
 function IrgatToolsAccessRow({ irgatId }: { irgatId: string }) {
   const on = useSyncExternalStore(subscribeIrgats, () => {
@@ -491,6 +490,7 @@ function IrgatToolsAccessRow({ irgatId }: { irgatId: string }) {
   );
 }
 
+/** The Irgat's face, which opens its mascots and colors in a popover. */
 function LookButton({ irgatId, agent }: { irgatId: string; agent: IrgatLook }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);

@@ -30,10 +30,20 @@ export async function irgatWorkspaceCwd(
 ): Promise<string> {
   try {
     return (await irgatWorkspaceDir(irgatId)) || fallback;
-  } catch {
+  } catch (error) {
+    // Running in the fallback (normally $HOME) undoes the isolation: say so.
+    if (!warnedWorkspace.has(irgatId)) {
+      warnedWorkspace.add(irgatId);
+      console.warn(
+        `Irgat ${irgatId}: its own workspace folder is unavailable, using ${fallback}`,
+        error,
+      );
+    }
     return fallback;
   }
 }
+
+const warnedWorkspace = new Set<string>();
 
 /**
  * Where an Irgat chat that still starts in the home folder (made before

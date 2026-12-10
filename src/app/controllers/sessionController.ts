@@ -1965,8 +1965,17 @@ export function submitSessionTurn(
         : undefined;
     if (movedCwd) {
       workCwd = movedCwd;
+      // Said once in the chat: the agent starts afresh there and no longer
+      // sees files it was working on in the home folder.
+      const note: Block = {
+        id: crypto.randomUUID(),
+        role: "system",
+        text: "This Irgat now works in its own folder instead of your home folder. Its chat history is kept; the agent starts a fresh conversation there.",
+      };
       const moved = (session: Session) =>
-        session.id === sessionId ? { ...session, cwd: movedCwd } : session;
+        session.id === sessionId
+          ? { ...session, cwd: movedCwd, blocks: [...session.blocks, note] }
+          : session;
       current = moved(current);
       sessionsRef.current = sessionsRef.current.map(moved);
       setSessions((prev) => prev.map(moved));
@@ -2562,9 +2571,10 @@ export function submitSessionTurn(
       }
       // Any chat can read with the user's own command-line tools; it
       // hears which are installed, once.
-      // An Irgat (or its run or seat) hears of them only with Tools access.
+      // An Irgat (its runs, seats and the chats it starts too) hears of
+      // them only with Tools access.
       const toolsOwner =
-        irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
+        irgatRecord ?? findIrgat(owningIrgatId(sessionId) ?? "");
       if (
         !rawCommand &&
         !orchestrator.forSession(sessionId) &&

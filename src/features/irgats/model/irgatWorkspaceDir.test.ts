@@ -48,6 +48,16 @@ it("falls back to the home folder when the app cannot make the folder", async ()
   expect(session!.cwd).toBe("/Users/me");
 });
 
+it("warns once per Irgat when it has to run in the fallback folder", async () => {
+  const { irgatWorkspaceCwd } = await import("./irgatWorkspace");
+  invoke.mockRejectedValue(new Error("no tauri"));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  expect(await irgatWorkspaceCwd("warn-me", "/Users/me")).toBe("/Users/me");
+  expect(await irgatWorkspaceCwd("warn-me", "/Users/me")).toBe("/Users/me");
+  expect(warn).toHaveBeenCalledOnce();
+  warn.mockRestore();
+});
+
 it("moves only a chat still in the home folder", async () => {
   expect(await migratedIrgatCwd("a", "/Users/me/", "/Users/me")).toBe(
     "/data/irgats/a/workspace",
