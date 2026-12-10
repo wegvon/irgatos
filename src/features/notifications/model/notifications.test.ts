@@ -279,7 +279,7 @@ describe("notificationText", () => {
     expect(notificationText(session, "finished")).toEqual({
       title: "a",
       subtitle: "Fix the sidebar",
-      body: "Summary",
+      body: "Committed b30cc884 on irgat/scope, see PR.",
     });
   });
 

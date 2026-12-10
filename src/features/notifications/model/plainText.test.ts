@@ -6,7 +6,8 @@ it("strips Markdown marks, links and inline code", () => {
     plainParagraph(
       "## Done\n\n**Committed** `b30cc884` on _main_, see [the PR](https://x.y/1) and *notes*.",
     ),
-  ).toBe("Done");
+  ).toBe("Committed b30cc884 on main, see the PR and notes.");
+  expect(plainParagraph("# Only a heading")).toBe("Only a heading");
   expect(
     plainParagraph(
       "> **Committed** `b30cc884` on __main__, see [the PR](https://x.y/1) and *notes*.",

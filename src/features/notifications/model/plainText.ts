@@ -10,6 +10,7 @@ export function plainParagraph(text: string): string {
     // Stray agent-style tags; HTML-ish text like `<file>` is left alone.
     .replace(/<\/?[a-z]+[_-][\w-]*(?:\s[^>]*)?\/?>/gi, "")
     .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "\n\n");
+  let heading = "";
   for (const paragraph of prose.split(/\n\s*\n/)) {
     const line = paragraph
       .split("\n")
@@ -26,9 +27,15 @@ export function plainParagraph(text: string): string {
       )
       .join(" ");
     const plain = inlinePlain(line).replace(/\s+/g, " ").trim();
-    if (/[\p{L}\p{N}]/u.test(plain)) return plain;
+    if (!/[\p{L}\p{N}]/u.test(plain)) continue;
+    // A bare "## Summary" says little; prefer the prose under it.
+    if (/^\s*#{1,6}\s/.test(paragraph) && !paragraph.trim().includes("\n")) {
+      heading ||= plain;
+      continue;
+    }
+    return plain;
   }
-  return "";
+  return heading;
 }
 
 function inlinePlain(text: string): string {
