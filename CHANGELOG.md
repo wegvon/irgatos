@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Irgat chats not opened yet on the Mac now show their real titles on the phone, keep their names when a new "Chat N" is numbered (no more duplicate "Chat 2" after a fork, an account switch or a new chat from the phone), and stay visible to the Irgat's other chats and to `irgats.list` after a restart.
+
 ## [2.10.0] - 2026-12-10
 
 ### Changed

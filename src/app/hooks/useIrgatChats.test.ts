@@ -19,10 +19,22 @@ import {
 } from "../../features/sessions/model/session";
 import { irgatRailSummary, useIrgatChats } from "./useIrgatChats";
 
-const saved = vi.hoisted(() => ({ rows: [] as unknown[] }));
+const saved = vi.hoisted(() => ({
+  rows: [] as { id: string }[],
+  // Archived chats: listed only when asked for by id.
+  archived: [] as { id: string }[],
+}));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (command: string) =>
-    command === "session_list_recent" ? saved.rows : null,
+  invoke: vi.fn(
+    async (command: string, args?: { idPrefix?: string | null }) => {
+      if (command !== "session_list_recent") return null;
+      const prefix = args?.idPrefix;
+      return prefix
+        ? [...saved.rows, ...saved.archived].filter((row) =>
+            row.id.startsWith(prefix),
+          )
+        : saved.rows;
+    },
   ),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
@@ -97,6 +109,7 @@ it("shares stored chat titles and numbers a new chat past unloaded ones", async 
     ...current,
     sessionId: "main",
     childSessionIds: ["c1", "c2"],
+    archivedChildSessionIds: ["c0"],
   }));
   const row = (id: string, title: string, updatedAt: number) => ({
     ...session(id),
@@ -106,6 +119,7 @@ it("shares stored chat titles and numbers a new chat past unloaded ones", async 
   });
   // c1 was renamed into "Chat 3"; neither child is loaded.
   saved.rows = [row("c1", "Chat 3", 10), row("c2", "Deploy", 20)];
+  saved.archived = [row("c0", "Chat 4", 5)];
   const main = session("main");
   const sessionsRef = { current: [main] };
   let hook: ReturnType<typeof useIrgatChats> | undefined;
@@ -135,11 +149,13 @@ it("shares stored chat titles and numbers a new chat past unloaded ones", async 
 
   expect(storedIrgatSessionMeta("c2")).toEqual({ title: "Deploy", updatedAt: 20 });
   expect(hook?.irgatStoredTitles.get("c1")).toBe("Chat 3");
+  expect(storedIrgatSessionTitle("c0")).toBe("Chat 4");
 
   await act(async () => hook!.onCreateIrgatChat(created.id));
   const childId = findIrgat(created.id)!.childSessionIds![2];
-  expect(sessionsRef.current.at(-1)?.title).toBe("Chat 4");
-  expect(storedIrgatSessionTitle(childId)).toBe("Chat 4");
+  // 3 chats → starts at "Chat 4", held by the archived one, so "Chat 5".
+  expect(sessionsRef.current.at(-1)?.title).toBe("Chat 5");
+  expect(storedIrgatSessionTitle(childId)).toBe("Chat 5");
 
   await act(async () => hook!.onDeleteIrgatChat(created.id, "c2"));
   expect(storedIrgatSessionTitle("c2")).toBeUndefined();

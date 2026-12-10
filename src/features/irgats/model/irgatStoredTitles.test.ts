@@ -2,6 +2,8 @@ import { beforeEach, expect, it } from "vitest";
 import {
   clearIrgatStoredTitlesForTest,
   forgetIrgatStoredSession,
+  irgatStoredTitleMissing,
+  markIrgatStoredLookupTried,
   rememberIrgatStoredSessions,
   rememberIrgatStoredTitle,
   replaceIrgatStoredSessions,
@@ -28,11 +30,24 @@ it("keeps the last activity time when a rename has none", () => {
   expect(storedIrgatSessionMeta("a")?.updatedAt).toBe(20);
 });
 
-it("replaces the whole snapshot and returns id -> title", () => {
-  rememberIrgatStoredTitle("old", "Gone");
-  const titles = replaceIrgatStoredSessions([{ id: "c1", title: "Chat 1", updatedAt: 1 }]);
+it("merges a snapshot, keeping titles other surfaces found", () => {
+  rememberIrgatStoredTitle("old", "Found by the phone");
+  const titles = replaceIrgatStoredSessions([
+    { id: "c1", title: "Chat 1", updatedAt: 1 },
+    { id: "blank", title: " " },
+  ]);
   expect([...titles]).toEqual([["c1", "Chat 1"]]);
-  expect(storedIrgatSessionTitle("old")).toBeUndefined();
+  expect(storedIrgatSessionTitle("old")).toBe("Found by the phone");
+});
+
+it("remembers ids already looked up so polls skip them", () => {
+  expect(irgatStoredTitleMissing("c1")).toBe(true);
+  markIrgatStoredLookupTried(["c1"]);
+  expect(irgatStoredTitleMissing("c1")).toBe(false);
+  rememberIrgatStoredTitle("c2", "Deploy");
+  expect(irgatStoredTitleMissing("c2")).toBe(false);
+  forgetIrgatStoredSession("c1");
+  expect(irgatStoredTitleMissing("c1")).toBe(true);
 });
 
 it("forgets a deleted chat", () => {

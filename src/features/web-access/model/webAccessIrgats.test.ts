@@ -26,18 +26,25 @@ function stored(id: string, patch: Partial<Session> = {}): Session {
   return { ...newSession("claude", "/Users/me"), id, title: "", ...patch };
 }
 
-/** A Mac with these chats open and these saved but not loaded yet. */
-function mac(open: Session[], saved: Session[] = []) {
+/**
+ * A Mac with these chats open, these saved but not loaded yet, and these
+ * saved but too old for recent history (found only by id).
+ */
+function mac(open: Session[], saved: Session[] = [], older: Session[] = []) {
+  const summary = (entry: Session) =>
+    ({ ...entry, createdAt: 0, updatedAt: 1_000 }) as SessionSummary;
   const sessions = [...open];
   const deps: WebAccessDeps = {
     ...webAccessDefaults,
     sessions: () => sessions,
     // Saved chats, as the Mac's history lists them.
-    history: vi.fn(async () =>
-      saved.map(
-        (entry) =>
-          ({ ...entry, createdAt: 0, updatedAt: 1_000 }) as SessionSummary,
-      ),
+    history: vi.fn(async () => saved.map(summary)),
+    // Like session_list_recent with an idPrefix.
+    historyById: vi.fn(async (id: string) =>
+      [...saved, ...older]
+        .filter((entry) => entry.id.startsWith(id))
+        .slice(0, 1)
+        .map(summary),
     ),
     submit: vi.fn(() => true),
     approve: vi.fn(),
@@ -233,6 +240,36 @@ describe("Irgats on the web page", () => {
       "Chat 3",
     ]);
     expect(deps.history).toHaveBeenCalledTimes(1);
+
+    // Polling again reads nothing more: c3 was looked up and has no row.
+    await handleWebAccess(deps, "irgats", {});
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(deps.historyById).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds chats too old for recent history by id", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1"] });
+    const { deps } = mac([stored("main")], [], [stored("c1", { title: "Q3 audit" })]);
+
+    const result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+
+    expect(result.irgats[0].chats[0].title).toBe("Q3 audit");
+    expect(deps.historyById).toHaveBeenCalledWith("c1");
+  });
+
+  it("tries a failed lookup again on the next poll", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1"] });
+    const { deps } = mac([stored("main")], [], [stored("c1", { title: "Q3 audit" })]);
+    const lookup = deps.historyById;
+    deps.historyById = vi.fn(async () => {
+      throw new Error("busy");
+    });
+    let result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+    expect(result.irgats[0].chats[0].title).toBe("Chat 1");
+
+    deps.historyById = lookup;
+    result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+    expect(result.irgats[0].chats[0].title).toBe("Q3 audit");
   });
 
   it("skips chat numbers still held by chats not loaded on the Mac", async () => {
@@ -241,9 +278,11 @@ describe("Irgats on the web page", () => {
       childSessionIds: ["c1"],
       archivedChildSessionIds: ["c0"],
     });
+    // The archived chat is older than recent history: found by id.
     const { deps } = mac(
       [stored("main", { title: "Crab" })],
-      [stored("c1", { title: "Chat 2" }), stored("c0", { title: "Chat 3" })],
+      [stored("c1", { title: "Chat 2" })],
+      [stored("c0", { title: "Chat 3" })],
     );
 
     const { sessionId } = (await handleWebAccess(deps, "irgatNewChat", {
