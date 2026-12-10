@@ -91,6 +91,7 @@ mod skills;
 pub mod ssh_askpass;
 mod state_file;
 mod sys_info;
+mod system_health;
 #[cfg(target_os = "macos")]
 mod trackpad_zoom;
 #[cfg(target_os = "windows")]
@@ -371,6 +372,7 @@ pub fn run() {
             remote::remote_ssh_cancel,
             diagnostics::app_diagnostics,
             duty::duty_status,
+            system_health::system_health,
             data_backup::create_data_backup,
             data_backup::list_data_backups,
             local_engine::local_engine_status,

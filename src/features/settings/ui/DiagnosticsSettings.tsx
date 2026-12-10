@@ -7,7 +7,7 @@ import {
 } from "react";
 import { copyText } from "../../../platform/tauri/clipboard";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
-import { Copy, RefreshCw } from "../../../shared/ui/icons";
+import { Copy } from "../../../shared/ui/icons";
 import {
   createDataBackup,
   formatBytes,
@@ -17,6 +17,7 @@ import {
   type AppDiagnostics,
   type DataBackupOverview,
 } from "../model/diagnostics";
+import { SystemHealthCard } from "./SystemHealthCard";
 
 const yes = (on: boolean) => (on ? "Yes" : "No");
 const when = (at: number | null) =>
@@ -47,33 +48,28 @@ const message = (caught: unknown) =>
   caught instanceof Error ? caught.message : String(caught);
 
 /** The daily rolling copies of this Mac's Irgatos data, and a way to take one now. */
-function DataBackups() {
-  const [overview, setOverview] = useState<DataBackupOverview | null>(null);
-  const [error, setError] = useState("");
+function DataBackups({
+  overview,
+  listError,
+  reload,
+}: {
+  overview: DataBackupOverview | null;
+  listError: string;
+  reload: () => Promise<void>;
+}) {
+  const [createError, setCreateError] = useState("");
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    void listDataBackups().then(
-      (next) => live && setOverview(next),
-      (caught: unknown) => live && setError(message(caught)),
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
 
   const backUp = () => {
     setBusy(true);
-    setError("");
+    setCreateError("");
     void createDataBackup()
-      .catch((caught: unknown) => setError(message(caught)))
+      .catch((caught: unknown) => setCreateError(message(caught)))
       // Reload either way: a failed attempt is recorded with its reason.
-      .then(() => listDataBackups())
-      .then(setOverview)
-      .catch((caught: unknown) => setError(message(caught)))
+      .then(reload)
       .finally(() => setBusy(false));
   };
+  const error = createError || listError;
 
   const latest = overview?.backups[0];
   const lastRun = overview?.lastRun;
@@ -125,13 +121,28 @@ export function DiagnosticsSettings() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [backups, setBackups] = useState<DataBackupOverview | null>(null);
+  const [backupsError, setBackupsError] = useState("");
   const request = useRef(0);
+
+  const loadBackups = useCallback(
+    () =>
+      listDataBackups().then(
+        (next) => {
+          setBackups(next);
+          setBackupsError("");
+        },
+        (caught: unknown) => setBackupsError(message(caught)),
+      ),
+    [],
+  );
 
   const refresh = useCallback(() => {
     request.current += 1;
     const current = request.current;
     setLoading(true);
     setCopied(false);
+    void loadBackups();
     void loadAppDiagnostics()
       .then((next) => {
         if (current !== request.current) return;
@@ -145,7 +156,7 @@ export function DiagnosticsSettings() {
       .finally(() => {
         if (current === request.current) setLoading(false);
       });
-  }, []);
+  }, [loadBackups]);
 
   useEffect(() => {
     refresh();
@@ -165,11 +176,14 @@ export function DiagnosticsSettings() {
 
   return (
     <div>
+      <SystemHealthCard
+        diagnostics={diagnostics}
+        backups={backups}
+        backupsError={backupsError}
+        loading={loading}
+        onRefresh={refresh}
+      />
       <div className="flex flex-wrap items-center gap-2 pb-5">
-        <SecondaryButton onClick={refresh} disabled={loading}>
-          <RefreshCw className="size-3.5" />
-          {loading ? "Refreshing…" : "Refresh"}
-        </SecondaryButton>
         <SecondaryButton onClick={copy} disabled={!diagnostics}>
           <Copy className="size-3.5" />
           {copied ? "Copied" : "Copy Diagnostics Report"}
@@ -258,7 +272,11 @@ export function DiagnosticsSettings() {
           />
         </>
       ) : null}
-      <DataBackups />
+      <DataBackups
+        overview={backups}
+        listError={backupsError}
+        reload={loadBackups}
+      />
     </div>
   );
 }

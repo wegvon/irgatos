@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **System health at a glance.** **Settings › Diagnostics** now opens with a System health card: running agents and the app's memory use, MemoryBear (on/off and how the last recall went), the last data backup, and the 24/7 engine and heartbeat, each with a green, amber or red dot and one Refresh button.
+
 ### Changed
 
 - **Internal: App.tsx slice 2.** About 1,000 lines of side-question threads, the terminal dock, page navigation, keyboard shortcuts, the Chat page list, Irgat chat badges and docked panels moved out of `App.tsx` into hooks under `src/app/hooks/`. No change in behavior.
