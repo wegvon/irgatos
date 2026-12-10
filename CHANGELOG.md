@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-10
+
 ### Added
 
 - Settings › Diagnostics has a Token usage card: total tokens across your 40 newest chats (sent, reused from memory, saved to memory, written), the 5 biggest chats and a per-project ranking. Chats without token data say so instead of showing zero, and chats that could not be read are counted apart. Token usage only: plan-window quota shares are not part of this card yet.
