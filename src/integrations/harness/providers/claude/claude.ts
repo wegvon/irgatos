@@ -198,6 +198,12 @@ type Live = {
   resumed: boolean;
   /** The resumed conversation is gone; the turn runs again in a fresh one. */
   staleResume: boolean;
+  /** This turn has said something the user can read (not thinking). */
+  turnHasVisibleText: boolean;
+  /** This turn ran a tool other than AskUserQuestion. */
+  turnUsedTools: boolean;
+  /** A question asked with nothing visible was sent back once this turn. */
+  silentQuestionRejected: boolean;
 };
 
 type Resume = {
@@ -248,7 +254,10 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
   resumeByThread.delete(input.sessionId);
   tasksByThread.delete(input.sessionId);
   await stopClaudeSession(input.sessionId);
-  await queueTurn(input);
+  await queueTurn({
+    ...input,
+    text: input.freshSessionText?.() ?? input.text,
+  });
 }
 
 async function queueTurn(input: SendTurnInput): Promise<Live | undefined> {
@@ -617,6 +626,9 @@ async function ensureLive(
     compactionConfirmed: false,
     resumed: canResume && !attach,
     staleResume: false,
+    turnHasVisibleText: false,
+    turnUsedTools: false,
+    silentQuestionRejected: false,
   };
   liveRef.current = live;
 
@@ -805,6 +817,9 @@ function resetTurnState(live: Live): void {
   live.backgroundKey = "";
   live.taskNotes = [];
   live.turnResultSeen = false;
+  live.turnHasVisibleText = false;
+  live.turnUsedTools = false;
+  live.silentQuestionRejected = false;
 }
 
 function handleLine(sessionId: string, live: Live, line: string): void {
@@ -937,6 +952,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
     if (delta.kind === "assistant") {
       closePendingAssistantMessage(live);
       live.emittedAssistant = joinStreamText(live.emittedAssistant, delta.text);
+      if (delta.text.trim()) live.turnHasVisibleText = true;
       live.onEvent({ type: "message.delta", text: delta.text });
     } else {
       live.emittedReasoning = joinStreamText(live.emittedReasoning, delta.text);
@@ -960,6 +976,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
     };
     if (started.index >= 0) live.toolsByIndex.set(started.index, tool);
     live.toolsById.set(started.id, tool);
+    noteToolUsed(live, started.name);
     live.onEvent({
       type: "tool.started",
       callId: tool.id,
@@ -1021,6 +1038,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
   const extra = snapshotRemainder(live.emittedAssistant, snapshot);
   if (extra) {
     live.emittedAssistant = joinStreamText(live.emittedAssistant, extra);
+    if (extra.trim()) live.turnHasVisibleText = true;
     live.onEvent({ type: "message.delta", text: extra });
   }
 
@@ -1061,6 +1079,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
       title: toolTitle(use.name, use.input),
     };
     live.toolsById.set(use.id, tool);
+    noteToolUsed(live, use.name);
     live.onEvent({
       type: "tool.started",
       callId: tool.id,
@@ -1086,6 +1105,14 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
   live.emittedAssistant = "";
   live.emittedReasoning = "";
 }
+
+function noteToolUsed(live: Live, name: string): void {
+  if (name !== "AskUserQuestion") live.turnUsedTools = true;
+}
+
+/** Sent back once when a question would hide findings the user never saw. */
+export const SILENT_QUESTION_MESSAGE =
+  "You have not written any visible text to the user in this turn yet. The user cannot see your internal thinking or tool outputs while AskUserQuestion waits. Write a clear visible message presenting your findings/report in the chat FIRST, and then call AskUserQuestion.";
 
 function closePendingAssistantMessage(live: Live): void {
   if (!live.pendingAssistantBoundary) return;
@@ -1235,6 +1262,37 @@ async function handleControlRequest(
   }
 
   if (toolName === "AskUserQuestion") {
+    // Work done, nothing said: the user would face a bare question with the
+    // findings hidden in thinking. Send it back once; never loop on it. Only
+    // this conversation's own call (a subagent's has no row here) counts.
+    const row = control.toolUseId
+      ? live.toolsById.get(control.toolUseId)
+      : undefined;
+    if (
+      row &&
+      live.turnUsedTools &&
+      !live.turnHasVisibleText &&
+      !live.silentQuestionRejected
+    ) {
+      live.silentQuestionRejected = true;
+      // Its row ends quietly rather than as a failed call.
+      live.toolsById.delete(row.id);
+      live.onEvent({
+        type: "tool.updated",
+        callId: row.id,
+        title: row.title,
+        kind: toolKindFromName(row.name),
+        status: "completed",
+      });
+      await writeJson(
+        sessionId,
+        buildControlResponse(control.requestId, {
+          behavior: "deny",
+          message: SILENT_QUESTION_MESSAGE,
+        }),
+      );
+      return;
+    }
     const questions = questionsFromUnknown(input);
     const uiId = live.nextApprovalUiId++;
     const pending = waitQuestion(live, uiId, control.requestId, {

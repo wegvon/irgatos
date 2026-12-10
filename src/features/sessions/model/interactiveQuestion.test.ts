@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { newSession } from "./session";
-import { textQuestion, textQuestionAnswer } from "./interactiveQuestion";
+import {
+  INTERACTIVE_QUESTION_RULES,
+  textQuestion,
+  textQuestionAnswer,
+} from "./interactiveQuestion";
 const session = (text: string) => ({
   ...newSession("codex", "/repo"),
   blocks: [{ id: "answer", role: "assistant" as const, text }],
@@ -62,5 +66,19 @@ describe("interactive questions for providers without a question tool", () => {
     expect(
       textQuestion({ ...original, pendingQuestion: prompt }),
     ).toBeUndefined();
+  });
+});
+
+describe("interactive question rules", () => {
+  it("asks for visible findings before any question, every turn", () => {
+    const rules = INTERACTIVE_QUESTION_RULES;
+    const visible = rules.indexOf(
+      "write your findings, answer or report as visible text",
+    );
+    expect(visible).toBeGreaterThan(-1);
+    expect(rules).toContain("The user sees none of your thinking");
+    expect(rules).toContain("never keep findings in your thinking");
+    // Said before the rule to ask through the question tool.
+    expect(visible).toBeLessThan(rules.indexOf("Ask every user question"));
   });
 });

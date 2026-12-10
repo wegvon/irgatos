@@ -192,6 +192,11 @@ export type SendTurnInput = HarnessSessionInput & {
   attachments?: Attachment[];
   /** Called once the provider has accepted the user turn. */
   onAccepted?: () => void;
+  /**
+   * The turn's text for a fresh provider session, used when the resumed one
+   * turns out to be gone, so the retry carries the earlier conversation.
+   */
+  freshSessionText?: () => string | undefined;
 };
 
 export type CompactContextInput = HarnessSessionInput;

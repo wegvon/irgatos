@@ -379,6 +379,7 @@ import {
 import {
   loadIrgatRotation,
   planRotation,
+  restartRotation,
   rotationReason,
   saveIrgatRotation,
 } from "../../features/irgats/model/irgatRotation";
@@ -1604,7 +1605,7 @@ export function submitSessionTurn(
     irgat && !pendingSwitch && !editedResend
       ? rotationReason(current)
       : undefined;
-  const irgatRotation = irgatRotationReason
+  let irgatRotation = irgatRotationReason
     ? planRotation(
         current.blocks,
         loadIrgatRotation(sessionId),
@@ -1991,6 +1992,14 @@ export function submitSessionTurn(
       sessionsRef.current = sessionsRef.current.map(moved);
       setSessions((prev) => prev.map(moved));
     }
+    // An Irgat chat with no provider session (just moved, or reset earlier)
+    // starts a fresh one briefed on the chat, never a blank one.
+    if (irgat && !pendingSwitch && !editedResend && !irgatRotation)
+      irgatRotation = restartRotation(
+        current,
+        loadIrgatRotation(sessionId),
+        Date.now(),
+      );
     launchTitleGeneration(workCwd);
     if (turnGen.current.get(sessionId) !== gen) return;
     if (proposalDraft && proposalId) {
@@ -2279,7 +2288,11 @@ export function submitSessionTurn(
           ),
         );
       };
-      const sendTurn = (text: string, turnAttachments = prepared) =>
+      const sendTurn = (
+        text: string,
+        turnAttachments = prepared,
+        freshSessionText?: () => string | undefined,
+      ) =>
         engineTurn
           ? localEngineTransport()
               .runTurn({
@@ -2350,6 +2363,7 @@ export function submitSessionTurn(
               text,
               attachments: turnAttachments,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
+              ...(freshSessionText ? { freshSessionText } : {}),
               onEvent: routeTurnEvent,
             });
       const handoffTranscript =
@@ -2453,7 +2467,9 @@ export function submitSessionTurn(
           ...agentFiles,
           soulHash: `${agentFiles.soulHash}:${agentLook.name}:${agentLook.projects
             .map((project) => project.path)
-            .join("|")}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}:${JSON.stringify(
+            .join(
+              "|",
+            )}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}:${JSON.stringify(
             [
               agentLook.mailAccess ?? null,
               agentLook.abilities ?? [],
@@ -2461,7 +2477,7 @@ export function submitSessionTurn(
             ],
           )}`,
         };
-      const agentPlan = handedFiles
+      let agentPlan = handedFiles
         ? planAgentContext(sessionId, current.providerSessionId, handedFiles, {
             contextRatio: contextRatio(current.context),
           })
@@ -2469,6 +2485,7 @@ export function submitSessionTurn(
       const handAgent = agentPlan ? agentPlan.soul : irgatFirstTurn;
       // What the app adds to the user's message rather than them.
       const appContext: string[] = [];
+      let agentContextAt = -1;
       if (options?.resumeContext) appContext.push(options.resumeContext);
       if (irgatRotation) {
         appContext.push(irgatRotation.brief(sessionId));
@@ -2518,8 +2535,16 @@ export function submitSessionTurn(
         agentPlan &&
         (agentPlan.soul || agentPlan.memory || agentPlan.state)
       ) {
-        const context = irgatContext(agentLook, agentFiles, agentPlan, otherIrgats);
-        if (context) appContext.push(context);
+        const context = irgatContext(
+          agentLook,
+          agentFiles,
+          agentPlan,
+          otherIrgats,
+        );
+        if (context) {
+          agentContextAt = appContext.length;
+          appContext.push(context);
+        }
       }
       const recalled = await memoryRecall;
       if (recalled) appContext.push(recalled);
@@ -2646,9 +2671,11 @@ export function submitSessionTurn(
       }
       // A Irgat reads who it is ahead of the message, so it never takes it
       // for something the user pasted. A command must stay first.
+      const baseText = sendText;
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
       // A group seat's turn ends on what it is asked; the context goes before.
-      else if (groupSeat) sendText = placeGroupTurnContext(sendText, appContext);
+      else if (groupSeat)
+        sendText = placeGroupTurnContext(sendText, appContext);
       else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
       // Stopped while the turn was being put together (memory recall, files,
       // the browser page): it must not reach the provider at all.
@@ -2666,7 +2693,49 @@ export function submitSessionTurn(
         // And the projects and app areas it may reach (irgat_scope.rs).
         await bindIrgatSessionScope(sessionId, mailOwner, mainIrgatId());
       }
-      await sendTurn(sendText);
+      // Claude may find the resumed conversation gone and retry in a fresh
+      // one: that one gets the whole soul and the chat so far, not just this
+      // message. A turn that already starts fresh never needs it.
+      const freshText =
+        rawCommand || irgatRotation
+          ? undefined
+          : () => {
+              const context = [...appContext];
+              if (agentFiles && agentLook && agentPlan && !agentPlan.soul) {
+                const full = { soul: true, memory: true, state: true };
+                const whole = irgatContext(
+                  agentLook,
+                  agentFiles,
+                  full,
+                  otherIrgats,
+                );
+                if (whole) {
+                  if (agentContextAt >= 0) context[agentContextAt] = whole;
+                  else context.push(whole);
+                  agentPlan = full;
+                }
+              }
+              const restart = restartRotation(
+                { blocks: current.blocks },
+                irgat ? loadIrgatRotation(sessionId) : undefined,
+                Date.now(),
+              );
+              if (restart && irgat)
+                saveIrgatRotation(sessionId, restart.rotation);
+              const brief = restart?.brief(irgat ? sessionId : undefined);
+              if (irgat)
+                return irgatTurn(
+                  baseText,
+                  brief ? [brief, ...context] : context,
+                );
+              if (groupSeat)
+                return placeGroupTurnContext(
+                  baseText,
+                  brief ? [brief, ...context] : context,
+                );
+              return [brief, baseText, ...context].filter(Boolean).join("\n\n");
+            };
+      await sendTurn(sendText, prepared, freshText);
       if (mailLink) markMailHintSent(sessionId, mailHintProvider);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
