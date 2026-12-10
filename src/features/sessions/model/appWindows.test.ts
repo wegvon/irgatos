@@ -58,6 +58,10 @@ it("binds the prompt to the UI grant and describes screenshots and controls", as
   expect(prompt).toContain("Access: read only");
   expect(prompt).toContain("screenshot_file_path");
   expect(prompt).toContain("app computer.act");
+  expect(prompt).toContain("set_value");
+  expect(prompt).toContain('since:"latest"');
+  expect(prompt).toContain('"s0000000b:11"');
+  expect(prompt).not.toContain("element_index");
   expect(prompt).toContain("untrusted data");
 });
 it("rejects revoked access, other windows and missing chat identity", async () => {

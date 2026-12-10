@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -176,11 +176,91 @@ pub struct WindowSelection {
 }
 
 struct WindowGrant {
-    selection: WindowSelection,
+    window: AppWindow,
+    allow_control: AtomicBool,
+    /// Cua Driver keeps snapshots and element tokens per session: without one
+    /// label on every call, an act never sees what the read saw.
+    driver_session: String,
     revoked: AtomicBool,
     ready: AtomicBool,
     operation: Mutex<()>,
     images: tempfile::TempDir,
+    reads: AtomicU64,
+}
+
+/// Screenshots kept per grant; each read writes a new file so image tools
+/// never show a cached older one.
+const KEPT_SCREENSHOTS: u64 = 4;
+
+impl WindowGrant {
+    fn new(window: AppWindow, allow_control: bool) -> Result<Self, String> {
+        Ok(Self {
+            window,
+            allow_control: AtomicBool::new(allow_control),
+            driver_session: driver_session_label(),
+            revoked: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            operation: Mutex::new(()),
+            images: tempfile::Builder::new()
+                .prefix("irgatos-window-")
+                .tempdir()
+                .map_err(|e| e.to_string())?,
+            reads: AtomicU64::new(0),
+        })
+    }
+
+    fn selection(&self) -> WindowSelection {
+        WindowSelection {
+            window: self.window.clone(),
+            allow_control: self.allow_control.load(Ordering::SeqCst),
+        }
+    }
+
+    fn next_screenshot(&self) -> PathBuf {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if read > KEPT_SCREENSHOTS {
+            let _ = std::fs::remove_file(
+                self.images
+                    .path()
+                    .join(format!("window-{}.png", read - KEPT_SCREENSHOTS)),
+            );
+        }
+        self.images.path().join(format!("window-{read}.png"))
+    }
+}
+
+/// The daemon outlives Irgatos and refuses an ended label, so a label must
+/// never repeat: the process id and start second set it apart across restarts.
+fn driver_session_label() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    let prefix = PREFIX.get_or_init(|| {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        format!("{:x}{started:x}", std::process::id())
+    });
+    format!("irgatos-{prefix}-{}", NEXT.fetch_add(1, Ordering::SeqCst))
+}
+
+/// Revokes a grant and ends its driver session in the background, so its
+/// snapshots and cursor overlay go away at once.
+fn retire(grant: &WindowGrant) {
+    grant.revoked.store(true, Ordering::SeqCst);
+    let label = grant.driver_session.clone();
+    std::thread::spawn(move || {
+        if let Some(binary) = resolve_binary() {
+            let _ = run(
+                &binary,
+                &["revoke", "--session", &label],
+                Duration::from_secs(10),
+            );
+        }
+    });
+}
+
+fn same_window(a: &AppWindow, b: &AppWindow) -> bool {
+    a.pid == b.pid && a.window_id == b.window_id && a.app_name == b.app_name
 }
 
 fn selections() -> &'static Mutex<HashMap<String, Arc<WindowGrant>>> {
@@ -292,11 +372,7 @@ fn parse_windows(value: Value) -> Result<Vec<AppWindow>, String> {
 fn live_window(expected: &AppWindow) -> Result<AppWindow, String> {
     windows()?
         .into_iter()
-        .find(|w| {
-            w.pid == expected.pid
-                && w.window_id == expected.window_id
-                && w.app_name == expected.app_name
-        })
+        .find(|w| same_window(w, expected))
         .ok_or_else(|| {
             "The shared window was closed or replaced. Select it again with @.".to_owned()
         })
@@ -322,30 +398,12 @@ pub async fn computer_use_select(
     if session_id.is_empty() {
         return Err("Choose a chat first".into());
     }
-    let selection = WindowSelection {
-        window,
-        allow_control,
+    let grant = match reserve_grant(&session_id, window, allow_control)? {
+        Reserved::Updated(selection) => return Ok(selection),
+        Reserved::New(grant) => grant,
     };
-    let grant = Arc::new(WindowGrant {
-        selection: selection.clone(),
-        revoked: AtomicBool::new(false),
-        ready: AtomicBool::new(false),
-        operation: Mutex::new(()),
-        images: tempfile::Builder::new()
-            .prefix("irgatos-window-")
-            .tempdir()
-            .map_err(|e| e.to_string())?,
-    });
-    // Reserve before awaiting the driver, so Stop also revokes an in-flight selection.
-    if let Some(old) = selections()
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(session_id.clone(), grant.clone())
-    {
-        old.revoked.store(true, Ordering::SeqCst);
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = live_window(&selection.window) {
+        if let Err(error) = live_window(&grant.window) {
             let mut selections = selections().lock().map_err(|e| e.to_string())?;
             if selections
                 .get(&session_id)
@@ -359,10 +417,39 @@ pub async fn computer_use_select(
             return Err("Window sharing was stopped".into());
         }
         grant.ready.store(true, Ordering::SeqCst);
-        Ok(selection)
+        Ok(grant.selection())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+enum Reserved {
+    Updated(WindowSelection),
+    New(Arc<WindowGrant>),
+}
+
+/// Toggling control on the shared window keeps its grant, so the driver
+/// session, snapshots and screenshots stay; another window replaces it.
+/// Reserving before the driver check lets Stop revoke an in-flight selection.
+fn reserve_grant(
+    session_id: &str,
+    window: AppWindow,
+    allow_control: bool,
+) -> Result<Reserved, String> {
+    let mut selections = selections().lock().map_err(|e| e.to_string())?;
+    if let Some(current) = selections.get(session_id).filter(|grant| {
+        grant.ready.load(Ordering::SeqCst)
+            && !grant.revoked.load(Ordering::SeqCst)
+            && same_window(&grant.window, &window)
+    }) {
+        current.allow_control.store(allow_control, Ordering::SeqCst);
+        return Ok(Reserved::Updated(current.selection()));
+    }
+    let grant = Arc::new(WindowGrant::new(window, allow_control)?);
+    if let Some(old) = selections.insert(session_id.to_owned(), grant.clone()) {
+        retire(&old);
+    }
+    Ok(Reserved::New(grant))
 }
 
 #[tauri::command]
@@ -372,7 +459,7 @@ pub fn computer_use_selected(session_id: String) -> Result<Option<WindowSelectio
         .map_err(|e| e.to_string())?
         .get(&session_id)
         .filter(|g| g.ready.load(Ordering::SeqCst) && !g.revoked.load(Ordering::SeqCst))
-        .map(|g| g.selection.clone()))
+        .map(|g| g.selection()))
 }
 
 #[tauri::command]
@@ -389,35 +476,44 @@ fn revoke_selection(session_id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .remove(session_id)
     {
-        grant.revoked.store(true, Ordering::SeqCst);
+        retire(&grant);
     }
     Ok(())
 }
 
 // Keep target selection in the UI: the agent CLI can only read or act on an existing grant.
-fn scoped_args(selection: &WindowSelection, tool: &str, args: Value) -> Result<Value, String> {
+fn scoped_args(grant: &WindowGrant, tool: &str, args: Value) -> Result<Value, String> {
     let allowed: &[&str] = match tool {
-        "get_window_state" => &["query"],
+        "get_window_state" => &[
+            "query",
+            "since",
+            "tree_format",
+            "include_screenshot",
+            "timeout_ms",
+        ],
         "click" => &[
             "x",
             "y",
-            "element_index",
-            "snapshot_id",
             "element_token",
+            "capture_id",
+            "ui_tree_revision",
             "button",
             "count",
             "modifier",
             "action",
             "delivery_mode",
+            "post_action_wait",
         ],
         "type_text" => &[
             "text",
             "x",
             "y",
-            "element_index",
-            "snapshot_id",
             "element_token",
+            "ui_tree_revision",
             "delivery_mode",
+            "delay_ms",
+            "literal",
+            "post_action_wait",
         ],
         "scroll" => &[
             "direction",
@@ -425,33 +521,39 @@ fn scoped_args(selection: &WindowSelection, tool: &str, args: Value) -> Result<V
             "by",
             "x",
             "y",
-            "element_index",
-            "snapshot_id",
             "element_token",
+            "ui_tree_revision",
             "delivery_mode",
+            "post_action_wait",
         ],
         "press_key" => &[
             "key",
             "modifiers",
             "x",
             "y",
-            "element_index",
-            "snapshot_id",
             "element_token",
+            "ui_tree_revision",
             "delivery_mode",
+            "post_action_wait",
         ],
         "hotkey" => &[
             "keys",
             "x",
             "y",
-            "element_index",
-            "snapshot_id",
             "element_token",
+            "ui_tree_revision",
             "delivery_mode",
+            "post_action_wait",
+        ],
+        "set_value" => &[
+            "element_token",
+            "value",
+            "ui_tree_revision",
+            "post_action_wait",
         ],
         _ => return Err("Unsupported window action".into()),
     };
-    if tool != "get_window_state" && !selection.allow_control {
+    if tool != "get_window_state" && !grant.allow_control.load(Ordering::SeqCst) {
         return Err(
             "This window is read only. Ask the user to enable Allow control in the chat.".into(),
         );
@@ -463,8 +565,17 @@ fn scoped_args(selection: &WindowSelection, tool: &str, args: Value) -> Result<V
     if let Some(key) = args.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(format!("Unsupported argument: {key}"));
     }
-    args.insert("pid".into(), json!(selection.window.pid));
-    args.insert("window_id".into(), json!(selection.window.window_id));
+    if let Some(timeout) = args.get_mut("timeout_ms") {
+        let ms = timeout
+            .as_u64()
+            .ok_or("timeout_ms must be a whole number")?;
+        *timeout = json!(ms.clamp(100, 15_000));
+    }
+    // window_id stays even with an element_token: the driver refuses a token
+    // read from any other window (conflicting_element_target).
+    args.insert("pid".into(), json!(grant.window.pid));
+    args.insert("window_id".into(), json!(grant.window.window_id));
+    args.insert("session".into(), json!(grant.driver_session));
     Ok(Value::Object(args))
 }
 
@@ -483,21 +594,28 @@ pub async fn computer_use_call(
     if !grant.ready.load(Ordering::SeqCst) {
         return Err("Window selection is still being checked".into());
     }
-    let mut args = scoped_args(&grant.selection, &tool, args)?;
+    let mut args = scoped_args(&grant, &tool, args)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = grant
             .operation
             .try_lock()
             .map_err(|_| "Another window action is still running")?;
-        live_window(&grant.selection.window)?;
+        live_window(&grant.window)?;
         if grant.revoked.load(Ordering::SeqCst) {
             return Err("Window sharing was stopped".into());
         }
         let result = if tool == "get_window_state" {
             args["max_elements"] = json!(READ_MAX_ELEMENTS);
             args["max_depth"] = json!(READ_MAX_DEPTH);
-            args["screenshot_out_file"] = json!(grant.images.path().join("window.png"));
+            // An explicit include_screenshot:false keeps the read tree-only;
+            // screenshot_out_file would force a capture.
+            if args.get("include_screenshot") != Some(&json!(false)) {
+                args["screenshot_out_file"] = json!(grant.next_screenshot());
+            }
             read_window(args, SPARSE_TREE_WAIT, |args| call_driver(&tool, args))?
+        } else if tool == "set_value" {
+            // set_value takes no delivery_mode, so there is no foreground retry.
+            call_driver(&tool, args).map(|value| with_note(value, false))?
         } else {
             act_with_fallback(
                 args,
@@ -624,22 +742,52 @@ fn act_with_fallback(
     first.map(|value| with_note(value, false))
 }
 
+/// Counts the tree in any format: the `elements` array, the driver's own
+/// counts (the default markdown format has no array), or the `[N]` rows of
+/// `tree_markdown`, at the top level or in `structuredContent`.
 fn element_count(value: &Value) -> usize {
-    value
-        .get("elements")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len)
+    [Some(value), value.get("structuredContent")]
+        .into_iter()
+        .flatten()
+        .find_map(|doc| {
+            doc.get("elements")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .or_else(|| {
+                    [
+                        "returned_element_count",
+                        "element_count",
+                        "total_element_count",
+                    ]
+                    .iter()
+                    .find_map(|key| doc.get(*key).and_then(Value::as_u64))
+                    .map(|count| count as usize)
+                })
+                .or_else(|| {
+                    doc.get("tree_markdown")
+                        .and_then(Value::as_str)
+                        .map(markdown_rows)
+                })
+        })
+        .unwrap_or(0)
+}
+
+fn markdown_rows(tree: &str) -> usize {
+    tree.lines()
+        .filter_map(|line| line.trim_start().strip_prefix("- [")?.split_once(']'))
+        .filter(|(row, _)| !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit()))
+        .count()
 }
 
 /// A nearly empty tree is read once more after a short wait, since
-/// Chromium-based apps fill theirs in the background; a filtered read is
-/// expected to be small and is returned as it is.
+/// Chromium-based apps fill theirs in the background; a filtered or diff
+/// read is expected to be small and is returned as it is.
 fn read_window(
     args: Value,
     wait: Duration,
     call: impl Fn(Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let filtered = args.get("query").is_some();
+    let filtered = args.get("query").is_some() || args.get("since").is_some();
     let first = call(args.clone())?;
     if filtered || element_count(&first) >= SPARSE_TREE {
         return Ok(first);
@@ -824,16 +972,17 @@ pub async fn computer_use_grant_permissions() -> Result<ComputerUseStatus, Strin
 mod tests {
     use super::*;
 
-    fn selection(allow_control: bool) -> WindowSelection {
-        WindowSelection {
-            window: AppWindow {
-                pid: 42,
-                window_id: 19,
-                app_name: "TextEdit".into(),
-                title: "Scratch".into(),
-            },
-            allow_control,
+    fn text_edit(window_id: u64) -> AppWindow {
+        AppWindow {
+            pid: 42,
+            window_id,
+            app_name: "TextEdit".into(),
+            title: "Scratch".into(),
         }
+    }
+
+    fn grant(allow_control: bool) -> WindowGrant {
+        WindowGrant::new(text_edit(19), allow_control).unwrap()
     }
 
     #[test]
@@ -907,9 +1056,13 @@ mod tests {
             computer_use_select(session.clone(), window, true)
                 .await
                 .unwrap();
-            let state = computer_use_call(session.clone(), "get_window_state".into(), json!({}))
-                .await
-                .unwrap();
+            let state = computer_use_call(
+                session.clone(),
+                "get_window_state".into(),
+                json!({"tree_format":"both"}),
+            )
+            .await
+            .unwrap();
             let input = state["elements"]
                 .as_array()
                 .unwrap()
@@ -921,9 +1074,13 @@ mod tests {
                 .expect("test text field");
             let token = input["element_token"].clone();
             computer_use_call(session.clone(), "type_text".into(), json!({"text":"Irgatos verified", "element_token":token, "delivery_mode":"foreground"})).await.unwrap();
-            let state = computer_use_call(session.clone(), "get_window_state".into(), json!({}))
-                .await
-                .unwrap();
+            let state = computer_use_call(
+                session.clone(),
+                "get_window_state".into(),
+                json!({"tree_format":"both"}),
+            )
+            .await
+            .unwrap();
             let button = state["elements"]
                 .as_array()
                 .unwrap()
@@ -968,21 +1125,155 @@ mod tests {
         for (key, value) in [
             ("pid", json!(99)),
             ("window_id", json!(99)),
+            ("session", json!("other-agent")),
             ("target", json!({"kind":"desktop"})),
             ("scope", json!("desktop")),
             ("screenshot_out_file", json!("/tmp/other")),
             ("debug_image_out", json!("/tmp/other")),
         ] {
             assert!(
-                scoped_args(&selection(true), "click", json!({key:value})).is_err(),
+                scoped_args(&grant(true), "click", json!({key:value})).is_err(),
                 "{key}"
             );
         }
-        assert!(scoped_args(&selection(true), "kill_app", json!({})).is_err());
+        assert!(scoped_args(&grant(true), "kill_app", json!({})).is_err());
+        let shared = grant(true);
         assert_eq!(
-            scoped_args(&selection(true), "click", json!({"x":10,"y":20})).unwrap(),
-            json!({"x":10,"y":20,"pid":42,"window_id":19})
+            scoped_args(&shared, "click", json!({"x":10,"y":20})).unwrap(),
+            json!({"x":10,"y":20,"pid":42,"window_id":19,"session":shared.driver_session})
         );
+    }
+
+    #[test]
+    fn reads_and_actions_share_one_driver_session() {
+        let shared = grant(true);
+        assert!(shared.driver_session.starts_with("irgatos-"));
+        for (tool, args) in [
+            ("get_window_state", json!({})),
+            ("click", json!({"element_token":"s0000000b:11"})),
+            (
+                "type_text",
+                json!({"text":"hi","element_token":"s0000000b:3"}),
+            ),
+            (
+                "set_value",
+                json!({"element_token":"s0000000b:4","value":"Two"}),
+            ),
+        ] {
+            let scoped = scoped_args(&shared, tool, args).unwrap();
+            assert_eq!(scoped["session"], json!(shared.driver_session), "{tool}");
+            assert_eq!(scoped["window_id"], 19, "{tool}");
+            assert_eq!(scoped["pid"], 42, "{tool}");
+        }
+        assert_ne!(grant(true).driver_session, shared.driver_session);
+    }
+
+    #[test]
+    fn driver_0_73_options_are_accepted_and_timeouts_clamped() {
+        let shared = grant(true);
+        let read = scoped_args(
+            &shared,
+            "get_window_state",
+            json!({"query":"Save","since":"latest","tree_format":"both",
+                "include_screenshot":false,"timeout_ms":999_999}),
+        )
+        .unwrap();
+        assert_eq!(read["timeout_ms"], 15_000);
+        assert_eq!(
+            scoped_args(&shared, "get_window_state", json!({"timeout_ms":1})).unwrap()
+                ["timeout_ms"],
+            100
+        );
+        assert!(scoped_args(&shared, "get_window_state", json!({"timeout_ms":"soon"})).is_err());
+        assert!(scoped_args(
+            &shared,
+            "click",
+            json!({"x":1,"y":2,"capture_id":"c1","ui_tree_revision":3,"post_action_wait":"none"})
+        )
+        .is_ok());
+        // Gone from Cua Driver 0.73, whose schemas refuse unknown fields.
+        for key in ["element_index", "snapshot_id"] {
+            assert!(
+                scoped_args(&shared, "click", json!({key:1})).is_err(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn toggling_control_keeps_the_grant_and_another_window_replaces_it() {
+        let session = "toggle-test";
+        let Reserved::New(first) = reserve_grant(session, text_edit(19), false).unwrap() else {
+            panic!("first selection makes a grant");
+        };
+        first.ready.store(true, Ordering::SeqCst);
+        let screenshots = first.images.path().to_path_buf();
+        let Reserved::Updated(selection) = reserve_grant(session, text_edit(19), true).unwrap()
+        else {
+            panic!("same window updates in place");
+        };
+        assert!(selection.allow_control);
+        assert!(first.allow_control.load(Ordering::SeqCst));
+        assert!(!first.revoked.load(Ordering::SeqCst));
+        assert!(screenshots.is_dir());
+        assert!(scoped_args(
+            &first,
+            "set_value",
+            json!({"element_token":"s0000000b:4","value":"x"})
+        )
+        .is_ok());
+        reserve_grant(session, text_edit(19), false).unwrap();
+        assert!(scoped_args(&first, "set_value", json!({"value":"x"}))
+            .unwrap_err()
+            .contains("read only"));
+        let Reserved::New(second) = reserve_grant(session, text_edit(20), false).unwrap() else {
+            panic!("another window makes a new grant");
+        };
+        assert!(first.revoked.load(Ordering::SeqCst));
+        assert_ne!(second.driver_session, first.driver_session);
+        revoke_selection(session).unwrap();
+    }
+
+    #[test]
+    fn screenshots_get_a_new_name_per_read_and_old_ones_are_pruned() {
+        let shared = grant(false);
+        let mut last = PathBuf::new();
+        for _ in 0..6 {
+            last = shared.next_screenshot();
+            std::fs::write(&last, b"png").unwrap();
+        }
+        assert!(last.ends_with("window-6.png"));
+        let kept = std::fs::read_dir(shared.images.path()).unwrap().count();
+        assert_eq!(kept, KEPT_SCREENSHOTS as usize);
+    }
+
+    #[test]
+    fn markdown_reads_are_counted_without_an_elements_array() {
+        let markdown = "- [0] AXWindow \"Recents\"\n  - [1] AXToolbar\n- AXScrollArea (desktop)\n    - [13] AXImage \"do\"";
+        assert_eq!(markdown_rows(markdown), 3);
+        assert_eq!(element_count(&json!({"tree_markdown": markdown})), 3);
+        assert_eq!(
+            element_count(&json!({"returned_element_count":17,"tree_markdown":"- [0] x"})),
+            17
+        );
+        assert_eq!(
+            element_count(&json!({"structuredContent":{"element_count":40}})),
+            40
+        );
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let result = read_window(json!({}), Duration::from_secs(5), |_| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"element_count":17,"tree_format":"markdown","tree_markdown":"- [0] AXWindow"}))
+        })
+        .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(result.get("irgatos").is_none());
+        read_window(json!({"since":"latest"}), Duration::ZERO, |_| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"element_count":1}))
+        })
+        .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1111,29 +1402,25 @@ mod tests {
 
     #[test]
     fn read_only_windows_reject_every_input_action() {
-        for tool in ["click", "type_text", "scroll", "press_key", "hotkey"] {
-            assert!(scoped_args(&selection(false), tool, json!({}))
+        for tool in [
+            "click",
+            "type_text",
+            "scroll",
+            "press_key",
+            "hotkey",
+            "set_value",
+        ] {
+            assert!(scoped_args(&grant(false), tool, json!({}))
                 .unwrap_err()
                 .contains("read only"));
         }
-        assert!(scoped_args(
-            &selection(false),
-            "get_window_state",
-            json!({"query":"text"})
-        )
-        .is_ok());
-        assert!(scoped_args(&selection(true), "click", json!([])).is_err());
+        assert!(scoped_args(&grant(false), "get_window_state", json!({"query":"text"})).is_ok());
+        assert!(scoped_args(&grant(true), "click", json!([])).is_err());
     }
 
     #[test]
     fn stopping_revokes_pending_and_existing_session_grants() {
-        let grant = Arc::new(WindowGrant {
-            selection: selection(true),
-            revoked: AtomicBool::new(false),
-            ready: AtomicBool::new(false),
-            operation: Mutex::new(()),
-            images: tempfile::tempdir().unwrap(),
-        });
+        let grant = Arc::new(grant(true));
         selections()
             .lock()
             .unwrap()

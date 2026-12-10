@@ -134,6 +134,12 @@ describe("agent app commands", () => {
     expect(host.computer).toHaveBeenCalledWith(source.id, "get_window_state", {});
     await handleAgentApp(source, "act-1", "computer.act", { tool: "type_text", args: { text: "Hello" } }, host);
     expect(host.computer).toHaveBeenCalledWith(source.id, "type_text", { text: "Hello" });
+    await handleAgentApp(source, "act-2", "computer.act", { tool: "set_value", args: { element_token: "s0000000b:4", value: "Two" } }, host);
+    expect(host.computer).toHaveBeenCalledWith(source.id, "set_value", { element_token: "s0000000b:4", value: "Two" });
+    await handleAgentApp(source, "read-2", "computer.read", { query: "Save", since: "latest", tree_format: "both", include_screenshot: false, timeout_ms: 5000 }, host);
+    expect(host.computer).toHaveBeenCalledWith(source.id, "get_window_state", { query: "Save", since: "latest", tree_format: "both", include_screenshot: false, timeout_ms: 5000 });
+    await expect(handleAgentApp(source, "bad-3", "computer.read", { tree_format: "xml" }, host)).rejects.toThrow("tree_format");
+    await expect(handleAgentApp(source, "bad-4", "computer.read", { include_screenshot: "no" }, host)).rejects.toThrow("include_screenshot");
     await expect(handleAgentApp(source, "bad-1", "computer.act", { tool: "kill_app", args: {} }, host)).rejects.toThrow("Unsupported");
     await expect(handleAgentApp(source, "bad-2", "computer.read", { sessionId: "other" }, host)).rejects.toThrow();
     host.isHabitRun = () => true;

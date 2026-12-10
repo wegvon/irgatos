@@ -343,7 +343,7 @@ export type AgentAppHost = {
 };
 
 const FIELDS = new Map<string, readonly string[]>([
-  ["computer.read", ["query"]],
+  ["computer.read", ["query", "since", "tree_format", "include_screenshot", "timeout_ms"]],
   ["computer.act", ["tool", "args"]],
   ["projects.list", []],
   ["projects.requestAccess", ["project"]],
@@ -1595,10 +1595,23 @@ export async function handleAgentApp(
     if (!host.computer) throw new Error("Application control is unavailable");
     if (action === "computer.read") {
       const query = input.query == null ? undefined : requiredString(input.query, "query", 1000);
-      return host.computer(source.id, "get_window_state", query ? { query } : {});
+      const since = optionalString(input.since, "since", 64);
+      const format = input.tree_format;
+      if (format !== undefined && !["markdown", "elements", "both"].includes(format as string))
+        throw new Error("tree_format must be markdown, elements or both");
+      if (input.include_screenshot !== undefined && typeof input.include_screenshot !== "boolean")
+        throw new Error("include_screenshot must be a boolean");
+      if (input.timeout_ms !== undefined && !Number.isInteger(input.timeout_ms))
+        throw new Error("timeout_ms must be a whole number");
+      const read = { query, since, tree_format: format, include_screenshot: input.include_screenshot, timeout_ms: input.timeout_ms };
+      return host.computer(
+        source.id,
+        "get_window_state",
+        Object.fromEntries(Object.entries(read).filter(([, value]) => value !== undefined)),
+      );
     }
     const tool = requiredString(input.tool, "tool", 40);
-    if (!["click", "type_text", "scroll", "press_key", "hotkey"].includes(tool))
+    if (!["click", "type_text", "set_value", "scroll", "press_key", "hotkey"].includes(tool))
       throw new Error("Unsupported window action");
     if (!input.args || typeof input.args !== "object" || Array.isArray(input.args))
       throw new Error("args must be an object");

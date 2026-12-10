@@ -456,15 +456,21 @@ Actions:
                   Smart Search is on.
   feed.mark     {"ids":["<post id>"],"mark":"read|unread|saved|unsaved|hidden"}
                   Mark posts for the user, for example read after a summary.
-  computer.read {} Read the window explicitly shared with this chat, with an
-                  accessibility tree and screenshot_file_path. Optional query
-                  filters the tree. Read before and after every action.
-  computer.act  {"tool":"click|type_text|scroll|press_key|hotkey","args":{...}}
-                  Act only on the shared window when Allow control is enabled.
-                  Target ids are supplied by Irgatos. Prefer element_token from
-                  computer.read; pixels are local to its screenshot. type_text
-                  takes text; scroll takes direction/amount/by; press_key takes
-                  key; hotkey takes keys. Desktop targets and arbitrary paths
+  computer.read {} Read the window explicitly shared with this chat: a
+                  tree_markdown whose row [N] is element_token
+                  "<snapshot_id>:N", and a screenshot_file_path. Optional
+                  query filters the tree; since:"latest" returns only what
+                  changed; tree_format markdown|elements|both;
+                  include_screenshot false skips the image; timeout_ms.
+  computer.act  {"tool":"click|type_text|set_value|scroll|press_key|hotkey",
+                  "args":{...}} Act only on the shared window when Allow
+                  control is enabled. Target ids are supplied by Irgatos.
+                  Prefer element_token from computer.read; pixels are local
+                  to its screenshot (pass its capture_id). type_text takes
+                  text; set_value takes element_token and value (menus,
+                  selects, native fields); scroll takes direction/amount/by;
+                  press_key takes key; hotkey takes keys. ui_tree_revision
+                  refuses a stale plan. Desktop targets and arbitrary paths
                   are rejected. Only the user can share or enable control.
                   Undelivered input is retried once in the foreground by
                   Irgatos; follow any irgatos.note in the result and never
