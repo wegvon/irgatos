@@ -1154,16 +1154,20 @@ function AgentTranscriptComponent({
           const proposals = turn.filter((block) => block.orchestration);
           const artifacts = artifactCards(turn);
           const chatCards = irgatCardsOf(turn);
+          // An approval hands the turn to the user just as a question does:
+          // what the agent said and saved before it is what they decide on.
+          const waitingForAnswer =
+            !settled && (awaitingAnswer || hasPendingApproval(turn));
+          // Results cards show once the turn ends or pauses on the user.
+          const showResults = settled || waitingForAnswer;
           // Proposals are turn results, like the changes card. Keep them out
           // of the live work and append them after all of the lead's output.
           const items = turnCache.turnItems(turn, settled, {
             managed,
             inlineWork,
-            // An approval hands the turn to the user just as a question
-            // does: what the agent said before it is what they decide on,
-            // so it stays in the chat instead of folding into the activity.
-            waitingForAnswer:
-              !settled && (awaitingAnswer || hasPendingApproval(turn)),
+            // What the agent said before a question or approval stays in the
+            // chat instead of folding into the activity.
+            waitingForAnswer,
             undeliveredMessageIds,
           });
           // Earlier activity groups have already been followed by prose or
@@ -1638,15 +1642,15 @@ function AgentTranscriptComponent({
                       <OrchestrationPreview block={block} busy={!!busy} />
                     </div>
                   ))}
-              {/* Launches no reply followed wait for the turn to end. */}
-              {settled && launchCards.atEnd.length > 0
+              {/* Launches no reply followed wait for the turn to end or pause. */}
+              {showResults && launchCards.atEnd.length > 0
                 ? renderLaunches(
                     launchCards.atEnd,
                     "launches-end",
                     artifacts.length > 0 ? "pb-1" : "pb-3",
                   )
                 : null}
-              {settled && artifacts.length > 0 ? (
+              {showResults && artifacts.length > 0 ? (
                 <div
                   data-artifact-results
                   className="flex flex-col gap-2 px-4 pt-1 pb-3"
@@ -1660,7 +1664,7 @@ function AgentTranscriptComponent({
                   ))}
                 </div>
               ) : null}
-              {settled && chatCards.length > 0 ? (
+              {showResults && chatCards.length > 0 ? (
                 <IrgatChatCards
                   cards={chatCards}
                   turnId={turnId}
