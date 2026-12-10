@@ -6,7 +6,14 @@ import {
   updateIrgat,
   type Irgat,
 } from "../../irgats/model/irgat";
-import { shouldPersistSession } from "../../sessions/data/sessionStore";
+import {
+  clearIrgatStoredTitlesForTest,
+  storedIrgatSessionTitle,
+} from "../../irgats/model/irgatStoredTitles";
+import {
+  shouldPersistSession,
+  type SessionSummary,
+} from "../../sessions/data/sessionStore";
 import { newSession, type Session } from "../../sessions/model/session";
 import type { WebIrgats, WebSession } from "./protocol";
 import {
@@ -19,12 +26,26 @@ function stored(id: string, patch: Partial<Session> = {}): Session {
   return { ...newSession("claude", "/Users/me"), id, title: "", ...patch };
 }
 
-/** A Mac with these chats open and these saved but not loaded yet. */
-function mac(open: Session[], saved: Session[] = []) {
+/**
+ * A Mac with these chats open, these saved but not loaded yet, and these
+ * saved but too old for recent history (found only by id).
+ */
+function mac(open: Session[], saved: Session[] = [], older: Session[] = []) {
+  const summary = (entry: Session) =>
+    ({ ...entry, createdAt: 0, updatedAt: 1_000 }) as SessionSummary;
   const sessions = [...open];
   const deps: WebAccessDeps = {
     ...webAccessDefaults,
     sessions: () => sessions,
+    // Saved chats, as the Mac's history lists them.
+    history: vi.fn(async () => saved.map(summary)),
+    // Like session_list_recent with an idPrefix.
+    historyById: vi.fn(async (id: string) =>
+      [...saved, ...older]
+        .filter((entry) => entry.id.startsWith(id))
+        .slice(0, 1)
+        .map(summary),
+    ),
     submit: vi.fn(() => true),
     approve: vi.fn(),
     answerSecretApproval: vi.fn(async () => undefined),
@@ -61,7 +82,10 @@ function irgat(patch: Partial<Irgat> = {}): Irgat {
   return findIrgat(created.id)!;
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  clearIrgatStoredTitlesForTest();
+});
 
 describe("Irgats on the web page", () => {
   it("lists each Irgat with its look, projects and most pressing chat", async () => {
@@ -200,6 +224,77 @@ describe("Irgats on the web page", () => {
     expect(findIrgat(crab.id)?.childSessionIds).toEqual([sessionId]);
     expect(sessions).toHaveLength(2);
   });
+  it("names chats not loaded on the Mac by their saved titles", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1", "c2", "c3"] });
+    const { deps } = mac(
+      [stored("main")],
+      [stored("c1", { title: "Release notes" }), stored("c2", { title: "Deploy" })],
+    );
+
+    const result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+
+    expect(result.irgats[0].chats.map((chat) => chat.title)).toEqual([
+      "Release notes",
+      "Deploy",
+      // Never saved: named as the desktop rail names it.
+      "Chat 3",
+    ]);
+    expect(deps.history).toHaveBeenCalledTimes(1);
+
+    // Polling again reads nothing more: c3 was looked up and has no row.
+    await handleWebAccess(deps, "irgats", {});
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(deps.historyById).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds chats too old for recent history by id", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1"] });
+    const { deps } = mac([stored("main")], [], [stored("c1", { title: "Q3 audit" })]);
+
+    const result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+
+    expect(result.irgats[0].chats[0].title).toBe("Q3 audit");
+    expect(deps.historyById).toHaveBeenCalledWith("c1");
+  });
+
+  it("tries a failed lookup again on the next poll", async () => {
+    irgat({ sessionId: "main", childSessionIds: ["c1"] });
+    const { deps } = mac([stored("main")], [], [stored("c1", { title: "Q3 audit" })]);
+    const lookup = deps.historyById;
+    deps.historyById = vi.fn(async () => {
+      throw new Error("busy");
+    });
+    let result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+    expect(result.irgats[0].chats[0].title).toBe("Chat 1");
+
+    deps.historyById = lookup;
+    result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+    expect(result.irgats[0].chats[0].title).toBe("Q3 audit");
+  });
+
+  it("skips chat numbers still held by chats not loaded on the Mac", async () => {
+    const crab = irgat({
+      sessionId: "main",
+      childSessionIds: ["c1"],
+      archivedChildSessionIds: ["c0"],
+    });
+    // The archived chat is older than recent history: found by id.
+    const { deps } = mac(
+      [stored("main", { title: "Crab" })],
+      [stored("c1", { title: "Chat 2" })],
+      [stored("c0", { title: "Chat 3" })],
+    );
+
+    const { sessionId } = (await handleWebAccess(deps, "irgatNewChat", {
+      irgatId: crab.id,
+    })) as { sessionId: string };
+
+    expect(deps.saveSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: sessionId, title: "Chat 4" }),
+    );
+    expect(storedIrgatSessionTitle(sessionId)).toBe("Chat 4");
+  });
+
   it("deletes an Irgat's other chats but leaves its own to the Mac", async () => {
     const crab = irgat({
       sessionId: "main",

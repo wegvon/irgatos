@@ -12,6 +12,7 @@ import { irgatForSession, updateIrgat } from "../../../features/irgats/model/irg
 import { isFreeChatSession } from "../../../features/freechat/model/freeChat";
 import { updateSessionState } from "../../model/sessionState";
 import { createIrgatChildSession } from "../../../features/irgats/model/irgatWorkspace";
+import { storedIrgatSessionTitle } from "../../../features/irgats/model/irgatStoredTitles";
 
 export type SelectProviderAccountContext = {
   sessionsRef: RefObject<Session[]>;
@@ -68,7 +69,9 @@ export function selectProviderAccount(
       ? createIrgatChildSession(
           owner.id,
           current,
-          (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+          (id) =>
+            sessionsRef.current.find((entry) => entry.id === id)?.title ??
+            storedIrgatSessionTitle(id),
           {
             // "Coolify (Work)", not "Coolify (Home) (Work)" on a second switch.
             title: `${current.title.replace(/\s*\([^()]*\)$/, "")} (${providerAccountLabel(provider, accountId)})`,

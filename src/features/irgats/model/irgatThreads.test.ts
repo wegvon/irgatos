@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { newSession, type Block, type Session } from "../../sessions/model/session";
 import {
   ACTIVE_THREADS_MAX,
@@ -8,6 +8,7 @@ import {
   relativeAge,
   siblingThreadsContext,
 } from "./irgatThreads";
+import { clearIrgatStoredTitlesForTest, rememberIrgatStoredSessions } from "./irgatStoredTitles";
 
 const NOW = 1_800_000_000_000;
 
@@ -175,5 +176,52 @@ describe("pressingIrgatSessionId", () => {
   it("falls back to its main chat when nothing is loaded", () => {
     expect(pressingIrgatSessionId(irgat, [])).toBe("main");
     expect(pressingIrgatSessionId(irgat, [chat("old", "Archived", "x", 0, { busy: true })])).toBe("main");
+  });
+});
+
+describe("saved chats not loaded yet", () => {
+  afterEach(() => clearIrgatStoredTitlesForTest());
+
+  it("still lists them beside loaded chats, newest first, by their stored title", () => {
+    rememberIrgatStoredSessions([
+      { id: "coolify", title: "Coolify <deploy>", updatedAt: NOW - 10 * 60_000 },
+      { id: "empty", title: "Chat 3" },
+      // Loaded chats win over what is stored.
+      { id: "bear", title: "Stale title", updatedAt: NOW },
+    ]);
+    const sessions = [chat("main", "Irgat", "Report", 30), chat("bear", "MemoryBear", "Done", 5)];
+    const lines = siblingThreadsContext(irgat, "main", sessions, NOW)
+      .split("\n")
+      .filter((line) => line.startsWith("- "));
+    expect(lines).toEqual([
+      '- "MemoryBear" [bear] · 5m ago · last reply: Done',
+      '- "Coolify deploy" [coolify] · 10m ago',
+      '- "Chat 3" [empty] · saved',
+    ]);
+    expect(irgatActivity(irgat, sessions, () => undefined, NOW).threads).toEqual([
+      "MemoryBear",
+      "Coolify deploy",
+      "Chat 3",
+    ]);
+  });
+
+  it("sees its chats after a restart, when only the main chat is loaded", () => {
+    rememberIrgatStoredSessions([
+      { id: "main", title: "Irgat", updatedAt: NOW },
+      { id: "coolify", title: "Coolify", updatedAt: NOW - 60_000 },
+      { id: "old", title: "Archived", updatedAt: NOW },
+    ]);
+    const block = siblingThreadsContext(irgat, "coolify", [], NOW);
+    expect(block).toContain('- "Irgat" (main chat) [main] · just now');
+    expect(block).not.toContain("Archived");
+    expect(irgatActivity(irgat, [chat("main", "Irgat", "Report", 1)], () => undefined, NOW).threads).toEqual([
+      "Coolify",
+    ]);
+  });
+
+  it("caps stored chats with the rest", () => {
+    const many = { ...irgat, childSessionIds: Array.from({ length: 8 }, (_, i) => `c${i}`) };
+    rememberIrgatStoredSessions(many.childSessionIds.map((id, i) => ({ id, title: `T${i}`, updatedAt: i })));
+    expect(irgatActivity(many, [], () => undefined, NOW).threads).toEqual(["T7", "T6", "T5", "T4", "T3"]);
   });
 });

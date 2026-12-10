@@ -65,6 +65,13 @@ import {
   deleteIrgatChildSession,
   ensureIrgatSession,
 } from "../../irgats/model/irgatWorkspace";
+import {
+  irgatStoredTitleMissing,
+  markIrgatStoredLookupTried,
+  rememberIrgatStoredSessions,
+  rememberIrgatStoredTitle,
+  storedIrgatSessionTitle,
+} from "../../irgats/model/irgatStoredTitles";
 import { loadTasks, type IrgatTask } from "../../irgats/model/irgatTasks";
 import {
   carryModelSettings,
@@ -253,6 +260,8 @@ export type WebAccessDeps = {
   defaultMode?: () => RuntimeMode;
   /** Saved chats across every project, newest first. */
   history: () => Promise<SessionSummary[]>;
+  /** One saved chat by id, found even when old or archived. */
+  historyById: (sessionId: string) => Promise<SessionSummary[]>;
   models: (harness: HarnessId) => AgentModel[];
   branches: (cwd: string) => Promise<GitBranches>;
   /** A file on the Mac as base64, for an image a chat shows. */
@@ -431,6 +440,7 @@ export const webAccessDefaults: Omit<
   saveSession: upsertSession,
   newId: () => crypto.randomUUID(),
   history: () => listRecentSessions(HISTORY_LIMIT),
+  historyById: (sessionId) => listRecentSessions(1, sessionId),
   models: modelsFor,
   branches: gitBranches,
   readFile: (path) => invoke<string>("read_file_base64", { path }),
@@ -634,11 +644,44 @@ function webIrgat(irgat: Irgat, open: ReadonlyMap<string, Session>): WebIrgat {
         sessionId,
         title: session
           ? sessionDisplayTitle(session.title, session.harness)
-          : `Chat ${index + 1}`,
+          : (storedIrgatSessionTitle(sessionId) ?? `Chat ${index + 1}`),
         status: session ? irgatState(session).status : "idle",
       };
     }),
   };
+}
+
+/**
+ * Saved titles for Irgat chats not loaded on the Mac: recent history first,
+ * then one lookup per chat older than that. Each id is read at most once.
+ */
+async function warmStoredIrgatTitles(
+  deps: WebAccessDeps,
+  ids: readonly string[],
+): Promise<void> {
+  let missing = ids.filter(irgatStoredTitleMissing);
+  if (!missing.length) return;
+  const remember = (rows: SessionSummary[]) =>
+    rememberIrgatStoredSessions(
+      rows.map((row) => ({
+        id: row.id,
+        title: sessionDisplayTitle(row.title, row.harness),
+        updatedAt: row.updatedAt,
+      })),
+    );
+  remember(await deps.history().catch(() => []));
+  missing = missing.filter(irgatStoredTitleMissing);
+  const found = await Promise.all(
+    missing.map((id) =>
+      deps
+        .historyById(id)
+        .then((rows) => rows.filter((row) => row.id === id))
+        .catch(() => null),
+    ),
+  );
+  remember(found.flatMap((rows) => rows ?? []));
+  // A failed read is tried again on the next poll; an empty one is not.
+  markIrgatStoredLookupTried(missing.filter((_, index) => found[index]));
 }
 
 function clip(value: string, max = TEXT_MAX): string {
@@ -1599,11 +1642,16 @@ export async function handleWebAccess(
     case "irgats": {
       const enabled = deps.irgatsEnabled();
       const open = new Map(deps.sessions().map((entry) => [entry.id, entry]));
+      const roster = enabled ? listIrgats() : [];
+      await warmStoredIrgatTitles(
+        deps,
+        roster.flatMap((irgat) =>
+          (irgat.childSessionIds ?? []).filter((id) => !open.has(id)),
+        ),
+      );
       const result: WebIrgats = {
         enabled,
-        irgats: enabled
-          ? listIrgats().map((irgat) => webIrgat(irgat, open))
-          : [],
+        irgats: roster.map((irgat) => webIrgat(irgat, open)),
       };
       return result;
     }
@@ -1624,11 +1672,16 @@ export async function handleWebAccess(
       const irgat = requestedIrgat(deps, input);
       const parent = await ensureIrgatSession(irgat.id, deps.irgatHost);
       if (!parent) throw new Error("Irgatos could not open this Irgat.");
-      const child = createIrgatChildSession(
-        irgat.id,
-        parent,
-        (id) => deps.sessions().find((entry) => entry.id === id)?.title,
+      const titleOf = (id: string) =>
+        deps.sessions().find((entry) => entry.id === id)?.title ??
+        storedIrgatSessionTitle(id);
+      // Unloaded chats still hold their "Chat N" names.
+      const loaded = new Set(deps.sessions().map((entry) => entry.id));
+      await warmStoredIrgatTitles(
+        deps,
+        irgatSessionIds(irgat).filter((id) => !loaded.has(id)),
       );
+      const child = createIrgatChildSession(irgat.id, parent, titleOf);
       try {
         // A row with nothing stored behind it could not be opened later.
         if (!(await deps.saveSession(child)))
@@ -1642,6 +1695,7 @@ export async function handleWebAccess(
         }));
         throw error;
       }
+      rememberIrgatStoredTitle(child.id, child.title, Date.now());
       deps.irgatHost.add(child);
       return { sessionId: child.id };
     }
