@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Internal: split the 2,359-line `checkpoint.rs` into `store`, `diff`, `snapshot` and `tests` submodules with no behavior change.
+
 ## [2.5.0] - 2026-12-10
 
 ### Added
