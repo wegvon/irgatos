@@ -178,7 +178,7 @@ describe("settings pages", () => {
       if (command === "semantic_index_status") return [];
       return undefined;
     });
-    await render("providers");
+    await render("semantic-search");
     const toggle = () =>
       container.querySelector<HTMLButtonElement>(
         '[role="switch"][aria-label="Semantic search"]',
@@ -206,10 +206,70 @@ describe("settings pages", () => {
 
     settings = { enabled: false, endpoint: "https://embed.example.com", hasKey: true };
     await render("general");
-    await render("providers");
+    await render("semantic-search");
     expect(toggle().disabled).toBe(false);
     await act(async () => toggle().click());
     expect(toggle().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("renders periodic schedule controls and update-all button on semantic search page", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "semantic_index_settings") {
+        return {
+          enabled: true,
+          endpoint: "https://embed.turel.se",
+          hasKey: true,
+        };
+      }
+      if (command === "semantic_index_status") {
+        return [
+          {
+            root: "/Users/me/code/local-app",
+            state: "complete",
+            files: 12,
+            chunks: 60,
+            progress: null,
+            updatedAt: Math.floor((Date.now() - 10 * 60_000) / 1000),
+            lastError: null,
+          },
+          {
+            root: "remote://claude-eren/srv/subnetpanel",
+            state: "none",
+            files: 0,
+            chunks: 0,
+            progress: null,
+            updatedAt: null,
+            lastError: null,
+          },
+        ];
+      }
+      return undefined;
+    });
+
+    await render("semantic-search", {
+      cwd: "/Users/me/code/local-app",
+      recents: [
+        {
+          path: "remote://claude-eren/srv/subnetpanel",
+          lastOpened: 1,
+        },
+      ],
+    });
+
+    expect(
+      container.querySelector('[data-setting-id="semantic-search-schedule"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain("Periyodik otomatik güncelleme");
+    expect(container.textContent).toContain("Tümünü Güncelle");
+    expect(container.textContent).toContain("Remote");
+    expect(container.textContent).toContain("10 dk önce");
+
+    const oneHour = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ).find((button) => button.textContent?.trim() === "1 saat");
+    expect(oneHour).toBeDefined();
+    await act(async () => oneHour!.click());
+    expect(oneHour!.getAttribute("aria-checked")).toBe("true");
   });
 
   it("blurs account emails by default and hides them when settings reopen", async () => {
