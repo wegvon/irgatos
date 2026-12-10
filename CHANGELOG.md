@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split the Kanban backend (`src-tauri/src/kanban.rs`, 4,700 lines) into focused submodules under `src-tauri/src/kanban/` (boards, cards, columns, sessions, agent CLI, validation, tests). No behavior change.
+- Split the Rust mail module (`mail.rs`, `gmail.rs`, `imap_smtp.rs`) into smaller submodules under `src-tauri/src/mail/`; no behavior change.
+- Split the Rust notes backend (`notes.rs`) into smaller submodules under `notes/` (assets, store, markdown, agent actions, tests); behavior and saved data are unchanged.
+- **Internal: App.tsx slice 3.** About 1,000 lines of harness event queues, session status sets, the provider sign-in prompt, automation scheduling, kept-turn takeover, Mail chats, Irgat child chats (board cards, ideas, feed), Irgat completion and long-turn loops, and orchestration card actions moved out of `App.tsx` into hooks under `src/app/hooks/`, with unit tests for the extracted helpers. No change in behavior.
 
 ## [2.1.0] - 2026-12-10
 
