@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ComponentProps } from "react";
-import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { copyMessage } from "../../../platform/tauri/clipboard";
+import { readIndexCss } from "../../../styles/readIndexCss";
 import type { Block } from "../model/session";
 import { AgentTranscript, IrgatActivityTrail } from "./AgentTranscript";
 import { PACED_REVEAL_KEY, WORD_FADE_MS } from "./wordFade";
@@ -48,7 +48,7 @@ beforeEach(() => {
   // Exercise the shipped visibility rule with the real Markdown reveal.
   resultStyles = document.createElement("style");
   resultStyles.textContent = [
-    ...readFileSync("src/styles/index.css", "utf8").matchAll(
+    ...readIndexCss().matchAll(
       /\.transcript-turn(?::has\(\[data-artifact-results\]\)| > :has\(\.word-fading\) ~ \[data-launched-sessions\])[^{]*\{[^}]+\}/g,
     ),
   ]

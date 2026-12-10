@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the 4,380-line `src/styles/index.css` into layer and feature stylesheets (`tokens`, `base`, `shell`, `transcript`, `controls`, `markdown`, `panels`, `agent-chat`, `terminal`, `zen`, `overlays`) imported in the original order; the built CSS is byte-identical.
+
 ## [2.3.0] - 2026-12-10
 
 ### Changed

@@ -1,0 +1,461 @@
+/* Two-frame mascot loop — a hard swap plus a one-pixel hop, arcade style. */
+.mascot-active {
+  animation: mascot-hop var(--mascot-beat, 460ms) infinite;
+}
+
+.mascot-rest {
+  animation: mascot-rest var(--mascot-beat, 460ms) infinite;
+}
+
+.mascot-talk {
+  animation: mascot-talk var(--mascot-beat, 460ms) infinite;
+}
+
+@keyframes mascot-hop {
+  0%,
+  49.99% {
+    transform: translateY(0);
+  }
+  50%,
+  100% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes mascot-rest {
+  0%,
+  49.99% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes mascot-talk {
+  0%,
+  49.99% {
+    opacity: 0;
+  }
+  50%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.composer-coin-face {
+  animation: mascot-rest 320ms infinite;
+}
+
+.composer-coin-edge {
+  animation: mascot-talk 320ms infinite;
+}
+
+/* Freeze the hop while the runner is seeing stars after a chevron bonk. */
+.mascot-stunned .mascot-active,
+.mascot-stunned .mascot-rest,
+.mascot-stunned .mascot-talk {
+  animation: none;
+}
+
+.mascot-stunned .mascot-rest {
+  opacity: 1;
+}
+
+.mascot-stunned .mascot-talk {
+  opacity: 0;
+}
+
+/* The agent's name pill, which the mascot stands on. */
+.irgat-pill {
+  border-color: color-mix(in srgb, var(--color-content) 14%, transparent);
+  background: color-mix(in srgb, var(--color-content) 6%, transparent);
+}
+
+/* Messaging-app bubbles. The tail is a sibling shape that inherits the
+   bubble's fill and only covers what sits outside the rounded corner, so
+   translucent bubbles never darken where the two meet. */
+.agent-chat-bubble {
+  position: relative;
+}
+
+.agent-chat-bubble-tail-left::after,
+.agent-chat-bubble-tail-right::after {
+  content: "";
+  position: absolute;
+  bottom: calc(var(--agent-bubble-radius, 12px) / -3);
+  width: calc(var(--agent-bubble-radius, 12px) * 4 / 3);
+  height: calc(var(--agent-bubble-radius, 12px) * 4 / 3);
+  background: inherit;
+  pointer-events: none;
+  -webkit-mask: var(--agent-bubble-tail) center / 100% 100% no-repeat;
+  mask: var(--agent-bubble-tail) center / 100% 100% no-repeat;
+  /* Drawn against an 18px left corner and scaled to the bubble's radius.
+     It only fills what lies outside the corner, so nothing is painted twice. */
+  --agent-bubble-tail: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 15.6C9.05 16.3 9.05 17.4 9.05 18.6C9.05 20 8.3 21.4 7.4 22.6Q6.9 23.4 7.8 23.5C9.6 23.3 11.6 22.3 13.2 21.5C15 20.5 16.2 19.6 17.2 18.8C17.9 18.25 18.6 18 19.6 18L18 18A18 18 0 0 1 9 15.6Z'/%3E%3C/svg%3E");
+}
+
+.agent-chat-bubble-tail-left::after {
+  left: 0;
+}
+
+.agent-chat-bubble-tail-right::after {
+  right: 0;
+  transform: scaleX(-1);
+}
+
+/* New bubbles pop up from their tail corner with a little overshoot, the
+   way a sent message lifts off the composer. */
+.agent-chat-bubble-in-left,
+.agent-chat-bubble-in-right {
+  animation: agent-chat-bubble-in 380ms cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+
+.agent-chat-bubble-in-left {
+  transform-origin: 0% 100%;
+}
+
+.agent-chat-bubble-in-right {
+  transform-origin: 100% 100%;
+}
+
+@keyframes agent-chat-bubble-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-chat-fade-in {
+  animation: agent-chat-fade-in 240ms ease-out both;
+}
+
+/* A Irgat's reaction: frosted glass a shade lighter than the bubble it sits
+   on, so the corner it covers reads as one surface, not two tints. */
+.irgat-reaction-badge {
+  background: color-mix(
+    in srgb,
+    var(--color-content) 17%,
+    color-mix(in srgb, var(--color-background-base) 72%, transparent)
+  );
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  backdrop-filter: blur(14px) saturate(1.6);
+  box-shadow:
+    inset 0 0.5px 0 color-mix(in srgb, var(--color-content) 22%, transparent),
+    0 0 0 0.5px color-mix(in srgb, var(--color-content) 10%, transparent),
+    0 2px 6px rgb(0 0 0 / 0.28);
+}
+
+/* In light mode the bubble is the darker surface, so the reaction is the
+   page's own base colour lifted off it by the shadow. */
+html.theme-light .irgat-reaction-badge {
+  background: var(--color-background-base);
+  box-shadow:
+    0 0 0 1px var(--color-background-base),
+    0 1px 4px rgb(0 0 0 / 0.12);
+}
+
+/* A Irgat's reaction lands on the message with a small bounce. */
+.irgat-reaction-in {
+  animation: agent-chat-bubble-in 320ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  transform-origin: 50% 50%;
+}
+
+@keyframes agent-chat-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Typing dots rise and brighten in a wave. */
+.agent-chat-typing-dot {
+  animation: agent-chat-typing 1.1s ease-in-out infinite;
+}
+
+@keyframes agent-chat-typing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-bubble-in-left,
+  .agent-chat-bubble-in-right,
+  .agent-chat-fade-in,
+  .irgat-reaction-in {
+    animation: none;
+  }
+
+  .agent-chat-typing-dot {
+    animation-name: agent-chat-typing-fade;
+  }
+}
+
+@keyframes agent-chat-typing-fade {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+html.has-user-accent .agent-chat-user-bubble {
+  background: color-mix(in srgb, var(--user-accent-color) 24%, transparent);
+}
+
+html.theme-light .agent-chat-user-bubble {
+  background: color-mix(in srgb, var(--color-content) 9%, transparent);
+  color: var(--color-content);
+}
+
+html.theme-light.has-user-accent .agent-chat-user-bubble {
+  background: color-mix(in srgb, var(--user-accent-color) 24%, transparent);
+  color: var(--color-content);
+}
+
+html.theme-light .irgat-pill {
+  background: color-mix(in oklab, var(--color-background-base) 45%, white);
+  border-color: color-mix(in srgb, var(--color-content) 6%, transparent);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--color-content) 6%, transparent),
+    0 4px 14px color-mix(in srgb, var(--color-content) 8%, transparent);
+}
+
+/* Agent chat bubbles: trim only the outer edges so paragraphs keep their gaps.
+   Each block sits in its own direction wrapper, so :first-child on the
+   paragraph itself would match every block. */
+/* A habit run's report, read inside its row on the habit page: the row's
+   own size and rhythm, with lists hung just inside the text's left edge. */
+.irgat-run-report.agent-markdown {
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.irgat-run-report.agent-markdown p,
+.irgat-run-report.agent-markdown li {
+  margin-block: 0;
+}
+
+.irgat-run-report.agent-markdown > * + * {
+  margin-top: 8px;
+}
+
+.irgat-run-report.agent-markdown [data-streamdown="ordered-list"],
+.irgat-run-report.agent-markdown [data-streamdown="unordered-list"] {
+  margin-block: 0;
+  padding-inline-start: 14px;
+}
+
+.irgat-run-report.agent-markdown li + li {
+  margin-top: 2px;
+}
+
+/* The activity panel is narrow: its steps read at the panel's size. */
+.irgat-activity-steps .text-sm {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.agent-chat-bubble-md.agent-markdown > :first-child,
+.agent-chat-bubble-md.agent-markdown > .agent-markdown-block:first-child > * {
+  margin-top: 0;
+}
+
+.agent-chat-bubble-md.agent-markdown > :last-child,
+.agent-chat-bubble-md.agent-markdown > .agent-markdown-block:last-child > * {
+  margin-bottom: 0;
+}
+
+/* Inline code must fit inside the dots' 24px line box. A 24px inline-flex
+   badge on the text baseline makes even a one-line reply a pixel taller. */
+.agent-chat-bubble-md.agent-markdown :not(pre) > code {
+  min-height: 0;
+  line-height: 1.4;
+}
+
+/* Shaded pixel mascots. Motion moves half a sprite cell at a time and stays
+   unhurried; blinks swap in closed eyes instead of squashing open ones. */
+.pixel-bob {
+  animation: pixel-bob 3.6s step-end infinite;
+}
+
+.pixel-hop {
+  animation: pixel-bob 1.2s step-end infinite;
+}
+
+.pixel-frame-a {
+  animation: pixel-frame-a 600ms step-end infinite;
+}
+
+.pixel-frame-b {
+  opacity: 0;
+  animation: pixel-frame-b 600ms step-end infinite;
+}
+
+.pixel-eyes-open {
+  animation: pixel-eyes-open 5.2s step-end infinite;
+}
+
+.pixel-eyes-closed {
+  opacity: 0;
+  animation: pixel-eyes-closed 5.2s step-end infinite;
+}
+
+.pixel-bulb {
+  animation: pixel-flicker 2.4s step-end infinite;
+}
+
+@keyframes pixel-bob {
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-0.75px);
+  }
+}
+
+@keyframes pixel-frame-a {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes pixel-frame-b {
+  0% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes pixel-eyes-open {
+  0% {
+    opacity: 1;
+  }
+  96% {
+    opacity: 0;
+  }
+  98.5% {
+    opacity: 1;
+  }
+}
+
+@keyframes pixel-eyes-closed {
+  0% {
+    opacity: 0;
+  }
+  96% {
+    opacity: 1;
+  }
+  98.5% {
+    opacity: 0;
+  }
+}
+
+@keyframes pixel-flicker {
+  0% {
+    opacity: 1;
+  }
+  40% {
+    opacity: 0.7;
+  }
+  48% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pixel-mascot * {
+    animation: none !important;
+  }
+}
+
+/* Irgat intro: the mascots march in and line up, then the user's irgat drops
+   into the spotlight. Every step holds its end state, so reduced motion just
+   skips to the final scene. */
+.irgat-intro-march {
+  animation: irgat-intro-march 700ms var(--delay) cubic-bezier(0.2, 0.8, 0.3, 1)
+    both;
+}
+
+.irgat-intro-march .irgat-intro-hop {
+  animation: irgat-intro-hop 175ms var(--delay) ease-out 4 alternate;
+}
+
+.irgat-intro-drop {
+  transform-origin: bottom center;
+  animation: irgat-intro-drop 650ms 1350ms ease-in both;
+}
+
+@keyframes irgat-intro-march {
+  from {
+    transform: translateX(var(--from));
+  }
+}
+
+@keyframes irgat-intro-hop {
+  to {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes irgat-intro-drop {
+  0% {
+    transform: translateY(-240px);
+  }
+  55% {
+    transform: translateY(0);
+  }
+  68% {
+    transform: scale(1.16, 0.82);
+    animation-timing-function: ease-out;
+  }
+  84% {
+    transform: translateY(-10px) scale(0.95, 1.06);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .irgat-intro * {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+  }
+  .irgat-intro .irgat-intro-hop {
+    animation: none !important;
+  }
+}
+
+@keyframes shimmer-text {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+

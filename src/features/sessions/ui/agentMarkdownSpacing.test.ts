@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { readIndexCss } from "../../../styles/readIndexCss";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 /**
@@ -36,7 +37,7 @@ function renderAgentMarkdown(sample = SAMPLE): string {
 type Rule = { selectors: string[]; body: string };
 
 function cssRules(): Rule[] {
-  const css = readFileSync(CSS_PATH, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readIndexCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const rules: Rule[] = [];
   for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     rules.push({

@@ -1,0 +1,540 @@
+@container settings (width < 560px) {
+  .settings-row {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .settings-row-control {
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .settings-row:has(> .settings-row-control > [role="switch"]:only-child) {
+    flex-direction: row;
+    gap: 1.5rem;
+  }
+}
+
+@theme {
+  /* Preserve descenders in compact labels, including two 10px lines in a 30px tab. */
+  --leading-label: 1.4;
+  --color-background-base: hsl(
+    var(--surface-hue) var(--surface-saturation) var(--background-lightness)
+  );
+  --color-content: hsl(
+    var(--surface-hue) var(--content-saturation) var(--content-lightness)
+  );
+  /* Structural separators: use border-stroke, divide-stroke, or bg-stroke. */
+  --color-stroke: color-mix(in srgb, var(--color-content) 7%, transparent);
+  /* Interactive fills keep their dark-theme contrast but use gentler ink in
+     light mode. Prefer these over content opacity for selected/raised UI. */
+  --color-selection-subtle: color-mix(
+    in srgb,
+    var(--color-content) var(--selection-subtle-strength),
+    transparent
+  );
+  --color-selection: color-mix(
+    in srgb,
+    var(--color-content) var(--selection-strength),
+    transparent
+  );
+  --color-selection-strong: color-mix(
+    in srgb,
+    var(--color-content) var(--selection-strong-strength),
+    transparent
+  );
+  --color-selection-hover: color-mix(
+    in srgb,
+    var(--color-content) var(--selection-hover-strength),
+    transparent
+  );
+  --color-selection-emphasis: color-mix(
+    in srgb,
+    var(--color-content) var(--selection-emphasis-strength),
+    transparent
+  );
+  --color-accent: hsl(211 92% 62%);
+  /* Text and icons drawn on an accent fill. The dark palettes' paler
+     accents take a fixed dark ink instead, whatever the dark lightness. */
+  --color-on-accent: #fff;
+  --color-skill: #e8c547;
+  --color-mention: #38bdf8;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
+    Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
+  /* Diff colors. `diff-add`/`diff-del` are the solid marker hues, `-fg` is
+     readable text on the theme background, `-bg`/`-gutter` are row tints.
+     Palettes below swap them; diff UI must also show a +/- glyph so color is
+     never the only cue. */
+  --color-diff-add: #10b981;
+  --color-diff-add-fg: #6ee7b7;
+  --color-diff-add-bg: color-mix(
+    in srgb,
+    var(--color-diff-add) 15%,
+    transparent
+  );
+  --color-diff-add-gutter: color-mix(
+    in srgb,
+    var(--color-diff-add) 25%,
+    transparent
+  );
+  --color-diff-del: #f43f5e;
+  --color-diff-del-fg: #fda4af;
+  --color-diff-del-bg: color-mix(
+    in srgb,
+    var(--color-diff-del) 15%,
+    transparent
+  );
+  --color-diff-del-gutter: color-mix(
+    in srgb,
+    var(--color-diff-del) 25%,
+    transparent
+  );
+}
+
+/* Static so Tailwind always emits it: only xterm reads it, via JS. */
+@theme static {
+  /* Terminal-only stack. JetBrains Mono Nerd Font leads so prompt text and
+     icons share one face; the Nerd Font families after the system irgats fill
+     Private Use Area glyphs (powerline arrows, git/folder icons) because
+     WebKit's fallback never reaches user-installed icon fonts on its own. */
+  --font-terminal:
+    "JetBrainsMono NFM", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NF",
+    ui-monospace, SFMono-Regular, Menlo, Monaco, "Symbols Nerd Font Mono",
+    "Symbols Nerd Font", "MesloLGS NF", "MesloLGS Nerd Font Mono",
+    "FiraCode Nerd Font Mono", "Hack Nerd Font Mono",
+    "CaskaydiaCove Nerd Font Mono", Consolas, "Liberation Mono", "Courier New",
+    monospace;
+}
+
+:root {
+  /* Added to every fixed UI font size at build time (vite.config.ts). */
+  --ui-font-bump: 1.5px;
+  --motion-reorder-duration: 160ms;
+  --motion-tab-close-duration: 200ms;
+  --motion-feedback-duration: 120ms;
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-tab-ease-out: cubic-bezier(0.3333, 0.6667, 0.6667, 1);
+  --theme-hue: 240;
+  --theme-saturation: 0%;
+  --theme-dark-lightness: 9%;
+  /* What surfaces are drawn with: the user's tint, or the light theme's own
+     paper tone when no tint is set (see html.theme-light below). */
+  --surface-hue: var(--theme-hue);
+  --surface-saturation: var(--theme-saturation);
+  --content-saturation: var(--surface-saturation);
+  --sidebar-opacity: 0.85;
+  --window-background-opacity: 0.4;
+  --chat-background-empty-opacity: 0.24;
+  --chat-background-session-opacity: 0.24;
+  --selection-subtle-strength: 8%;
+  --selection-strength: 10%;
+  --selection-strong-strength: 12%;
+  --selection-hover-strength: 15%;
+  --selection-emphasis-strength: 20%;
+  --background-lightness: var(--theme-dark-lightness);
+  --content-lightness: 92%;
+  --link-color: #7dd3fc;
+  --color-skill: #e8c547;
+  --color-mention: #38bdf8;
+  --color-markdown-heading: #f9a8c9;
+}
+
+html {
+  color-scheme: dark;
+}
+
+/* Chat text keeps its own size: transcripts and the composer, in the app,
+   the floating Irgat chat, the quick composer and the browser page. */
+.agent-transcript,
+[data-composer],
+.chat-text {
+  --ui-font-bump: 0px;
+}
+
+/* Soft light theme: warm paper instead of white, warm charcoal instead of
+   black, and muted accents. A user tint still wins over the paper tone. */
+html.theme-light {
+  --background-lightness: 95%;
+  --content-lightness: 22%;
+  --link-color: hsl(208 52% 40%);
+  --color-accent: hsl(210 48% 50%);
+  --color-skill: #94761f;
+  --color-mention: #2f7ea8;
+  --color-markdown-heading: #a5436d;
+  --selection-subtle-strength: 5%;
+  --selection-strength: 6%;
+  --selection-strong-strength: 7%;
+  --selection-hover-strength: 10%;
+  --selection-emphasis-strength: 14%;
+  --color-diff-add: #3f9f78;
+  --color-diff-add-fg: #2f6f55;
+  --color-diff-del: #cc5a66;
+  --color-diff-del-fg: #a23b48;
+  color-scheme: light;
+}
+
+/* Tailwind's pale 200-400 shades are tuned for the dark theme and wash out
+   on paper. In light mode they become deeper, muted inks, so status text
+   such as text-amber-400 stays readable without a dark: variant. */
+html.theme-light {
+  --color-red-200: #c86a66;
+  --color-red-300: #c86a66;
+  --color-red-400: #c0504d;
+  --color-rose-200: #c9677b;
+  --color-rose-300: #c9677b;
+  --color-rose-400: #c04a62;
+  --color-pink-200: #c56b93;
+  --color-pink-300: #c56b93;
+  --color-pink-400: #b8507f;
+  --color-fuchsia-200: #b466b4;
+  --color-fuchsia-300: #b466b4;
+  --color-fuchsia-400: #a64aa6;
+  --color-purple-200: #9a72c4;
+  --color-purple-300: #9a72c4;
+  --color-purple-400: #8a5bb8;
+  --color-violet-200: #8676c8;
+  --color-violet-300: #8676c8;
+  --color-violet-400: #7560c0;
+  --color-indigo-200: #6f78c2;
+  --color-indigo-300: #6f78c2;
+  --color-indigo-400: #5a64b8;
+  --color-blue-200: #5f84c2;
+  --color-blue-300: #5f84c2;
+  --color-blue-400: #4a72b8;
+  --color-sky-200: #5590b5;
+  --color-sky-300: #5590b5;
+  --color-sky-400: #3f7fa8;
+  --color-cyan-200: #4795a3;
+  --color-cyan-300: #4795a3;
+  --color-cyan-400: #2f8494;
+  --color-teal-200: #479588;
+  --color-teal-300: #479588;
+  --color-teal-400: #2f8577;
+  --color-emerald-200: #4f9a74;
+  --color-emerald-300: #4f9a74;
+  --color-emerald-400: #3a8a62;
+  --color-green-200: #5f9a5f;
+  --color-green-300: #5f9a5f;
+  --color-green-400: #4a8a4a;
+  --color-lime-200: #7d9a40;
+  --color-lime-300: #7d9a40;
+  --color-lime-400: #6b8a2a;
+  --color-yellow-200: #b39236;
+  --color-yellow-300: #b39236;
+  --color-yellow-400: #a8841c;
+  --color-amber-200: #ba8734;
+  --color-amber-300: #ba8734;
+  --color-amber-400: #b0761c;
+  --color-orange-200: #c47d45;
+  --color-orange-300: #c47d45;
+  --color-orange-400: #bc6a2c;
+}
+
+html.theme-light:not(.has-theme-tint) {
+  --surface-hue: 40;
+  --surface-saturation: 26%;
+  --content-saturation: 9%;
+}
+
+/* Palettes (Settings > Appearance > Palette). Paper is the default above.
+   Each has a dark and a light variant. Surface tones step aside for a user
+   tint (has-theme-tint); accent and link always follow the palette. Keep
+   surfaces as numeric hsl ingredients: native window tint, xterm and the
+   web companion read them back. Swatches in appearance.ts and the boot
+   splash in index.html mirror these values. */
+
+html.palette-sage:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 110;
+  --surface-saturation: 9%;
+  --content-saturation: 8%;
+  --content-lightness: 87%;
+}
+
+html.palette-sage:not(.theme-light) {
+  --color-on-accent: hsl(var(--surface-hue) var(--surface-saturation) 9%);
+  --color-accent: hsl(140 30% 56%);
+  --link-color: hsl(155 42% 71%);
+}
+
+html.theme-light.palette-sage:not(.has-theme-tint) {
+  --surface-hue: 105;
+  --surface-saturation: 18%;
+  --content-saturation: 12%;
+}
+
+html.theme-light.palette-sage {
+  --color-accent: hsl(145 30% 39%);
+  --link-color: hsl(160 42% 29%);
+}
+
+html.palette-sea:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 195;
+  --surface-saturation: 15%;
+  --content-saturation: 12%;
+  --content-lightness: 87%;
+}
+
+html.palette-sea:not(.theme-light) {
+  --color-on-accent: hsl(var(--surface-hue) var(--surface-saturation) 9%);
+  --color-accent: hsl(184 40% 52%);
+  --link-color: hsl(196 60% 73%);
+}
+
+html.theme-light.palette-sea:not(.has-theme-tint) {
+  --surface-hue: 192;
+  --surface-saturation: 24%;
+  --content-saturation: 14%;
+}
+
+html.theme-light.palette-sea {
+  --color-accent: hsl(186 42% 37%);
+  --link-color: hsl(202 52% 34%);
+}
+
+html.palette-lavender:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 260;
+  --surface-saturation: 14%;
+  --content-saturation: 12%;
+  --content-lightness: 88%;
+}
+
+html.palette-lavender:not(.theme-light) {
+  --color-on-accent: hsl(var(--surface-hue) var(--surface-saturation) 9%);
+  --color-accent: hsl(260 48% 72%);
+  --link-color: hsl(250 64% 81%);
+}
+
+html.theme-light.palette-lavender:not(.has-theme-tint) {
+  --surface-hue: 262;
+  --surface-saturation: 24%;
+  --content-saturation: 14%;
+}
+
+html.theme-light.palette-lavender {
+  --color-accent: hsl(260 32% 55%);
+  --link-color: hsl(256 36% 46%);
+}
+
+html.palette-rose:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 344;
+  --surface-saturation: 11%;
+  --content-saturation: 10%;
+  --content-lightness: 87%;
+}
+
+html.palette-rose:not(.theme-light) {
+  --color-on-accent: hsl(var(--surface-hue) var(--surface-saturation) 9%);
+  --color-accent: hsl(345 48% 68%);
+  --link-color: hsl(330 52% 79%);
+}
+
+html.theme-light.palette-rose:not(.has-theme-tint) {
+  --surface-hue: 346;
+  --surface-saturation: 26%;
+  --content-saturation: 14%;
+}
+
+html.theme-light.palette-rose {
+  --color-accent: hsl(343 36% 52%);
+  --link-color: hsl(336 40% 41%);
+}
+
+/* Claude: the Claude desktop app's own colours, sampled from it (light,
+   2026-10) and from claude.ai's dark tokens. Unlike the other palettes it
+   also sets the dark paper's lightness, the sidebar, the user bubble and
+   full-strength reply text, so the two apps match side by side. */
+html.palette-claude:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 60;
+  --surface-saturation: 3%;
+  --background-lightness: 14.5%;
+  --color-content: #faf9f5;
+  --claude-sidebar: #1f1e1d;
+  --claude-sidebar-ink: #c2c0b6;
+  --claude-panel: #30302e;
+}
+
+html.palette-claude:not(.theme-light) {
+  --color-on-accent: #fff;
+  --color-accent: hsl(15 63% 60%);
+  --link-color: hsl(20 70% 74%);
+  --claude-user-bubble: #141413;
+}
+
+html.theme-light.palette-claude:not(.has-theme-tint) {
+  --surface-hue: 60;
+  --surface-saturation: 20%;
+  --content-saturation: 0%;
+  --content-lightness: 4.3%;
+  --background-lightness: 98.6%;
+  --claude-sidebar: #fbfbf9;
+  /* Claude's rows are #52514f and its headers #898782; Irgatos draws
+     headers at half ink, so one ink in between serves both. */
+  --claude-sidebar-ink: #464542;
+  --claude-panel: #fff;
+}
+
+html.theme-light.palette-claude {
+  --color-accent: hsl(15 55% 51%);
+  --link-color: hsl(220 50% 38%);
+  --color-mention: #305091;
+  --claude-user-bubble: #f3eaec;
+}
+
+html.palette-claude:not(.has-theme-tint) {
+  --color-stroke: color-mix(in srgb, var(--color-content) 10%, transparent);
+  --selection-subtle-strength: 5%;
+  --selection-strength: 8%;
+  --selection-strong-strength: 9%;
+  --selection-hover-strength: 6%;
+  --selection-emphasis-strength: 14%;
+}
+
+/* Claude's sidebar is a touch greyer than the chat and writes in a softer
+   ink. The derived fills are restated so they mix with that ink. */
+html.palette-claude:not(.has-theme-tint) .sidebar-glass {
+  background: var(--claude-sidebar);
+  --color-content: var(--claude-sidebar-ink);
+  --color-stroke: color-mix(in srgb, var(--color-content) 12%, transparent);
+  --color-selection-subtle: color-mix(in srgb, var(--color-content) 5%, transparent);
+  --color-selection: color-mix(in srgb, var(--color-content) 8%, transparent);
+  --color-selection-strong: color-mix(in srgb, var(--color-content) 9%, transparent);
+  --color-selection-hover: color-mix(in srgb, var(--color-content) 6%, transparent);
+  --color-selection-emphasis: color-mix(in srgb, var(--color-content) 14%, transparent);
+}
+
+html.palette-claude:not(.has-theme-tint) [data-composer-box],
+html.palette-claude:not(.has-theme-tint) .agent-chat-composer {
+  background: var(--claude-panel);
+}
+
+html.palette-claude:not(.has-user-accent)
+  .user-message-bubble:not([data-draft="true"]),
+html.palette-claude:not(.has-user-accent) .agent-chat-user-bubble {
+  background: var(--claude-user-bubble);
+  color: var(--color-content);
+}
+
+html.palette-claude .agent-markdown p,
+html.palette-claude .agent-markdown li {
+  color: var(--color-content);
+}
+
+/* Ember: warm obsidian in the dark and vellum in the light, after Paradev's
+   palette. Like Claude it sets the ground's lightness and the ink outright.
+   It also names its surface tiers (--palette-*): panel for the rails, card
+   for raised surfaces, active for a selected row, plus a hairline and a
+   muted ink. Only the Studio interface (studio.css) reads them, so Classic
+   and v2 draw Ember with their own surfaces. */
+html.palette-ember:not(.theme-light):not(.has-theme-tint) {
+  --surface-hue: 12;
+  --surface-saturation: 13.5%;
+  --background-lightness: 7.3%;
+  --color-content: #eae8e6;
+  --palette-panel: #1a1716;
+  --palette-card: #201e1c;
+  --palette-active: #252220;
+  --palette-border: #2a2827;
+  --palette-muted: #a8a5a3;
+}
+
+html.palette-ember:not(.theme-light) {
+  --color-on-accent: #151110;
+  --color-accent: hsl(17 69.9% 59.5%);
+  --link-color: hsl(18 72% 72%);
+  --palette-success: #00c950;
+  --palette-warning: #e5c07b;
+  --palette-danger: #cc4444;
+}
+
+html.theme-light.palette-ember:not(.has-theme-tint) {
+  --surface-hue: 36;
+  --surface-saturation: 33%;
+  --background-lightness: 97%;
+  --color-content: #1c1917;
+  --palette-panel: #f3efe9;
+  --palette-card: #ffffff;
+  --palette-active: #ebe6de;
+  --palette-border: #e5e0d8;
+  --palette-muted: #6f6a65;
+}
+
+html.theme-light.palette-ember {
+  --color-accent: hsl(15 57.3% 50.5%);
+  --link-color: hsl(16 52% 40%);
+  --palette-success: #2f8a4c;
+  --palette-warning: #a8741c;
+  --palette-danger: #b83c3c;
+}
+
+/* Blue/orange stays distinguishable for protanopia, deuteranopia and
+   tritanopia (same pairing as GitHub's colorblind themes). */
+html.diff-palette-colorblind {
+  --color-diff-add: #388bfd;
+  --color-diff-add-fg: #79c0ff;
+  --color-diff-del: #db6d28;
+  --color-diff-del-fg: #ffa657;
+}
+
+html.diff-palette-colorblind.theme-light {
+  --color-diff-add: #0969da;
+  --color-diff-add-fg: #0550ae;
+  --color-diff-del: #bc4c00;
+  --color-diff-del-fg: #953800;
+}
+
+/* Colorblind-safe hues with heavier tints and maximum-contrast text. */
+html.diff-palette-high-contrast {
+  --color-diff-add: #58a6ff;
+  --color-diff-add-fg: #cae8ff;
+  --color-diff-add-bg: color-mix(
+    in srgb,
+    var(--color-diff-add) 28%,
+    transparent
+  );
+  --color-diff-add-gutter: color-mix(
+    in srgb,
+    var(--color-diff-add) 45%,
+    transparent
+  );
+  --color-diff-del: #f0883e;
+  --color-diff-del-fg: #ffdfb6;
+  --color-diff-del-bg: color-mix(
+    in srgb,
+    var(--color-diff-del) 28%,
+    transparent
+  );
+  --color-diff-del-gutter: color-mix(
+    in srgb,
+    var(--color-diff-del) 45%,
+    transparent
+  );
+}
+
+html.diff-palette-high-contrast.theme-light {
+  --color-diff-add: #0550ae;
+  --color-diff-add-fg: #032563;
+  --color-diff-del: #953800;
+  --color-diff-del-fg: #471700;
+}
+
+html,
+body,
+#root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: var(--color-background-base);
+  color: var(--color-content);
+  overflow: hidden;
+  overscroll-behavior: none;
+  user-select: none;
+  transition: background-color var(--motion-feedback-duration)
+    var(--motion-ease-out);
+}
+

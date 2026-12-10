@@ -1,0 +1,40 @@
+.irgat-terminal {
+  box-sizing: border-box;
+  overflow: hidden;
+  /* Shell padding; full-screen TUIs use the alt buffer and drop to 0. */
+  padding: 8px 10px;
+}
+
+.irgat-terminal--alt-screen {
+  padding: 0;
+}
+
+.irgat-terminal--alt-screen .irgat-terminal-host,
+.irgat-terminal--alt-screen .xterm,
+.irgat-terminal--alt-screen .xterm-viewport,
+.irgat-terminal--alt-screen .xterm-scrollable-element {
+  width: 100%;
+  height: 100%;
+}
+
+.irgat-terminal--alt-screen .xterm .xterm-scrollable-element > .scrollbar {
+  display: none !important;
+}
+
+.irgat-terminal .xterm {
+  padding: 0;
+}
+
+.irgat-terminal .xterm-viewport {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.irgat-terminal .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+
+.irgat-terminal .xterm-screen {
+  user-select: text;
+}
+

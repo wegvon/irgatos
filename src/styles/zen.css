@@ -1,0 +1,552 @@
+/*
+ * Zen mode's activity phases: a run of related tool calls under the line the
+ * agent wrote to introduce it, on a rail, folding back to that line when the
+ * agent moves on.
+ */
+.zen-phase-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease;
+}
+
+.zen-phase-body[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.zen-phase-body > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/*
+ * Live phase: a short window so a long run does not push the turn off
+ * the screen. `overflow: auto` must override the hidden shorthand above —
+ * WebKit will not scroll if overflow-x stays hidden and only overflow-y
+ * flips to auto. The class stays on while the group is closed so settling
+ * a turn collapses from the window, not a flash of the full list.
+ */
+.zen-phase-body > .zen-phase-live {
+  max-height: min(17.5rem, 45vh);
+}
+
+.zen-phase-body[data-open="true"] > .zen-phase-live {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-width: none;
+}
+
+.zen-phase-body > .zen-phase-live::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * Soft edges like the Irgat transcript's, but only on a side with more to
+ * scroll to: a window resting at the top has nothing above it to fade into.
+ * The lengths are registered so an edge eases in and out instead of popping.
+ */
+@property --zen-phase-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --zen-phase-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.zen-phase-body[data-open="true"] > .zen-phase-live {
+  --zen-phase-mask: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--zen-phase-fade-top),
+    #000 calc(100% - var(--zen-phase-fade-bottom)),
+    transparent
+  );
+  -webkit-mask-image: var(--zen-phase-mask);
+  mask-image: var(--zen-phase-mask);
+  transition:
+    --zen-phase-fade-top 160ms ease-out,
+    --zen-phase-fade-bottom 160ms ease-out;
+}
+
+.zen-phase-live[data-fade-top="true"] {
+  --zen-phase-fade-top: 1.5rem;
+}
+
+.zen-phase-live[data-fade-bottom="true"] {
+  --zen-phase-fade-bottom: 2rem;
+}
+
+/*
+ * The rail: a spine down the group with a step branching off it on a curve,
+ * drawn on the step itself so it follows however tall that step turns out to
+ * be. The curve is a quarter circle, tangent to the spine at the top and to
+ * the row at the bottom, so nothing turns a hard corner.
+ */
+.zen-phase-step {
+  position: relative;
+  padding-left: 20px;
+  /*
+   * Opaque, not translucent: the curve leaves the spine on a tangent, so the
+   * two run along each other for a pixel or two. A translucent rail stacks
+   * there and lights up; the same colour painted twice does not.
+   */
+  --zen-rail: color-mix(
+    in srgb,
+    var(--color-content) 14%,
+    var(--color-background-base)
+  );
+}
+
+.zen-phase-step::before,
+.zen-phase-step::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+}
+
+/*
+ * A height, not top/bottom, so the spine can grow down past a step when the
+ * next one lands under it.
+ */
+.zen-phase-step::before {
+  top: 0;
+  height: 100%;
+  width: 1px;
+  background: var(--zen-rail);
+}
+
+/* The last step is where the spine leaves off, curve and all. */
+.zen-phase-step:last-child::before {
+  height: 7px;
+}
+
+.zen-phase-step::after {
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  border-left: 1px solid var(--zen-rail);
+  border-bottom: 1px solid var(--zen-rail);
+  border-bottom-left-radius: 8px;
+}
+
+/*
+ * The connector: a line dropping out of the chevron and curving into the first
+ * thing the fold holds, so opened work reads as hanging off that line rather
+ * than running on from the answer below it. Same geometry as the phase rail —
+ * 23px is the chevron's own centre (16px of row padding plus half a 14px
+ * icon), and the curve is a quarter circle tangent to both.
+ */
+.zen-fold-drop,
+.zen-fold-rail {
+  position: relative;
+  --zen-rail: color-mix(
+    in srgb,
+    var(--color-content) 14%,
+    var(--color-background-base)
+  );
+}
+
+/* Out of the chevron, down through the gap to the row below. */
+.zen-fold-drop::after {
+  content: "";
+  position: absolute;
+  left: 23px;
+  top: 22px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--zen-rail);
+}
+
+/* The spine, carried by every row so it follows however tall they turn out. */
+.zen-fold-rail::before {
+  content: "";
+  position: absolute;
+  left: 23px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--zen-rail);
+}
+
+/* The last row is where the spine ends, at its final branch. */
+.zen-fold-tail::before {
+  bottom: auto;
+  height: 7px;
+}
+
+/* Every row branches off the spine on the same curve as an activity step. */
+.zen-fold-rail::after {
+  content: "";
+  position: absolute;
+  left: 23px;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  border-left: 1px solid var(--zen-rail);
+  border-bottom: 1px solid var(--zen-rail);
+  border-bottom-left-radius: 8px;
+}
+
+/*
+ * Prose the fold holds is the agent talking while it works — process, not
+ * result. It stays readable at one notch quieter: muted ink, headings
+ * demoted to bold lines, and tighter spacing, so a mid-run note never poses
+ * as the answer it led to.
+ */
+.zen-fold-prose .agent-markdown > :not(:last-child) {
+  margin-block-end: 0.5rem;
+}
+
+.zen-fold-prose .agent-markdown p,
+.zen-fold-prose .agent-markdown li {
+  color: color-mix(in srgb, var(--color-content) 65%, transparent);
+}
+
+.zen-fold-prose .agent-markdown p strong,
+.zen-fold-prose .agent-markdown p em,
+.zen-fold-prose .agent-markdown p [data-streamdown="strong"],
+.zen-fold-prose .agent-markdown li strong,
+.zen-fold-prose .agent-markdown li em,
+.zen-fold-prose .agent-markdown li [data-streamdown="strong"] {
+  color: color-mix(in srgb, var(--color-content) 80%, transparent) !important;
+}
+
+/* A heading in a work note is a bold line, not a display size. */
+.zen-fold-prose .agent-markdown [data-streamdown="heading-1"],
+.zen-fold-prose .agent-markdown [data-streamdown="heading-2"],
+.zen-fold-prose .agent-markdown [data-streamdown="heading-3"],
+.zen-fold-prose .agent-markdown [data-streamdown="heading-4"],
+.zen-fold-prose .agent-markdown [data-streamdown="heading-5"],
+.zen-fold-prose .agent-markdown [data-streamdown="heading-6"] {
+  margin-top: 0.75rem;
+  margin-bottom: 0.25rem;
+  font-size: 14px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--color-content) 80%, transparent);
+}
+
+.zen-fold-prose .agent-markdown [data-streamdown="blockquote"],
+.zen-fold-prose .agent-markdown .markdown-code-shell {
+  margin-block: 0.5rem;
+}
+
+.zen-fold-prose .agent-markdown [data-streamdown="code-block"],
+.zen-fold-prose .agent-markdown [data-streamdown="table-wrapper"] {
+  border-color: color-mix(in srgb, var(--color-content) 8%, transparent);
+  background: color-mix(in srgb, var(--color-content) 4%, transparent);
+}
+
+.zen-fold-prose .agent-markdown [data-streamdown="table-header-cell"],
+.zen-fold-prose .agent-markdown [data-streamdown="table-cell"] {
+  color: color-mix(in srgb, var(--color-content) 65%, transparent);
+}
+
+.zen-fold-prose .agent-markdown [data-streamdown="horizontal-rule"] {
+  margin-block: 0.75rem;
+}
+
+.zen-fold-item[data-fold-state="closed"] {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.zen-fold-item[data-fold-state="open"] {
+  /* Match Grid's non-collapsing margins without participating in Grid sizing. */
+  display: flow-root;
+}
+
+/*
+ * Expanded rows stay in ordinary block flow so text rewraps naturally when a
+ * pane is resized. Grid exists only during the fold animation, then gets out
+ * of the layout again.
+ */
+.zen-fold-item[data-fold-state="opening"],
+.zen-fold-item[data-fold-state="closing"] {
+  display: grid;
+}
+
+.zen-fold-item[data-fold-state="opening"] {
+  animation: zen-fold-open 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zen-fold-item[data-fold-state="closing"] {
+  pointer-events: none;
+  user-select: none;
+  animation: zen-fold-close 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zen-fold-item:is([data-fold-state="opening"], [data-fold-state="closing"]) > *,
+.zen-fold-item[data-fold-state="closed"] > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes zen-fold-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+
+@keyframes zen-fold-close {
+  from {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+/*
+ * A live step arrives in beats over its --step-ms: its slot opens and pushes
+ * what is below down while the spine runs on past the step above into the
+ * gap and the branch curves off it. Only once the branch is drawn does the
+ * row rise into the room, revealed from the bottom up by a soft-edged mask. The next step in a burst
+ * waits for the last beat. The slot clips while it opens, so the row's rise
+ * never adds scrollable overflow to the pinned live window.
+ */
+@keyframes zen-step-open {
+  from {
+    grid-template-rows: 0fr;
+  }
+  to {
+    grid-template-rows: 1fr;
+  }
+}
+
+@keyframes zen-rail-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+/* A wipe from the top-left traces the quarter curve in order. */
+@keyframes zen-branch-draw {
+  from {
+    clip-path: inset(0 100% 100% 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+/*
+ * The mask is three times the row's height: clear on top, a soft ramp, then
+ * solid. Sliding it up from the clear third to the solid one sweeps the ramp
+ * over the row from its bottom edge to its top.
+ */
+@keyframes zen-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    -webkit-mask-position: 0 0;
+    mask-position: 0 0;
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    -webkit-mask-position: 0 100%;
+    mask-position: 0 100%;
+  }
+}
+
+/*
+ * The step above lengthening its spine once it is no longer the last, at its
+ * own pace: steps next to each other in a burst are paced alike.
+ */
+.zen-phase-step[data-live]::before {
+  transition: height calc(var(--step-ms, 320ms) * 0.3) ease-in;
+}
+
+/*
+ * A step queued behind others is out of the layout until its turn, and the
+ * step above keeps the short spine of a last step until then too, so no rail
+ * hangs into a gap that is not there yet.
+ */
+.zen-phase-step[data-waiting] {
+  display: none;
+}
+
+.zen-phase-step:has(+ .zen-phase-step[data-waiting])::before {
+  height: 7px;
+}
+
+.zen-phase-step[data-entering] {
+  display: grid;
+  overflow: clip;
+  animation: zen-step-open calc(var(--step-ms) * 0.4)
+    cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zen-phase-step[data-entering]:is(
+    :last-child,
+    :has(+ .zen-phase-step[data-waiting])
+  )::before {
+  transform-origin: top;
+  animation: zen-rail-grow calc(var(--step-ms) * 0.15) ease-in-out
+    calc(var(--step-ms) * 0.15) both;
+}
+
+.zen-phase-step[data-entering]::after {
+  animation: zen-branch-draw calc(var(--step-ms) * 0.2) ease-out
+    calc(var(--step-ms) * 0.3) both;
+}
+
+.zen-phase-step[data-entering] > * {
+  min-height: 0;
+  -webkit-mask-image: linear-gradient(to top, #000 33.3%, transparent 66.7%);
+  mask-image: linear-gradient(to top, #000 33.3%, transparent 66.7%);
+  -webkit-mask-size: 100% 300%;
+  mask-size: 100% 300%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: zen-step-in calc(var(--step-ms) * 0.5)
+    cubic-bezier(0.16, 1, 0.3, 1) calc(var(--step-ms) * 0.5) both;
+}
+
+/*
+ * A streamed word fading in as it is shown (wordFade.tsx).
+ * Opacity only: a word that moved would jostle the line it is set on. The
+ * fade plays as a word's span is added, and words already on screen keep
+ * theirs while the reply is coming in. The spans come off once the fade
+ * ends, so a finished reply hidden and shown again never replays. One still
+ * fading when its tab hides would replay every word on return, since showing
+ * a `display: none` subtree restarts its animations, so the transcript marks
+ * the words already shown as settled before that first paint.
+ */
+@keyframes word-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Unpaced replies set the timing from the stream's cadence (AgentMarkdown). */
+.agent-markdown.word-fading [data-word-fade]:not([data-word-settled]) {
+  animation: word-fade-in var(--word-fade-ms, 320ms)
+    var(--word-fade-ease, ease-out) both;
+}
+
+@keyframes zen-thinking-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.irgat-details-panel[data-open="false"] {
+  display: none;
+}
+
+/* A Irgat's activity rolls through one clipped line without moving the chat. */
+.irgat-work-ticker {
+  height: 24px;
+  overflow: hidden;
+}
+
+.irgat-work-ticker-track {
+  display: flex;
+  flex-direction: column;
+}
+
+.irgat-work-ticker-row {
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.irgat-work-ticker-track[data-moving="true"] {
+  animation: irgat-work-tick 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes irgat-work-tick {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .irgat-work-ticker-track[data-moving="true"] {
+    animation: none;
+    transform: translateY(-24px);
+  }
+}
+
+/* The thinking line breathes while reasoning streams in. */
+.zen-thinking-pulse {
+  animation: zen-thinking-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes zen-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The dashed ring on a running tool turns slowly, so the line reads as live. */
+.zen-tool-spin {
+  animation: zen-spin 3.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-markdown.word-fading [data-word-fade],
+  .zen-phase-step[data-entering],
+  .zen-phase-step[data-entering]::before,
+  .zen-phase-step[data-entering]::after,
+  .zen-tool-spin,
+  .zen-thinking-pulse {
+    animation: none;
+  }
+
+  .zen-phase-step[data-live]::before,
+  .zen-phase-body {
+    transition: none;
+  }
+
+  /*
+   * No fade means no animationend to settle on, so the arriving step drops
+   * straight into its settled layout.
+   */
+  .zen-phase-step[data-entering] {
+    display: block;
+    overflow: visible;
+  }
+
+  .zen-phase-step[data-entering] > * {
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: none;
+  }
+
+  .zen-fold-item[data-fold-state="opening"] {
+    display: flow-root;
+    animation: none;
+  }
+
+  .zen-fold-item[data-fold-state="closing"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    animation: none;
+  }
+}
+
