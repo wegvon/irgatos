@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the browser-access backend (`web_access.rs`) into focused submodules (HTTP serving, engine views, actions, Tailscale probing, tests) with no behavior change.
+
 ## [2.2.0] - 2026-12-10
 
 ### Changed
