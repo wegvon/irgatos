@@ -4,9 +4,10 @@ import { forgetBrowserSession } from "../../browser/model/browserAgent";
 import { forgetAgentContext } from "../../irgats/model/irgatFiles";
 import { forgetDirectMessagesSession } from "../../irgats/model/irgatDirectMessages";
 import { forgetIrgatRotation } from "../../irgats/model/irgatRotation";
+import { removeIrgatSessionScope } from "../../irgats/model/irgatScope";
 import { forgetOutsideActionsSession } from "../../irgats/model/outsideActions";
 import { forgetMacToolsHint } from "../../macTools/model/macTools";
-import { forgetMailHint } from "../../mail/model/mail";
+import { forgetMailHint, removeSessionMailAccess } from "../../mail/model/mail";
 import { forgetSecretsHint } from "../../secrets/model/secrets";
 import { forgetSemanticSearchHint } from "../../settings/model/semanticSearch";
 
@@ -26,6 +27,9 @@ export function releaseSessionState(sessionId: string): void {
   forgetDirectMessagesSession(sessionId);
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
+  // Stored grants: a deleted chat's Irgat scope and mail access.
+  void removeIrgatSessionScope(sessionId).catch(() => undefined);
+  void removeSessionMailAccess(sessionId).catch(() => undefined);
   void invoke("control_release_session", { sessionId }).catch(() => undefined);
   void forgetSessionEpoch(sessionId).catch(() => undefined);
 }

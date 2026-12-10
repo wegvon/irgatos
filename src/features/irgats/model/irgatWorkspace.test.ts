@@ -4,11 +4,13 @@ import { newSession } from "../../sessions/model/session";
 import { leafIds, newTab, splitPane } from "../../workspace/model/layout";
 import { planWorkspaceTabClose } from "../../workspace/model/workspaceTabGroups";
 import {
+  archiveIrgatChildSession,
   createIrgat,
   findIrgat,
   saveIrgatName,
   saveIrgatSessionId,
 } from "./irgat";
+import { setSessionArchived } from "../../sessions/data/sessionStore";
 import { planAgentContext, recordAgentContext } from "./irgatFiles";
 import { loadIrgatRotation, saveIrgatRotation } from "./irgatRotation";
 import {
@@ -17,7 +19,13 @@ import {
   createIrgatChildSession,
   deleteIrgatChildSession,
   resetIrgatSession,
+  revealArchivedIrgatChildSession,
 } from "./irgatWorkspace";
+
+vi.mock("../../sessions/data/sessionStore", async (original) => ({
+  ...(await original<typeof import("../../sessions/data/sessionStore")>()),
+  setSessionArchived: vi.fn(async () => undefined),
+}));
 
 beforeEach(() => {
   const stored = new Map<string, string>();
@@ -26,7 +34,10 @@ beforeEach(() => {
     setItem: (key: string, value: string) => stored.set(key, value),
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.mocked(setSessionArchived).mockClear();
+});
 
 const chat = (id: string, cwd = "/project") => ({
   ...newSession("codex", cwd),
@@ -426,4 +437,20 @@ it("creates independent child chats sharing the parent Irgat and persistent sett
   expect(irgatForSession(child.id)).toBeUndefined();
   expect(findIrgat(irgatId)?.childSessionIds).toEqual([fresh.id, sibling.id]);
   expect(findIrgat(irgatId)?.sessionId).toBe(parent.id);
+});
+
+it("brings an archived child back onto the rail, and nothing else", () => {
+  const parent = chat("parent");
+  const irgatId = irgatFor(parent.cwd, parent.id);
+  const child = createIrgatChildSession(irgatId, parent);
+  expect(revealArchivedIrgatChildSession(child.id)).toBe(false);
+  expect(revealArchivedIrgatChildSession(parent.id)).toBe(false);
+  expect(revealArchivedIrgatChildSession("unrelated")).toBe(false);
+  expect(setSessionArchived).not.toHaveBeenCalled();
+  archiveIrgatChildSession(irgatId, child.id);
+  expect(findIrgat(irgatId)?.archivedChildSessionIds).toEqual([child.id]);
+  expect(revealArchivedIrgatChildSession(child.id)).toBe(true);
+  expect(findIrgat(irgatId)?.childSessionIds).toEqual([child.id]);
+  expect(findIrgat(irgatId)?.archivedChildSessionIds).toBeUndefined();
+  expect(setSessionArchived).toHaveBeenCalledWith(child.id, false);
 });

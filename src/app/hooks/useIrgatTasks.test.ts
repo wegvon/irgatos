@@ -59,6 +59,12 @@ vi.mock("../../features/irgats/model/memoryBear", async (original) => ({
   recallForIrgatTurn: recall,
 }));
 
+const { reveal } = vi.hoisted(() => ({ reveal: vi.fn((_id: string) => true) }));
+vi.mock("../../features/irgats/model/irgatWorkspace", async (original) => ({
+  ...(await original<object>()),
+  revealArchivedIrgatChildSession: reveal,
+}));
+
 const { dutyListeners } = vi.hoisted(() => ({
   dutyListeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
@@ -185,6 +191,8 @@ it("stays quiet when the run has nothing to report, and does not wake again in t
   expect(host.run).toHaveBeenCalledTimes(1);
   expect(host.post).not.toHaveBeenCalled();
   expect(ingest).not.toHaveBeenCalled();
+  // A quiet check leaves an archived chat where it is.
+  expect(reveal).not.toHaveBeenCalled();
 });
 
 it("never wakes a paused Irgat or one mid-turn", async () => {
@@ -225,6 +233,10 @@ it("hands a task that keeps waking without progress to the user instead of loopi
   expect(host.run).not.toHaveBeenCalled();
   expect(stored[0].lastNote).toContain("VM still booting");
   expect(host.post.mock.calls[0][2]).toContain("waiting on you");
+  expect(reveal).toHaveBeenCalledWith("irgat");
+  expect(reveal.mock.invocationCallOrder[0]).toBeLessThan(
+    host.post.mock.invocationCallOrder[0],
+  );
 });
 
 it("checks for due wake-ups on every native duty tick, even when timers are throttled", async () => {
@@ -278,6 +290,14 @@ it("relays wake-up approvals and posts reports to sourceSessionId, never the Irg
   expect(host.askApproval.mock.calls[0][0]).toBe("child-chat");
   await vi.waitFor(() => expect(host.post).toHaveBeenCalled(), { timeout: 5_000 });
   expect(host.post.mock.calls[0][0]).toBe("child-chat");
+  // An archived source chat comes back on the rail before the approval and the report.
+  expect(reveal.mock.calls.map(([id]) => id)).toEqual(["child-chat", "child-chat"]);
+  expect(reveal.mock.invocationCallOrder[0]).toBeLessThan(
+    host.askApproval.mock.invocationCallOrder[0],
+  );
+  expect(reveal.mock.invocationCallOrder[1]).toBeLessThan(
+    host.post.mock.invocationCallOrder[0],
+  );
   // Posted to the chat, but remembered in the task's own conversation.
   expect(ingest).toHaveBeenCalledWith(
     expect.objectContaining({ sessionId: "task:t1" }),

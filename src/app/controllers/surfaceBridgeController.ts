@@ -88,6 +88,8 @@ import {
   irgatSpawnedSessions,
   recordIrgatSpawnedSession,
 } from "../../features/irgats/model/irgatSpawnedSessions";
+import { getComposerDraft } from "../../features/sessions/model/draftCache";
+import { leafIds, type WorkspaceTab } from "../../features/workspace/model/layout";
 import { groupIrgatTurns } from "../../features/sessions/model/transcriptActivity";
 import { projectAccessBlock } from "../../features/irgats/model/irgatProjectAccess";
 import { recordIrgatCard } from "../../features/irgats/model/irgatCards";
@@ -142,6 +144,7 @@ import {
   type Session,
   HARNESSES,
   newSession,
+  sessionNeedsInput,
   sessionWorkCwd,
 } from "../../features/sessions/model/session";
 import {
@@ -156,6 +159,7 @@ import { completionGateStatus } from "../../features/sessions/model/completionGa
 import { operatorEnabledInThread } from "../../features/sessions/model/operatorCommand";
 import {
   findIrgat,
+  irgatState,
   isIrgatSession,
   listIrgats,
   irgatForSession,
@@ -189,6 +193,7 @@ import {
   createIrgatChildSession,
   deleteIrgatChildSession,
   ensureIrgatSession,
+  revealArchivedIrgatChildSession,
 } from "../../features/irgats/model/irgatWorkspace";
 import { NOTES_CHANGED_EVENT, upsertNote } from "../../features/notes";
 import {
@@ -281,6 +286,41 @@ export type WebAccessContext = {
   onUsageLimitResume: (sessionId: string) => unknown;
   onResumeInterrupted: (sessionId: string) => unknown;
 };
+
+/**
+ * Whether a delegated thread's one turn ended with nothing for the user: done,
+ * idle, nothing queued or waiting on them, and no message from a person.
+ */
+export function delegatedThreadSettledQuietly(
+  session: Session | undefined,
+  outcome: ControlOutcome,
+): boolean {
+  return (
+    outcome.status === "completed" &&
+    !!session &&
+    !session.busy &&
+    // Checked directly: the helpers below skip these once a worktree is gone.
+    !session.pendingQuestion &&
+    !session.usageLimit &&
+    irgatState(session).status === "idle" &&
+    !sessionNeedsInput(session) &&
+    !session.queuedMessages?.length &&
+    // A draft, or text in its composer, means the user is writing there.
+    !sessionDraftBlock(session) &&
+    !getComposerDraft(session.id)?.trim() &&
+    session.blocks.every(
+      (block) =>
+        (block.role !== "user" || !!block.fromIrgat) &&
+        (!!block.approval?.decided ||
+          (!block.irgatProjectAccess && !block.irgatProposal)),
+    )
+  );
+}
+
+/** How long after its turn a quiet busy-fallback thread leaves the rail. */
+export const DELEGATED_THREAD_ARCHIVE_MS = 1_000;
+/** One pending archive check per thread; a later settle replaces it. */
+const delegatedArchiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function buildWebAccessDeps(ctx: WebAccessContext): WebAccessDeps {
   const {
@@ -561,7 +601,25 @@ export type ControlRequestContext = AgentRequestContext & {
   removeSessionRef: RefObject<RemoveSession>;
   launchQuickSessionRef: RefObject<LaunchQuickSession>;
   flushHarnessEvents: () => void;
+  /** What the window shows, so a thread the user has open is never archived. */
+  screen?: ScreenRefs;
 };
+
+type ScreenRefs = {
+  tabsRef: RefObject<WorkspaceTab[]>;
+  irgatViewIdRef: RefObject<string | null>;
+  shownIrgatSessionIdRef: RefObject<string | undefined>;
+};
+
+/** Whether the user has this chat open: in any tab, or the Irgat view. */
+export function sessionOnScreen(sessionId: string, screen?: ScreenRefs): boolean {
+  if (!screen) return false;
+  return (
+    screen.irgatViewIdRef.current === sessionId ||
+    screen.shownIrgatSessionIdRef.current === sessionId ||
+    screen.tabsRef.current.some((tab) => leafIds(tab.layout).includes(sessionId))
+  );
+}
 
 /** Answers one `control` or `app` namespace request. */
 export async function handleControlRequest(
@@ -585,6 +643,7 @@ export async function handleControlRequest(
     removeSessionRef,
     launchQuickSessionRef,
     flushHarnessEvents,
+    screen,
   } = ctx;
   if (payload.namespace === "control") {
     return orchestrator.handle(
@@ -1183,6 +1242,9 @@ export async function handleControlRequest(
           !!topic ||
           !!main.busy ||
           !!main.queuedMessages?.length;
+        // A busy-fallback thread, unlike a topic the sender asked for, leaves
+        // the rail once its one turn ends with nothing for the user.
+        const autoBusyThread = ownThread && !thread.newThread && !topic;
         let current = main;
         if (ownThread) {
           const child = createIrgatChildSession(
@@ -1210,7 +1272,7 @@ export async function handleControlRequest(
           }
           current = child;
         }
-        const onSettled = monitorCompletion(
+        const report = monitorCompletion(
           notifyIrgatId,
           current.id,
           requestId,
@@ -1218,6 +1280,35 @@ export async function handleControlRequest(
           message,
           name,
         );
+        const delegated = current;
+        const onSettled = autoBusyThread
+          ? Object.assign(
+              (outcome: ControlOutcome) => {
+                report(outcome);
+                clearTimeout(delegatedArchiveTimers.get(delegated.id));
+                // The ref catches up with the turn's end on the next render.
+                delegatedArchiveTimers.set(
+                  delegated.id,
+                  setTimeout(() => {
+                    delegatedArchiveTimers.delete(delegated.id);
+                    const settled = sessionsRef.current.find(
+                      (session) => session.id === delegated.id,
+                    );
+                    if (
+                      !delegatedThreadSettledQuietly(settled, outcome) ||
+                      sessionOnScreen(delegated.id, screen)
+                    )
+                      return;
+                    // The app's own archive: tabs, history, store, then roster.
+                    void removeSessionRef
+                      .current(delegated.id, "archive", true, "cli")
+                      .catch(() => false);
+                  }, DELEGATED_THREAD_ARCHIVE_MS),
+                );
+              },
+              { accept: report.accept, discard: report.discard },
+            )
+          : report;
         let accepted = false;
         try {
           accepted = await submitWithSettlement({
@@ -1332,6 +1423,8 @@ export async function handleControlRequest(
         );
         setSessions(sessionsRef.current);
         persistSession(updated);
+        // A permission card must never wait unseen in an archived chat.
+        revealArchivedIrgatChildSession(sessionId);
       },
       proposeIrgat: (sessionId, irgatId, proposal) => {
         const session = sessionsRef.current.find(
@@ -1347,6 +1440,8 @@ export async function handleControlRequest(
         );
         setSessions(sessionsRef.current);
         persistSession(updated);
+        // A permission card must never wait unseen in an archived chat.
+        revealArchivedIrgatChildSession(sessionId);
       },
       bindStartedSession: async (sessionId, irgatId) => {
         const irgat = findIrgat(irgatId);

@@ -3241,6 +3241,7 @@ function Workspace({
       removeSessionRef,
       launchQuickSessionRef,
       flushHarnessEvents,
+      screen: { tabsRef, irgatViewIdRef, shownIrgatSessionIdRef },
     },
   });
 

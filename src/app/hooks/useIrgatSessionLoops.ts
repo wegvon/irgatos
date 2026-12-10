@@ -20,6 +20,7 @@ import {
   irgatIntroductionPrompt,
   irgatsToIntroduce,
 } from "../../features/irgats/model/irgatIntroduction";
+import { revealArchivedIrgatChildSession } from "../../features/irgats/model/irgatWorkspace";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../../features/irgats/model/longTurn";
 import { steerSessionTurn } from "../../features/local-engine/model/localEngineRouting";
 import { canSteerHarness } from "../../integrations/harness";
@@ -64,6 +65,8 @@ export function useIrgatSessionCompletions({
         removingSessionIds.current.has(irgatId)
       )
         return;
+      // Its completion turn and badges must show on the rail, not in the archive.
+      if (current()) revealArchivedIrgatChildSession(irgatId);
       setSessions((previous) => {
         const latest = current();
         return latest

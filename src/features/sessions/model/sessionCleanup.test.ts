@@ -36,3 +36,12 @@ it("forgets every per-session hint, receipt and Rust grant of a deleted session"
   expect(invoke).toHaveBeenCalledWith("control_release_session", { sessionId: "gone" });
   expect(invoke).toHaveBeenCalledWith("harness_forget_session", { sessionId: "gone" });
 });
+
+it("drops a deleted session's stored Irgat scope and mail access", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  releaseSessionState("gone");
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("irgat_scope_remove_session", { sessionId: "gone" }),
+  );
+  expect(invoke).toHaveBeenCalledWith("mail_remove_session_access", { sessionId: "gone" });
+});

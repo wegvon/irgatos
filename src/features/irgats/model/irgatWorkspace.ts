@@ -14,11 +14,13 @@ import {
   irgatForSession,
   resolveIrgatChoice,
   saveIrgatSessionId,
+  unarchiveIrgatChildSession,
   updateIrgat,
   type Irgat,
 } from "./irgat";
 import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
+import { setSessionArchived } from "../../sessions/data/sessionStore";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
 
@@ -230,6 +232,20 @@ export function syncIrgatChildRemoval(
   updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
+}
+
+/**
+ * Brings an archived child chat back onto the rail when something lands in
+ * it that the user should see (a report, approval or completion turn).
+ * Returns whether it was archived.
+ */
+export function revealArchivedIrgatChildSession(sessionId: string): boolean {
+  const irgat = irgatForSession(sessionId);
+  if (!irgat || !irgat.archivedChildSessionIds?.includes(sessionId))
+    return false;
+  unarchiveIrgatChildSession(irgat.id, sessionId);
+  void setSessionArchived(sessionId, false).catch(() => undefined);
+  return true;
 }
 
 /** Reset only the Irgat's chat, keeping its identity, habits and memory. */

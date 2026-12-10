@@ -10,7 +10,10 @@ import {
 } from "../../features/irgats/model/irgat";
 import { irgatCardsOf } from "../../features/irgats/model/irgatCards";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
-import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
+import {
+  irgatWorkspaceCwd,
+  revealArchivedIrgatChildSession,
+} from "../../features/irgats/model/irgatWorkspace";
 import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import {
   clearHabitRun,
@@ -159,6 +162,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       const look = irgatLook(latestRecord);
       const source = runSource(claim.task);
       if (claim.escalated) {
+        revealArchivedIrgatChildSession(targetSessionId);
         host.post(
           targetSessionId,
           source,
@@ -195,7 +199,15 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
         });
         const wake = taskWakePrompt(look, files, claim.task, claim.reason, now);
         const prompt = `/operator ${recall ? `${wake}\n\n${recall}` : wake}`;
-        outcome = await watchRun(host, targetSessionId, source, run.id, () => host.run(run.id, prompt));
+        // An approval asked in an archived chat would sit there unseen.
+        const relay: IrgatHabitHost = {
+          ...host,
+          askApproval: (...args) => {
+            revealArchivedIrgatChildSession(targetSessionId);
+            return host.askApproval(...args);
+          },
+        };
+        outcome = await watchRun(relay, targetSessionId, source, run.id, () => host.run(run.id, prompt));
       } catch (error) {
         outcome = {
           status: "failed",
@@ -213,6 +225,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       clearHabitRun(run.id);
       const report = outcome.status === "completed" ? habitReport(reply) : undefined;
       if (report) {
+        revealArchivedIrgatChildSession(targetSessionId);
         host.post(targetSessionId, source, report, look.name, artifacts, cards);
         void ingestIrgatTurn({
           irgatId,
