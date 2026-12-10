@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the Rust notes backend (`notes.rs`) into smaller submodules under `notes/` (assets, store, markdown, agent actions, tests); behavior and saved data are unchanged.
+
 ## [2.1.0] - 2026-12-10
 
 ### Added
