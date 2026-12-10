@@ -23,9 +23,9 @@ const MAX_PROJECTS: usize = 200;
 
 pub const NO_PROJECT_ACCESS: &str =
     "You do not have access to that project. Use app projects.list and projects.requestAccess.";
-pub const NO_FEED_ACCESS: &str = "This Irgat does not have Feed access.";
+pub const NO_FEED_ACCESS: &str = "This Irgat does not have Feed access. The user can turn on Feed under App access in its Settings, or make it the Feed's collector.";
 pub const NO_TOOLS_ACCESS: &str =
-    "This Irgat does not have access to the server and account tools. Ask the user to allow tools in its Settings, or hand the job to Asistan.";
+    "This Irgat does not have access to the server and account tools. The user can turn on Server and account tools under App access in its Settings, or hand the job to Asistan.";
 
 /// What one session may reach, as it is enforced now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +51,9 @@ pub struct IrgatScopePolicy {
     pub projects: Vec<String>,
     pub allow_tools: bool,
     pub allow_feed: bool,
+    /// The chats it owns as of the last sync. Resolved from here too, so a
+    /// session entry that was evicted or never written still fails closed.
+    pub session_ids: Vec<String>,
 }
 
 /// One Irgat as the page syncs it: its policy and the sessions it owns now.
@@ -190,26 +193,54 @@ impl Store {
     /// chat that started it, with its Irgat's current policy on top.
     fn resolve(&self, session_id: &str) -> Option<SessionIrgatScope> {
         let id = owning_session(session_id.trim());
-        let entry = self.sessions.get(id).or_else(|| {
-            // `app-<parent>-<request>`: the longest parent that matches, so a
-            // parent id that contains dashes is never cut short.
-            id.strip_prefix("app-").and_then(|rest| {
-                self.sessions
-                    .iter()
-                    .filter(|(parent, _)| {
-                        rest.len() > parent.len()
-                            && rest.starts_with(parent.as_str())
-                            && rest[parent.len()..].starts_with('-')
-                    })
-                    .max_by_key(|(parent, _)| parent.len())
-                    .map(|(_, scope)| scope)
+        if let Some(scope) = self.sessions.get(id) {
+            return Some(self.current(scope.clone()));
+        }
+        if let Some(scope) = self.owned_by_roster(id) {
+            return Some(scope);
+        }
+        // `app-<parent>-<request>`: the longest parent that matches, so a
+        // parent id that contains dashes is never cut short.
+        let rest = id.strip_prefix("app-")?;
+        let parents = self.sessions.keys().chain(
+            self.irgats
+                .values()
+                .flat_map(|policy| policy.session_ids.iter()),
+        );
+        let parent = parents
+            .filter(|parent| {
+                rest.len() > parent.len()
+                    && rest.starts_with(parent.as_str())
+                    && rest[parent.len()..].starts_with('-')
             })
-        })?;
-        let scope = entry.clone();
-        Some(match self.irgats.get(&scope.irgat_id) {
+            .max_by_key(|parent| parent.len())?;
+        match self.sessions.get(parent.as_str()) {
+            Some(scope) => Some(self.current(scope.clone())),
+            None => self.owned_by_roster(parent),
+        }
+    }
+
+    /// A stored scope with its Irgat's current policy on top.
+    fn current(&self, scope: SessionIrgatScope) -> SessionIrgatScope {
+        match self.irgats.get(&scope.irgat_id) {
             Some(policy) => scope.with_policy(policy),
             None => scope,
-        })
+        }
+    }
+
+    /// The scope of a chat the last sync listed under an Irgat.
+    fn owned_by_roster(&self, id: &str) -> Option<SessionIrgatScope> {
+        let (irgat_id, policy) = self
+            .irgats
+            .iter()
+            .find(|(_, policy)| policy.session_ids.iter().any(|owned| owned == id))?;
+        Some(
+            SessionIrgatScope {
+                irgat_id: irgat_id.clone(),
+                ..Default::default()
+            }
+            .with_policy(policy),
+        )
     }
 
     fn set_session(&mut self, session_id: &str, scope: SessionIrgatScope, now: u64) {
@@ -240,16 +271,22 @@ impl Store {
             if irgat_id.is_empty() || irgat_id.len() > MAX_ID_CHARS {
                 continue;
             }
+            let session_ids: Vec<String> = entry
+                .session_ids
+                .iter()
+                .map(|session| session.trim().to_string())
+                .filter(|session| !session.is_empty() && session.len() <= MAX_ID_CHARS)
+                .collect();
             let policy = IrgatScopePolicy {
                 is_chief: entry.is_chief,
                 projects: entry.projects,
                 allow_tools: entry.allow_tools,
                 allow_feed: entry.allow_feed,
+                session_ids: session_ids.clone(),
             }
             .normalized();
             owned.extend(
-                entry
-                    .session_ids
+                session_ids
                     .into_iter()
                     .map(|session| (session, irgat_id.clone())),
             );
@@ -274,7 +311,8 @@ impl Store {
         self.sessions.remove(session_id.trim()).is_some()
     }
 
-    /// Past the cap the sessions bound longest ago go.
+    /// Past the cap the sessions bound longest ago go; never a chat the
+    /// roster owns, which resolves from its Irgat's policy in any case.
     fn evict(&mut self) {
         if self.sessions.len() <= MAX_SESSIONS {
             return;
@@ -282,10 +320,11 @@ impl Store {
         let mut by_age: Vec<(u64, String)> = self
             .sessions
             .iter()
+            .filter(|(id, _)| self.owned_by_roster(id).is_none())
             .map(|(id, scope)| (scope.updated_at_ms, id.clone()))
             .collect();
         by_age.sort();
-        let excess = self.sessions.len() - MAX_SESSIONS;
+        let excess = (self.sessions.len() - MAX_SESSIONS).min(by_age.len());
         for (_, id) in by_age.into_iter().take(excess) {
             self.sessions.remove(&id);
         }
@@ -494,12 +533,42 @@ mod tests {
     }
 
     #[test]
+    fn a_roster_chat_without_an_entry_still_fails_closed() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], 1);
+        // Lost to eviction or never written: the roster still knows it.
+        store.sessions.clear();
+        assert_eq!(store.resolve("s1").unwrap().projects, vec!["/code/a"]);
+        assert_eq!(store.resolve("app-s1-req").unwrap().irgat_id, "a");
+        for n in 0..MAX_SESSIONS + 5 {
+            store.set_session(
+                &format!("run-{n:05}"),
+                SessionIrgatScope {
+                    irgat_id: "a".into(),
+                    ..Default::default()
+                },
+                10 + n as u64,
+            );
+        }
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], u64::MAX);
+        assert!(store.sessions.contains_key("s1"));
+    }
+
+    #[test]
     fn remove_forgets_a_session() {
         let mut store = Store::default();
         store.sync(vec![entry("a", &[], &["s1"])], 1);
+        let run = SessionIrgatScope {
+            irgat_id: "a".into(),
+            ..Default::default()
+        };
+        store.set_session("habit-run", run, 2);
+        assert!(store.remove_session("habit-run"));
+        assert!(!store.remove_session("habit-run"));
+        assert!(store.resolve("habit-run").is_none());
+        // A chat the roster owns stays scoped through its Irgat.
         assert!(store.remove_session("s1"));
-        assert!(!store.remove_session("s1"));
-        assert!(store.resolve("s1").is_none());
+        assert!(store.resolve("s1").is_some());
     }
 
     #[test]

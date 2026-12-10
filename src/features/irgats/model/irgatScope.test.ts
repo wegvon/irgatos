@@ -69,3 +69,39 @@ it("keeps a habit run inside its Irgat's projects", () => {
   expect(readOnlyStepDecision(step("read", ["/w/secret/a.ts"]), undefined, scope)).toBe("deny");
   expect(readOnlyStepDecision(step("read", ["/w/secret/a.ts"]), undefined, { ...scope, isChief: true })).toBe("allow");
 });
+
+const shell = (command: string): Block => ({
+  id: "s",
+  role: "tool",
+  text: command,
+  tool: { title: command, kind: "execute" },
+  approval: { requestId: 2 },
+});
+
+it("reads the paths a shell step names", () => {
+  const scope = { assignedProjects: ["/w/web"] };
+  expect(habitStepDecision(shell("bash -lc 'cat ~/.ssh/config'"), scope)).toBe("ask");
+  expect(habitStepDecision(shell("cat /w/secret/.env"), scope)).toBe("ask");
+  expect(habitStepDecision(shell("grep -r token /w/web/src"), scope)).toBe("allow");
+  expect(habitStepDecision(shell("/usr/bin/git status && ls /tmp/x"), scope)).toBe("allow");
+  expect(
+    habitStepDecision(shell("/Applications/Irgatos.app/Contents/MacOS/irgat app kanban.list --json '{}'"), scope),
+  ).toBe("allow");
+  expect(habitStepDecision(shell("curl https://example.com/a/b"), scope)).toBe("allow");
+  expect(ruleDecision({ execute: "allow" }, shell("cat ~/.ssh/config"), scope)).toBe("ask");
+  expect(ruleDecision({ execute: "allow" }, shell("cat ~/.ssh/config"), { ...scope, isChief: true })).toBe("allow");
+});
+
+it("compares remote project roots as written, like Rust", () => {
+  expect(withinProjects("host:/srv/site/app", ["host:/srv/site/"])).toBe(true);
+  expect(withinProjects("remote://env/home/me/app", ["remote://env/home/me/app"])).toBe(true);
+  expect(withinProjects("host:/srv/sitex", ["host:/srv/site"])).toBe(false);
+  expect(withinProjects("/srv/site", ["host:/srv/site"])).toBe(false);
+});
+
+it("lets the user grant tools and Feed to a project Irgat", () => {
+  expect(irgatScopeOf({ id: "web", projects: ["/w/web"], allowTools: true, allowFeed: true }, undefined))
+    .toMatchObject({ allowTools: true, allowFeed: true });
+  expect(irgatScopeOf({ id: "ops", projects: [], allowTools: false }, undefined))
+    .toMatchObject({ allowTools: false, allowFeed: false });
+});
