@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Internal: split the 1,780-line `mac_tools.rs` into `catalog`, `access`, `approvals`, `run`, `process`, `servers` and `tests` submodules under `mac_tools/`; no behavior change.
+
 ## [2.6.0] - 2026-12-10
 
 ### Changed
