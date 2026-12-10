@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the Rust Ideas backend (`src-tauri/src/ideas.rs`, 2,848 lines) into submodules under `src-tauri/src/ideas/` (search, validation, storage, agent actions, tests). No behavior change; saved ideas are unchanged.
+
 ## [2.2.0] - 2026-12-10
 
 ### Changed
