@@ -24,16 +24,16 @@ export async function loadTokenUsageSessions(
   );
   return summaries.map((summary, index) => {
     const row = rows[index];
-    const blocks =
-      row.status === "fulfilled" && Array.isArray(row.value?.blocks)
-        ? row.value.blocks
-        : [];
-    return {
+    const base = {
       id: summary.id,
       title: summary.title,
       cwd: summary.cwd,
       model: summary.model,
-      blocks,
     };
+    if (row.status === "rejected")
+      return { ...base, blocks: [], unreadable: true };
+    // A missing row or one without turns simply has no token data.
+    const blocks = Array.isArray(row.value?.blocks) ? row.value.blocks : [];
+    return { ...base, blocks };
   });
 }

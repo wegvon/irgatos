@@ -306,5 +306,5 @@ it("shows token usage right below the system health card", async () => {
   expect(container.textContent).toContain("Fix login");
   expect(
     container.querySelector('[data-testid="token-total"]')?.textContent,
-  ).toBe("2.0K");
+  ).toBe("2K");
 });

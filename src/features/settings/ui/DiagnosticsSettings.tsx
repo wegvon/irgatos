@@ -184,7 +184,10 @@ export function DiagnosticsSettings() {
         loading={loading}
         onRefresh={refresh}
       />
-      <TokenUsageCard refreshKey={diagnostics} />
+      {/* Reads once per finished diagnostics load, even a failed one. */}
+      <TokenUsageCard
+        refreshKey={loading ? undefined : (diagnostics ?? error)}
+      />
       <div className="flex flex-wrap items-center gap-2 pb-5">
         <SecondaryButton onClick={copy} disabled={!diagnostics}>
           <Copy className="size-3.5" />

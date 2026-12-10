@@ -3,8 +3,8 @@ import {
   loadTokenUsageSessions,
   TOKEN_USAGE_CHATS,
 } from "../../quotas/data/tokenUsageSource";
+import { formatTokens } from "../../sessions/model/contextUsage";
 import {
-  formatTokens,
   summarizeTokenUsage,
   type TokenUsageSummary,
 } from "../../quotas/model/tokenUsageSummary";
@@ -50,13 +50,15 @@ const plural = (count: number, word: string) =>
 
 /**
  * Which chats and projects used the most tokens, from the newest chats'
- * provider-reported turns. Reloads whenever `refreshKey` changes.
+ * provider-reported turns. Reads once `refreshKey` is set and again whenever
+ * it changes; an undefined key (still loading) holds the last result.
  */
-export function TokenUsageCard({ refreshKey }: { refreshKey?: unknown }) {
+export function TokenUsageCard({ refreshKey }: { refreshKey: unknown }) {
   const [summary, setSummary] = useState<TokenUsageSummary | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (refreshKey === undefined) return;
     let live = true;
     void loadTokenUsageSessions().then(
       (sessions) => {
@@ -91,6 +93,9 @@ export function TokenUsageCard({ refreshKey }: { refreshKey?: unknown }) {
       ) : !totals ? (
         <p className="rounded-xl border border-content/10 bg-content/3 px-4 py-3 text-[12.5px] text-content/55">
           No token data yet
+          {summary.unreadable > 0
+            ? ` · ${plural(summary.unreadable, "chat")} could not be read`
+            : ""}
         </p>
       ) : (
         <>
@@ -111,12 +116,18 @@ export function TokenUsageCard({ refreshKey }: { refreshKey?: unknown }) {
               className="pt-1 text-[12px] text-content/55 tabular-nums"
             >
               Sent {formatTokens(totals.input)} · Reused from memory{" "}
-              {formatTokens(totals.cacheRead + totals.cacheWrite)} · Written{" "}
+              {formatTokens(totals.cacheRead)} · Saved to memory{" "}
+              {formatTokens(totals.cacheWrite)} · Written{" "}
               {formatTokens(totals.output)}
             </p>
             {summary.untracked > 0 ? (
               <p className="pt-1 text-[12px] text-content/40">
                 {plural(summary.untracked, "chat")}: no token data yet
+              </p>
+            ) : null}
+            {summary.unreadable > 0 ? (
+              <p className="pt-1 text-[12px] text-amber-400">
+                {plural(summary.unreadable, "chat")} could not be read
               </p>
             ) : null}
           </div>

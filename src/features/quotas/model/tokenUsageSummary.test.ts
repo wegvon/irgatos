@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatTokens,
   projectName,
   sessionTokens,
   summarizeTokenUsage,
@@ -96,6 +95,7 @@ describe("summarizeTokenUsage", () => {
     expect(summary).toEqual({
       tracked: 0,
       untracked: 1,
+      unreadable: 0,
       totals: null,
       topSessions: [],
       projects: [],
@@ -103,12 +103,16 @@ describe("summarizeTokenUsage", () => {
   });
 });
 
-it("names projects and formats counts", () => {
+it("names projects", () => {
   expect(projectName("/Users/me/code/app")).toBe("app");
   expect(projectName("")).toBe("No project");
-  expect(formatTokens(950)).toBe("950");
-  expect(formatTokens(1_250)).toBe("1.3K");
-  expect(formatTokens(12_300)).toBe("12K");
-  expect(formatTokens(4_560_000)).toBe("4.6M");
-  expect(formatTokens(2_000_000_000)).toBe("2.0B");
+});
+
+it("counts unreadable chats apart from chats without data", () => {
+  const summary = summarizeTokenUsage([
+    { ...chat("a", "/x", []), unreadable: true },
+    chat("b", "/x", []),
+    chat("c", "/x", [{ outputTokens: 3 }]),
+  ]);
+  expect(summary).toMatchObject({ tracked: 1, untracked: 1, unreadable: 1 });
 });

@@ -54,7 +54,7 @@ afterEach(() => {
 
 const render = async () => {
   await act(async () => {
-    root.render(createElement(TokenUsageCard));
+    root.render(createElement(TokenUsageCard, { refreshKey: 1 }));
   });
 };
 const turn = (turnMetrics: unknown) => ({
@@ -87,15 +87,16 @@ it("shows totals, the biggest chats and projects, highest first", async () => {
     container.querySelector(`[data-testid="${id}"]`)?.textContent;
   expect(text("token-total")).toBe("26K");
   expect(text("token-split")).toBe(
-    "Sent 1.5K · Reused from memory 4.0K · Written 20K",
+    "Sent 1.5K · Reused from memory 4K · Saved to memory 0 · Written 20K",
   );
-  expect(container.textContent).toContain("1 chat: no token data yet");
+  expect(container.textContent).toContain("1 chat could not be read");
+  expect(container.textContent).not.toContain("no token data yet");
   const rows = [...container.querySelectorAll("li")].map(
     (li) => li.textContent,
   );
   expect(rows).toEqual([
     "Chat bbeta · opus20K",
-    "Chat aalpha · opus5.0K",
+    "Chat aalpha · opus5K",
     "Chat calpha · opus500",
     "beta1 chat20K",
     "alpha2 chats5.5K",
@@ -108,4 +109,12 @@ it("reports a failed read", async () => {
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
     "Couldn't read token usage: store locked",
   );
+});
+
+it("waits for a refresh key before reading", async () => {
+  await act(async () => {
+    root.render(createElement(TokenUsageCard, { refreshKey: undefined }));
+  });
+  expect(invoke).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Reading chats…");
 });

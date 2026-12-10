@@ -19,6 +19,8 @@ export type TokenSessionInput = {
   cwd: string;
   model: string;
   blocks: readonly { role?: unknown; turnMetrics?: unknown }[];
+  /** The stored chat could not be read, so its tokens are unknown. */
+  unreadable?: boolean;
 };
 
 export type SessionTokens = {
@@ -38,8 +40,10 @@ export type ProjectTokens = {
 export type TokenUsageSummary = {
   /** Chats with token data. */
   tracked: number;
-  /** Chats looked at that have no token data yet. */
+  /** Chats read that have no token data yet. */
   untracked: number;
+  /** Chats that could not be read at all. */
+  unreadable: number;
   /** Null when no chat has token data. */
   totals: TokenCounts | null;
   topSessions: SessionTokens[];
@@ -114,7 +118,12 @@ export function summarizeTokenUsage(
   const tracked: SessionTokens[] = [];
   const totals = empty();
   const projects = new Map<string, ProjectTokens>();
+  let unreadable = 0;
   for (const session of sessions) {
+    if (session.unreadable) {
+      unreadable += 1;
+      continue;
+    }
     const tokens = sessionTokens(session.blocks);
     if (!tokens) continue;
     const project = projectName(session.cwd);
@@ -133,20 +142,12 @@ export function summarizeTokenUsage(
   }
   return {
     tracked: tracked.length,
-    untracked: sessions.length - tracked.length,
+    untracked: sessions.length - unreadable - tracked.length,
+    unreadable,
     totals: tracked.length ? totals : null,
     topSessions: tracked
       .sort((a, b) => b.tokens.total - a.tokens.total)
       .slice(0, TOP),
     projects: [...projects.values()].sort((a, b) => b.total - a.total),
   };
-}
-
-/** 950 → "950", 12_300 → "12.3K", 4_560_000 → "4.6M". */
-export function formatTokens(value: number): string {
-  if (value < 1_000) return String(Math.round(value));
-  if (value < 1_000_000)
-    return `${(value / 1_000).toFixed(value < 10_000 ? 1 : 0)}K`;
-  if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  return `${(value / 1_000_000_000).toFixed(1)}B`;
 }
