@@ -17,6 +17,8 @@ import {
   createIrgatChildSession,
   deleteIrgatChildSession,
   ensureIrgatSession,
+  resetIrgatSession,
+  syncIrgatChildRemoval,
 } from "./irgatWorkspace";
 
 beforeEach(() => {
@@ -172,5 +174,50 @@ describe("archived child chats", () => {
     expect(await deleteIrgatChildSession(id, "a", async () => true)).toBe(true);
     expect(findIrgat(id)?.archivedChildSessionIds).toBeUndefined();
     expect(irgatForSession("a")).toBeUndefined();
+  });
+});
+
+describe("roster stays in step with the store", () => {
+  it("drops or archives a child chat removed from anywhere, never the main chat", () => {
+    const id = irgatWithMain();
+    updateIrgat(id, (irgat) => ({ ...irgat, childSessionIds: ["a", "b"] }));
+    syncIrgatChildRemoval("a", "archive");
+    expect(findIrgat(id)).toMatchObject({
+      childSessionIds: ["b"],
+      archivedChildSessionIds: ["a"],
+    });
+    syncIrgatChildRemoval("a", "delete");
+    syncIrgatChildRemoval("b", "delete");
+    expect(findIrgat(id)?.childSessionIds).toEqual([]);
+    expect(findIrgat(id)?.archivedChildSessionIds).toBeUndefined();
+    syncIrgatChildRemoval("main", "delete");
+    syncIrgatChildRemoval("main", "archive");
+    expect(findIrgat(id)?.sessionId).toBe("main");
+  });
+
+  it("keeps a chat reset after opening it from the archive under its Irgat", async () => {
+    const id = irgatWithMain();
+    updateIrgat(id, (irgat) => ({ ...irgat, childSessionIds: ["a"] }));
+    archiveIrgatChildSession(id, "a");
+    const archived = { ...newSession("claude", "/home"), id: "a" };
+    const fresh = await resetIrgatSession(archived, {
+      stop: async () => undefined,
+      remove: async () => {},
+      replace: () => {},
+    });
+    expect(findIrgat(id)?.archivedChildSessionIds).toEqual([fresh.id]);
+    expect(irgatForSession(fresh.id)?.id).toBe(id);
+  });
+
+  it("numbers a new chat past archived ones, so no title repeats", () => {
+    const id = irgatWithMain();
+    updateIrgat(id, (irgat) => ({
+      ...irgat,
+      childSessionIds: ["a"],
+      archivedChildSessionIds: ["b"],
+    }));
+    const titles: Record<string, string> = { a: "Chat 1", b: "Chat 2" };
+    const child = createIrgatChildSession(id, main(), (sessionId) => titles[sessionId]);
+    expect(child.title).toBe("Chat 3");
   });
 });

@@ -451,6 +451,7 @@ import { updateSessionState } from "../model/sessionState";
 import {
   createIrgatChildSession,
   resetIrgatSession,
+  syncIrgatChildRemoval,
 } from "../../features/irgats/model/irgatWorkspace";
 import {
   githubWorkItemThread,
@@ -3088,6 +3089,8 @@ export async function removeHistorySession(
     });
     const removed = await remover.remove(sessionId);
     if (removed) forgetConversations([sessionId]);
+    // An Irgat's child chat leaves (or moves within) its rail list too.
+    if (removed) syncIrgatChildRemoval(sessionId, mode);
     if (removed && deleteWorktreePath && seed) {
       try {
         await onRemoveWorktree(seed.cwd, deleteWorktreePath, false);
