@@ -11,26 +11,8 @@ import { localEngineTransport } from "../features/local-engine/model/localEngine
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
-  handleBrowserAgentRequest,
   noteBrowserShown,
 } from "../features/browser/model/browserAgent";
-import {
-  currentBrowserTabs,
-  subscribeBrowserTabs,
-} from "../features/browser/model/browserTabs";
-import { noteBrowserAgentActing } from "../features/browser/model/browserTakeover";
-import {
-  browserAction,
-  listenBrowserAgentActing,
-  listenBrowserAgentRequests,
-  replyBrowserAgent,
-  setBrowserAgentHold,
-  setBrowserAgentView,
-} from "../platform/tauri/browser";
-import {
-  resumeIrgatUsageLimit,
-  switchIrgatUsageLimitAccount,
-} from "../features/irgats/model/irgatUsageLimit";
 import {
   enqueueIrgatSessionCompletion,
   IrgatSessionCompletionBatches,
@@ -38,6 +20,14 @@ import {
 import {
   remoteAgentSessionProject,
 } from "../features/connections/model/remoteAgentSessions";
+import { useBrowserPanel } from "./hooks/useBrowserPanel";
+import { useIrgatLaunchCards } from "./hooks/useIrgatLaunchCards";
+import { useUsageLimitControls } from "./hooks/useUsageLimitControls";
+import type { IrgatSpawnedSession } from "../features/sessions/model/session";
+import {
+  useWindowCloseHandler,
+  useWindowFocusSync,
+} from "./hooks/useWindowLifecycle";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
@@ -70,7 +60,6 @@ import {
 } from "../features/orchestration/ui/OrchestrationActions";
 import { createPortal, flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   startTransition,
@@ -99,20 +88,11 @@ import {
 } from "../features/irgats/ui/IrgatOverview";
 import { IrgatActivityPanel } from "../features/irgats/ui/IrgatActivityPanel";
 import {
-  launchedSessionState,
-  irgatLaunchesAcrossChats,
   irgatSpawnedSessions,
-  type LaunchedSessionState,
-  type LaunchedSessionView,
 } from "../features/irgats/model/irgatSpawnedSessions";
 import {
   publishCardSessions,
-  publishRemoteCardSessions,
 } from "../features/irgats/model/irgatCards";
-import {
-  remoteLaunchedState,
-  useRemoteAgentSessionStates,
-} from "../features/connections/model/remoteAgentSessionStates";
 import {
   resolveIrgatActivity,
   type IrgatActivitySelection,
@@ -132,7 +112,6 @@ import {
   checkWorktreeRemoval,
   type Worktree,
 } from "../features/source-control/model/worktrees";
-import { OPEN_BROWSER_URL_EVENT } from "../features/source-control/model/worktreeEnv";
 import { UsageFooter } from "./shell/UsageFooter";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
@@ -380,8 +359,6 @@ import {
 } from "../features/sessions/model/draftCache";
 import {
   DEFAULT_PROVIDER_ACCOUNT_ID,
-  providerAccountExists,
-  supportsProviderAccounts,
   type ProviderAccountProvider,
 } from "../features/providers/model/providerAccounts";
 import {
@@ -402,7 +379,6 @@ import {
   type QueuedMessage,
   type RuntimeMode,
   type Session,
-  type UsageLimit,
   type WorkspaceMode,
 } from "../features/sessions/model/session";
 
@@ -412,29 +388,12 @@ import {
   queuedMessageForSubmit,
 } from "../features/sessions/model/messageQueue";
 import {
-  USAGE_LIMIT_RESUME_GRACE_MS,
-  resumeUsageLimitedSession,
-  usageLimitResumeDue,
-} from "../features/sessions/model/usageLimit";
-import {
-  dismissSessionInterruption,
-  planSessionResume,
   sessionInterruption,
 } from "../features/sessions/model/sessionInterruption";
 import {
-  getAllRateLimits,
-  subscribeRateLimits,
-} from "../features/providers/model/rateLimitsCache";
-import {
-  holdAccountId,
   usageLimitRegistry,
 } from "../features/quotas/model/usageLimitStore";
 import { useUsageLimitSnapshot } from "../features/quotas/hooks/useUsageLimitHold";
-import {
-  fetchClaudeRateLimits,
-  fetchCodexRateLimits,
-} from "../features/providers/model/rateLimitsFetch";
-import { exhaustedWindowResetAt } from "../features/providers/model/rateLimits";
 import {
   discardDraftSessionRecord,
   deleteSession,
@@ -480,7 +439,6 @@ import {
   loadNotificationsEnabled,
   announceSessionFinished,
   primeNotificationPermission,
-  setWindowFocused,
 } from "../features/notifications/model/notifications";
 import { useInputNotifications } from "../features/notifications/hooks/useInputNotifications";
 import { useTerminalAgentNotifications } from "../features/terminal/hooks/useTerminalAgentNotifications";
@@ -743,7 +701,6 @@ import type { LinkedSessionUpdate } from "../features/inbox/model/linkedSessionU
 import { markLinkedSessionUpdateSeen } from "../features/inbox/model/linkedSessionSeen";
 import { inboxTrackerDescription } from "../features/inbox/model/inboxContext";
 import {
-  loadCloseToTray,
   loadAutosave,
   loadLocalEngineMode,
   loadCollapsedProjectRailMode,
@@ -770,7 +727,6 @@ import {
   summaryFromSession,
 } from "../features/sessions/data/sessionHistory";
 import {
-  CONTINUE_PROMPT,
   wasTurnInterrupted,
 } from "../features/sessions/model/inFlight";
 import {
@@ -802,22 +758,15 @@ import {
 } from "../features/freechat/model/freeChat";
 import {
   bindResumedSessions,
-  closeBusyWindow,
-  closeCurrentWindow,
   confirmReload,
-  hasInFlightSessions,
-  hideCurrentWindow,
   isAppQuitting,
-  persistLiveTranscripts,
   persistQuitState,
   reapWindowRuntime,
-  setQuitWorkspace,
   type ResumedWorkspace,
 } from "./model/appLifecycle";
 import {
   type SubmitOptions,
   type Submit,
-  sessionProviderHold,
   setsEqual,
   providerSignInRequestKey,
   sameSettings,
@@ -1217,91 +1166,14 @@ function Workspace({
   const [searchViewOpen, setSearchViewOpen] = useState(false);
   const [searchViewFocusToken, setSearchViewFocusToken] = useState(0);
   const [inboxViewOpen, setInboxViewOpen] = useState(false);
-  // Mounted on first open so the page survives hiding the panel.
-  const [browserMounted, setBrowserMounted] = useState(false);
-  const [browserHost] = useState(() => {
-    const host = document.createElement("div");
-    host.className = "contents";
-    return host;
-  });
-  const [browserOpen, setBrowserOpen] = useState(false);
-  const onToggleBrowser = useCallback(() => {
-    setBrowserMounted(true);
-    setBrowserOpen((open) => !open);
-  }, []);
-  const [browserRequest, setBrowserRequest] = useState<{
-    url: string;
-    token: number;
-  }>();
-  useEffect(() => {
-    const onOpenUrl = (event: Event) => {
-      const url = (event as CustomEvent<unknown>).detail;
-      if (typeof url !== "string" || !url) return;
-      setBrowserMounted(true);
-      setBrowserOpen(true);
-      setBrowserRequest((previous) => ({
-        url,
-        token: (previous?.token ?? 0) + 1,
-      }));
-    };
-    window.addEventListener(OPEN_BROWSER_URL_EVENT, onOpenUrl);
-    return () => window.removeEventListener(OPEN_BROWSER_URL_EVENT, onOpenUrl);
-  }, []);
-  // Agents' browser.* actions that the Browser panel owns arrive here; page
-  // work runs natively on the active tab, which Rust learns from the tabs.
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    const host = {
-      show: () => {
-        setBrowserMounted(true);
-        setBrowserOpen(true);
-      },
-      openUrl: (url: string) =>
-        window.dispatchEvent(
-          new CustomEvent<string>(OPEN_BROWSER_URL_EVENT, { detail: url }),
-        ),
-      navigate: (tabId: string, url: string) =>
-        browserAction(tabId, { navigate: url }),
-    };
-    void listenBrowserAgentRequests((request) => {
-      void handleBrowserAgentRequest(request.action, request.input, host).then(
-        (result) => replyBrowserAgent(request.id, { result }),
-        (reason: unknown) =>
-          replyBrowserAgent(request.id, {
-            error: reason instanceof Error ? reason.message : String(reason),
-          }),
-      );
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
-    // A reload starts with the Browser handed back, so the bar and the
-    // native hold always agree.
-    void setBrowserAgentHold(false).catch(() => undefined);
-    let unlistenActing: (() => void) | undefined;
-    void listenBrowserAgentActing((notice) =>
-      noteBrowserAgentActing(notice.sessionId, notice.action),
-    ).then((stop) => {
-      if (disposed) stop();
-      else unlistenActing = stop;
-    });
-    let agentView = "";
-    const syncView = () => {
-      const { activeId } = currentBrowserTabs();
-      if (!activeId || activeId === agentView) return;
-      agentView = activeId;
-      void setBrowserAgentView(activeId).catch(() => undefined);
-    };
-    syncView();
-    const stopTabs = subscribeBrowserTabs(syncView);
-    return () => {
-      disposed = true;
-      unlisten?.();
-      unlistenActing?.();
-      stopTabs();
-    };
-  }, []);
+  const {
+    browserMounted,
+    browserHost,
+    browserOpen,
+    setBrowserOpen,
+    onToggleBrowser,
+    browserRequest,
+  } = useBrowserPanel();
   const [linkedWorkItemPanels, setLinkedWorkItemPanels] = useState<
     ReadonlyMap<string, LinkedWorkItemPanelState>
   >(() => new Map());
@@ -1498,8 +1370,6 @@ function Workspace({
   const queueDispatchingRef = useRef(new Set<string>());
   const [queueDispatchVersion, setQueueDispatchVersion] = useState(0);
   const usageLimitSnapshot = useUsageLimitSnapshot();
-  const usageResumingRef = useRef(new Set<string>());
-  const usageResetLookups = useRef(new WeakSet<UsageLimit>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const dirtyFilesRef = useRef(dirtyFiles);
@@ -2507,54 +2377,25 @@ function Workspace({
   const [inboxResurfaceHeight, setInboxResurfaceHeight] = useState(0);
   const [harnessUpdateHeight, setHarnessUpdateHeight] = useState(0);
 
-  useEffect(() => {
-    syncDockBadge(sessions);
-  }, [sessions]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void getCurrentWindow()
-      .onFocusChanged(({ payload: focused }) => {
-        setWindowFocused(focused);
-        if (focused) {
-          flushForegroundHarnessEvents();
-          syncDockBadge(sessionsRef.current);
-          if (
-            document.activeElement === document.body &&
-            !projectTerminalFocusedRef.current &&
-            !searchViewOpenRef.current &&
-            !inboxViewOpenRef.current &&
-            !notesViewOpenRef.current &&
-            !automationsViewOpenRef.current &&
-            !kanbanViewOpenRef.current &&
-            !fleetViewOpenRef.current &&
-            !mailViewOpenRef.current &&
-            !ideasViewOpenRef.current &&
-            !feedViewOpenRef.current &&
-            !settingsOpenRef.current
-          ) {
-            setComposerFocused(true);
-            setComposerFocusToken((token) => token + 1);
-          }
-        }
-      })
-      .then((fn) => {
-        unlisten = fn;
-      });
-    return () => {
-      unlisten?.();
-    };
-  }, [flushForegroundHarnessEvents]);
-
-  useEffect(() => {
-    const onVisible = () => {
-      // Flush on hiding too: WebKit can suspend a pending animation frame,
-      // leaving the last output stranded until another event or activation.
-      flushHarnessEvents();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [flushHarnessEvents]);
+  useWindowFocusSync({
+    sessions,
+    sessionsRef,
+    flushHarnessEvents,
+    flushForegroundHarnessEvents,
+    projectTerminalFocusedRef,
+    searchViewOpenRef,
+    inboxViewOpenRef,
+    notesViewOpenRef,
+    automationsViewOpenRef,
+    kanbanViewOpenRef,
+    fleetViewOpenRef,
+    mailViewOpenRef,
+    ideasViewOpenRef,
+    feedViewOpenRef,
+    settingsOpenRef,
+    setComposerFocused,
+    setComposerFocusToken,
+  });
 
   useLayoutEffect(() => {
     // Catch up only the newly visible panes before paint. Other streams keep
@@ -2580,67 +2421,17 @@ function Workspace({
     flushForegroundHarnessEvents,
   ]);
 
-  useEffect(() => {
-    let unlistenClose: (() => void) | undefined;
-    const releaseQuit = setQuitWorkspace(
-      () => sessionsRef.current,
-      () => tabsRef.current,
-      () => activeTabIdRef.current,
-      () => projectCwdRef.current,
-      () => projectTerminalsRef.current,
-      readProjectReturnMemory,
-      flushHarnessEvents,
-      () => lastDockSideRef.current,
-      keepWorkspaceTab,
-    );
-    void getCurrentWindow()
-      .onCloseRequested(async (event) => {
-        // Listening here makes close our job. Letting the default path run
-        // calls JS `window.destroy`, which Tauri denies without a permission.
-        event.preventDefault();
-        if (
-          IS_MAC &&
-          (await invoke<boolean>("irgat_chat_keep_alive").catch(() => false))
-        ) {
-          flushHarnessEvents();
-          void persistLiveTranscripts(sessionsRef.current);
-          void hideCurrentWindow();
-          return;
-        }
-        const toTray = loadCloseToTray();
-        if (hasInFlightSessions(sessionsRef.current)) {
-          flushHarnessEvents();
-          if (!toTray && !IS_MAC) {
-            void closeBusyWindow();
-            return;
-          }
-          // Not `persistQuitState`: that marks the live turns interrupted.
-          void persistLiveTranscripts(sessionsRef.current);
-          void hideCurrentWindow();
-          return;
-        }
-        void persistQuitState(
-          sessionsRef.current,
-          tabsRef.current,
-          activeTabIdRef.current,
-          projectCwdRef.current,
-          readProjectReturnMemory(),
-          "unload",
-          projectTerminalsRef.current,
-          lastDockSideRef.current ?? undefined,
-          keepWorkspaceTab,
-        ).finally(() => {
-          void (toTray ? hideCurrentWindow() : closeCurrentWindow());
-        });
-      })
-      .then((fn) => {
-        unlistenClose = fn;
-      });
-    return () => {
-      releaseQuit();
-      unlistenClose?.();
-    };
-  }, [flushHarnessEvents, keepWorkspaceTab, readProjectReturnMemory]);
+  useWindowCloseHandler({
+    sessionsRef,
+    tabsRef,
+    activeTabIdRef,
+    projectCwdRef,
+    projectTerminalsRef,
+    lastDockSideRef,
+    readProjectReturnMemory,
+    flushHarnessEvents,
+    keepWorkspaceTab,
+  });
 
   const refreshHistory = useCallback(async (cwd: string) => {
     if (!cwd || cwd === "~") return;
@@ -6601,268 +6392,15 @@ function Workspace({
     [onSubmit],
   );
 
-  const onUsageLimitDismiss = useCallback((sessionId: string) => {
-    setSessions((prev) =>
-      prev.map((session) =>
-        session.id === sessionId && session.usageLimit
-          ? { ...session, usageLimit: undefined }
-          : session,
-      ),
-    );
-  }, []);
-
-  const onUsageLimitResumeAtReset = useCallback(
-    (sessionId: string, enabled: boolean) => {
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId && session.usageLimit
-            ? {
-                ...session,
-                usageLimit: { ...session.usageLimit, resumeAtReset: enabled },
-              }
-            : session,
-        ),
-      );
-    },
-    [],
-  );
-
-  const onUsageLimitResume = useCallback(
-    (sessionId: string) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (!session?.usageLimit || session.busy) return;
-      usageLimitRegistry.release(
-        session.harness,
-        holdAccountId(session.harness, session.providerAccountId, session.cwd),
-      );
-      if (isIrgatSession(sessionId)) {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId ? resumeIrgatUsageLimit(entry) : entry,
-          ),
-        );
-        return;
-      }
-      // Held prompts are the work to resume: send them rather than Continue.
-      if (session.queuedMessages?.length) {
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId ? resumeUsageLimitedSession(entry) : entry,
-          ),
-        );
-        return;
-      }
-      onUsageLimitDismiss(sessionId);
-      onSubmit(sessionId, CONTINUE_PROMPT);
-    },
-    [onSubmit, onUsageLimitDismiss],
-  );
-
-  // Every usage limit a session runs into holds its provider for all of them.
-  const heldUsageLimits = useRef(new WeakSet<UsageLimit>());
-  useEffect(() => {
-    const armed = new Set<string>();
-    for (const session of sessions) {
-      const limit = session.usageLimit;
-      if (!limit || heldUsageLimits.current.has(limit)) continue;
-      heldUsageLimits.current.add(limit);
-      const hold = usageLimitRegistry.hold({
-        harness: session.harness,
-        accountId: holdAccountId(
-          session.harness,
-          session.providerAccountId,
-          session.cwd,
-        ),
-        resetAt: limit.resetsAt,
-        source: "session",
-        sessionId: session.id,
-      });
-      // Unattended or queued work fires on its own once the window resets.
-      if (
-        hold &&
-        limit.resumeAtReset == null &&
-        !session.ephemeral &&
-        (session.automationId || session.queuedMessages?.length)
-      )
-        armed.add(session.id);
-    }
-    if (!armed.size) return;
-    setSessions((prev) =>
-      prev.map((entry) => {
-        const limit = entry.usageLimit;
-        if (!armed.has(entry.id) || !limit || limit.resumeAtReset != null)
-          return entry;
-        const resetsAt =
-          limit.resetsAt ??
-          usageLimitRegistry.get(
-            entry.harness,
-            holdAccountId(entry.harness, entry.providerAccountId, entry.cwd),
-          )?.resetAt;
-        return {
-          ...entry,
-          usageLimit: {
-            ...limit,
-            resumeAtReset: true,
-            ...(resetsAt != null ? { resetsAt } : {}),
-          },
-        };
-      }),
-    );
-  }, [sessions]);
-
-  // An exhausted usage meter holds its provider too, with the exact reset.
-  useEffect(() => {
-    const sync = () => usageLimitRegistry.syncQuota(getAllRateLimits());
-    sync();
-    return subscribeRateLimits(sync);
-  }, []);
-
-  const onResumeInterrupted = useCallback(
-    (sessionId: string) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (!session || session.busy) return;
-      const plan = planSessionResume(session, isLiveHarness(session.harness));
-      if (!plan) return;
-      if (plan.releaseQueue) {
-        // Like Resume queue: the paused follow-ups go once this turn ends.
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? {
-                  ...entry,
-                  queueStatus: "resuming",
-                  queuedMessages: entry.queuedMessages?.map((message) => ({
-                    ...message,
-                    error: undefined,
-                  })),
-                }
-              : entry,
-          ),
-        );
-      }
-      onSubmit(
-        sessionId,
-        plan.prompt,
-        plan.attachments,
-        plan.context ? { resumeContext: plan.context } : undefined,
-      );
-    },
-    [onSubmit],
-  );
-
-  const onDismissInterrupted = useCallback((sessionId: string) => {
-    setSessions((prev) =>
-      prev.map((session) =>
-        session.id === sessionId ? dismissSessionInterruption(session) : session,
-      ),
-    );
-  }, []);
-
-  const onRunQueueAnyway = useCallback((sessionId: string) => {
-    setSessions((prev) =>
-      prev.map((session) => {
-        if (session.id !== sessionId) return session;
-        const hold = sessionProviderHold(session);
-        return hold ? { ...session, queueHoldOverride: hold.since } : session;
-      }),
-    );
-  }, []);
-
-  const onUsageLimitAccountChange = useCallback(
-    (sessionId: string, accountId: string) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (
-        !session ||
-        !isIrgatSession(sessionId) ||
-        !supportsProviderAccounts(session.harness) ||
-        !providerAccountExists(session.harness, accountId)
-      )
-        return;
-      setSessions((prev) =>
-        prev.map((entry) =>
-          entry.id === sessionId
-            ? switchIrgatUsageLimitAccount(entry, accountId)
-            : entry,
-        ),
-      );
-    },
-    [],
-  );
-
-  const [usageLimitTick, setUsageLimitTick] = useState(0);
-  useEffect(() => {
-    const now = Date.now();
-    const resuming = usageResumingRef.current;
-    const timers: number[] = [];
-    const scheduled = new Set<string>();
-    let nextCheck = Number.POSITIVE_INFINITY;
-    for (const session of sessions) {
-      const limit = session.usageLimit;
-      if (!limit?.resumeAtReset || limit.resetsAt == null) continue;
-      if (!usageLimitResumeDue(session, now)) {
-        nextCheck = Math.min(
-          nextCheck,
-          limit.resetsAt + USAGE_LIMIT_RESUME_GRACE_MS - now,
-        );
-        continue;
-      }
-      if (resuming.has(session.id)) continue;
-      resuming.add(session.id);
-      scheduled.add(session.id);
-      timers.push(
-        window.setTimeout(() => {
-          resuming.delete(session.id);
-          const latest = sessionsRef.current.find(
-            (entry) => entry.id === session.id,
-          );
-          if (latest && usageLimitResumeDue(latest, Date.now())) {
-            onUsageLimitResume(session.id);
-          }
-        }, 0),
-      );
-    }
-    if (Number.isFinite(nextCheck)) {
-      // Re-check every minute at most: timers drift while the machine sleeps.
-      timers.push(
-        window.setTimeout(
-          () => setUsageLimitTick((tick) => tick + 1),
-          Math.max(1_000, Math.min(nextCheck, 60_000)),
-        ),
-      );
-    }
-    return () => {
-      for (const timer of timers) window.clearTimeout(timer);
-      for (const id of scheduled) resuming.delete(id);
-    };
-  }, [onUsageLimitResume, sessions, usageLimitTick]);
-
-  // The stream does not always say when the limit resets; ask the provider.
-  useEffect(() => {
-    for (const session of sessions) {
-      const limit = session.usageLimit;
-      if (!limit || limit.resetsAt != null) continue;
-      if (usageResetLookups.current.has(limit)) continue;
-      const fetchLimits =
-        session.harness === "claude"
-          ? fetchClaudeRateLimits
-          : session.harness === "codex"
-            ? fetchCodexRateLimits
-            : undefined;
-      if (!fetchLimits) continue;
-      usageResetLookups.current.add(limit);
-      void fetchLimits(session.providerAccountId).then((limits) => {
-        const resetsAt = exhaustedWindowResetAt(limits);
-        if (resetsAt == null) return;
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === session.id && entry.usageLimit === limit
-              ? { ...entry, usageLimit: { ...limit, resetsAt } }
-              : entry,
-          ),
-        );
-      });
-    }
-  }, [sessions]);
+  const {
+    onUsageLimitDismiss,
+    onUsageLimitResumeAtReset,
+    onUsageLimitResume,
+    onResumeInterrupted,
+    onDismissInterrupted,
+    onRunQueueAnyway,
+    onUsageLimitAccountChange,
+  } = useUsageLimitControls({ sessions, sessionsRef, setSessions, onSubmit });
 
   const openSessionBeside = useCallback(
     (sourceId: string, session: Session, cwd: string, focusComposer = false) => {
@@ -9770,56 +9308,13 @@ function Workspace({
       editedPaths: irgatEditedPaths,
     },
   );
-  // The Irgat's other chats launch sessions too; its list shows them all.
-  // A chat that is not open is read once from the store.
-  const irgatChatIds = irgatViewIrgat ? allIrgatSessionIds(irgatViewIrgat) : [];
-  const [savedIrgatChats, setSavedIrgatChats] = useState<
-    ReadonlyMap<string, readonly Block[]>
-  >(() => new Map());
-  const unloadedIrgatChatsKey = JSON.stringify(
-    irgatChatIds.filter(
-      (id) =>
-        !savedIrgatChats.has(id) &&
-        !sessions.some((session) => session.id === id),
-    ),
+  const irgatLaunchesRef = useRef<IrgatSpawnedSession[]>([]);
+  const { irgatLaunches, irgatLaunchedSessions } = useIrgatLaunchCards(
+    irgatViewIrgat,
+    irgatViewSession,
+    sessions,
+    irgatLaunchesRef,
   );
-  useEffect(() => {
-    const ids: string[] = JSON.parse(unloadedIrgatChatsKey);
-    if (ids.length === 0) return;
-    let current = true;
-    void Promise.all(ids.map((id) => getSession(id).catch(() => null))).then(
-      (stored) => {
-        if (!current) return;
-        setSavedIrgatChats((previous) => {
-          const next = new Map(previous);
-          stored.forEach((session, index) =>
-            next.set(ids[index], session?.blocks ?? []),
-          );
-          return next;
-        });
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [unloadedIrgatChatsKey]);
-  // Receipts are parsed once per block, so this is cheap to redo; the list
-  // keeps its identity until a launch is added.
-  const nextIrgatLaunches = irgatViewSession
-    ? irgatLaunchesAcrossChats(irgatChatIds, irgatViewSession.id, (id) =>
-        id === irgatViewSession.id
-          ? irgatViewSession.blocks
-          : (sessions.find((session) => session.id === id)?.blocks ??
-            savedIrgatChats.get(id)),
-      )
-    : [];
-  const irgatLaunchesRef = useRef(nextIrgatLaunches);
-  if (
-    JSON.stringify(irgatLaunchesRef.current) !==
-    JSON.stringify(nextIrgatLaunches)
-  )
-    irgatLaunchesRef.current = nextIrgatLaunches;
-  const irgatLaunches = irgatLaunchesRef.current;
   const irgatDocuments = useMemo(
     () => (irgatViewBlocks ? artifactCards(irgatViewBlocks) : []),
     [irgatViewBlocks],
@@ -9846,95 +9341,6 @@ function Workspace({
         windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
       />
     ) : null;
-  // Status for the cards of the sessions the open Irgat launched, rebuilt only
-  // when one changes state or title rather than on every streamed token. One
-  // that is no longer open cannot be running, so it reads as done.
-  // A card names its session as the sidebar does. One that is not open has
-  // its saved title fetched, rather than the prompt it was launched with, so
-  // opening it does not rename the card.
-  const [storedLaunchTitles, setStoredLaunchTitles] = useState<
-    ReadonlyMap<string, string>
-  >(() => new Map());
-  const unopenedLaunchesKey = JSON.stringify(
-    irgatLaunches.flatMap((launch) =>
-      storedLaunchTitles.has(launch.sessionId) ||
-      sessions.some((entry) => entry.id === launch.sessionId)
-        ? []
-        : [launch.sessionId],
-    ),
-  );
-  useEffect(() => {
-    const ids: string[] = JSON.parse(unopenedLaunchesKey);
-    if (ids.length === 0) return;
-    let current = true;
-    void Promise.all(ids.map((id) => getSession(id).catch(() => null))).then(
-      (stored) => {
-        if (!current) return;
-        setStoredLaunchTitles((previous) => {
-          const next = new Map(previous);
-          stored.forEach((session, index) =>
-            next.set(ids[index], session?.title ?? ""),
-          );
-          return next;
-        });
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [unopenedLaunchesKey]);
-  // A session the Irgat started on another machine reads its state from
-  // there, for its card here and for the chat's session cards.
-  const remoteLaunchStates = useRemoteAgentSessionStates(
-    useMemo(
-      () =>
-        irgatLaunches.filter(
-          (launch) =>
-            isRemoteProjectPath(launch.cwd) &&
-            !sessions.some((entry) => entry.id === launch.sessionId),
-        ),
-      [irgatLaunches, sessions],
-    ),
-  );
-  useEffect(() => {
-    publishRemoteCardSessions(
-      [...remoteLaunchStates.values()].map((summary) => ({
-        id: summary.id,
-        title: sessionDisplayTitle(summary.title, summary.harness),
-        harness: summary.harness,
-        busy: summary.status === "running",
-        needsInput: !!summary.needsInput,
-      })),
-    );
-  }, [remoteLaunchStates]);
-  const irgatLaunchesKey = JSON.stringify(
-    irgatLaunches.map((launch) => {
-      const live = sessions.find((entry) => entry.id === launch.sessionId);
-      const remote = remoteLaunchStates.get(launch.sessionId);
-      return live
-        ? [launch.sessionId, launchedSessionState(live), live.title]
-        : remote
-          ? [launch.sessionId, remoteLaunchedState(remote), remote.title]
-          : [
-            launch.sessionId,
-            "done",
-            storedLaunchTitles.get(launch.sessionId) || launch.title,
-          ];
-    }),
-  );
-  const irgatLaunchedSessions = useMemo(
-    () =>
-      new Map<string, LaunchedSessionView>(
-        (
-          JSON.parse(irgatLaunchesKey) as [
-            string,
-            LaunchedSessionState,
-            string,
-          ][]
-        ).map(([id, state, title]) => [id, { state, title }]),
-      ),
-    [irgatLaunchesKey],
-  );
   // The view's chat with the chats opened beside it. Every Irgat chat and the
   // Chat page's chat render through this, with or without side panes, so
   // opening the first one does not remount the chat already shown.
