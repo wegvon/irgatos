@@ -184,6 +184,9 @@ pub fn artifacts_upsert(
         source_session_id: artifact.source_session_id,
         source_cwd: artifact.source_cwd,
         finalize_slug: false,
+        pinned: None,
+        expected_updated_at: None,
+        clear_source_cwd: false,
     };
     save_content(store, note, "artifact", Some(kind.as_str()))
         .map(|saved| Artifact::from_saved(saved, kind))
@@ -344,6 +347,9 @@ mod tests {
             source_session_id: None,
             source_cwd: None,
             finalize_slug: false,
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
         };
         upsert_content(&conn, &note, "artifact", Some("html")).unwrap();
         let artifact = get_artifact(&conn, &note.id).unwrap().unwrap();
@@ -376,6 +382,9 @@ mod tests {
             source_session_id: Some("irgat-1".into()),
             source_cwd: Some("/repo".into()),
             finalize_slug: false,
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
         };
         upsert_content(&conn, &note, "artifact", Some("document")).unwrap();
         let artifact = get_artifact(&conn, &note.id).unwrap().unwrap();
@@ -408,6 +417,9 @@ mod tests {
             source_session_id: None,
             source_cwd: None,
             finalize_slug: false,
+            pinned: None,
+            expected_updated_at: None,
+            clear_source_cwd: false,
         };
         for id in ["remove", "keep"] {
             upsert_content(

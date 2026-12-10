@@ -100,7 +100,13 @@ fn outcome(
 #[allow(clippy::result_large_err)]
 fn fetch_sync(cli_version: Option<&str>) -> AntigravityUsageFetch {
     let Some(credential) = read_credential() else {
-        return outcome("unavailable", Some("not-signed-in"), None, None, Some(SIGN_IN_HINT));
+        return outcome(
+            "unavailable",
+            Some("not-signed-in"),
+            None,
+            None,
+            Some(SIGN_IN_HINT),
+        );
     };
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let user_agent = user_agent(cli_version);
@@ -112,7 +118,10 @@ fn fetch_sync(cli_version: Option<&str>) -> AntigravityUsageFetch {
         agent
             .post(&format!("{API_BASE}:{method}"))
             .timeout(timeout)
-            .set("Authorization", &format!("Bearer {}", credential.access_token))
+            .set(
+                "Authorization",
+                &format!("Bearer {}", credential.access_token),
+            )
             .set("Content-Type", "application/json")
             .set("User-Agent", &user_agent)
             .send_string(&body.to_string())
@@ -239,7 +248,11 @@ fn token_files() -> Vec<PathBuf> {
     };
     ["antigravity-cli", "antigravity-acp", "antigravity"]
         .into_iter()
-        .map(|dir| home.join(".gemini").join(dir).join("antigravity-oauth-token"))
+        .map(|dir| {
+            home.join(".gemini")
+                .join(dir)
+                .join("antigravity-oauth-token")
+        })
         .collect()
 }
 
@@ -307,16 +320,18 @@ fn parse_credential(raw: &str) -> Option<Credential> {
 
 fn read_cached_project() -> Option<String> {
     let home = PathBuf::from(dirs_home()?);
-    ["antigravity-cli", "antigravity-acp"].into_iter().find_map(|dir| {
-        let path = home
-            .join(".gemini")
-            .join(dir)
-            .join("cache")
-            .join("default_project_id.txt");
-        let text = std::fs::read_to_string(path).ok()?;
-        let id = text.trim();
-        valid_project(id).then(|| id.to_string())
-    })
+    ["antigravity-cli", "antigravity-acp"]
+        .into_iter()
+        .find_map(|dir| {
+            let path = home
+                .join(".gemini")
+                .join(dir)
+                .join("cache")
+                .join("default_project_id.txt");
+            let text = std::fs::read_to_string(path).ok()?;
+            let id = text.trim();
+            valid_project(id).then(|| id.to_string())
+        })
 }
 
 fn valid_project(id: &str) -> bool {
@@ -382,7 +397,11 @@ fn timestamp_seconds(value: &Value) -> Option<i64> {
     if !n.is_finite() || n <= 0.0 {
         return None;
     }
-    Some(if n >= 1e12 { (n / 1000.0) as i64 } else { n as i64 })
+    Some(if n >= 1e12 {
+        (n / 1000.0) as i64
+    } else {
+        n as i64
+    })
 }
 
 /// "5h" / "18000s" / "weekly" / "604800s" and the like, read from the
@@ -560,10 +579,14 @@ mod tests {
         });
         assert_eq!(plan_name(&value).as_deref(), Some("Pro"));
         assert_eq!(project_id(&value).as_deref(), Some("fine-thing-123"));
-        let nested = json!({"cloudaicompanionProject": {"id": "p-1"}, "currentTier": {"name": "Odd"}});
+        let nested =
+            json!({"cloudaicompanionProject": {"id": "p-1"}, "currentTier": {"name": "Odd"}});
         assert_eq!(project_id(&nested).as_deref(), Some("p-1"));
         assert_eq!(plan_name(&nested).as_deref(), Some("Odd"));
-        assert_eq!(project_id(&json!({"cloudaicompanionProject": "bad id/../"})), None);
+        assert_eq!(
+            project_id(&json!({"cloudaicompanionProject": "bad id/../"})),
+            None
+        );
     }
 
     /// Asks Google with this Mac's own `agy` sign-in and the fallback version.

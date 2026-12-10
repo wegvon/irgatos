@@ -84,7 +84,11 @@ fn trending_url(since: &str, language: Option<&str>) -> Result<String, String> {
 }
 
 /// Trending repositories, from the cache unless `refresh` or it is stale.
-pub fn trending(since: &str, language: Option<&str>, refresh: bool) -> Result<TrendingPage, String> {
+pub fn trending(
+    since: &str,
+    language: Option<&str>,
+    refresh: bool,
+) -> Result<TrendingPage, String> {
     let url = trending_url(since, language)?;
     if !refresh {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -160,7 +164,9 @@ fn parse_row(row: &str) -> Option<TrendingRepo> {
         .unwrap_or_default();
     let language_color = between(row, "repo-language-color\" style=\"background-color:", "\"")
         .map(|c| c.trim().trim_end_matches(';').trim().to_string())
-        .filter(|c| c.starts_with('#') && c.len() <= 9 && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|c| {
+            c.starts_with('#') && c.len() <= 9 && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        })
         .unwrap_or_default();
     let link_number = |suffix: &str| {
         between(row, &format!("href=\"/{full_name}/{suffix}\""), "</a>")

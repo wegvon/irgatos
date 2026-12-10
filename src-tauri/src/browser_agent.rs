@@ -81,7 +81,9 @@ fn start_chrome() -> Result<Arc<Chrome>, String> {
     let binary = chrome_binary().ok_or(
         "Google Chrome is not installed, so Irgatos Chrome cannot open. Install Chrome, or choose the Browser panel for agents in Settings.",
     )?;
-    let home = crate::dirs_home().map(PathBuf::from).ok_or("No home folder")?;
+    let home = crate::dirs_home()
+        .map(PathBuf::from)
+        .ok_or("No home folder")?;
     agent_chrome::get_or_start(&binary, &agent_chrome::profile_dir(&home), &[])
 }
 
@@ -128,7 +130,11 @@ pub fn agent_browser_set_surface(
     }
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crate::state_file::write_json_atomic(&dir.join(SURFACE_FILE), &json!({ "surface": surface }), true)?;
+    crate::state_file::write_json_atomic(
+        &dir.join(SURFACE_FILE),
+        &json!({ "surface": surface }),
+        true,
+    )?;
     Ok(agent_browser_status(&app))
 }
 
@@ -226,7 +232,10 @@ fn held() -> &'static Mutex<HashSet<String>> {
 }
 
 fn is_held(window: &str) -> bool {
-    held().lock().map(|set| set.contains(window)).unwrap_or(true)
+    held()
+        .lock()
+        .map(|set| set.contains(window))
+        .unwrap_or(true)
 }
 
 /// The user takes the window's Browser over from agents, or hands it back.
@@ -368,7 +377,14 @@ const NEXT_STEP: Duration = Duration::from_millis(1500);
 /// the username comes the password, after the password the one-time `code`.
 /// No step is filled twice, so a refused password is never sent again.
 pub fn fill_login(app: &AppHandle, window_label: &str, login: LoginFill) -> Result<Value, String> {
-    let LoginFill { username, password, code, hosts, submit, panel } = login;
+    let LoginFill {
+        username,
+        password,
+        code,
+        hosts,
+        submit,
+        panel,
+    } = login;
     let surface = login_surface(app, window_label, panel)?;
     if let Ok(mut paused) = eval_paused().lock() {
         paused.insert(surface.key(), SystemTime::now());
@@ -405,7 +421,10 @@ pub fn fill_login(app: &AppHandle, window_label: &str, login: LoginFill) -> Resu
             }
             allow.retain(|step| !now.iter().any(|done| done == step));
             filled.extend(now);
-            let step = result.get("step").and_then(Value::as_str).map(str::to_string);
+            let step = result
+                .get("step")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             last = Some(result);
             let more = allow.contains(&"password") || (allow.contains(&"code") && code.is_some());
             if !submit || step.as_deref() == Some("code") || !more {
@@ -554,7 +573,8 @@ async fn dispatch(surface: Surface, action: &str, input: &Value) -> Result<Value
                 .filter(|k| !k.trim().is_empty() && k.len() <= 40)
                 .ok_or("browser.key takes {\"key\":\"Escape\"} (optionally with a ref, selector or text to focus first)")?;
             let target = target_of(input).unwrap_or(Value::Null);
-            let result = run_page(surface.clone(), format!("key({}, {target})", json!(key))).await?;
+            let result =
+                run_page(surface.clone(), format!("key({}, {target})", json!(key))).await?;
             settled(surface, result).await
         }
         "browser.wait" => wait(surface, input).await,
@@ -670,13 +690,21 @@ async fn wait(surface: Surface, input: &Value) -> Result<Value, String> {
             let found = state.get("found").and_then(Value::as_bool).unwrap_or(false);
             if found != gone {
                 let waited = (started.elapsed().as_millis() as f64 / 100.0).round() / 10.0;
-                return settled(surface, json!({ "seen": !gone, "text": text, "waited": waited })).await;
+                return settled(
+                    surface,
+                    json!({ "seen": !gone, "text": text, "waited": waited }),
+                )
+                .await;
             }
         }
         if started.elapsed() >= deadline {
             return Err(format!(
                 "\"{text}\" {} within {seconds} s. Check the page with browser.read.",
-                if gone { "was still there" } else { "did not appear" }
+                if gone {
+                    "was still there"
+                } else {
+                    "did not appear"
+                }
             ));
         }
         tokio::time::sleep(WAIT_POLL).await;
@@ -700,7 +728,13 @@ fn batch_steps(input: &Value) -> Result<Vec<(String, Value)>, String> {
             let action = step
                 .get("action")
                 .and_then(Value::as_str)
-                .map(|a| if a.starts_with("browser.") { a.to_string() } else { format!("browser.{a}") })
+                .map(|a| {
+                    if a.starts_with("browser.") {
+                        a.to_string()
+                    } else {
+                        format!("browser.{a}")
+                    }
+                })
                 .ok_or(format!("Step {} has no action", i + 1))?;
             if action == "browser.batch" || !AGENT_ACTIONS.contains(&action.as_str()) {
                 return Err(format!("Step {}: {action} cannot run in a batch", i + 1));
@@ -848,9 +882,11 @@ async fn history(surface: Surface, script: &'static str) -> Result<(), String> {
             })
             .await
         }
-        Surface::Chrome(chrome) => tauri::async_runtime::spawn_blocking(move || chrome.run_main(script))
-            .await
-            .map_err(|e| e.to_string())?,
+        Surface::Chrome(chrome) => {
+            tauri::async_runtime::spawn_blocking(move || chrome.run_main(script))
+                .await
+                .map_err(|e| e.to_string())?
+        }
     }
 }
 
@@ -930,13 +966,26 @@ fn relay(surface: &Surface, action: &str, input: &Value) -> Result<Value, String
         Surface::Panel(window) => return panel_relay(window, action, input),
         Surface::Chrome(chrome) => chrome,
     };
-    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let text = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     match action {
         "browser.state" => chrome.state(),
         "browser.tabs" => chrome.tabs().map(Value::from),
         "browser.open" => {
             let url = agent_chrome::resolve_address(&text("url"))?;
-            chrome.open(&url, input.get("newTab").and_then(Value::as_bool).unwrap_or(false))
+            chrome.open(
+                &url,
+                input
+                    .get("newTab")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            )
         }
         "browser.tab" => {
             let (activate, close) = (text("activate"), text("close"));
@@ -945,7 +994,10 @@ fn relay(surface: &Surface, action: &str, input: &Value) -> Result<Value, String
             } else if !close.is_empty() {
                 chrome.close_tab(&close)
             } else {
-                Err("browser.tab takes {\"activate\":\"<tab id>\"} or {\"close\":\"<tab id>\"}".into())
+                Err(
+                    "browser.tab takes {\"activate\":\"<tab id>\"} or {\"close\":\"<tab id>\"}"
+                        .into(),
+                )
             }
         }
         _ => Err(format!("Unknown browser action {action}")),
@@ -1103,10 +1155,16 @@ mod tests {
     #[test]
     fn points_are_fractions_of_the_latest_screenshot() {
         assert_eq!(point_of(&json!({"ref": 2})).unwrap(), None);
-        assert_eq!(point_of(&json!({"x": 10, "y": 20.5})).unwrap(), Some((10.0, 20.5)));
+        assert_eq!(
+            point_of(&json!({"x": 10, "y": 20.5})).unwrap(),
+            Some((10.0, 20.5))
+        );
         assert!(point_of(&json!({"x": 10})).is_err());
         assert!(point_of(&json!({"x": "a", "y": 1})).is_err());
-        assert_eq!(point_fraction(400.0, 150.0, Some((800, 600))).unwrap(), (0.5, 0.25));
+        assert_eq!(
+            point_fraction(400.0, 150.0, Some((800, 600))).unwrap(),
+            (0.5, 0.25)
+        );
         assert!(point_fraction(800.0, 10.0, Some((800, 600))).is_err());
         assert!(point_fraction(1.0, 1.0, None).is_err());
     }
@@ -1119,7 +1177,10 @@ mod tests {
             {"action": "browser.read"}
         ]}))
         .unwrap();
-        assert_eq!(steps[1], ("browser.key".to_string(), json!({"key": "Escape"})));
+        assert_eq!(
+            steps[1],
+            ("browser.key".to_string(), json!({"key": "Escape"}))
+        );
         assert_eq!(steps[2].1, json!({}));
         assert!(batch_steps(&json!({"steps": [{"action": "browser.batch"}]})).is_err());
         assert!(batch_steps(&json!({"steps": [{"action": "mail.read"}]})).is_err());

@@ -378,9 +378,7 @@ pub(crate) fn list(app: &AppHandle) -> Vec<KeptChat> {
             continue;
         }
         let files = Files { dir: entry.path() };
-        let running = files
-            .saved_pid()
-            .is_some_and(|pid| !ended(&files, pid));
+        let running = files.saved_pid().is_some_and(|pid| !ended(&files, pid));
         if !running && files.exit_code().is_none() && files.saved_pid().is_some() {
             // Killed without a trace and nothing to read back.
             if len(&files.out()) == files.turn_start().0 {
@@ -433,9 +431,7 @@ pub(crate) fn resume(app: &AppHandle, session_id: &str) -> Result<Resume, String
 }
 
 pub(crate) fn resume_files(files: Files) -> Result<Resume, String> {
-    let pid = files
-        .saved_pid()
-        .ok_or("This chat was not kept running")?;
+    let pid = files.saved_pid().ok_or("This chat was not kept running")?;
     let (out_from, input_from) = files.turn_start();
     let mut inputs = Vec::new();
     if let Ok(mut file) = File::open(files.input()) {
@@ -555,7 +551,10 @@ mod tests {
         // The app goes away: its end of the FIFO closes.
         drop(input);
         thread::sleep(Duration::from_millis(200));
-        assert!(!files.exit().exists(), "the agent must not see end-of-input");
+        assert!(
+            !files.exit().exists(),
+            "the agent must not see end-of-input"
+        );
 
         // A later app writes again and reads everything from the start.
         let mut input = Input::open(&files).unwrap();

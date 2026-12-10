@@ -497,10 +497,11 @@ mod tests {
     #[test]
     fn retired_tags_ride_along_but_never_crowd_out_the_banner() {
         let retire = vec!["decision:a:approval:1".to_string()];
-        let value: Value =
-            serde_json::from_slice(&payload("t", "b", "/", "x", &retire)).unwrap();
+        let value: Value = serde_json::from_slice(&payload("t", "b", "/", "x", &retire)).unwrap();
         assert_eq!(value["retire"][0], "decision:a:approval:1");
-        let many: Vec<String> = (0..400).map(|n| format!("decision:s:question:{n}")).collect();
+        let many: Vec<String> = (0..400)
+            .map(|n| format!("decision:s:question:{n}"))
+            .collect();
         let bytes = payload("t", "keep me", "/", "x", &many);
         assert!(bytes.len() <= MAX_PAYLOAD);
         let value: Value = serde_json::from_slice(&bytes).unwrap();

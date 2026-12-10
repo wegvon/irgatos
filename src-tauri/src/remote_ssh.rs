@@ -742,7 +742,9 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().to_lowercase())
                 .collect();
             assert!(
-                !args.iter().any(|arg| arg.starts_with("stricthostkeychecking")),
+                !args
+                    .iter()
+                    .any(|arg| arg.starts_with("stricthostkeychecking")),
                 "{args:?}"
             );
         }

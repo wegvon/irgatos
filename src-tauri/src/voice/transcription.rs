@@ -137,16 +137,22 @@ fn service_error(status: u16, raw: &str) -> String {
 /// as `{"detail":"…"}` or `{"detail":[{"loc":[…],"msg":"…"}]}`.
 fn error_message(raw: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let text = |v: &serde_json::Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let text = |v: &serde_json::Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+    };
     if let Some(message) = value.pointer("/error/message").and_then(text) {
         return Some(message);
     }
     if let Some(message) = value.get("error").and_then(text) {
         return Some(message);
     }
-    if let Some(message) = value.get("message").and_then(|m| {
-        text(m).or_else(|| m.as_object().map(|_| m.to_string()))
-    }) {
+    if let Some(message) = value
+        .get("message")
+        .and_then(|m| text(m).or_else(|| m.as_object().map(|_| m.to_string())))
+    {
         return Some(message);
     }
     let detail = value.get("detail")?;
@@ -212,11 +218,17 @@ mod tests {
             "Transcription failed: Invalid file format."
         );
         assert_eq!(
-            service_error(400, r#"{"object":"error","message":"Invalid model: x","type":"invalid_model"}"#),
+            service_error(
+                400,
+                r#"{"object":"error","message":"Invalid model: x","type":"invalid_model"}"#
+            ),
             "Transcription failed: Invalid model: x"
         );
         assert_eq!(
-            service_error(422, r#"{"detail":[{"loc":["body","response_format"],"msg":"Extra inputs are not permitted"}]}"#),
+            service_error(
+                422,
+                r#"{"detail":[{"loc":["body","response_format"],"msg":"Extra inputs are not permitted"}]}"#
+            ),
             "Transcription failed: response_format: Extra inputs are not permitted"
         );
         assert_eq!(

@@ -45,7 +45,13 @@ struct Conn {
 }
 
 impl Conn {
-    fn call(&self, method: &str, params: Value, session: Option<&str>, timeout: Duration) -> Result<Value, String> {
+    fn call(
+        &self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(CLOSED.into());
         }
@@ -62,13 +68,19 @@ impl Conn {
             .writer
             .lock()
             .map_err(|_| CLOSED.to_string())
-            .and_then(|mut w| w.write_all(&bytes).and_then(|_| w.flush()).map_err(|_| CLOSED.to_string()));
+            .and_then(|mut w| {
+                w.write_all(&bytes)
+                    .and_then(|_| w.flush())
+                    .map_err(|_| CLOSED.to_string())
+            });
         if let Err(error) = written {
             self.forget(id);
             return Err(error);
         }
         let answer = rx.recv_timeout(timeout).unwrap_or_else(|_| {
-            Err(format!("Chrome did not answer {method} in time. The page may still be loading; try again."))
+            Err(format!(
+                "Chrome did not answer {method} in time. The page may still be loading; try again."
+            ))
         });
         self.forget(id);
         answer
@@ -163,7 +175,11 @@ pub fn find_binary(home: Option<&Path>) -> Option<PathBuf> {
             candidates.push(home.join("Applications").join(&inside));
         }
     }
-    for linux in ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"] {
+    for linux in [
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ] {
         candidates.push(PathBuf::from(linux));
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -179,7 +195,11 @@ pub fn profile_dir(home: &Path) -> PathBuf {
 }
 
 /// The running window, or a new one.
-pub fn get_or_start(binary: &Path, profile: &Path, extra_args: &[&str]) -> Result<Arc<Chrome>, String> {
+pub fn get_or_start(
+    binary: &Path,
+    profile: &Path,
+    extra_args: &[&str],
+) -> Result<Arc<Chrome>, String> {
     let mut running = RUNNING.lock().map_err(|_| "Chrome is unavailable")?;
     if let Some(chrome) = running.as_ref() {
         if chrome.alive() {
@@ -251,7 +271,8 @@ impl Chrome {
                 // Move both ends above 4 first so neither dup2 clobbers the other.
                 let high_in = libc::fcntl(child_in, libc::F_DUPFD, 10);
                 let high_out = libc::fcntl(child_out, libc::F_DUPFD, 10);
-                if high_in < 0 || high_out < 0
+                if high_in < 0
+                    || high_out < 0
                     || libc::dup2(high_in, 3) < 0
                     || libc::dup2(high_out, 4) < 0
                 {
@@ -260,7 +281,9 @@ impl Chrome {
                 Ok(())
             });
         }
-        let child = cmd.spawn().map_err(|e| format!("Could not start Chrome: {e}"))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not start Chrome: {e}"))?;
         drop(to_chrome_read);
         drop(from_chrome_write);
         let conn = Arc::new(Conn {
@@ -279,7 +302,11 @@ impl Chrome {
             sessions: Mutex::new(HashMap::new()),
             worlds: Mutex::new(HashMap::new()),
         };
-        if chrome.conn.call("Browser.getVersion", json!({}), None, START_TIMEOUT).is_err() {
+        if chrome
+            .conn
+            .call("Browser.getVersion", json!({}), None, START_TIMEOUT)
+            .is_err()
+        {
             chrome.kill();
             return Err(
                 "Chrome did not start for Irgatos. If a Chrome window using the Irgatos Chrome profile is already open (for example one started from Terminal), close it and try again.".into(),
@@ -304,7 +331,9 @@ impl Chrome {
 
     /// Closes Chrome, letting it save its profile (sign-ins) first.
     pub fn kill(&self) {
-        let _ = self.conn.call("Browser.close", json!({}), None, Duration::from_secs(3));
+        let _ = self
+            .conn
+            .call("Browser.close", json!({}), None, Duration::from_secs(3));
         self.conn.alive.store(false, Ordering::SeqCst);
         if let Ok(mut child) = self.child.lock() {
             let started = Instant::now();
@@ -366,7 +395,12 @@ impl Chrome {
     }
 
     fn drop_detached(&self) {
-        let gone: Vec<String> = self.conn.detached.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        let gone: Vec<String> = self
+            .conn
+            .detached
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
         for target in gone {
             self.forget_target(&target);
         }
@@ -380,10 +414,19 @@ impl Chrome {
     }
 
     fn session(&self, target: &str) -> Result<String, String> {
-        if let Some(session) = self.sessions.lock().ok().and_then(|s| s.get(target).cloned()) {
+        if let Some(session) = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|s| s.get(target).cloned())
+        {
             return Ok(session);
         }
-        let attached = self.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None)?;
+        let attached = self.call(
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+            None,
+        )?;
         let session = attached
             .get("sessionId")
             .and_then(Value::as_str)
@@ -398,7 +441,12 @@ impl Chrome {
     /// The agent's isolated world in the tab's main frame: page scripts
     /// cannot see or call it, as in the panel.
     fn world(&self, session: &str) -> Result<i64, String> {
-        if let Some(id) = self.worlds.lock().ok().and_then(|w| w.get(session).copied()) {
+        if let Some(id) = self
+            .worlds
+            .lock()
+            .ok()
+            .and_then(|w| w.get(session).copied())
+        {
             return Ok(id);
         }
         let tree = self.call("Page.getFrameTree", json!({}), Some(session))?;
@@ -421,7 +469,12 @@ impl Chrome {
         Ok(id)
     }
 
-    fn evaluate(&self, session: &str, expression: &str, context: Option<i64>) -> Result<Value, String> {
+    fn evaluate(
+        &self,
+        session: &str,
+        expression: &str,
+        context: Option<i64>,
+    ) -> Result<Value, String> {
         let mut params = json!({ "expression": expression, "returnByValue": true });
         if let Some(context) = context {
             params["contextId"] = json!(context);
@@ -435,7 +488,10 @@ impl Chrome {
                 .unwrap_or("The page script failed");
             return Err(text.chars().take(500).collect());
         }
-        Ok(answer.pointer("/result/value").cloned().unwrap_or(Value::Null))
+        Ok(answer
+            .pointer("/result/value")
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 
     /// Runs `__irgatAgent.<call>` in the active tab and returns its raw JSON
@@ -464,7 +520,11 @@ impl Chrome {
                 }
             }
         }
-        Err(if last.is_empty() { "The page did not answer".into() } else { last })
+        Err(if last.is_empty() {
+            "The page did not answer".into()
+        } else {
+            last
+        })
     }
 
     /// Runs a script in the page's own world (history navigation).
@@ -561,7 +621,11 @@ impl Chrome {
 
     pub fn state(&self) -> Result<Value, String> {
         let tabs = self.tabs()?;
-        let active = tabs.iter().find(|t| t["active"] == json!(true)).cloned().unwrap_or(Value::Null);
+        let active = tabs
+            .iter()
+            .find(|t| t["active"] == json!(true))
+            .cloned()
+            .unwrap_or(Value::Null);
         let loading = self
             .active_target()
             .and_then(|t| self.session(&t))
@@ -608,8 +672,15 @@ impl Chrome {
     pub fn screenshot_png(&self) -> Result<Vec<u8>, String> {
         let target = self.active_target()?;
         let session = self.session(&target)?;
-        let shot = self.call("Page.captureScreenshot", json!({ "format": "png" }), Some(&session))?;
-        let data = shot.get("data").and_then(Value::as_str).ok_or("Chrome returned no screenshot")?;
+        let shot = self.call(
+            "Page.captureScreenshot",
+            json!({ "format": "png" }),
+            Some(&session),
+        )?;
+        let data = shot
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or("Chrome returned no screenshot")?;
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|_| "Chrome returned an unreadable screenshot".into())
@@ -623,7 +694,8 @@ pub fn resolve_address(raw: &str) -> Result<String, String> {
         return Err("browser.open takes {\"url\":\"https://...\"}".into());
     }
     let lower = text.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("file:") || lower.starts_with("data:") {
+    if lower.starts_with("javascript:") || lower.starts_with("file:") || lower.starts_with("data:")
+    {
         return Err("Only web addresses open in the browser".into());
     }
     if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
@@ -641,7 +713,9 @@ pub fn resolve_address(raw: &str) -> Result<String, String> {
 fn url_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             b' ' => "+".to_string(),
             _ => format!("%{b:02X}"),
         })
@@ -658,8 +732,14 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let pixels = &buffer[..info.buffer_size()];
     let rgba = match info.color_type {
         png::ColorType::Rgba => pixels.to_vec(),
-        png::ColorType::Rgb => pixels.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => pixels.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => pixels
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => pixels
+            .chunks(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         png::ColorType::Grayscale => pixels.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
         png::ColorType::Indexed => return Err("Unexpected screenshot format".into()),
     };
@@ -672,8 +752,14 @@ mod tests {
 
     #[test]
     fn resolves_addresses_like_the_panel() {
-        assert_eq!(resolve_address("https://a.test/x").unwrap(), "https://a.test/x");
-        assert_eq!(resolve_address("example.com").unwrap(), "https://example.com");
+        assert_eq!(
+            resolve_address("https://a.test/x").unwrap(),
+            "https://a.test/x"
+        );
+        assert_eq!(
+            resolve_address("example.com").unwrap(),
+            "https://example.com"
+        );
         assert_eq!(
             resolve_address("irgatos mail ayarı").unwrap(),
             "https://www.google.com/search?q=irgatos+mail+ayar%C4%B1"
@@ -686,6 +772,10 @@ mod tests {
     #[test]
     fn keeps_its_own_profile() {
         let dir = profile_dir(Path::new("/Users/t"));
-        assert!(dir.ends_with(if cfg!(target_os = "macos") { "Irgatos Chrome" } else { "chrome-profile" }));
+        assert!(dir.ends_with(if cfg!(target_os = "macos") {
+            "Irgatos Chrome"
+        } else {
+            "chrome-profile"
+        }));
     }
 }

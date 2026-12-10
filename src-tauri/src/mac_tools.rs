@@ -28,12 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
-pub const AGENT_ACTIONS: [&str; 4] = [
-    "tools.list",
-    "tools.run",
-    "servers.check",
-    "servers.health",
-];
+pub const AGENT_ACTIONS: [&str; 4] = ["tools.list", "tools.run", "servers.check", "servers.health"];
 
 /// A tool agents may read with, and how to tell reading from changing.
 pub struct Tool {
@@ -71,12 +66,57 @@ pub enum Access {
 /// Common words that change things, for tools whose commands are not known
 /// word for word.
 const CHANGING: &[&str] = &[
-    "create", "delete", "remove", "rm", "update", "set", "start", "stop", "restart", "deploy",
-    "redeploy", "cancel", "add", "sync", "trigger", "apply", "push", "run", "exec", "login",
-    "logout", "auth", "authenticate", "edit", "move", "reset", "kill", "env", "secret",
-    "secrets", "token", "tokens", "config", "rollback", "reload", "cleanup", "clean", "prune",
-    "import", "export", "upload", "install", "uninstall", "enable", "disable", "rename",
-    "scale", "shell", "ssh", "open", "init",
+    "create",
+    "delete",
+    "remove",
+    "rm",
+    "update",
+    "set",
+    "start",
+    "stop",
+    "restart",
+    "deploy",
+    "redeploy",
+    "cancel",
+    "add",
+    "sync",
+    "trigger",
+    "apply",
+    "push",
+    "run",
+    "exec",
+    "login",
+    "logout",
+    "auth",
+    "authenticate",
+    "edit",
+    "move",
+    "reset",
+    "kill",
+    "env",
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+    "config",
+    "rollback",
+    "reload",
+    "cleanup",
+    "clean",
+    "prune",
+    "import",
+    "export",
+    "upload",
+    "install",
+    "uninstall",
+    "enable",
+    "disable",
+    "rename",
+    "scale",
+    "shell",
+    "ssh",
+    "open",
+    "init",
 ];
 
 pub const TOOLS: &[Tool] = &[
@@ -286,9 +326,14 @@ pub fn refusal(tool: &Tool, args: &[String]) -> Option<String> {
 /// Whether these arguments read or change, or why they cannot run at all.
 pub fn access(tool: &Tool, args: &[String]) -> Result<Access, String> {
     if args.len() > MAX_ARGS || args.iter().any(|a| a.chars().count() > MAX_ARG_CHARS) {
-        return Err(format!("At most {MAX_ARGS} arguments of {MAX_ARG_CHARS} characters"));
+        return Err(format!(
+            "At most {MAX_ARGS} arguments of {MAX_ARG_CHARS} characters"
+        ));
     }
-    if args.iter().any(|a| a.chars().any(|c| c == '\0' || c == '\n' || c == '\r')) {
+    if args
+        .iter()
+        .any(|a| a.chars().any(|c| c == '\0' || c == '\n' || c == '\r'))
+    {
         return Err("Arguments cannot hold line breaks".into());
     }
     if tool.id == CF {
@@ -342,7 +387,10 @@ pub fn access(tool: &Tool, args: &[String]) -> Result<Access, String> {
         if words.iter().any(|w| tool.read.contains(&w.as_str())) {
             return Ok(Access::Read);
         }
-        let word = words.first().cloned().unwrap_or_else(|| tool.id.to_string());
+        let word = words
+            .first()
+            .cloned()
+            .unwrap_or_else(|| tool.id.to_string());
         return Ok(Access::Write(word));
     }
     if let Some(word) = words.iter().find(|w| tool.blocked.contains(&w.as_str())) {
@@ -391,8 +439,15 @@ const CF_NEVER: [&[&str]; 22] = [
 ];
 
 /// Words in a reading command that mean its answer is a secret or a file.
-const CF_GUARDED: [&str; 7] =
-    ["token", "secrets", "credentials", "keys", "download", "export", "curl"];
+const CF_GUARDED: [&str; 7] = [
+    "token",
+    "secrets",
+    "credentials",
+    "keys",
+    "download",
+    "export",
+    "curl",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -422,7 +477,10 @@ fn cf_reads(json: &str) -> CfReads {
             None => c.category == "read",
         })
         .filter(|c| {
-            let kv = c.full_path.first().is_some_and(|w| w == "kv" || w == "tags");
+            let kv = c
+                .full_path
+                .first()
+                .is_some_and(|w| w == "kv" || w == "tags");
             !c.full_path
                 .iter()
                 .any(|w| CF_GUARDED.contains(&w.as_str()) && !(kv && w == "keys"))
@@ -434,7 +492,11 @@ fn cf_reads(json: &str) -> CfReads {
 /// The reading commands of the installed cf, read again when it is updated.
 /// Empty when cf is missing or its list is: every command then asks first.
 fn cf_commands() -> std::sync::Arc<CfReads> {
-    type Cached = Option<(PathBuf, Option<std::time::SystemTime>, std::sync::Arc<CfReads>)>;
+    type Cached = Option<(
+        PathBuf,
+        Option<std::time::SystemTime>,
+        std::sync::Arc<CfReads>,
+    )>;
     static CACHE: Mutex<Cached> = Mutex::new(None);
     let Some(list) = installed(CF)
         .and_then(|bin| Some(bin.parent()?.parent()?.join("dist/_meta/commands.json")))
@@ -451,7 +513,9 @@ fn cf_commands() -> std::sync::Arc<CfReads> {
         }
     }
     let reads = std::sync::Arc::new(
-        std::fs::read_to_string(&list).map(|json| cf_reads(&json)).unwrap_or_default(),
+        std::fs::read_to_string(&list)
+            .map(|json| cf_reads(&json))
+            .unwrap_or_default(),
     );
     *cache = Some((list, changed, reads.clone()));
     reads
@@ -465,7 +529,9 @@ fn cf_access(args: &[String], reads: &CfReads) -> Access {
         .take_while(|a| !a.starts_with('-'))
         .map(String::as_str)
         .collect();
-    let help = args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version"));
+    let help = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version"));
     if help && !args.iter().any(|a| a == "--") {
         return Access::Read;
     }
@@ -498,7 +564,9 @@ echo '## failed services'; (systemctl --failed --no-legend --plain 2>/dev/null |
 
 /// `notAfter=Jan  5 12:00:00 2027 GMT` (openssl x509 -enddate) as a Unix time.
 pub fn parse_not_after(text: &str) -> Option<i64> {
-    let line = text.lines().find_map(|l| l.trim().strip_prefix("notAfter="))?;
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("notAfter="))?;
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 4 {
         return None;
@@ -550,14 +618,20 @@ pub fn check_target(raw: &str) -> Result<(String, String, u16, bool), String> {
     let https = match url.scheme() {
         "https" => true,
         "http" => false,
-        other => return Err(format!("{raw}: only http and https addresses ({other} given)")),
+        other => {
+            return Err(format!(
+                "{raw}: only http and https addresses ({other} given)"
+            ))
+        }
     };
     let host = url
         .host_str()
         .filter(|h| !h.is_empty())
         .ok_or_else(|| format!("{raw} has no host"))?
         .to_string();
-    let port = url.port_or_known_default().unwrap_or(if https { 443 } else { 80 });
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if https { 443 } else { 80 });
     Ok((url.to_string(), host, port, https))
 }
 
@@ -595,7 +669,10 @@ pub fn capture(
 ) -> Result<Captured, String> {
     let mut command = Command::new(program);
     crate::harness::apply_gui_env(&mut command);
-    let name = program.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+    let name = program
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     // Forwarded tokens and keys, taken out of whatever the tool prints.
     let mut hidden: Vec<String> = Vec::new();
     for key in terminal_sign_in(name) {
@@ -615,7 +692,11 @@ pub fn capture(
     }
     command
         .args(args)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cwd) = cwd.filter(|c| c.is_dir()) {
@@ -645,8 +726,18 @@ pub fn capture(
             String::from_utf8_lossy(&bytes).into_owned()
         })
     };
-    let stdout = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
     let started = Instant::now();
     let (code, timed_out) = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -754,7 +845,11 @@ fn shown(tool: &Tool, args: &[String]) -> String {
     let mut line = tool.program.to_string();
     for arg in args {
         line.push(' ');
-        if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || "'\"\\$`;&|<>(){}*?!#~".contains(c)) {
+        if arg.is_empty()
+            || arg
+                .chars()
+                .any(|c| c.is_whitespace() || "'\"\\$`;&|<>(){}*?!#~".contains(c))
+        {
             line.push('\'');
             line.push_str(&arg.replace('\'', "'\\''"));
             line.push('\'');
@@ -775,7 +870,10 @@ fn gate(approvals: &mut Approvals, session: &str, tool: &'static Tool, key: &str
     if approvals.chat.contains(&(session.to_string(), tool.id)) {
         return Gate::Go;
     }
-    if approvals.once.remove(&(session.to_string(), key.to_string())) {
+    if approvals
+        .once
+        .remove(&(session.to_string(), key.to_string()))
+    {
         return Gate::Go;
     }
     // A retry while the card is still open points at the same card.
@@ -784,7 +882,9 @@ fn gate(approvals: &mut Approvals, session: &str, tool: &'static Tool, key: &str
         .iter()
         .find(|(_, (s, _, k))| s == session && k == key)
     {
-        return Gate::Ask { approval_id: id.clone() };
+        return Gate::Ask {
+            approval_id: id.clone(),
+        };
     }
     let id = format!("tool-{}", uuid::Uuid::new_v4().simple());
     approvals
@@ -876,7 +976,13 @@ fn list() -> Value {
     })
 }
 
-fn run_tool(app: &AppHandle, session: &str, window: &str, cwd: &str, input: &Value) -> Result<Value, String> {
+fn run_tool(
+    app: &AppHandle,
+    session: &str,
+    window: &str,
+    cwd: &str,
+    input: &Value,
+) -> Result<Value, String> {
     let input: RunInput =
         serde_json::from_value(input.clone()).map_err(|e| format!("tools.run: {e}"))?;
     let tool = tool(&input.tool).ok_or_else(|| {
@@ -886,26 +992,43 @@ fn run_tool(app: &AppHandle, session: &str, window: &str, cwd: &str, input: &Val
             TOOLS.iter().map(|t| t.id).collect::<Vec<_>>().join(", ")
         )
     })?;
-    let access = access(tool, &input.args).map_err(|reason| format!("Refused: {reason} Nothing was run."))?;
+    let access = access(tool, &input.args)
+        .map_err(|reason| format!("Refused: {reason} Nothing was run."))?;
     let program = installed(tool.program).ok_or_else(|| {
-        format!("{} ({}) is not installed on this Mac", tool.label, tool.program)
+        format!(
+            "{} ({}) is not installed on this Mac",
+            tool.label, tool.program
+        )
     })?;
     let max = input.max_chars.unwrap_or(20_000).clamp(200, 60_000);
     let (timeout, stdin, _slot) = match &access {
         Access::Read => {
             if input.input.is_some() {
-                return Err("Refused: input is only for a change the user approves. Nothing was run.".into());
+                return Err(
+                    "Refused: input is only for a change the user approves. Nothing was run."
+                        .into(),
+                );
             }
-            (Duration::from_secs(input.timeout_seconds.unwrap_or(30).clamp(1, 35)), None, None)
+            (
+                Duration::from_secs(input.timeout_seconds.unwrap_or(30).clamp(1, 35)),
+                None,
+                None,
+            )
         }
         Access::Write(_) => {
             let stdin = input.input.as_deref();
             if stdin.is_some_and(|text| text.chars().count() > MAX_INPUT_CHARS) {
-                return Err(format!("Refused: input holds at most {MAX_INPUT_CHARS} characters. Nothing was run."));
+                return Err(format!(
+                    "Refused: input holds at most {MAX_INPUT_CHARS} characters. Nothing was run."
+                ));
             }
             let lower: Vec<String> = input.args.iter().map(|a| a.to_ascii_lowercase()).collect();
             let has = |word: &str| lower.iter().any(|a| a == word);
-            if tool.id == "wrangler" && has("secret") && has("put") && stdin.is_none_or(str::is_empty) {
+            if tool.id == "wrangler"
+                && has("secret")
+                && has("put")
+                && stdin.is_none_or(str::is_empty)
+            {
                 return Err("Refused: wrangler secret put reads the value from stdin; give it as \"input\". Nothing was run.".into());
             }
             let line = shown(tool, &input.args);
@@ -918,7 +1041,15 @@ fn run_tool(app: &AppHandle, session: &str, window: &str, cwd: &str, input: &Val
                 match gate(&mut approvals, session, tool, &key) {
                     Gate::Ask { approval_id } => {
                         drop(approvals);
-                        return ask_approval(app, session, window, tool, &approval_id, &line, stdin);
+                        return ask_approval(
+                            app,
+                            session,
+                            window,
+                            tool,
+                            &approval_id,
+                            &line,
+                            stdin,
+                        );
                     }
                     Gate::Go => {
                         if approvals.running >= MAX_WRITES {
@@ -932,7 +1063,11 @@ fn run_tool(app: &AppHandle, session: &str, window: &str, cwd: &str, input: &Val
                 }
             };
             let seconds = input.timeout_seconds.unwrap_or(120).clamp(1, WRITE_TIMEOUT);
-            (Duration::from_secs(seconds), stdin.map(|t| t.as_bytes().to_vec()), Some(slot))
+            (
+                Duration::from_secs(seconds),
+                stdin.map(|t| t.as_bytes().to_vec()),
+                Some(slot),
+            )
         }
     };
     let done = capture(&program, &input.args, Some(Path::new(cwd)), stdin, timeout)?;
@@ -1002,7 +1137,11 @@ fn check_one(raw: &str, certificates: bool) -> Value {
         .build();
     let started = Instant::now();
     let (status, final_url, error) = match agent.get(&url).call() {
-        Ok(response) => (Some(response.status()), Some(response.get_url().to_string()), None),
+        Ok(response) => (
+            Some(response.status()),
+            Some(response.get_url().to_string()),
+            None,
+        ),
         Err(ureq::Error::Status(code, response)) => {
             (Some(code), Some(response.get_url().to_string()), None)
         }
@@ -1080,7 +1219,10 @@ fn check(input: &Value) -> Result<Value, String> {
         .collect();
     let results: Vec<Value> = handles
         .into_iter()
-        .map(|h| h.join().unwrap_or_else(|_| json!({"ok": false, "error": "check failed"})))
+        .map(|h| {
+            h.join()
+                .unwrap_or_else(|_| json!({"ok": false, "error": "check failed"}))
+        })
         .collect();
     let down = results.iter().filter(|r| r["ok"] != json!(true)).count();
     Ok(json!({"results": results, "down": down}))
@@ -1165,13 +1307,7 @@ pub struct ToolStatus {
     detail: Option<String>,
 }
 
-fn status_of(
-    id: &str,
-    label: &str,
-    what: &str,
-    check_args: &[&str],
-    checking: bool,
-) -> ToolStatus {
+fn status_of(id: &str, label: &str, what: &str, check_args: &[&str], checking: bool) -> ToolStatus {
     let path = installed(id);
     let mut status = ToolStatus {
         id: id.into(),
@@ -1228,7 +1364,9 @@ pub async fn mac_tools_status(app: AppHandle, check: Option<bool>) -> Result<Val
             }));
         }
         for (id, label, what, args) in OTHER_TOOLS {
-            jobs.push(std::thread::spawn(move || status_of(id, label, what, args, checking)));
+            jobs.push(std::thread::spawn(move || {
+                status_of(id, label, what, args, checking)
+            }));
         }
         let mut list: Vec<Value> = jobs
             .into_iter()
@@ -1274,7 +1412,11 @@ mod tests {
         assert!(refusal(coolify, &args(&["server", "add"])).is_some());
 
         let stripe = tool("stripe").unwrap();
-        assert!(refusal(stripe, &args(&["charges", "list", "--limit", "5", "--live"])).is_none());
+        assert!(refusal(
+            stripe,
+            &args(&["charges", "list", "--limit", "5", "--live"])
+        )
+        .is_none());
         assert!(refusal(stripe, &args(&["get", "/v1/balance"])).is_none());
         assert!(refusal(stripe, &args(&["refunds", "create", "--charge", "ch_1"])).is_some());
         assert!(refusal(stripe, &args(&["post", "/v1/refunds"])).is_some());
@@ -1329,7 +1471,10 @@ mod tests {
             parse_not_after("notAfter=Jan  5 12:00:00 2027 GMT\n"),
             Some(1_799_150_400)
         );
-        assert_eq!(parse_not_after("notAfter=Feb 29 00:00:00 2028 GMT"), Some(1_835_395_200));
+        assert_eq!(
+            parse_not_after("notAfter=Feb 29 00:00:00 2028 GMT"),
+            Some(1_835_395_200)
+        );
         assert_eq!(parse_not_after("nothing"), None);
     }
 
@@ -1337,7 +1482,10 @@ mod tests {
     fn check_targets_take_bare_hosts() {
         let (url, host, port, https) = check_target("idealhosting.net").unwrap();
         assert_eq!(url, "https://idealhosting.net/");
-        assert_eq!((host.as_str(), port, https), ("idealhosting.net", 443, true));
+        assert_eq!(
+            (host.as_str(), port, https),
+            ("idealhosting.net", 443, true)
+        );
         let (_, _, port, https) = check_target("http://panel.example.com:8000/x").unwrap();
         assert_eq!((port, https), (8000, false));
         assert!(check_target("file:///etc/passwd").is_err());
@@ -1361,29 +1509,63 @@ mod tests {
             ]}"#,
         );
         let is = |list: &[&str]| cf_access(&args(list), &reads);
-        assert_eq!(is(&["zones", "list", "--name", "example.com"]), Access::Read);
-        assert_eq!(is(&["dns", "records", "list", "--zone", "example.com"]), Access::Read);
+        assert_eq!(
+            is(&["zones", "list", "--name", "example.com"]),
+            Access::Read
+        );
+        assert_eq!(
+            is(&["dns", "records", "list", "--zone", "example.com"]),
+            Access::Read
+        );
         assert_eq!(is(&["radar", "http", "summary"]), Access::Read);
         assert_eq!(is(&["kv", "keys", "list"]), Access::Read);
         assert_eq!(is(&["auth", "whoami"]), Access::Read);
         assert_eq!(is(&["dns", "records", "create", "--help"]), Access::Read);
         assert_eq!(
-            is(&["dns", "records", "create", "--zone", "example.com", "--body", "{}"]),
+            is(&[
+                "dns",
+                "records",
+                "create",
+                "--zone",
+                "example.com",
+                "--body",
+                "{}"
+            ]),
             Access::Write("create".into())
         );
         // A read word after a change, or behind a flag, does not make it a read.
-        assert!(matches!(is(&["dns", "records", "delete", "list", "--force"]), Access::Write(_)));
-        assert!(matches!(is(&["--profile", "x", "zones", "list"]), Access::Write(_)));
-        assert!(matches!(is(&["dns", "records", "export"]), Access::Write(_)));
-        assert!(matches!(is(&["tunnels", "token", "get", "t"]), Access::Write(_)));
+        assert!(matches!(
+            is(&["dns", "records", "delete", "list", "--force"]),
+            Access::Write(_)
+        ));
+        assert!(matches!(
+            is(&["--profile", "x", "zones", "list"]),
+            Access::Write(_)
+        ));
+        assert!(matches!(
+            is(&["dns", "records", "export"]),
+            Access::Write(_)
+        ));
+        assert!(matches!(
+            is(&["tunnels", "token", "get", "t"]),
+            Access::Write(_)
+        ));
         assert!(matches!(is(&["stream", "keys", "list"]), Access::Write(_)));
         assert!(matches!(is(&["deploy"]), Access::Write(_)));
         assert!(matches!(is(&["brand", "new", "thing"]), Access::Write(_)));
         // With no list to go by, everything asks first.
-        assert!(matches!(cf_access(&args(&["zones", "list"]), &CfReads::new()), Access::Write(_)));
+        assert!(matches!(
+            cf_access(&args(&["zones", "list"]), &CfReads::new()),
+            Access::Write(_)
+        ));
 
         let cf = tool(CF).unwrap();
-        for never in [&["dev"][..], &["auth", "login"], &["tunnels", "run", "t"], &["access", "curl", "x"]] {
+        for never in [
+            &["dev"][..],
+            &["auth", "login"],
+            &["tunnels", "run", "t"],
+            &["access", "curl", "x"],
+        ] {
             assert!(access(cf, &args(never)).is_err(), "{never:?}");
         }
     }
@@ -1398,9 +1580,15 @@ mod tests {
     #[test]
     fn cloudflare_changes_wait_for_approval() {
         let wrangler = tool("wrangler").unwrap();
-        assert_eq!(access(wrangler, &args(&["deployments", "list"])), Ok(Access::Read));
+        assert_eq!(
+            access(wrangler, &args(&["deployments", "list"])),
+            Ok(Access::Read)
+        );
         assert_eq!(access(wrangler, &args(&["whoami"])), Ok(Access::Read));
-        assert_eq!(access(wrangler, &args(&["deploy", "--help"])), Ok(Access::Read));
+        assert_eq!(
+            access(wrangler, &args(&["deploy", "--help"])),
+            Ok(Access::Read)
+        );
         assert_eq!(
             access(wrangler, &args(&["deploy", "--env", "dev"])),
             Ok(Access::Write("deploy".into()))
@@ -1410,11 +1598,20 @@ mod tests {
             Ok(Access::Write("secret".into()))
         );
         assert_eq!(
-            access(wrangler, &args(&["d1", "execute", "db", "--command", "select 1"])),
+            access(
+                wrangler,
+                &args(&["d1", "execute", "db", "--command", "select 1"])
+            ),
             Ok(Access::Write("execute".into()))
         );
-        assert!(matches!(access(wrangler, &args(&["r2", "object", "delete", "b/k"])), Ok(Access::Write(_))));
-        assert!(matches!(access(wrangler, &args(&["types"])), Ok(Access::Write(_))));
+        assert!(matches!(
+            access(wrangler, &args(&["r2", "object", "delete", "b/k"])),
+            Ok(Access::Write(_))
+        ));
+        assert!(matches!(
+            access(wrangler, &args(&["types"])),
+            Ok(Access::Write(_))
+        ));
         assert!(access(wrangler, &args(&["dev"])).is_err());
         assert!(access(wrangler, &args(&["pages", "dev", "./dist"])).is_err());
         assert!(access(wrangler, &args(&["tail", "worker"])).is_err());
@@ -1422,9 +1619,21 @@ mod tests {
         assert!(access(wrangler, &args(&["deploy", "--remote-binding-token=x"])).is_err());
 
         let cloudflared = tool("cloudflared").unwrap();
-        assert_eq!(access(cloudflared, &args(&["tunnel", "list"])), Ok(Access::Read));
-        assert!(matches!(access(cloudflared, &args(&["tunnel", "route", "dns", "t", "a.example.com"])), Ok(Access::Write(_))));
-        assert!(matches!(access(cloudflared, &args(&["tunnel", "token", "t"])), Ok(Access::Write(_))));
+        assert_eq!(
+            access(cloudflared, &args(&["tunnel", "list"])),
+            Ok(Access::Read)
+        );
+        assert!(matches!(
+            access(
+                cloudflared,
+                &args(&["tunnel", "route", "dns", "t", "a.example.com"])
+            ),
+            Ok(Access::Write(_))
+        ));
+        assert!(matches!(
+            access(cloudflared, &args(&["tunnel", "token", "t"])),
+            Ok(Access::Write(_))
+        ));
         assert!(access(cloudflared, &args(&["tunnel", "run", "t"])).is_err());
         assert!(access(cloudflared, &args(&["service", "install"])).is_err());
 
@@ -1444,7 +1653,8 @@ mod tests {
             panic!("a first change asks")
         };
         // A retry while the card is open reuses it.
-        let Gate::Ask { approval_id: again } = gate(&mut approvals, "chat-1", wrangler, &deploy) else {
+        let Gate::Ask { approval_id: again } = gate(&mut approvals, "chat-1", wrangler, &deploy)
+        else {
             panic!("still waiting")
         };
         assert_eq!(approval_id, again);
@@ -1456,21 +1666,45 @@ mod tests {
         // Another chat cannot answer it.
         assert!(approve_core(&mut approvals, &answer(&approval_id, "chat-2", "once")).is_err());
         approve_core(&mut approvals, &answer(&approval_id, "chat-1", "once")).unwrap();
-        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Go));
+        assert!(matches!(
+            gate(&mut approvals, "chat-1", wrangler, &deploy),
+            Gate::Go
+        ));
         // Once means once, and only for that command.
-        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Ask { .. }));
-        let Gate::Ask { approval_id: delete_id } = gate(&mut approvals, "chat-1", wrangler, &other) else {
+        assert!(matches!(
+            gate(&mut approvals, "chat-1", wrangler, &deploy),
+            Gate::Ask { .. }
+        ));
+        let Gate::Ask {
+            approval_id: delete_id,
+        } = gate(&mut approvals, "chat-1", wrangler, &other)
+        else {
             panic!("another command asks")
         };
         approve_core(&mut approvals, &answer(&delete_id, "chat-1", "chat")).unwrap();
-        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &other), Gate::Go));
-        assert!(matches!(gate(&mut approvals, "chat-1", wrangler, &deploy), Gate::Go));
-        assert!(matches!(gate(&mut approvals, "chat-2", wrangler, &deploy), Gate::Ask { .. }));
+        assert!(matches!(
+            gate(&mut approvals, "chat-1", wrangler, &other),
+            Gate::Go
+        ));
+        assert!(matches!(
+            gate(&mut approvals, "chat-1", wrangler, &deploy),
+            Gate::Go
+        ));
+        assert!(matches!(
+            gate(&mut approvals, "chat-2", wrangler, &deploy),
+            Gate::Ask { .. }
+        ));
         let cloudflared = tool("cloudflared").unwrap();
         let tunnel = command_key(cloudflared, &args(&["tunnel", "delete", "t"]), None);
-        assert!(matches!(gate(&mut approvals, "chat-1", cloudflared, &tunnel), Gate::Ask { .. }));
+        assert!(matches!(
+            gate(&mut approvals, "chat-1", cloudflared, &tunnel),
+            Gate::Ask { .. }
+        ));
         // A denied card is closed.
-        let Gate::Ask { approval_id: denied } = gate(&mut approvals, "chat-3", wrangler, &deploy) else {
+        let Gate::Ask {
+            approval_id: denied,
+        } = gate(&mut approvals, "chat-3", wrangler, &deploy)
+        else {
             panic!("asks")
         };
         approve_core(&mut approvals, &answer(&denied, "chat-3", "deny")).unwrap();
@@ -1486,7 +1720,10 @@ mod tests {
     fn the_card_shows_the_command_as_typed() {
         let wrangler = tool("wrangler").unwrap();
         assert_eq!(
-            shown(wrangler, &args(&["d1", "execute", "db", "--command", "select 'x'"])),
+            shown(
+                wrangler,
+                &args(&["d1", "execute", "db", "--command", "select 'x'"])
+            ),
             "wrangler d1 execute db --command 'select '\\''x'\\'''"
         );
         assert_eq!(shown(wrangler, &args(&["deploy"])), "wrangler deploy");
@@ -1497,7 +1734,11 @@ mod tests {
         // cf reads by the list it ships, which a test machine may not have.
         for tool in TOOLS.iter().filter(|tool| tool.id != CF) {
             let example = args(tool.example);
-            assert!(refusal(tool, &example).is_none(), "{} example refused", tool.id);
+            assert!(
+                refusal(tool, &example).is_none(),
+                "{} example refused",
+                tool.id
+            );
         }
     }
 
@@ -1510,10 +1751,25 @@ mod tests {
         assert!(reads.len() > 500, "{}", reads.len());
         let cf = tool(CF).unwrap();
         assert_eq!(cf_access(&args(cf.example), &reads), Access::Read);
-        assert_eq!(cf_access(&args(&["dns", "records", "list", "--zone", "a.com"]), &reads), Access::Read);
+        assert_eq!(
+            cf_access(
+                &args(&["dns", "records", "list", "--zone", "a.com"]),
+                &reads
+            ),
+            Access::Read
+        );
         assert_eq!(cf_access(&args(cf.check), &reads), Access::Read);
-        assert!(matches!(cf_access(&args(&["dns", "records", "delete", "x"]), &reads), Access::Write(_)));
-        assert!(matches!(cf_access(&args(&["tunnels", "token", "get", "x"]), &reads), Access::Write(_)));
-        assert!(matches!(cf_access(&args(&["cache", "purge"]), &reads), Access::Write(_)));
+        assert!(matches!(
+            cf_access(&args(&["dns", "records", "delete", "x"]), &reads),
+            Access::Write(_)
+        ));
+        assert!(matches!(
+            cf_access(&args(&["tunnels", "token", "get", "x"]), &reads),
+            Access::Write(_)
+        ));
+        assert!(matches!(
+            cf_access(&args(&["cache", "purge"]), &reads),
+            Access::Write(_)
+        ));
     }
 }
