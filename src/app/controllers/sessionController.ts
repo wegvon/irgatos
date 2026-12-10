@@ -1,11 +1,9 @@
-import { steerSessionTurn } from "../../features/local-engine/model/localEngineRouting";
 import {
   type LocalEngineHarness,
   localEngineTransport,
   routesToLocalEngine,
 } from "../../features/local-engine/model/localEngineTransport";
 import { currentWorkspace } from "./workspaceLayoutController";
-import type { Dispatch, RefObject, SetStateAction } from "react";
 import {
   type SubmissionAcceptance,
   submitAfterProjectSync,
@@ -13,7 +11,6 @@ import {
 import {
   type ControlOutcome,
   orchestrator,
-  shellPath,
 } from "../../features/orchestration/model/orchestration";
 import {
   type OrchestrationProposal,
@@ -27,14 +24,10 @@ import {
 import { homeDir, notifyGitChanged } from "../../platform/tauri/fs";
 import {
   type HarnessEvent,
-  appendUser,
-  appendSteerUser,
   cancelHarnessTurn,
   canRewindHarnessLastTurn,
-  canSteerHarness,
   rewindHarnessLastTurn,
   forgetHarnessSession,
-  generateHarnessTitle,
   generateHarnessBranchName,
   migrateIrgatxSession,
   isLiveHarness,
@@ -46,7 +39,6 @@ import {
   bindHarnessSession,
 } from "../../integrations/harness";
 import {
-  appendPreparingHandoff,
   chooseHandoffBrief,
   completeHandoff,
   consumeHandoff,
@@ -69,59 +61,25 @@ import { resolveModel, saveRecentModelChoice } from "../../features/sessions/mod
 import { isEqualOrInside, pathKey } from "../../shared/lib/paths";
 import {
   HARNESS_LABEL,
-  formatSessionTitle,
   type Attachment,
   type Block,
   type Session,
   canReplaceSessionTitle,
   sessionWorkCwd,
   titleFromPrompt,
-  type QueuedMessage,
 } from "../../features/sessions/model/session";
 import {
-  holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
 import { composeNoteMessage } from "../../features/notes";
-import { loadFollowUpBehavior } from "../../features/settings/model/settings";
-import { upsertSession } from "../../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT } from "../../features/sessions/model/inFlight";
-import { VOICE_MODE_CONTEXT } from "../../features/voice/model/spokenReply";
-import { followThroughNudge } from "../../features/irgats/model/irgatFollowThrough";
-import {
-  lastTurnMetrics,
-  recordUsage,
-  turnWeight,
-} from "../../features/quotas/model/irgatUsageShare";
-import {
-  outsideActionsContextFor,
-  outsideActionsIn,
-  recordOutsideActions,
-} from "../../features/irgats/model/outsideActions";
 import { appWindowTokens } from "../../features/sessions/model/appWindows";
 import {
-  browserPageContext,
-  browserToolsContext,
-  claimBrowserPage,
-  claimBrowserToolsHint,
-  PAGE_EXCERPT_CHARS,
-} from "../../features/browser/model/browserAgent";
-import { browserPageExcerpt } from "../../platform/tauri/browser";
-import {
-  acknowledgeIrgatMessage,
   enqueueIrgatMessage,
   typedMessageWaits,
 } from "../../features/irgats/model/irgatMessaging";
 import { takeIrgatReport } from "../../features/irgats/model/irgatSessionCompletion";
 import { irgatMessagePrompt } from "../../features/irgats/model/irgatDirectMessages";
-import { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
-import { HarnessEventQueue } from "../model/harnessFlush";
-import type { LocalEngineUpdateQueue } from "../model/localEngineFlush";
-import { invoke } from "@tauri-apps/api/core";
-import {
-  claimCodeSearchHint,
-  codeSearchContext,
-} from "../../features/settings/model/semanticSearch";
 import { discoverOrchestrationSettings } from "../../features/orchestration/model/orchestrationCatalog";
 import { flushSync } from "react-dom";
 import {
@@ -131,11 +89,6 @@ import {
   temporaryWorktreeBranchName,
 } from "../../features/source-control/model/worktrees";
 import {
-  claimSecretsHint,
-  secretsContext,
-} from "../../features/secrets/model/secrets";
-import { waitingOnUserContext } from "../../features/voice/model/waitingDesk";
-import {
   displayAttachments,
   prepareAttachments,
 } from "../../features/sessions/model/attachments";
@@ -144,7 +97,6 @@ import { saveHandoffTranscript } from "../../features/sessions/data/handoffTrans
 import { sessionEditPaths } from "../../features/sessions/model/checkpointEdits";
 import {
   createEditedResendAttempt,
-  createEditedResendCoordinator,
 } from "../../features/sessions/model/editLastTurn";
 import {
   buildPlanPrompt,
@@ -155,61 +107,24 @@ import {
 import { synchronizeProjectLocation } from "../../features/projects/model/projectLocation";
 import { looksLikeProject } from "../../features/projects/model/recents";
 import {
-  planGoalContext,
-  recordGoalContext,
-} from "../../features/goals/model/goalContext";
-import { shouldGenerateSessionTitle } from "../../features/sessions/model/sessionTitle";
-import { siblingThreadsContext } from "../../features/irgats/model/irgatThreads";
-import {
   providerAccountExists,
   selectedProviderAccountId,
   supportsProviderAccounts,
 } from "../../features/providers/model/providerAccounts";
 import {
-  canSteerQueuedHead,
-  keepUnsentMessage,
-  dequeueQueuedMessage,
   queuedMessageForSubmit,
 } from "../../features/sessions/model/messageQueue";
-import {
-  deliverQueuedFollowUp,
-  steerFollowUp,
-} from "../../features/sessions/model/queuedFollowUp";
 import { syncDockBadge } from "../../features/notifications/model/dockBadge";
-import {
-  completionGateStatus,
-  createCompletionGateController,
-  gateAppliesToTurn,
-  loadProjectGate,
-  loadSessionGate,
-  resolveCompletionGate,
-} from "../../features/sessions/model/completionGate";
-import {
-  autoReviewAppliesToTurn,
-  type AutoReviewController,
-} from "../../features/code-pipeline/model/autoReview";
 import { announceSessionFinished } from "../../features/notifications/model/notifications";
 import { preparePrompt } from "../../features/sessions/model/promptPreparation";
 import {
-  adhdEnabledFor,
   applyAdhdCommand,
   parseAdhdCommand,
-  planAdhdContext,
-  recordAdhdContext,
 } from "../../features/adhd/model/adhdMode";
 import {
   applyPonytailCommand,
   parsePonytailCommand,
-  planPonytailContext,
-  ponytailAppliesToSession,
-  ponytailEnabledFor,
-  ponytailLevelFor,
-  recordPonytailContext,
 } from "../../features/ponytail/model/ponytailMode";
-import {
-  planStandingPrompt,
-  recordStandingPrompt,
-} from "../../features/sessions/model/standingPrompt";
 import {
   consumeOperatorCommand,
   operatorEnabledInThread,
@@ -217,44 +132,14 @@ import {
 import {
   findIrgat,
   isIrgatSession,
-  listIrgats,
   irgatForSession,
-  irgatLook,
   irgatMailAccess,
 } from "../../features/irgats/model/irgat";
+import { ingestIrgatTurn } from "../../features/irgats/model/memoryBear";
 import {
-  loadIrgatFiles,
-  IRGAT_PROMPT_VERSION,
-  planAgentContext,
-  irgatContext,
-  irgatTurn,
-  recordAgentContext,
-} from "../../features/irgats/model/irgatFiles";
-import {
-  ingestIrgatTurn,
-  recallForIrgatTurn,
-} from "../../features/irgats/model/memoryBear";
-import {
-  groupMemoryConversation,
-  groupSeatOf,
-} from "../../features/irgats/model/irgatGroupSeats";
-import { placeGroupTurnContext } from "../../features/irgats/model/irgatGroupContext";
-import { contextRatio } from "../../features/sessions/model/contextUsage";
-import {
-  claimMacToolsHint,
-  installedMacTools,
-  macToolsContext,
-} from "../../features/macTools/model/macTools";
-import {
-  habitPostsContext,
   hiddenRunIrgat,
   isHiddenRun,
-  unseenHabitPosts,
 } from "../../features/irgats/model/irgatHabits";
-import {
-  liveTurnsContext,
-  unseenLiveTurns,
-} from "../../features/voice/live/liveTranscript";
 import {
   loadIrgatRotation,
   planRotation,
@@ -264,33 +149,14 @@ import {
 } from "../../features/irgats/model/irgatRotation";
 import { isNativeCommandPrompt } from "../../features/skills/model/skills";
 import { SECOND_OPINION_TITLE } from "../../features/sessions/model/secondOpinion";
-import {
-  remoteSessionActions,
-  submitWhenRemoteReady,
-} from "../../features/connections/model/remoteSessionActions";
 import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
 import { inboxAskPrompt } from "../../features/inbox/model/inboxAsk";
-import {
-  mailContext,
-  markMailHintSent,
-  peekMailHint,
-  setSessionMailAccess,
-} from "../../features/mail/model/mail";
+import { setSessionMailAccess } from "../../features/mail/model/mail";
 import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
-import {
-  mainIrgatId,
-  irgatToolsAccess,
-} from "../../features/irgats/model/mainIrgat";
-import { resolveLinkedWorkItem } from "../../features/sessions/model/sessionWorkItem";
-import { isFreeChatSession } from "../../features/freechat/model/freeChat";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import { migratedIrgatCwd, movedIrgatSession } from "../../features/irgats/model/irgatWorkspace";
 import {
-  irgatContextScope,
-  owningIrgatId,
-} from "../../features/irgats/model/irgatContextScope";
-import {
   type SubmitOptions,
-  type Submit,
   withPlanStatus,
   lastAssistantTextInTurn,
   userTurnCards,
@@ -300,6 +166,23 @@ import {
   nudgeOpenEditors,
 } from "./session/sessionHelpers";
 import { patchRoundModelSettings } from "../../features/code-pipeline/model/patchRoundEffort";
+import type { SessionTurnContext } from "./session/sessionTurnContext";
+import { submitRemoteSessionTurn } from "./session/remoteSessionTurn";
+import {
+  type BusyFollowUp,
+  followUpBusySession,
+  steerQueuedIrgatMessage,
+} from "./session/busySessionFollowUp";
+import {
+  committedTurnSession,
+  launchTurnTitleGeneration,
+} from "./session/submittedTurn";
+import { buildTurnAppContext } from "./session/turnAppContext";
+import {
+  freshTurnText,
+  recordTurnContext,
+} from "./session/turnContextFollowThrough";
+import { settleSessionTurn } from "./session/settleSessionTurn";
 
 export {
   sessionProviderHold,
@@ -404,36 +287,7 @@ export type {
 export { resetIrgatChat } from "./session/resetIrgatChat";
 export type { ResetIrgatChatContext } from "./session/resetIrgatChat";
 
-/** What a turn reads and changes while it starts, streams and settles. */
-export type SessionTurnContext = {
-  sessionsRef: RefObject<Session[]>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  /** Bumped per session when a turn starts or stops; stale callbacks bail. */
-  turnGen: RefObject<Map<string, number>>;
-  flushHarnessEvents: HarnessEventQueue["flush"];
-  enqueueHarnessEvent: HarnessEventQueue["enqueue"];
-  enqueueEngineUpdate: LocalEngineUpdateQueue["enqueue"];
-  flushEngineUpdates: LocalEngineUpdateQueue["flushSession"];
-  projectLocationSyncs: RefObject<
-    Map<string, ReturnType<typeof synchronizeProjectLocation>>
-  >;
-  dismissNoticesForContinuedSession: (sessionId: string) => void;
-  editedResends: ReturnType<typeof createEditedResendCoordinator>;
-  completionGate: ReturnType<typeof createCompletionGateController>;
-  autoReview?: AutoReviewController;
-  removingSessionIds: RefObject<Set<string>>;
-  removingWorktreePaths: RefObject<Set<string>>;
-  switchingWorktrees: RefObject<Map<string, string>>;
-  workspacePins: RefObject<Map<string, string>>;
-  workspaceNavigation: Pick<
-    ReturnType<typeof useWorkspaceNavigation>,
-    "isSwitching"
-  >;
-  submitSessionRef: RefObject<Submit>;
-  submitAfterProjectSyncRef: RefObject<Submit>;
-  applyProjectLocationChange: (from: string, to: string) => Promise<void>;
-  activeSessionIdRef: RefObject<string | undefined>;
-};
+export type { SessionTurnContext } from "./session/sessionTurnContext";
 
 /**
  * Starts a turn in the session: a remote one goes to its host, a local one
@@ -466,7 +320,6 @@ export function submitSessionTurn(
     switchingWorktrees,
     workspacePins,
     workspaceNavigation,
-    submitSessionRef,
     submitAfterProjectSyncRef,
     applyProjectLocationChange,
     activeSessionIdRef,
@@ -474,50 +327,8 @@ export function submitSessionTurn(
   const remote = sessionsRef.current.find(
     (session) => session.id === sessionId,
   );
-  if (remote && remoteProjectFor(remote.cwd)) {
-    const remoteGen = (turnGen.current.get(sessionId) ?? 0) + 1;
-    turnGen.current.set(sessionId, remoteGen);
-    if (!options?.autoReviewBounce) autoReview?.noteUserTurn(sessionId);
-    const wrappedOptions: SubmitOptions | undefined = autoReview
-      ? {
-          ...options,
-          onSettled: (outcome) => {
-            options?.onSettled?.(outcome);
-            if (turnGen.current.get(sessionId) !== remoteGen) return;
-            const ended = sessionsRef.current.find((s) => s.id === sessionId);
-            if (
-              ended &&
-              autoReviewAppliesToTurn({
-                completed: outcome.status === "completed",
-                sessionId,
-                ephemeral: !!ended.ephemeral,
-                inboxAsk: !!ended.inboxAsk,
-                habitRun: isHiddenRun(sessionId),
-                managed: !!options?.managed,
-                appRequest: !!options?.appRequestId,
-                plan: (options?.intent ?? "default") === "plan",
-                orchestration: (options?.intent ?? "default") === "orchestrate",
-              })
-            ) {
-              void autoReview.afterTurn({
-                sessionId,
-                turn: remoteGen,
-                projectCwd: ended.cwd,
-                workCwd: sessionWorkCwd(ended),
-                title: ended.title,
-                bounce: !!options?.autoReviewBounce,
-              });
-            }
-          },
-        }
-      : options;
-    const pane = remoteSessionActions(sessionId);
-    if (pane) return !!pane.submit(text, attachments, wrappedOptions);
-    // Launched in the background: its pane has not mounted yet.
-    return submitWhenRemoteReady(sessionId, (ready) =>
-      ready.submit(text, attachments, wrappedOptions),
-    );
-  }
+  if (remote && remoteProjectFor(remote.cwd))
+    return submitRemoteSessionTurn(ctx, sessionId, text, attachments, options);
   if (editedResends.isActive(sessionId)) return false;
   // Output already received belongs before the submitted user message.
   // Flush before reading the session too, since pending errors can settle it.
@@ -782,246 +593,25 @@ export function submitSessionTurn(
     return true;
   }
 
-  if (irgat && current.busy && options?.queuedMessageId) {
-    const message = current.queuedMessages?.find(
-      (entry) => entry.id === options.queuedMessageId,
-    );
-    if (
-      !message ||
-      !canSteerQueuedHead(current) ||
-      !canSteerHarness(current.harness) ||
-      operatorCommand.matched
-    )
-      return false;
-    const gen = turnGen.current.get(sessionId);
-    const change = (update: (session: Session) => Session) => {
-      const next = sessionsRef.current.map((session) =>
-        session.id === sessionId ? update(session) : session,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
-    };
-    return deliverQueuedFollowUp({
-      message,
-      current: () =>
-        sessionsRef.current.find((session) => session.id === sessionId),
-      isCurrentTurn: () => turnGen.current.get(sessionId) === gen,
-      prepare: async () => {
-        const latest = sessionsRef.current.find(
-          (session) => session.id === sessionId,
-        );
-        if (latest) await upsertSession(latest);
-        return {
-          attachments: await prepareAttachments(attachments),
-          text: await preparePrompt(harnessText, {
-            harness: current.harness,
-            sessionId,
-            cwd: initialWorkCwd,
-          }),
-        };
-      },
-      steer: (prepared) =>
-        steerSessionTurn({
-          harness: current.harness,
-          sessionId,
-          cwd: initialWorkCwd,
-          model: current.model,
-          modelSettings: current.modelSettings,
-          text: inboxAskPrompt(
-            rawCommand ? undefined : current.inboxAsk,
-            prepared.text,
-          ),
-          attachments: prepared.attachments,
-        }),
-      delivered: () => {
-        change((session) =>
-          acknowledgeIrgatMessage(session, message, {
-            mode: "follow-up",
-            text: submittedText,
-            attachments: displayAttachments(attachments),
-            cards: userTurnCards(noteCard),
-          }),
-        );
-        flushHarnessEvents();
-      },
-      deferred: () => change((session) => ({ ...session, turnReady: false })),
-      failed: (error) =>
-        change((session) => ({
-          ...session,
-          queueStatus: "paused",
-          queuedMessages: session.queuedMessages?.map((entry) =>
-            entry.id === message.id ? { ...entry, error } : entry,
-          ),
-        })),
-    });
-  }
-
-  if (current.busy && !pendingSwitch) {
-    if (
-      operatorCommand.matched &&
-      options?.queuedMessageId &&
-      options.followUpBehavior === "steer"
-    ) {
-      enqueueHarnessEvent(sessionId, {
-        type: "status",
-        text: "/operator starts a new turn after the current turn finishes.",
-      });
-      flushHarnessEvents();
-      return false;
-    }
-    const steerable =
-      isLiveHarness(current.harness) && canSteerHarness(current.harness);
-    const followUpBehavior =
-      current.worktreePreparing ||
-      intent === "plan" ||
-      intent === "orchestrate" ||
-      operatorCommand.matched
-        ? "queue"
-        : // The agent has yielded and only background work is left, which
-          // may never end (a dev server). Queuing would park the message
-          // behind it, so hand it to the agent now.
-          current.backgroundTasks?.length
-          ? "steer"
-          : // Messaging a Irgat mid-reply is like texting a friend twice:
-            // it reads the new message now, or right after if it can't.
-            irgat
-            ? steerable
-              ? "steer"
-              : "queue"
-            : (options?.followUpBehavior ?? loadFollowUpBehavior());
-    if (followUpBehavior === "queue") {
-      // A queued row is already in the queue; queuing it again duplicates it.
-      if (options?.queuedMessageId) return false;
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === sessionId
-            ? {
-                ...s,
-                inboxCard: rawCommand ? s.inboxCard : undefined,
-                noteCard: rawCommand ? s.noteCard : undefined,
-                handoffCard: rawCommand ? s.handoffCard : undefined,
-                queuedMessages: [
-                  ...(s.queuedMessages ?? []),
-                  {
-                    id: crypto.randomUUID(),
-                    text,
-                    attachments,
-                    noteCard,
-                    handoffCard,
-                    intent,
-                  },
-                ],
-                queueStatus: s.queueStatus === "paused" ? "paused" : "active",
-              }
-            : s,
-        ),
-      );
-      dismissNoticesForContinuedSession(sessionId);
-      return true;
-    }
-    if (!steerable) {
-      // Harnesses that cannot steer (fx) used to drop the message on the
-      // floor here, so a follow-up sent mid-turn just vanished. Say so.
-      enqueueHarnessEvent(sessionId, {
-        type: "status",
-        text: `${current.harness} cannot take a follow-up mid-turn — wait for this turn to finish, or stop it first.`,
-      });
-      flushHarnessEvents();
-      return false;
-    }
-    dismissNoticesForContinuedSession(sessionId);
-    const visible = displayAttachments(attachments);
-    const cards = userTurnCards(noteCard);
-    // Bound to this turn and kept unsent until the provider accepts it.
-    const gen = turnGen.current.get(sessionId);
-    const queuedId = options?.queuedMessageId;
-    const unsent: QueuedMessage = (queuedId &&
-      current.queuedMessages?.find((entry) => entry.id === queuedId)) || {
-      id: crypto.randomUUID(),
-      text,
-      attachments,
-      noteCard,
-      handoffCard,
-      intent,
-    };
-    let steerBlockId: string | undefined;
-    const change = (update: (session: Session) => Session) => {
-      const next = sessionsRef.current.map((session) =>
-        session.id === sessionId ? update(session) : session,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
-    };
-    change((s) => {
-      const next: Session = {
-        ...s,
-        inboxCard: rawCommand ? s.inboxCard : undefined,
-        noteCard: rawCommand ? s.noteCard : undefined,
-        handoffCard: rawCommand ? s.handoffCard : undefined,
-      };
-      // A queued row stays in the queue, locked, until it is accepted.
-      if (queuedId) return { ...next, sendingQueuedMessageId: queuedId };
-      const shown = appendSteerUser(next, submittedText, visible, cards);
-      steerBlockId = shown.blocks[shown.blocks.length - 1]?.id;
-      return shown;
-    });
-    void steerFollowUp({
-      isCurrentTurn: () => turnGen.current.get(sessionId) === gen,
-      prepare: async () => ({
-        attachments: await prepareAttachments(attachments),
-        text: await preparePrompt(harnessText, {
-          harness: current.harness,
-          sessionId,
-          cwd: initialWorkCwd,
-        }),
-      }),
-      steer: (prepared) =>
-        steerSessionTurn({
-          harness: current.harness,
-          sessionId,
-          cwd: initialWorkCwd,
-          model: current.model,
-          modelSettings: current.modelSettings,
-          text: inboxAskPrompt(
-            rawCommand ? undefined : current.inboxAsk,
-            prepared.text,
-          ),
-          attachments: prepared.attachments,
-        }),
-      delivered: () => {
-        if (!queuedId) return;
-        change((s) =>
-          appendSteerUser(
-            {
-              ...dequeueQueuedMessage(s, queuedId),
-              sendingQueuedMessageId:
-                s.sendingQueuedMessageId === queuedId
-                  ? undefined
-                  : s.sendingQueuedMessageId,
-            },
-            submittedText,
-            visible,
-            cards,
-          ),
-        );
-      },
-      unsent: (error) => {
-        change((s) => {
-          // Removed from the queue while sending: the user let it go.
-          if (queuedId && !s.queuedMessages?.some((m) => m.id === queuedId))
-            return { ...s, sendingQueuedMessageId: undefined };
-          const withoutBubble = steerBlockId
-            ? {
-                ...s,
-                blocks: s.blocks.filter((block) => block.id !== steerBlockId),
-              }
-            : s;
-          return keepUnsentMessage(withoutBubble, unsent, error);
-        });
-      },
-    });
-    return true;
-  }
+  const busyTurn: BusyFollowUp = {
+    sessionId,
+    current,
+    text,
+    attachments,
+    options,
+    intent,
+    noteCard,
+    handoffCard,
+    rawCommand,
+    submittedText,
+    harnessText,
+    initialWorkCwd,
+    operatorMatched: operatorCommand.matched,
+    irgat,
+  };
+  if (irgat && current.busy && options?.queuedMessageId)
+    return steerQueuedIrgatMessage(ctx, busyTurn);
+  if (current.busy && !pendingSwitch) return followUpBusySession(ctx, busyTurn);
 
   if (
     !options?.projectLocationReady &&
@@ -1173,176 +763,33 @@ export function submitSessionTurn(
   dismissNoticesForContinuedSession(sessionId);
   const commitSubmittedTurn = () => {
     setSessions((prev) =>
-      prev.map((s) => {
-        if (s.id !== sessionId) return s;
-        const draftRemoved = draftBlock
-          ? {
-              ...s,
-              blocks: s.blocks.filter((block) => block.id !== draftBlock.id),
-            }
-          : s;
-        const selected = options?.buildTarget
-          ? withPlanBuildTarget(draftRemoved, options.buildTarget)
-          : draftRemoved;
-        const titled = isFirstTurn ? titleSeed : selected.title;
-        let next: Session = {
-          ...selected,
-          providerAccountId,
-          usageLimit: undefined,
-          worktreePreparing: createDraftWorktree
-            ? true
-            : selected.worktreePreparing,
-          inboxCard: rawCommand || options?.ciRepair ? s.inboxCard : undefined,
-          noteCard: rawCommand || options?.ciRepair ? s.noteCard : undefined,
-          handoffCard:
-            rawCommand || options?.ciRepair ? s.handoffCard : undefined,
-        };
-        if (editedResend) {
-          next = editedResend.replace(next);
-        }
-        if (approvedPlan && intent === "build") {
-          next = {
-            ...next,
-            blocks: next.blocks.map((block) =>
-              block.id === approvedPlan.id && block.role === "plan"
-                ? {
-                    ...block,
-                    plan: {
-                      ...(block.plan ?? { status: "ready" as const }),
-                      status: "building" as const,
-                      approvedText: block.text,
-                    },
-                  }
-                : block,
-            ),
-          };
-        }
-        if (options?.queuedMessageId) {
-          next = dequeueQueuedMessage(next, options.queuedMessageId);
-        }
-        if (!live) {
-          return {
-            ...next,
-            title: titled,
-            pendingSwitch: undefined,
-            busy: false,
-            blocks: [
-              ...next.blocks,
-              ...(queuedIrgatMessage?.blockId
-                ? []
-                : [
-                    {
-                      id: crypto.randomUUID(),
-                      role: "user",
-                      text: visibleText,
-                      ...(visible.length > 0 ? { attachments: visible } : {}),
-                      ...cards,
-                    } as Block,
-                  ]),
-              {
-                id: crypto.randomUUID(),
-                role: "system",
-                text: `${next.harness} is not connected yet — install and sign in to that provider, then retry.`,
-                notice: "error",
-              },
-            ],
-          };
-        }
-        if (pendingSwitch) {
-          const sealed = stopStreaming({
-            ...next,
-            title: titled,
-            pendingSwitch: undefined,
-          });
-          const prepared = appendPreparingHandoff(
-            sealed,
-            pendingSwitch.from,
-            next.harness,
-          );
-          return queuedIrgatMessage
-            ? acknowledgeIrgatMessage(prepared, queuedIrgatMessage, {
-                mode: "new-turn",
-                text: visibleText,
-                attachments: visible,
-                cards,
-              })
-            : appendUser(prepared, visibleText, visible, cards);
-        }
-        return queuedIrgatMessage
-          ? acknowledgeIrgatMessage(
-              { ...next, title: titled },
+      prev.map((s) =>
+        s.id !== sessionId
+          ? s
+          : committedTurnSession(s, {
+              draftBlock,
+              options,
+              isFirstTurn,
+              titleSeed,
+              providerAccountId,
+              createDraftWorktree,
+              rawCommand,
+              editedResend,
+              approvedPlan,
+              intent,
+              live,
               queuedIrgatMessage,
-              {
-                mode: "new-turn",
-                text: visibleText,
-                attachments: visible,
-                cards,
-              },
-            )
-          : appendUser({ ...next, title: titled }, visibleText, visible, cards);
-      }),
+              visibleText,
+              visible,
+              cards,
+              pendingSwitch,
+            }),
+      ),
     );
   };
   if (!options?.resendEdited) {
     flushSync(commitSubmittedTurn);
   }
-
-  const launchTitleGeneration = (workCwd: string) => {
-    if (
-      !live ||
-      !shouldGenerateSessionTitle(
-        isFirstTurn,
-        placeholderTitle,
-        options?.refreshTitle,
-      )
-    ) {
-      return;
-    }
-    const titleMessage =
-      harnessText || attachments.map((file) => file.name).join(", ");
-    void generateHarnessTitle(current.harness, {
-      sessionId,
-      cwd: workCwd,
-      message: titleMessage,
-      providerAccountId,
-    })
-      .then(async (generated) => {
-        if (
-          options?.refreshTitle &&
-          !isFirstTurn &&
-          turnGen.current.get(sessionId) !== gen
-        ) {
-          return;
-        }
-        const linkedWorkItem = await resolveLinkedWorkItem(
-          titleMessage,
-          workCwd,
-          generated?.workItem ?? null,
-        );
-        if (!generated && !linkedWorkItem) return;
-        setSessions((prev) =>
-          prev.map((s) => {
-            if (s.id !== sessionId) return s;
-            let next = s;
-            if (
-              generated &&
-              (options?.refreshTitle ||
-                canReplaceSessionTitle(s.title, s.harness, titleSeed))
-            ) {
-              next = {
-                ...next,
-                title: formatSessionTitle(s.harness, generated.title),
-              };
-            }
-            if (linkedWorkItem && !next.linkedWorkItem) {
-              next = { ...next, linkedWorkItem };
-            }
-            return next;
-          }),
-        );
-      })
-      .catch(() => undefined);
-  };
 
   if (!live) {
     if (pendingSwitch) {
@@ -1482,7 +929,23 @@ export function submitSessionTurn(
         loadIrgatRotation(sessionId),
         Date.now(),
       );
-    launchTitleGeneration(workCwd);
+    launchTurnTitleGeneration(
+      ctx,
+      {
+        sessionId,
+        gen,
+        harness: current.harness,
+        live,
+        isFirstTurn,
+        placeholderTitle,
+        titleSeed,
+        harnessText,
+        attachments,
+        providerAccountId,
+        options,
+      },
+      workCwd,
+    );
     if (turnGen.current.get(sessionId) !== gen) return;
     if (proposalDraft && proposalId) {
       const settings = await discoverOrchestrationSettings();
@@ -1869,269 +1332,25 @@ export function submitSessionTurn(
         setSessions((prev) => prev.map(fresh));
         saveIrgatRotation(sessionId, irgatRotation.rotation);
       }
-      // The agent's soul and memory live in its folder. A native session
-      // is handed them once, and memory again only when it changes.
-      const irgatRecord = irgat ? irgatForSession(sessionId) : undefined;
-      const agentLook = irgatRecord ? irgatLook(irgatRecord) : undefined;
-      // A group seat speaks as its Irgat, so it recalls and remembers too:
-      // for the room's own words, not the wrapped prompt the seat is sent.
-      const groupSeat = groupSeatOf(sessionId);
-      const memoryOwner =
-        irgatRecord ?? (groupSeat ? findIrgat(groupSeat.irgatId) : undefined);
-      const memoryQuery = groupSeat ? (groupSeat.query ?? "") : promptText;
-      // Long-term recall runs while the turn is put together; a slow or
-      // offline MemoryBear costs at most its short timeout and adds nothing.
-      const recallsMemory =
-        !!memoryOwner &&
-        !rawCommand &&
-        !proposalDraft &&
-        !options?.internal &&
-        !options?.irgatSessionCompletion;
-      const memoryRecall =
-        recallsMemory && memoryOwner
-          ? recallForIrgatTurn({
-              irgatId: memoryOwner.id,
-              irgatName: irgatLook(memoryOwner).name,
-              query: memoryQuery,
-            })
-          : Promise.resolve(null);
-      if (recallsMemory && memoryOwner)
-        memoryBearIrgat = {
-          id: memoryOwner.id,
-          name: irgatLook(memoryOwner).name,
-          conversationId: groupSeat
-            ? groupMemoryConversation(groupSeat.groupId)
-            : sessionId,
-          // Another Irgat's irgats.send is not the user speaking.
-          userText: options?.fromIrgat
-            ? `[Message from Irgat ${options.fromIrgat.name}]: ${memoryQuery}`
-            : memoryQuery,
-        };
-      const agentFiles = irgatRecord
-        ? await loadIrgatFiles(irgatRecord.id).catch(() => undefined)
-        : undefined;
-      // Who it is counts as part of its soul: a rename or a change to its
-      // projects is handed over too, and so is a change to the fixed rules.
-      const otherIrgats = irgatRecord
-        ? listIrgats()
-            .filter((other) => other.id !== irgatRecord.id)
-            .map((other) => irgatLook(other).name)
-        : [];
-      const handedFiles = agentFiles &&
-        agentLook && {
-          ...agentFiles,
-          soulHash: `${agentFiles.soulHash}:${agentLook.name}:${agentLook.projects
-            .map((project) => project.path)
-            .join(
-              "|",
-            )}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}:${JSON.stringify(
-            [
-              agentLook.mailAccess ?? null,
-              agentLook.abilities ?? [],
-              irgatRecord ? irgatToolsAccess(irgatRecord) : null,
-            ],
-          )}`,
-        };
-      let agentPlan = handedFiles
-        ? planAgentContext(sessionId, current.providerSessionId, handedFiles, {
-            contextRatio: contextRatio(current.context),
-          })
-        : undefined;
-      const handAgent = agentPlan ? agentPlan.soul : irgatFirstTurn;
-      // What the app adds to the user's message rather than them.
-      const appContext: string[] = [];
-      let agentContextAt = -1;
-      if (options?.resumeContext) appContext.push(options.resumeContext);
-      if (irgatRotation) {
-        appContext.push(irgatRotation.brief(sessionId));
-      }
-      // Habit posts land in the chat outside any turn, so the Irgat's
-      // session has not seen them; the next message carries them once.
-      const habitPosts = irgat ? unseenHabitPosts(current.blocks) : [];
-      if (habitPosts.length) {
-        appContext.push(habitPostsContext(habitPosts));
-      }
-      // Likewise what was said in a Live voice call since the last turn.
-      const liveTurns = unseenLiveTurns(current.blocks);
-      if (liveTurns.length) appContext.push(liveTurnsContext(liveTurns));
-      if (options?.readAloud) appContext.push(VOICE_MODE_CONTEXT);
-      // What other agents already asked the user, so this one does not ask again.
-      if (
-        irgat &&
-        !options?.internal &&
-        !options?.irgatSessionCompletion &&
-        !options?.fromIrgat
-      ) {
-        // A specialist hears only about its own chats and projects.
-        const scope = irgatRecord ? irgatContextScope(irgatRecord) : undefined;
-        const waiting = waitingOnUserContext(
-          sessionId,
-          undefined,
-          scope &&
-            ((session) => scope({ sessionId: session.id, cwd: session.cwd })),
-        );
-        if (waiting) appContext.push(waiting);
-        const outside = outsideActionsContextFor(sessionId, undefined, scope);
-        if (outside) appContext.push(outside);
-      }
-      // What its other chats just did, so it is never a blind clone of them.
-      if (irgatRecord && !rawCommand && !proposalDraft && !options?.internal) {
-        const threads = siblingThreadsContext(
-          irgatRecord,
-          sessionId,
-          sessionsRef.current,
-          Date.now(),
-        );
-        if (threads) appContext.push(threads);
-      }
-      if (
-        agentFiles &&
-        agentLook &&
-        agentPlan &&
-        (agentPlan.soul || agentPlan.memory || agentPlan.state)
-      ) {
-        const context = irgatContext(
-          agentLook,
-          agentFiles,
-          agentPlan,
-          otherIrgats,
-        );
-        if (context) {
-          agentContextAt = appContext.length;
-          appContext.push(context);
-        }
-      }
-      const recalled = await memoryRecall;
-      if (recalled) appContext.push(recalled);
-      // A command owns its arguments, and a plan proposal has a fixed shape.
-      const adhdPlan =
-        rawCommand || proposalDraft
-          ? {}
-          : planAdhdContext(
-              sessionId,
-              current.providerSessionId,
-              adhdEnabledFor(sessionId),
-              { force: !!editedResend },
-            );
-      if (adhdPlan.context) appContext.push(adhdPlan.context);
-      const ponytailPlan =
-        rawCommand ||
-        proposalDraft ||
-        !ponytailAppliesToSession(current, { isIrgat: irgat })
-          ? {}
-          : planPonytailContext(
-              sessionId,
-              current.providerSessionId,
-              ponytailEnabledFor(sessionId),
-              ponytailLevelFor(sessionId),
-              { force: !!editedResend },
-            );
-      if (ponytailPlan.context) appContext.push(ponytailPlan.context);
-      // The user's standing prompt from Settings > Chat, once per conversation.
-      const standingPlan =
-        rawCommand || proposalDraft
-          ? {}
-          : planStandingPrompt(sessionId, current.providerSessionId, {
-              force: !!editedResend,
-            });
-      if (standingPlan.context) appContext.push(standingPlan.context);
-      // The goal this chat works on: what done means, and how to report it.
-      const goalPlan =
-        rawCommand ||
-        proposalDraft ||
-        irgat ||
-        current.ephemeral ||
-        current.inboxAsk ||
-        isFreeChatSession(current) ||
-        orchestrator.forSession(sessionId)
-          ? {}
-          : planGoalContext(sessionId, goalFirstTurn);
-      if (goalPlan.context) appContext.push(goalPlan.context);
-      if (operatorCommand.matched || handAgent) {
-        const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
-        appContext.push(
-          `<irgat_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start session tabs or split session panes right or down, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</irgat_app>`,
-        );
-      }
-      // Orchestration sessions carry no app credential, so only ordinary
-      // sessions hear about code search, once each, in indexed projects.
-      if (
-        !rawCommand &&
-        !orchestrator.forSession(sessionId) &&
-        (await claimCodeSearchHint(sessionId, workCwd))
-      ) {
-        const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
-        appContext.push(codeSearchContext(cli));
-      }
-      // Any chat can ask for a secret without seeing it; it hears how once.
-      if (
-        !rawCommand &&
-        !orchestrator.forSession(sessionId) &&
-        claimSecretsHint(sessionId)
-      ) {
-        const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
-        appContext.push(secretsContext(cli));
-      }
-      // Any chat can see and use the Browser; it hears how once, and
-      // hears about the page beside it whenever that page changes.
-      if (!rawCommand && !orchestrator.forSession(sessionId)) {
-        if (claimBrowserToolsHint(sessionId)) {
-          const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
-          appContext.push(browserToolsContext(cli));
-        }
-        // Only the chat on screen is beside the page; a hidden run never is.
-        const browserPage =
-          !current.ephemeral &&
-          !isHiddenRun(sessionId) &&
-          sessionId === activeSessionIdRef.current
-            ? claimBrowserPage(sessionId)
-            : null;
-        if (browserPage) {
-          // A slow page only costs the excerpt, never the message.
-          const excerpt = await Promise.race([
-            browserPageExcerpt(PAGE_EXCERPT_CHARS).catch(() => null),
-            new Promise<null>((resolve) => setTimeout(resolve, 1500, null)),
-          ]);
-          appContext.push(browserPageContext(browserPage, excerpt));
-        }
-      }
-      // Any chat can read with the user's own command-line tools; it
-      // hears which are installed, once.
-      // An Irgat (its runs, seats and the chats it starts too) hears of
-      // them only with Tools access.
-      const toolsOwner =
-        irgatRecord ?? findIrgat(owningIrgatId(sessionId) ?? "");
-      if (
-        !rawCommand &&
-        !orchestrator.forSession(sessionId) &&
-        (!toolsOwner || irgatToolsAccess(toolsOwner) === "all") &&
-        claimMacToolsHint(sessionId)
-      ) {
-        const tools = macToolsContext(
-          `${shellPath(await invoke<string>("app_cli_path"))} app`,
-          await installedMacTools(),
-        );
-        if (tools) appContext.push(tools);
-      }
-      // A chat started from the Mail page hears about its thread once per
-      // provider conversation, and only once this turn was dispatched.
-      const mailHintProvider = current.providerSessionId;
-      const mailLink =
-        rawCommand || orchestrator.forSession(sessionId)
-          ? null
-          : await peekMailHint(sessionId, mailHintProvider);
-      if (mailLink) {
-        const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
-        appContext.push(mailContext(cli, mailLink));
-      }
-      // A Irgat reads who it is ahead of the message, so it never takes it
-      // for something the user pasted. A command must stay first.
-      const baseText = sendText;
-      if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
-      // A group seat's turn ends on what it is asked; the context goes before.
-      else if (groupSeat)
-        sendText = placeGroupTurnContext(sendText, appContext);
-      else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
+      const built = await buildTurnAppContext(ctx, {
+        sessionId,
+        current,
+        options,
+        irgat,
+        rawCommand,
+        proposing: !!proposalDraft,
+        promptText,
+        irgatFirstTurn,
+        goalFirstTurn,
+        irgatRotation,
+        editedResend: !!editedResend,
+        operatorMatched: operatorCommand.matched,
+        workCwd,
+        sendText,
+      });
+      memoryBearIrgat = built.memoryBearIrgat;
+      sendText = built.sendText;
+      const { irgatRecord } = built;
       // Stopped while the turn was being put together (memory recall, files,
       // the browser page): it must not reach the provider at all.
       if (turnGen.current.get(sessionId) !== gen) {
@@ -2151,83 +1370,15 @@ export function submitSessionTurn(
       // Claude may find the resumed conversation gone and retry in a fresh
       // one: that one gets the whole soul and the chat so far, not just this
       // message. A turn that already starts fresh never needs it.
-      const freshText =
-        rawCommand || irgatRotation
-          ? undefined
-          : () => {
-              const context = [...appContext];
-              if (agentFiles && agentLook && agentPlan && !agentPlan.soul) {
-                const full = { soul: true, memory: true, state: true };
-                const whole = irgatContext(
-                  agentLook,
-                  agentFiles,
-                  full,
-                  otherIrgats,
-                );
-                if (whole) {
-                  if (agentContextAt >= 0) context[agentContextAt] = whole;
-                  else context.push(whole);
-                  agentPlan = full;
-                }
-              }
-              const restart = restartRotation(
-                { blocks: current.blocks },
-                irgat ? loadIrgatRotation(sessionId) : undefined,
-                Date.now(),
-              );
-              if (restart && irgat)
-                saveIrgatRotation(sessionId, restart.rotation);
-              const brief = restart?.brief(irgat ? sessionId : undefined);
-              if (irgat)
-                return irgatTurn(
-                  baseText,
-                  brief ? [brief, ...context] : context,
-                );
-              if (groupSeat)
-                return placeGroupTurnContext(
-                  baseText,
-                  brief ? [brief, ...context] : context,
-                );
-              return [brief, baseText, ...context].filter(Boolean).join("\n\n");
-            };
+      const freshText = freshTurnText(built, {
+        sessionId,
+        current,
+        irgat,
+        rawCommand,
+        irgatRotation,
+      });
       await sendTurn(sendText, prepared, freshText);
-      if (mailLink) markMailHintSent(sessionId, mailHintProvider);
-      if (adhdPlan.state && !providerFailureSeen) {
-        recordAdhdContext(
-          sessionId,
-          sessionsRef.current.find((session) => session.id === sessionId)
-            ?.providerSessionId ?? current.providerSessionId,
-          adhdPlan.state,
-        );
-      }
-      if (ponytailPlan.state && !providerFailureSeen) {
-        recordPonytailContext(
-          sessionId,
-          sessionsRef.current.find((session) => session.id === sessionId)
-            ?.providerSessionId ?? current.providerSessionId,
-          ponytailPlan.state,
-          ponytailPlan.level,
-        );
-      }
-      if (goalPlan.version && !providerFailureSeen)
-        recordGoalContext(sessionId, goalPlan.version);
-      if (standingPlan.version && !providerFailureSeen) {
-        recordStandingPrompt(
-          sessionId,
-          sessionsRef.current.find((session) => session.id === sessionId)
-            ?.providerSessionId ?? current.providerSessionId,
-          standingPlan.version,
-        );
-      }
-      if (agentFiles) {
-        recordAgentContext(
-          sessionId,
-          sessionsRef.current.find((session) => session.id === sessionId)
-            ?.providerSessionId ?? current.providerSessionId,
-          handedFiles ?? agentFiles,
-          agentPlan,
-        );
-      }
+      recordTurnContext(ctx, built, sessionId, current, providerFailureSeen);
       acceptEditedResend();
       if (proposalDraft && !providerFailureSeen) {
         completedProposal = await completeOrRepairOrchestrationProposal(
@@ -2417,143 +1568,17 @@ export function submitSessionTurn(
         );
       }
     })
-    .finally(() => {
-      editedResend?.reject();
-      if (editedResend) editedResends.finish(sessionId);
-      options?.onSettled?.(
-        turnGen.current.get(sessionId) !== gen
-          ? { status: "cancelled", text: controlText }
-          : controlOutcome,
-      );
-      if (turnGen.current.get(sessionId) !== gen) return;
-      const ended = sessionsRef.current.find((s) => s.id === sessionId);
-      const gate = ended
-        ? resolveCompletionGate(
-            loadProjectGate(ended.cwd),
-            loadSessionGate(sessionId),
-          )
-        : null;
-      const shouldAutoReview =
-        !!ended &&
-        !!autoReview &&
-        autoReviewAppliesToTurn({
-          completed: controlOutcome.status === "completed",
-          sessionId,
-          ephemeral: !!ended.ephemeral,
-          inboxAsk: !!ended.inboxAsk,
-          habitRun: isHiddenRun(sessionId),
-          managed: !!options?.managed,
-          appRequest: !!options?.appRequestId,
-          plan: intent === "plan",
-          orchestration: !!proposalId,
-        });
-      if (
-        ended &&
-        gate &&
-        gateAppliesToTurn({
-          completed: controlOutcome.status === "completed",
-          remote: false,
-          ephemeral: !!ended.ephemeral,
-          inboxAsk: !!ended.inboxAsk,
-          habitRun: isHiddenRun(sessionId),
-          managed: !!options?.managed,
-          appRequest: !!options?.appRequestId,
-          plan: intent === "plan",
-          orchestration: !!proposalId,
-        })
-      ) {
-        void completionGate
-          .afterTurn({
-            sessionId,
-            turn: gen,
-            cwd: sessionWorkCwd(ended),
-            gate,
-            bounce: !!options?.completionGateBounce,
-          })
-          .then(() => {
-            if (
-              shouldAutoReview &&
-              turnGen.current.get(sessionId) === gen &&
-              completionGateStatus(sessionId)?.state === "verified"
-            ) {
-              void autoReview?.afterTurn({
-                sessionId,
-                turn: gen,
-                projectCwd: ended.cwd,
-                workCwd: sessionWorkCwd(ended),
-                title: ended.title,
-                bounce: !!options?.autoReviewBounce,
-              });
-            }
-          });
-      } else {
-        if (options?.completionGateBounce) {
-          completionGate.clear(sessionId);
-        }
-        if (shouldAutoReview && ended) {
-          void autoReview?.afterTurn({
-            sessionId,
-            turn: gen,
-            projectCwd: ended.cwd,
-            workCwd: sessionWorkCwd(ended),
-            title: ended.title,
-            bounce: !!options?.autoReviewBounce,
-          });
-        }
-      }
-      // Remember what this turn did outside the Mac, for every Irgat to see.
-      if (ended && controlOutcome.status !== "cancelled") {
-        let start = ended.blocks.length;
-        for (let i = ended.blocks.length - 1; i >= 0; i--) {
-          const block = ended.blocks[i];
-          if (block.role === "user" && !block.internal) {
-            start = i + 1;
-            break;
-          }
-        }
-        const owner =
-          irgatForSession(sessionId) ??
-          findIrgat(hiddenRunIrgat(sessionId) ?? "");
-        // Who spent this turn, for each Irgat's share of the plan.
-        recordUsage({
-          at: Date.now(),
-          harness: ended.harness,
-          accountId: holdAccountId(
-            ended.harness,
-            ended.providerAccountId,
-            ended.cwd,
-          ),
-          ...(owner ? { irgatId: owner.id } : {}),
-          name: owner ? irgatLook(owner).name : ended.title || "Chats",
-          weight: turnWeight(lastTurnMetrics(ended.blocks)),
-        });
-        recordOutsideActions(
-          outsideActionsIn(
-            ended.blocks.slice(start),
-            owner ? irgatLook(owner).name : ended.title || "A chat",
-            sessionId,
-            sessionWorkCwd(ended),
-            undefined,
-            owner?.id ?? owningIrgatId(sessionId),
-          ),
-        );
-      }
-      // An Irgat that ended on "I'll check…" gets one hidden nudge.
-      if (
-        ended &&
-        controlOutcome.status === "completed" &&
-        !ended.ephemeral &&
-        !isHiddenRun(sessionId) &&
-        !options?.managed &&
-        !options?.appRequestId &&
-        isIrgatSession(sessionId)
-      ) {
-        const nudge = followThroughNudge(ended.blocks);
-        if (nudge)
-          void Promise.resolve(
-            submitSessionRef.current(sessionId, nudge, [], { internal: true }),
-          ).catch(() => undefined);
-      }
-    });
+    .finally(() =>
+      settleSessionTurn(ctx, {
+        sessionId,
+        gen,
+        options,
+        intent,
+        proposalId,
+        editedResend,
+        controlOutcome,
+        controlText,
+      }),
+    );
   return true;
 }
