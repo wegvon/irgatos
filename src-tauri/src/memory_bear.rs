@@ -884,7 +884,7 @@ pub fn memory_bear_recall(
         (false, true) => Scope::OwnAndTeam,
         (false, false) => Scope::Own,
     };
-    recall_scoped(
+    let result = recall_scoped(
         &config,
         &key,
         &irgat_id,
@@ -894,7 +894,14 @@ pub fn memory_bear_recall(
         strategy.as_deref(),
         timeout_ms,
         &scrub,
-    )
+    );
+    crate::system_health::record_recall(
+        result
+            .as_ref()
+            .map(|recall| recall.latency_ms)
+            .map_err(String::as_str),
+    );
+    result
 }
 
 #[cfg(test)]

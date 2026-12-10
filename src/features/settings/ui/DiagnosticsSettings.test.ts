@@ -7,6 +7,8 @@ import type {
   DataBackup,
   DataBackupRun,
 } from "../model/diagnostics";
+import type { MemoryBearSettings } from "../../irgats/model/memoryBear";
+import type { SystemHealth } from "../model/systemHealth";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 
 const invoke = vi.fn();
@@ -61,6 +63,8 @@ const backup = (createdAtMs: number): DataBackup => ({
 let diagnosticsQueue: (() => Promise<unknown>)[];
 let backups: DataBackup[];
 let lastRun: DataBackupRun | null;
+let health: SystemHealth;
+let bear: MemoryBearSettings;
 const diagnosticsCalls = () =>
   invoke.mock.calls.filter(([command]) => command === "app_diagnostics").length;
 
@@ -76,8 +80,28 @@ beforeEach(() => {
   diagnosticsQueue = [];
   backups = [];
   lastRun = null;
+  health = {
+    rssBytes: 412 * 1024 * 1024,
+    duty: {
+      active: true,
+      lastTickMs: Date.now() - 10_000,
+      appNapDisabled: true,
+    },
+    lastRecall: null,
+  };
+  bear = {
+    enabled: false,
+    endpoint: "",
+    hasKey: false,
+    autoRecall: false,
+    autoIngest: false,
+    recallStrategy: "express",
+    enableRerank: false,
+  };
   invoke.mockImplementation(async (command: string) => {
     if (command === "list_data_backups") return { backups, lastRun };
+    if (command === "system_health") return health;
+    if (command === "memory_bear_settings") return bear;
     if (command === "create_data_backup") {
       backups = [backup(1_765_000_100_000), ...backups];
       lastRun = { atMs: backups[0].createdAtMs, error: null, skipped: 2 };
@@ -181,4 +205,37 @@ it("reports a failed backup", async () => {
   );
   expect(row("Backups kept")).toBe("0");
   expect(row("Last attempt failed")).toContain(": not enough free space");
+});
+
+const healthRow = (label: string) =>
+  [...container.querySelectorAll("li[data-tone]")].find((entry) =>
+    entry.textContent?.startsWith(label),
+  ) as HTMLElement | undefined;
+
+it("shows the system health card at the top", async () => {
+  diagnosticsQueue.push(async () => diagnostics(2));
+  backups = [backup(Date.now() - 3_600_000)];
+  bear = { ...bear, enabled: true, hasKey: true };
+  health = {
+    ...health,
+    lastRecall: { atMs: Date.now(), latencyMs: null, error: "timed out" },
+  };
+  await act(async () => {
+    root.render(createElement(DiagnosticsSettings));
+  });
+  expect(container.querySelector("section")?.getAttribute("aria-label")).toBe(
+    "System health",
+  );
+  expect(healthRow("Sessions & memory")?.textContent).toContain(
+    "2 agents · 1 terminal · 412 MB",
+  );
+  expect(healthRow("MemoryBear")?.dataset.tone).toBe("error");
+  expect(healthRow("MemoryBear")?.textContent).toContain("timed out");
+  expect(healthRow("Data backups")?.textContent).toContain(
+    "Last 1 h ago · 1 kept",
+  );
+  expect(healthRow("24/7 engine")?.textContent).toContain(
+    "Engine running · heartbeat 10s ago",
+  );
+  expect(container.textContent).toContain("Needs attention");
 });

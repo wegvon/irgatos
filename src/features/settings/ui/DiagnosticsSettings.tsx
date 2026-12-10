@@ -7,7 +7,7 @@ import {
 } from "react";
 import { copyText } from "../../../platform/tauri/clipboard";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
-import { Copy, RefreshCw } from "../../../shared/ui/icons";
+import { Copy } from "../../../shared/ui/icons";
 import {
   createDataBackup,
   formatBytes,
@@ -17,6 +17,7 @@ import {
   type AppDiagnostics,
   type DataBackupOverview,
 } from "../model/diagnostics";
+import { SystemHealthCard } from "./SystemHealthCard";
 
 const yes = (on: boolean) => (on ? "Yes" : "No");
 const when = (at: number | null) =>
@@ -165,11 +166,12 @@ export function DiagnosticsSettings() {
 
   return (
     <div>
+      <SystemHealthCard
+        diagnostics={diagnostics}
+        loading={loading}
+        onRefresh={refresh}
+      />
       <div className="flex flex-wrap items-center gap-2 pb-5">
-        <SecondaryButton onClick={refresh} disabled={loading}>
-          <RefreshCw className="size-3.5" />
-          {loading ? "Refreshing…" : "Refresh"}
-        </SecondaryButton>
         <SecondaryButton onClick={copy} disabled={!diagnostics}>
           <Copy className="size-3.5" />
           {copied ? "Copied" : "Copy Diagnostics Report"}
