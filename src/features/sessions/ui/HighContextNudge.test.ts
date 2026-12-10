@@ -70,3 +70,44 @@ it("stays dismissed for that chat after a remount", () => {
   render({ used: 130_000 }, false, "s2");
   expect(nudge()).not.toBeNull();
 });
+
+it("says so when the copy fails", async () => {
+  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+  render({ used: 124_000 });
+  await act(async () => button("Start fresh with summary").click());
+  expect(nudge()?.textContent).toContain("Could not copy the summary");
+});
+
+it("says so when the recap itself throws", async () => {
+  const buildRecap = () => {
+    throw new Error("bad transcript");
+  };
+  act(() => {
+    root.render(
+      createElement(HighContextNudge, {
+        sessionId: "s1",
+        usage: { used: 124_000 },
+        busy: false,
+        buildRecap,
+      }),
+    );
+  });
+  await act(async () => button("Start fresh with summary").click());
+  expect(nudge()?.textContent).toContain("Could not copy the summary");
+});
+
+it("shows again when a keyed pane swaps to another chat", () => {
+  const view = (sessionId: string) =>
+    createElement(HighContextNudge, {
+      key: sessionId,
+      sessionId,
+      usage: { used: 124_000 },
+      busy: false,
+      buildRecap: () => "",
+    });
+  act(() => root.render(view("s1")));
+  act(() => button("Dismiss").click());
+  expect(nudge()).toBeNull();
+  act(() => root.render(view("s2")));
+  expect(nudge()).not.toBeNull();
+});

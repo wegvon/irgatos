@@ -34,13 +34,14 @@ export function HighContextNudge({
     dismissContextNudge(sessionId);
     setHidden(true);
   };
-  const copySummary = () => {
-    navigator.clipboard
-      .writeText(freshChatPrompt(buildRecap()))
-      .then(
-        () => setCopied("yes"),
-        () => setCopied("failed"),
-      );
+  const copySummary = async () => {
+    try {
+      await navigator.clipboard.writeText(freshChatPrompt(buildRecap()));
+      setCopied("yes");
+    } catch {
+      // Missing Clipboard API, a denied write or a recap that threw.
+      setCopied("failed");
+    }
   };
   const detail =
     copied === "yes"
@@ -50,16 +51,20 @@ export function HighContextNudge({
         : highContextMessage(usage);
 
   return (
-    <div className="px-2 text-content/55" data-high-context-nudge role="status">
+    <div className="px-2 text-content/55" data-high-context-nudge>
       <div className="relative z-0 flex h-8 items-center gap-2 rounded-t-[10px] border border-b-0 border-sky-400/20 bg-sky-400/8 px-2 text-[12px]">
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-sky-400" />
-        <span className="min-w-0 flex-1 truncate" title={detail}>
+        <span
+          className="min-w-0 flex-1 truncate"
+          title={detail}
+          role="status"
+        >
           {detail}
         </span>
         {copied === "yes" ? null : (
           <button
             type="button"
-            onClick={copySummary}
+            onClick={() => void copySummary()}
             title="Copy a short summary of this chat to start a new one"
             className="flex h-6 shrink-0 items-center rounded-md bg-content/8 px-2 text-content/85 hover:bg-content/14 hover:text-content"
           >

@@ -1051,6 +1051,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
     >
       {interruptionBanner("composer")}
       <HighContextNudge
+        key={session.id}
         sessionId={session.id}
         usage={session.context}
         busy={!!session.busy}
