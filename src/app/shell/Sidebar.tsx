@@ -1,30 +1,18 @@
-import type { ChatsRailProps } from "./ChatsRailSection";
-import { type RailAlertCounts } from "./RailAlert";
 import {
-  type WorktreeFocus,
   inWorktreeFocus,
   useWorktreeFocus,
 } from "../../features/source-control/model/worktreeFocus";
 import { SidebarWorktreeSwitcher } from "../../features/source-control/ui/SidebarWorktreeSwitcher";
-import {
-  Clock,
-  ListFilter,
-  Pin,
-  Plus,
-  Search,
-  Settings,
-} from "../../shared/ui/icons";
+import { Settings } from "../../shared/ui/icons";
 import { useStableValue } from "../../shared/hooks/useStableValue";
 import {
   memo,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
-  type ReactNode,
 } from "react";
 import {
   loadSidebarTabOrder,
@@ -33,18 +21,14 @@ import {
   workspaceHeaderTabs,
   type SidebarTabId,
 } from "../../features/settings/model/appearance";
-import { type GitFileDiffKind, type GitHistoryCommit } from "../../platform/tauri/fs";
 import { IS_MAC, MOD } from "../../platform/tauri/platform";
 import { copyText } from "../../platform/tauri/clipboard";
-import type { OpenFileFn } from "../../features/search/model/search";
 import { sessionDisplayTitle } from "../../features/sessions/model/session";
 import { nextUnseenFinishedSessions } from "../../features/sessions/model/sessionDone";
 import {
-  orderedSessionActionIds,
   pruneSessionSelection,
   toggleSessionSelection,
 } from "../../features/sessions/model/sessionSelection";
-import type { PaneEdge } from "../../features/workspace/model/layout";
 import {
   compareSessionSummaries,
   filterSessionsByArchive,
@@ -56,13 +40,10 @@ import {
   buildSessionList,
   createFolderWithSessions,
   dissolveFolder,
-  folderContaining,
-  folderShellFill,
   loadPinnedSessionsCollapsed,
   loadReminderSessionsCollapsed,
   loadSessionFolders,
   mergeFolderSessionSummaries,
-  pruneSessionFolders,
   removeSessionFromFolder,
   renameFolder,
   reorderSessionFolders,
@@ -89,11 +70,7 @@ import {
   saveSessionSidebarFilters,
   type SessionSidebarFilters,
 } from "../../features/sessions/model/sessionFilters";
-import type { HarnessId, LinkedWorkItem } from "../../features/sessions/model/session";
-import type { LiveAgent } from "../../features/sessions/model/liveAgents";
 import type { SessionSummary } from "../../features/sessions/data/sessionStore";
-import type { SettingsSectionId } from "../../features/settings/model/settings";
-import type { InstalledUpdate } from "../model/updateNotice";
 import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useGitFileStatuses } from "../../features/source-control/hooks/useGitFileStatuses";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
@@ -102,25 +79,18 @@ import { useSortable } from "../../shared/hooks/useSortable";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
 import {
   looksLikeProject,
-  isRemoteProjectPath,
   sameProjectPath,
-  type RecentProject,
 } from "../../features/projects/model/recents";
-import { ExplorerMenu, type ExplorerMenuItem } from "../../features/files/ui/ExplorerMenu";
+import { ExplorerMenu } from "../../features/files/ui/ExplorerMenu";
 import { FileTree } from "../../features/files/ui/FileTree";
 import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectRail } from "./ProjectRail";
-import { artifactsLabel as artifactsMenuLabel, RailAction, type ChatIndicator } from "./RailAction";
-import { DevModeSlot, IconButton, TabVisitNav } from "./TitleBar";
+import { artifactsLabel as artifactsMenuLabel, RailAction } from "./RailAction";
+import { DevModeSlot, TabVisitNav } from "./TitleBar";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
 import { SessionFiltersMenu } from "../../features/sessions/ui/SessionFiltersMenu";
 import { LinkSessionWorkItemDialog } from "../../features/sessions/ui/LinkSessionWorkItemDialog";
-import { sessionReminderPresets } from "../../features/sessions/ui/sessionReminderPresets";
-import {
-  formatReminderTime,
-  reminderTime,
-  type SessionReminder,
-} from "../../features/sessions/model/sessionReminders";
+import { reminderTime } from "../../features/sessions/model/sessionReminders";
 import { SessionsEmpty } from "../../features/sessions/ui/SessionsEmpty";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
 import { SourceControl } from "../../features/source-control/ui/SourceControl";
@@ -134,35 +104,32 @@ import {
 } from "../../features/irgats/model/irgat";
 import { useDeveloperMode } from "../../features/settings/model/displayPrefs";
 import { isHiddenRun } from "../../features/irgats/model/irgatHabits";
-import { type IrgatRailProps } from "./IrgatRailSection";
-import {
-  refreshRemoteProjectSessions,
-  remoteRequest,
-  remotePendingWorktree,
-  remoteSessionFor,
-  useRemoteProjectSessions,
-} from "../../features/connections/model/connections";
-import {
-  parseRemotePath,
-  remotePath,
-  remoteProjectFor,
-} from "../../features/connections/model/remoteProjects";
 import { SidebarProjectPicker } from "./sidebar/SidebarProjectPicker";
-import { CompactProjectRail, TAB_LABELS } from "./sidebar/CompactProjectRail";
-import { FolderColorSwatches, FolderRenameRow, FolderRow } from "./sidebar/SessionFolders";
+import { CompactProjectRail } from "./sidebar/CompactProjectRail";
+import { FolderColorSwatches } from "./sidebar/SessionFolders";
 import {
-  DiffStat,
-  SessionListItem,
   SessionRenameRow,
   type SessionInsertMotion,
 } from "./sidebar/SessionCardParts";
 import { SessionCard } from "./sidebar/SessionCard";
+import { SessionListEntries } from "./sidebar/SessionListEntries";
+import {
+  changesTabLabel,
+  SessionsSearchBar,
+  WorkspaceTabItems,
+  WorkspaceTitleActions,
+} from "./sidebar/SidebarHeader";
+import { buildSessionMenuItems, FOLDER_MENU_ITEMS, sessionMenuTarget } from "./sidebar/sessionMenu";
+import { useSessionCardActions } from "./sidebar/useSessionCardActions";
+import { useSessionFolderPrune } from "./sidebar/useSessionFolderPrune";
+import { useSidebarDrawer } from "./sidebar/useSidebarDrawer";
+import { useSidebarSessionSource } from "./sidebar/useSidebarSessionSource";
+import type { SidebarProps } from "./sidebar/sidebarProps";
 
 export { SessionCard, SessionRenameRow };
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 560;
 const DEFAULT_WIDTH = 260;
-const REMINDERS_COLOR = "#f59e0b";
 
 let rememberedWidth = DEFAULT_WIDTH;
 
@@ -178,157 +145,6 @@ function projectPathBusy(
   }
   return false;
 }
-
-type Props = {
-  cwd: string;
-  /** Working copy for Changes / explorer git. Falls back to `cwd`. */
-  gitCwd?: string;
-  /** Branch identity shown for a worktree whose folder has a temporary name. */
-  explorerRootLabel?: string;
-  /** Open tabs per worktree path key, for the worktree switcher. */
-  worktreeTabStats?: ReadonlyMap<string, { tabs: number; busy: boolean }>;
-  onSelectWorkspace?: (focus?: WorktreeFocus) => void;
-  workspaceSwitchPending?: boolean;
-  workspaceSwitchError?: string;
-  open: boolean;
-  sessions: SessionSummary[];
-  busySessionIds: Set<string>;
-  approvalSessionIds: Set<string>;
-  /** Chats whose agent went away mid-turn and can be resumed. */
-  interruptedSessionIds?: Set<string>;
-  activeSessionId?: string;
-  /** Open tabs, including blank ones not yet in history. */
-  openSessions?: readonly SessionSummary[];
-  status: "idle" | "error";
-  /** First listing for this project has not arrived yet. */
-  pending: boolean;
-  onSelectSession: (sessionId: string) => void;
-  onSelectRemoteSession?: (project: string, sessionId: string) => void;
-  onRemoteSessionDeleted?: (sessionId: string) => void;
-  onSessionNavigationOrder?: (ids: readonly string[]) => void;
-  onPrefetchSession?: (sessionId: string) => void;
-  onPlaceSessionOnPane?: (
-    sessionId: string,
-    targetId: string,
-    edge: PaneEdge,
-  ) => void;
-  onRenameSession?: (sessionId: string, title: string) => void;
-  onArchiveSession?: (sessionId: string, archived: boolean) => void;
-  onArchiveSessions?: (
-    sessionIds: readonly string[],
-    archived: boolean,
-  ) => void;
-  onPinSession?: (sessionId: string, pinned: boolean) => void;
-  onPinSessions?: (sessionIds: readonly string[], pinned: boolean) => void;
-  onSetSessionLinkedWorkItem?: (
-    sessionId: string,
-    item: LinkedWorkItem | undefined,
-  ) => void;
-  reminders?: readonly SessionReminder[];
-  onSetReminders?: (sessionIds: readonly string[], dueAt: number) => void;
-  onCancelReminders?: (sessionIds: readonly string[]) => void;
-  onDeleteSession?: (sessionId: string) => void;
-  onDeleteSessions?: (sessionIds: readonly string[]) => void;
-  onOpenFile: OpenFileFn;
-  onOpenTerminal?: (cwd: string) => void;
-  onFileMoved?: (from: string, to: string) => void;
-  onFileDeleted?: (path: string) => void;
-  tab: SidebarTab;
-  onTabChange: (tab: SidebarTab) => void;
-  filesSearchOpen: boolean;
-  onFilesSearchOpenChange: (open: boolean) => void;
-  onOpenFilesSearch?: () => void;
-  searchFocusToken?: number;
-  canGoBack?: boolean;
-  canGoForward?: boolean;
-  onGoBack?: () => void;
-  onGoForward?: () => void;
-  onOpenDiff?: (path: string, kind?: GitFileDiffKind, pin?: boolean) => void;
-  onOpenAllChanges?: (kind: GitFileDiffKind) => void;
-  onOpenCommit?: (commit: GitHistoryCommit, pin?: boolean) => void;
-  selectedDiffPath?: string;
-  selectedDiffKind?: GitFileDiffKind;
-  selectedCommitSha?: string;
-  textHarness?: HarnessId;
-  recents?: RecentProject[];
-  busyProjectPaths?: Iterable<string>;
-  /** Sessions waiting on the user or unread, per project (`pathKey`). */
-  projectAlerts?: ReadonlyMap<string, RailAlertCounts>;
-  liveAgents?: LiveAgent[];
-  onSelectAgent?: (sessionId: string) => void;
-  onSelectProject?: (path: string) => void;
-  onOpenProject?: () => void;
-  onRemoveProject?: (path: string, options: { purgeData: boolean }) => void;
-  onNew?: () => string | void;
-  onNewTerminal?: () => void;
-  onSearch?: () => void;
-  onOpenInbox?: () => void;
-  onOpenInboxItem?: (item: LinkedWorkItem, sessionId: string) => void;
-  onOpenNotes?: () => void;
-  onOpenAutomations?: () => void;
-  onOpenKanban?: () => void;
-  fleetPanel?: ReactNode;
-  onOpenFleet?: () => void;
-  onOpenMail?: () => void;
-  onOpenIdeas?: () => void;
-  onOpenFeed?: () => void;
-  /** Opens the project-free Chat view; works with no project open. */
-  onOpenChat?: () => void;
-  chatActive?: boolean;
-  chatIndicator?: ChatIndicator;
-  chatShortcut?: string;
-  chats?: ChatsRailProps;
-  /** Opens the session's board card, filing one first when it has none. */
-  onSessionBoard?: (sessionId: string) => void | Promise<void>;
-  /** Shows the session next to the open one, in its own pane. */
-  onOpenSessionBeside?: (sessionId: string) => void;
-  /** Sessions that already have a card on some board. */
-  boardSessionIds?: ReadonlySet<string>;
-  onGoToFile?: () => void;
-  searchActive?: boolean;
-  inboxActive?: boolean;
-  notesActive?: boolean;
-  automationsActive?: boolean;
-  kanbanActive?: boolean;
-  fleetActive?: boolean;
-  mailActive?: boolean;
-  /** Unread mail, shown beside the Mail button and on the rail. */
-  mailUnreadCount?: number;
-  ideasActive?: boolean;
-  feedActive?: boolean;
-  /** Sessions waiting on the user, shown as the Fleet badge. */
-  fleetNeedsYou?: number;
-  notesEnabled?: boolean;
-  onToggleProjectRail?: () => void;
-  projectRailOpen?: boolean;
-  compactProjectRail?: boolean;
-  titleBarAbove?: boolean;
-  unseenFinishedIds?: Set<string>;
-  inboxUnseen?: boolean;
-  /** Linked GitHub work changed after the session last advanced. */
-  linkedSessionUpdateIds?: ReadonlySet<string>;
-  settingsOpen?: boolean;
-  settingsSection?: SettingsSectionId;
-  onOpenSettings?: () => void;
-  onOpenNotificationSettings?: (projectPath?: string) => void;
-  onSelectSettingsSection?: (section: SettingsSectionId) => void;
-  onCloseSettings?: () => void;
-  updateNotice?: InstalledUpdate | null;
-  onOpenWhatsNew?: (version: string) => void;
-  onDismissUpdate?: () => void;
-  /** The Irgats on the rail; absent while Irgats are off. */
-  irgats?: IrgatRailProps;
-  /** A Irgat fills the main area, which has no project sidebar. */
-  irgatViewActive?: boolean;
-  /** Content of the Artifacts panel. */
-  artifactsPanel?: ReactNode;
-  artifactCount?: number;
-  /**
-   * Opens the Artifacts panel from the menu, leaving any full-page view.
-   * `reveal` asks to pin the sidebar open; the compact drawer opens itself.
-   */
-  onOpenArtifacts?: (reveal: boolean) => void;
-};
 
 function SidebarComponent({
   cwd,
@@ -447,135 +263,57 @@ function SidebarComponent({
   onDismissUpdate,
   irgats,
   irgatViewActive = false,
-}: Props) {
-  const remoteProject = isRemoteProjectPath(cwd);
+}: SidebarProps) {
   const developerMode = useDeveloperMode();
   const onOpenInbox = developerMode ? onOpenInboxProp : undefined;
   // Code changes are a developer surface; without developer mode the
   // workspace falls back to its sessions.
   const tab: SidebarTabId =
     !developerMode && requestedTab === "changes" ? "sessions" : requestedTab;
-  const remote = useRemoteProjectSessions(cwd, remoteProject);
-  const hostProject = remoteProject ? remoteProjectFor(cwd) : undefined;
-  const remoteChange = async (
-    sessionId: string,
-    patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null;
+  const {
+    remoteProject,
+    remote,
+    handlers: {
+      onSelectSession,
+      onPrefetchSession,
+      onPlaceSessionOnPane,
+      onRenameSession,
+      onArchiveSession,
+      onArchiveSessions,
+      onPinSession,
+      onPinSessions,
+      onDeleteSession,
+      onDeleteSessions,
+      onSetSessionLinkedWorkItem,
     },
-  ) => {
-    if (!remote.machine || !hostProject) {
-      window.alert("Connect this project's machine to change its sessions.");
-      return;
-    }
-    try {
-      await remoteRequest(remote.machine.id, "sessions.update", {
-        projectId: hostProject.projectId,
-        sessionId,
-        ...patch,
-      });
-      refreshRemoteProjectSessions();
-    } catch (error) {
-      window.alert(`Could not update this session.\n\n${String(error)}`);
-    }
-  };
-  const remoteDelete = async (sessionIds: readonly string[]) => {
-    if (sessionIds.length === 0) return;
-    if (!remote.machine || !hostProject) {
-      window.alert("Connect this project's machine to delete its sessions.");
-      return;
-    }
-    if (!window.confirm(
-      `Delete ${sessionIds.length === 1 ? "this conversation" : `${sessionIds.length} conversations`}? This can’t be undone.`,
-    )) return;
-    try {
-      for (const sessionId of sessionIds) {
-        await remoteRequest(remote.machine.id, "sessions.delete", {
-          projectId: hostProject.projectId,
-          sessionId,
-        });
-        onRemoteSessionDeleted?.(sessionId);
-      }
-      refreshRemoteProjectSessions();
-    } catch (error) {
-      window.alert(`Could not delete this session.\n\n${String(error)}`);
-      refreshRemoteProjectSessions();
-    }
-  };
-  const onSelectSession = remoteProject
-    ? (sessionId: string) => onSelectRemoteSession?.(cwd, sessionId)
-    : onSelectLocalSession;
-  const onPrefetchSession = remoteProject ? undefined : onPrefetchLocalSession;
-  const onPlaceSessionOnPane = remoteProject ? undefined : onPlaceLocalSessionOnPane;
-  const onRenameSession = remoteProject
-    ? (sessionId: string, title: string) => { void remoteChange(sessionId, { title }); }
-    : onRenameLocalSession;
-  const onArchiveSession = remoteProject
-    ? (sessionId: string, archived: boolean) => { void remoteChange(sessionId, { archived }); }
-    : onArchiveLocalSession;
-  const onArchiveSessions = remoteProject
-    ? (sessionIds: readonly string[], archived: boolean) => {
-        void Promise.all(sessionIds.map((id) => remoteChange(id, { archived })));
-      }
-    : onArchiveLocalSessions;
-  const onPinSession = remoteProject
-    ? (sessionId: string, pinned: boolean) => { void remoteChange(sessionId, { pinned }); }
-    : onPinLocalSession;
-  const onPinSessions = remoteProject
-    ? (sessionIds: readonly string[], pinned: boolean) => {
-        void Promise.all(sessionIds.map((id) => remoteChange(id, { pinned })));
-      }
-    : onPinLocalSessions;
-  const onDeleteSession = remoteProject
-    ? (sessionId: string) => { void remoteDelete([sessionId]); }
-    : onDeleteLocalSession;
-  const onDeleteSessions = remoteProject
-    ? (sessionIds: readonly string[]) => { void remoteDelete(sessionIds); }
-    : onDeleteLocalSessions;
-  const onSetSessionLinkedWorkItem = remoteProject
-    ? (sessionId: string, item: LinkedWorkItem | undefined) => {
-        void remoteChange(sessionId, { linkedWorkItem: item ?? null });
-      }
-    : onSetLocalSessionLinkedWorkItem;
-  const activeRemoteId = activeSessionId
-    ? remoteSessionFor(activeSessionId)
-    : undefined;
-  const activeListedSessionId = remoteProject ? activeRemoteId : activeSessionId;
-  const listedBusySessionIds = remoteProject
-    ? new Set(remote.sessions.filter((session) => session.status === "running" && !session.needsInput).map((session) => session.id))
-    : busySessionIds;
-  const listedApprovalSessionIds = remoteProject
-    ? new Set(remote.sessions.filter((session) => session.needsInput).map((session) => session.id))
-    : approvalSessionIds;
-  const projectSessions: SessionSummary[] = useMemo(() => remoteProject
-    ? remote.sessions.map((session) => ({
-        id: session.id,
-        cwd,
-        harness: session.harness,
-        model: session.model ?? "",
-        runtimeMode: session.runtimeMode ?? "supervised",
-        providerSessionId: session.providerSessionId ?? undefined,
-        title: session.title,
-        createdAt: session.createdAt ?? session.updatedAt,
-        updatedAt: session.updatedAt,
-        archived: session.archived,
-        pinned: session.pinned,
-        linkedWorkItem: session.linkedWorkItem,
-        draft: session.draft,
-        repo: session.repo,
-        branch: session.branch,
-        worktreeCwd: session.worktreeCwd,
-      }))
-    : sessions, [remoteProject, remote.sessions, sessions, cwd]);
-  const remoteExecutionCwd =
-    remote.sessions.find((session) => session.id === activeRemoteId)?.cwd ??
-    (activeSessionId ? remotePendingWorktree(activeSessionId) : undefined) ??
-    (remoteProject && gitCwd && gitCwd !== cwd
-      ? (parseRemotePath(gitCwd)?.hostPath ?? gitCwd)
-      : undefined) ??
-    undefined;
-  const gitRoot =
-    remoteProject && hostProject
-      ? remotePath(hostProject.environmentId, remoteExecutionCwd ?? hostProject.cwd)
-      : gitCwd || cwd;
+    activeListedSessionId,
+    listedBusySessionIds,
+    listedApprovalSessionIds,
+    projectSessions,
+    gitRoot,
+  } = useSidebarSessionSource({
+    cwd,
+    gitCwd,
+    sessions,
+    activeSessionId,
+    busySessionIds,
+    approvalSessionIds,
+    onSelectRemoteSession,
+    onRemoteSessionDeleted,
+    local: {
+      onSelectSession: onSelectLocalSession,
+      onPrefetchSession: onPrefetchLocalSession,
+      onPlaceSessionOnPane: onPlaceLocalSessionOnPane,
+      onRenameSession: onRenameLocalSession,
+      onArchiveSession: onArchiveLocalSession,
+      onArchiveSessions: onArchiveLocalSessions,
+      onPinSession: onPinLocalSession,
+      onPinSessions: onPinLocalSessions,
+      onDeleteSession: onDeleteLocalSession,
+      onDeleteSessions: onDeleteLocalSessions,
+      onSetSessionLinkedWorkItem: onSetLocalSessionLinkedWorkItem,
+    },
+  });
   const resize = useDragResize({
     min: MIN_WIDTH,
     max: () => Math.min(MAX_WIDTH, Math.floor(window.innerWidth * 0.5)),
@@ -632,7 +370,6 @@ function SidebarComponent({
   const [searchQuery, setSearchQuery] = useState("");
   const [sessionListLimit, setSessionListLimit] = useState(LIST_PAGE_SIZE);
   const loadMoreRef = useRef<HTMLLIElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingFolderSessionIds = useRef(new Set<string>());
   const busyIdsRef = useRef(busySessionIds);
   const focusedSessionIdRef = useRef(activeSessionId);
@@ -822,16 +559,8 @@ function SidebarComponent({
   // With the sidebar collapsed beside the compact rail, its tab shortcuts
   // open the sidebar temporarily until the user clicks away.
   const drawerMode = compactRailVisible && !open;
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const drawerVisible = drawerMode && drawerOpen && sidebarAvailable;
-  // A dismissed drawer stays mounted while it slides shut. Anything that takes
-  // its place (the pinned sidebar, another view) drops it at once.
-  const [drawerMounted, setDrawerMounted] = useState(false);
-  const drawerClosing =
-    drawerMounted && !drawerVisible && drawerMode && sidebarAvailable;
-  const drawerRendered = drawerVisible || drawerClosing;
-  const drawerAnimation = useRef<Animation | null>(null);
+  const { setDrawerOpen, drawerRef, drawerVisible, drawerClosing, drawerRendered } =
+    useSidebarDrawer({ drawerMode, sidebarAvailable });
   const panelOpen = open || drawerVisible;
   const artifactsActive = tab === "artifacts" && sidebarAvailable && panelOpen;
   const openArtifacts = inProject
@@ -850,83 +579,6 @@ function SidebarComponent({
   const gitStatuses = useGitFileStatuses(gitRoot, panelOpen && tab === "files");
   const changeStats = useProjectDiffStats(gitRoot, panelOpen);
 
-  useEffect(() => {
-    if (!drawerMode || !sidebarAvailable) setDrawerOpen(false);
-  }, [drawerMode, sidebarAvailable]);
-
-  useEffect(() => {
-    if (drawerVisible) setDrawerMounted(true);
-    else if (!drawerClosing) setDrawerMounted(false);
-  }, [drawerVisible, drawerClosing]);
-
-  // Grow the drawer's width so the workspace is pushed along with it. A
-  // reversal mid-slide starts from wherever the width currently is.
-  useLayoutEffect(() => {
-    const drawer = drawerRef.current;
-    if (!drawerRendered || !drawer) {
-      drawerAnimation.current = null;
-      return;
-    }
-    const full =
-      drawer.firstElementChild instanceof HTMLElement
-        ? drawer.firstElementChild.offsetWidth
-        : 0;
-    const from = drawerAnimation.current
-      ? drawer.getBoundingClientRect().width
-      : drawerClosing
-        ? full
-        : 0;
-    drawerAnimation.current?.cancel();
-    drawerAnimation.current = null;
-    const reduceMotion = window.matchMedia?.(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    if (typeof drawer.animate !== "function" || reduceMotion) {
-      if (drawerClosing) setDrawerMounted(false);
-      return;
-    }
-    const animation = drawer.animate(
-      [{ width: `${from}px` }, { width: `${drawerClosing ? 0 : full}px` }],
-      drawerClosing
-        ? {
-            duration: 160,
-            easing: "cubic-bezier(0.4, 0, 1, 1)",
-            fill: "forwards",
-          }
-        : { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-    );
-    drawerAnimation.current = animation;
-    animation.onfinish = () => {
-      if (drawerAnimation.current !== animation) return;
-      drawerAnimation.current = null;
-      if (drawerClosing) setDrawerMounted(false);
-    };
-  }, [drawerRendered, drawerClosing]);
-
-  useEffect(() => {
-    if (!drawerVisible) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      setDrawerOpen(false);
-    };
-    // The rail's own shortcuts toggle the drawer, and menus opened from it
-    // stay usable; anything else dismisses it.
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      const el = target instanceof Element ? target : null;
-      if (drawerRef.current?.contains(el)) return;
-      if (el?.closest("[data-compact-project-rail],[data-popover-side]")) {
-        return;
-      }
-      setDrawerOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [drawerVisible]);
 
   useEffect(() => {
     setSessionListLimit(LIST_PAGE_SIZE);
@@ -968,50 +620,20 @@ function SidebarComponent({
     [cwd],
   );
 
-  useEffect(() => {
-    if (pending || status === "error") return;
-    if (remoteProject && !remote.loaded) return;
-    const known = new Set(projectSessions.map((session) => session.id));
-    const completedFolderSessions = new Map<string, string>();
-    for (const session of remoteProject ? [] : openSessions) known.add(session.id);
-    if (activeListedSessionId) known.add(activeListedSessionId);
-    if (remoteProject && activeSessionId) known.add(activeSessionId);
-    if (remoteProject) {
-      for (const folder of sessionFolders) {
-        for (const shellId of folder.sessionIds) {
-          const hostId = remoteSessionFor(shellId);
-          if (hostId && known.has(hostId)) completedFolderSessions.set(shellId, hostId);
-        }
-      }
-    }
-    for (const id of pendingFolderSessionIds.current) {
-      known.add(id);
-      const hostId = remoteProject ? remoteSessionFor(id) : undefined;
-      if (hostId && known.has(hostId)) {
-        completedFolderSessions.set(id, hostId);
-        pendingFolderSessionIds.current.delete(id);
-        continue;
-      }
-      if (
-        projectSessions.some((session) => session.id === id) ||
-        openSessions.some((session) => session.id === id)
-      ) {
-        pendingFolderSessionIds.current.delete(id);
-      }
-    }
-    setSessionFolders((current) => {
-      const migrated = completedFolderSessions.size
-        ? current.map((folder) => ({
-            ...folder,
-            sessionIds: folder.sessionIds.map((id) => completedFolderSessions.get(id) ?? id),
-          }))
-        : current;
-      const next = pruneSessionFolders(migrated, known);
-      if (next === current) return current;
-      saveSessionFolders(cwd, next);
-      return next;
-    });
-  }, [activeListedSessionId, activeSessionId, cwd, openSessions, pending, projectSessions, remoteProject, remote.loaded, sessionFolders, status]);
+  useSessionFolderPrune({
+    cwd,
+    pending,
+    status,
+    remoteProject,
+    remoteLoaded: remote.loaded,
+    projectSessions,
+    openSessions,
+    activeSessionId,
+    activeListedSessionId,
+    sessionFolders,
+    setSessionFolders,
+    pendingFolderSessionIds,
+  });
 
   useEffect(() => {
     if (tab !== "sessions") return;
@@ -1087,192 +709,37 @@ function SidebarComponent({
     });
   };
 
-  const menuSessionIds = sessionMenu
-    ? orderedSessionActionIds(
-        sessionMenu.sessionId,
-        selectedSessionIds,
-        sessionNavigationIds,
-      )
-    : [];
-  const menuSessions = menuSessionIds.flatMap((sessionId) => {
-    const session = listedSessions.find((entry) => entry.id === sessionId);
-    return session ? [session] : [];
+  const menuTarget = sessionMenuTarget({
+    sessionId: sessionMenu?.sessionId,
+    selectedSessionIds,
+    navigationIds: sessionNavigationIds,
+    listedSessions,
+    reminders,
+    sessionFolders,
   });
-  const multipleMenuSessions = menuSessionIds.length > 1;
-  const menuReminderTimes = [
-    ...new Set(
-      reminders
-        .filter((reminder) => menuSessionIds.includes(reminder.sessionId))
-        .map((reminder) => reminder.dueAt),
-    ),
-  ];
-  const allMenuSessionsPinned =
-    menuSessions.length > 0 && menuSessions.every((session) => session.pinned);
-  const allMenuSessionsArchived =
-    menuSessions.length > 0 &&
-    menuSessions.every((session) => session.archived);
-  const menuSessionFolder =
-    menuSessionIds.length === 1
-      ? folderContaining(sessionFolders, menuSessionIds[0])
-      : undefined;
-  const anyMenuSessionFoldered = menuSessionIds.some((sessionId) =>
-    sessionFolders.some((folder) => folder.sessionIds.includes(sessionId)),
-  );
-  const canRemoveMenuSessionsFromFolders = multipleMenuSessions
-    ? anyMenuSessionFoldered
-    : !!menuSessionFolder;
+  const {
+    sessionIds: menuSessionIds,
+    sessions: menuSessions,
+    multiple: multipleMenuSessions,
+    allPinned: allMenuSessionsPinned,
+    allArchived: allMenuSessionsArchived,
+  } = menuTarget;
   const menuFolder = folderMenu
     ? sessionFolders.find((folder) => folder.id === folderMenu.folderId)
     : undefined;
-  const folderMenuItems: ExplorerMenuItem[] = [
-    { kind: "item", id: "rename", label: "Rename", shortcut: "F2" },
-    { kind: "sep" },
-    { kind: "item", id: "ungroup", label: "Ungroup" },
-  ];
-  const sessionMenuItems: ExplorerMenuItem[] = [
-    ...(!multipleMenuSessions && onOpenSessionBeside
-      ? [
-          { kind: "item" as const, id: "beside", label: "Open beside" },
-          { kind: "sep" as const },
-        ]
-      : []),
-    ...(onCancelReminders && menuReminderTimes.length > 0
-      ? [
-          {
-            kind: "item" as const,
-            id: "reminder:cancel",
-            label: "Cancel reminder",
-            description:
-              menuReminderTimes.length === 1
-                ? formatReminderTime(menuReminderTimes[0])
-                : "Multiple reminder times",
-          },
-          { kind: "sep" as const },
-        ]
-      : []),
-    ...(onPinSession || onPinSessions
-      ? [
-          {
-            kind: "item" as const,
-            id: "pin",
-            label: allMenuSessionsPinned ? "Unpin" : "Pin",
-          },
-        ]
-      : []),
-    ...(!multipleMenuSessions && onRenameSession
-      ? [
-          {
-            kind: "item" as const,
-            id: "rename",
-            label: "Rename",
-            shortcut: "F2",
-          },
-        ]
-      : []),
-    ...(!multipleMenuSessions
-      ? [
-          {
-            kind: "item" as const,
-            id: "copy-session-id",
-            label: "Copy session ID",
-            submenu: [
-              {
-                kind: "item" as const,
-                id: "copy-harness-session-id",
-                label: "Harness session ID",
-                disabled: !menuSessions[0]?.providerSessionId,
-              },
-              {
-                kind: "item" as const,
-                id: "copy-irgat-session-id",
-                label: "Irgatos session ID",
-              },
-            ],
-          },
-        ]
-      : []),
-    ...(!multipleMenuSessions && onSetSessionLinkedWorkItem
-      ? [
-          {
-            kind: "item" as const,
-            id: "link-work-item",
-            label: menuSessions[0]?.linkedWorkItem
-              ? "Edit GitHub issue or PR link…"
-              : "Link GitHub issue or PR…",
-          },
-        ]
-      : []),
-    ...(!multipleMenuSessions && onSessionBoard && sessionMenu
-      ? [
-          {
-            kind: "item" as const,
-            id: "board",
-            label: boardSessionIds?.has(sessionMenu.sessionId)
-              ? "Show on board"
-              : "Add to board",
-          },
-        ]
-      : []),
-    {
-      kind: "item",
-      id: "reminder",
-      label: "Remind me",
-      disabled: !onSetReminders,
-      submenu: sessionReminderPresets(),
-    },
-    { kind: "sep" as const },
-    { kind: "item" as const, id: "folder-new", label: "New folder" },
-    ...(sessionFolders.length > 0 ? [{ kind: "sep" as const }] : []),
-    ...sessionFolders.map((folder) => ({
-      kind: "item" as const,
-      id: `folder-add:${folder.id}`,
-      label: `Add to ${folder.name}`,
-      checked:
-        menuSessionIds.length > 0 &&
-        menuSessionIds.every((sessionId) =>
-          folder.sessionIds.includes(sessionId),
-        ),
-    })),
-    ...(canRemoveMenuSessionsFromFolders
-      ? [
-          {
-            kind: "item" as const,
-            id: "folder-remove",
-            label: multipleMenuSessions
-              ? "Remove from folders"
-              : "Remove from folder",
-          },
-        ]
-      : []),
-    ...(onArchiveSession ||
-    onArchiveSessions ||
-    onDeleteSession ||
-    onDeleteSessions
-      ? [
-          { kind: "sep" as const },
-          ...(onArchiveSession || onArchiveSessions
-            ? [
-                {
-                  kind: "item" as const,
-                  id: "archive",
-                  label: allMenuSessionsArchived ? "Unarchive" : "Archive",
-                },
-              ]
-            : []),
-          ...(onDeleteSession || onDeleteSessions
-            ? [
-                {
-                  kind: "item" as const,
-                  id: "delete",
-                  label: "Delete",
-                  shortcut: "⌫",
-                  danger: true,
-                },
-              ]
-            : []),
-        ]
-      : []),
-  ];
+  const sessionMenuItems = buildSessionMenuItems(menuTarget, {
+    sessionFolders,
+    boardSessionIds,
+    canOpenBeside: !!onOpenSessionBeside,
+    canCancelReminders: !!onCancelReminders,
+    canSetReminders: !!onSetReminders,
+    canPin: !!(onPinSession || onPinSessions),
+    canRename: !!onRenameSession,
+    canLinkWorkItem: !!onSetSessionLinkedWorkItem,
+    canShowOnBoard: !!onSessionBoard,
+    canArchive: !!(onArchiveSession || onArchiveSessions),
+    canDelete: !!(onDeleteSession || onDeleteSessions),
+  });
 
   const onSessionContextMenu = (
     sessionId: string,
@@ -1497,9 +964,7 @@ function SidebarComponent({
     onSelectSession(sessionId);
   };
 
-  // Cards are memoized. Their handlers go through one stable set that calls
-  // the latest version, so a sidebar render no longer re-renders every card.
-  const cardHandlers = useRef({
+  const cardActions = useSessionCardActions({
     onSessionCardSelect,
     onOpenInboxItem,
     onPrefetchSession,
@@ -1510,42 +975,6 @@ function SidebarComponent({
     setRenamingSessionId,
     onDeleteSession,
   });
-  cardHandlers.current = {
-    onSessionCardSelect,
-    onOpenInboxItem,
-    onPrefetchSession,
-    onPlaceSessionOnPane,
-    onSessionListDrop,
-    onSessionContextMenu,
-    onArchiveSession,
-    setRenamingSessionId,
-    onDeleteSession,
-  };
-  const cardActions = useMemo(
-    () => ({
-      select: (
-        sessionId: string,
-        event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean },
-      ) => cardHandlers.current.onSessionCardSelect(sessionId, event),
-      openWorkItem: (item: LinkedWorkItem, sessionId: string) =>
-        cardHandlers.current.onOpenInboxItem?.(item, sessionId),
-      prefetch: (sessionId: string) =>
-        cardHandlers.current.onPrefetchSession?.(sessionId),
-      placeOnPane: (sessionId: string, targetId: string, edge: PaneEdge) =>
-        cardHandlers.current.onPlaceSessionOnPane?.(sessionId, targetId, edge),
-      listDrop: (draggedId: string, target: SessionListDropTarget) =>
-        cardHandlers.current.onSessionListDrop(draggedId, target),
-      contextMenu: (sessionId: string, e: ReactMouseEvent<HTMLDivElement>) =>
-        cardHandlers.current.onSessionContextMenu(sessionId, e),
-      archive: (sessionId: string, archived: boolean) =>
-        cardHandlers.current.onArchiveSession?.(sessionId, archived),
-      rename: (sessionId: string) =>
-        cardHandlers.current.setRenamingSessionId(sessionId),
-      delete: (sessionId: string) =>
-        cardHandlers.current.onDeleteSession?.(sessionId),
-    }),
-    [],
-  );
 
   const sessionInsertMotion = useRef<SessionInsertMotion>({
     cwd: "",
@@ -1622,29 +1051,6 @@ function SidebarComponent({
     });
   };
 
-  const sessionSearchInput = (
-    <input
-      ref={searchInputRef}
-      type="text"
-      value={searchQuery}
-      placeholder="Search conversations..."
-      aria-label="Search conversations"
-      spellCheck={false}
-      autoComplete="off"
-      autoCorrect="off"
-      autoCapitalize="off"
-      onChange={(event) => setSearchQuery(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (searchQuery) {
-          setSearchQuery("");
-        }
-      }}
-      className="h-full w-full min-w-0 rounded-md bg-transparent py-0 pl-7 pr-2 text-[12px] text-content outline-none placeholder:text-content/35"
-    />
-  );
 
   const onTabPick = (itemId: SidebarTab) => {
     onTabChange(itemId);
@@ -1660,56 +1066,20 @@ function SidebarComponent({
   const changeAdditions = changeStats?.additions ?? 0;
   const changeDeletions = changeStats?.deletions ?? 0;
   const hasChanges = (changeStats?.files ?? 0) > 0;
-  const hasChangeStats = changeAdditions > 0 || changeDeletions > 0;
-  const changesLabel = hasChangeStats
-    ? [
-        "Changes",
-        changeAdditions > 0 ? `+${changeAdditions}` : "",
-        changeDeletions > 0 ? `-${changeDeletions}` : "",
-      ]
-        .filter(Boolean)
-        .join(" ")
-    : "Changes";
+  const changesLabel = changesTabLabel(changeAdditions, changeDeletions);
 
   const artifactsLabel = artifactsMenuLabel(artifactCount);
-  const workspaceTabItems = visibleTabs.map((itemId) => {
-    const active = tab === itemId;
-    const isChangesTab = itemId === "changes";
-    return (
-      <div
-        key={itemId}
-        ref={(el) => sortable.setItemRef(itemId, el)}
-        className="reorder-item workspace-tab relative flex min-w-0 flex-1 touch-none items-stretch"
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          sortable.onItemPointerDown(itemId, event);
-        }}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={active}
-          aria-label={isChangesTab ? changesLabel : undefined}
-          data-tauri-drag-region="false"
-          onClick={() => {
-            if (sortable.consumeClick()) return;
-            onTabPick(itemId);
-          }}
-          className={`relative flex h-6 min-w-0 flex-1 items-center justify-center self-center rounded-md px-2 text-[12px] leading-none ${
-            active ? "bg-selection text-content" : "text-content/50"
-          }`}
-        >
-          {isChangesTab && hasChangeStats ? (
-            <DiffStat additions={changeAdditions} deletions={changeDeletions} />
-          ) : (
-            <span className="block truncate leading-label">
-              {TAB_LABELS[itemId]}
-            </span>
-          )}
-        </button>
-      </div>
-    );
-  });
+  const workspaceTabItems = (
+    <WorkspaceTabItems
+      tabs={visibleTabs}
+      activeTab={tab}
+      sortable={sortable}
+      changesLabel={changesLabel}
+      changeAdditions={changeAdditions}
+      changeDeletions={changeDeletions}
+      onPick={onTabPick}
+    />
+  );
 
   const workspaceHeader = (
     <div
@@ -1861,21 +1231,13 @@ function SidebarComponent({
           )}
         </div>
         {tab === "sessions" && cwd && cwd !== "~" ? (
-          <div className="flex h-9 shrink-0 items-center gap-1 border-b border-stroke px-2">
-            <div className="relative flex h-7 min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-2 size-3 shrink-0 opacity-50" />
-              {sessionSearchInput}
-            </div>
-            <SessionsHeaderButton
-              label="Filter sessions"
-              active={filtersActive}
-              open={!!filterMenu}
-              hasPopup
-              onClick={onFilterButtonClick}
-            >
-              <ListFilter className="size-3" strokeWidth={1.75} />
-            </SessionsHeaderButton>
-          </div>
+          <SessionsSearchBar
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            filtersActive={filtersActive}
+            filterMenuOpen={!!filterMenu}
+            onFilterButtonClick={onFilterButtonClick}
+          />
         ) : null}
         <div
           ref={(el) => {
@@ -1922,261 +1284,44 @@ function SidebarComponent({
                   <SessionsEmpty message="Sessions you start will show up here" />
                 )
               ) : (
-                <ul data-session-list className="flex flex-col gap-0.5 p-1.5 pb-10">
-                  {sessionListEntries.map((entry, index) => {
-                    if (entry.kind === "pinned" || entry.kind === "reminders") {
-                      const isReminders = entry.kind === "reminders";
-                      const expanded = searchNarrowed || !entry.collapsed;
-                      const beforeUngrouped =
-                        sessionListEntries[index + 1]?.kind === "session";
-                      return (
-                        <li
-                          key={`${entry.kind}-sessions`}
-                          data-pinned-sessions={isReminders ? undefined : ""}
-                          data-reminder-sessions={isReminders ? "" : undefined}
-                          className={`relative ${
-                            expanded || beforeUngrouped ? "mb-1.5" : ""
-                          }`}
-                        >
-                          <div className="overflow-hidden rounded-md bg-content/5">
-                            <FolderRow
-                              folder={
-                                isReminders
-                                  ? {
-                                      name: "Reminders",
-                                      customColor: REMINDERS_COLOR,
-                                    }
-                                  : { name: "Pinned" }
-                              }
-                              sessions={entry.sessions}
-                              expanded={expanded}
-                              dropTarget={false}
-                              busy={entry.sessions.some((session) =>
-                                listedBusySessionIds.has(session.id),
-                              )}
-                              done={entry.sessions.some((session) =>
-                                unseenFinishedIds.has(session.id),
-                              )}
-                              needsApproval={entry.sessions.some((session) =>
-                                listedApprovalSessionIds.has(session.id),
-                              )}
-                              groupIcon={
-                                isReminders ? (
-                                  <Clock
-                                    className="size-3.5"
-                                    strokeWidth={1.75}
-                                  />
-                                ) : (
-                                  <Pin
-                                    className="size-3.5 text-content"
-                                    strokeWidth={1.75}
-                                  />
-                                )
-                              }
-                              onToggle={() => {
-                                if (searchNarrowed) return;
-                                const collapsed = !entry.collapsed;
-                                if (isReminders) {
-                                  setReminderSessionsCollapsed(collapsed);
-                                  saveReminderSessionsCollapsed(cwd, collapsed);
-                                  return;
-                                }
-                                setPinnedSessionsCollapsed(collapsed);
-                                savePinnedSessionsCollapsed(cwd, collapsed);
-                              }}
-                            />
-                            {expanded ? (
-                              <ul className="flex flex-col gap-px p-1">
-                                {entry.sessions.map((session) => (
-                                  <SessionListItem
-                                    key={session.id}
-                                    session={session}
-                                    cwd={cwd}
-                                    motion={sessionInsertMotion}
-                                  >
-                                    {renderSessionCard(session, true)}
-                                  </SessionListItem>
-                                ))}
-                              </ul>
-                            ) : null}
-                          </div>
-                        </li>
-                      );
+                <SessionListEntries
+                  entries={sessionListEntries}
+                  cwd={cwd}
+                  motion={sessionInsertMotion}
+                  renderSessionCard={renderSessionCard}
+                  searchNarrowed={searchNarrowed}
+                  busyIds={listedBusySessionIds}
+                  doneIds={unseenFinishedIds}
+                  approvalIds={listedApprovalSessionIds}
+                  folderSortable={folderSortable}
+                  visibleFolderIds={visibleFolderIds}
+                  renamingFolderId={renamingFolderId}
+                  isSessionDrop={isSessionDrop}
+                  onToggleGroup={(kind, collapsed) => {
+                    if (kind === "reminders") {
+                      setReminderSessionsCollapsed(collapsed);
+                      saveReminderSessionsCollapsed(cwd, collapsed);
+                      return;
                     }
-                    if (entry.kind === "folder") {
-                      const expanded =
-                        searchNarrowed || !entry.folder.collapsed;
-                      const shellFill = folderShellFill(
-                        entry.folder.colorIndex,
-                        entry.folder.customColor,
-                      );
-                      const folderIndex = visibleFolderIds.indexOf(
-                        entry.folder.id,
-                      );
-                      const beforeUngrouped =
-                        sessionListEntries[index + 1]?.kind === "session";
-                      const draggingFolder =
-                        folderSortable.draggingId === entry.folder.id;
-                      const showFolderDropStart =
-                        folderSortable.draggingId &&
-                        folderSortable.toIndex === folderIndex &&
-                        folderSortable.fromIndex !== null &&
-                        folderSortable.toIndex < folderSortable.fromIndex;
-                      const showFolderDropEnd =
-                        folderSortable.draggingId &&
-                        folderSortable.toIndex === folderIndex &&
-                        folderSortable.fromIndex !== null &&
-                        folderSortable.toIndex > folderSortable.fromIndex;
-                      return (
-                        <li
-                          key={entry.folder.id}
-                          ref={(el) =>
-                            folderSortable.setItemRef(entry.folder.id, el)
-                          }
-                          data-session-folder={entry.folder.id}
-                          className={`relative ${
-                            expanded || beforeUngrouped ? "mb-1.5" : ""
-                          } ${draggingFolder ? "opacity-40" : ""}`}
-                        >
-                          {showFolderDropStart ? (
-                            <div className="pointer-events-none absolute inset-x-1 top-0 z-20 h-0.5 rounded-full bg-accent" />
-                          ) : null}
-                          {showFolderDropEnd ? (
-                            <div className="pointer-events-none absolute inset-x-1 bottom-0 z-20 h-0.5 rounded-full bg-accent" />
-                          ) : null}
-                          <div
-                            className={`overflow-hidden rounded-md ${
-                              shellFill ? "" : "bg-content/5"
-                            }`}
-                            style={
-                              shellFill ? { background: shellFill } : undefined
-                            }
-                          >
-                            {renamingFolderId === entry.folder.id ? (
-                              <FolderRenameRow
-                                folder={entry.folder}
-                                memberCount={entry.sessions.length}
-                                dropTarget={isSessionDrop(
-                                  "folder",
-                                  entry.folder.id,
-                                )}
-                                onCommit={(name) => {
-                                  commitSessionFolders(
-                                    renameFolder(
-                                      sessionFolders,
-                                      entry.folder.id,
-                                      name,
-                                    ),
-                                  );
-                                  setRenamingFolderId(null);
-                                }}
-                                onCancel={() => setRenamingFolderId(null)}
-                              />
-                            ) : (
-                              <FolderRow
-                                folder={entry.folder}
-                                sessions={entry.sessions}
-                                expanded={expanded}
-                                dropTarget={isSessionDrop(
-                                  "folder",
-                                  entry.folder.id,
-                                )}
-                                busy={entry.sessions.some((session) =>
-                                  listedBusySessionIds.has(session.id),
-                                )}
-                                done={entry.sessions.some((session) =>
-                                  unseenFinishedIds.has(session.id),
-                                )}
-                                needsApproval={entry.sessions.some((session) =>
-                                  listedApprovalSessionIds.has(session.id),
-                                )}
-                                onPointerDown={(event) =>
-                                  folderSortable.onItemPointerDown(
-                                    entry.folder.id,
-                                    event,
-                                  )
-                                }
-                                onToggle={() => {
-                                  if (folderSortable.consumeClick()) return;
-                                  if (searchNarrowed) return;
-                                  commitSessionFolders(
-                                    setFolderCollapsed(
-                                      sessionFolders,
-                                      entry.folder.id,
-                                      !entry.folder.collapsed,
-                                    ),
-                                  );
-                                }}
-                                onContextMenu={(event) =>
-                                  onFolderContextMenu(entry.folder.id, event)
-                                }
-                                onRename={() =>
-                                  setRenamingFolderId(entry.folder.id)
-                                }
-                              />
-                            )}
-                            {expanded ? (
-                              <>
-                                <ul className="flex flex-col gap-px p-1">
-                                  {entry.sessions.map((session) => (
-                                    <SessionListItem
-                                      key={session.id}
-                                      session={session}
-                                      cwd={cwd}
-                                      motion={sessionInsertMotion}
-                                    >
-                                      {renderSessionCard(session, true)}
-                                    </SessionListItem>
-                                  ))}
-                                </ul>
-                                {onNew ? (
-                                  <div className="border-t border-stroke p-1">
-                                    <button
-                                      type="button"
-                                      data-no-drag
-                                      data-tauri-drag-region="false"
-                                      title="New session"
-                                      aria-label="New session"
-                                      onClick={() =>
-                                        onNewInFolder(entry.folder.id)
-                                      }
-                                      className="relative flex w-full items-center gap-1 rounded-md border border-transparent px-2.5 py-1.5 text-left text-content/45 hover:bg-content/10 hover:text-content"
-                                    >
-                                      <Plus
-                                        className="size-3 shrink-0"
-                                        strokeWidth={1.75}
-                                      />
-                                      <span className="text-[13px] font-semibold leading-snug">
-                                        New session
-                                      </span>
-                                    </button>
-                                  </div>
-                                ) : null}
-                              </>
-                            ) : null}
-                          </div>
-                        </li>
-                      );
-                    }
-                    return (
-                      <SessionListItem
-                        key={entry.session.id}
-                        session={entry.session}
-                        cwd={cwd}
-                        motion={sessionInsertMotion}
-                      >
-                        {renderSessionCard(entry.session)}
-                      </SessionListItem>
-                    );
-                  })}
-                  {hasMoreSessions ? (
-                    <li
-                      ref={loadMoreRef}
-                      aria-hidden
-                      className="h-px list-none"
-                    />
-                  ) : null}
-                </ul>
+                    setPinnedSessionsCollapsed(collapsed);
+                    savePinnedSessionsCollapsed(cwd, collapsed);
+                  }}
+                  onToggleFolder={(folder) =>
+                    commitSessionFolders(
+                      setFolderCollapsed(sessionFolders, folder.id, !folder.collapsed),
+                    )
+                  }
+                  onCommitFolderRename={(folderId, name) => {
+                    commitSessionFolders(renameFolder(sessionFolders, folderId, name));
+                    setRenamingFolderId(null);
+                  }}
+                  onCancelFolderRename={() => setRenamingFolderId(null)}
+                  onStartFolderRename={setRenamingFolderId}
+                  onFolderContextMenu={onFolderContextMenu}
+                  onNewInFolder={onNew ? onNewInFolder : undefined}
+                  hasMore={hasMoreSessions}
+                  loadMoreRef={loadMoreRef}
+                />
               )}
             </div>
           )}
@@ -2254,7 +1399,7 @@ function SidebarComponent({
         <ExplorerMenu
           x={folderMenu.x}
           y={folderMenu.y}
-          items={folderMenuItems}
+          items={FOLDER_MENU_ITEMS}
           ariaLabel="Folder actions"
           width={260}
           header={
@@ -2446,62 +1591,4 @@ function SidebarComponent({
 
 export const Sidebar = memo(SidebarComponent);
 
-function WorkspaceTitleActions({
-  onSearch,
-  onNew,
-}: {
-  onSearch?: () => void;
-  onNew?: () => void;
-}) {
-  if (!onSearch && !onNew) return null;
-  return (
-    <div
-      className="flex shrink-0 items-center gap-0.5"
-      data-tauri-drag-region="false"
-    >
-      {onSearch ? (
-        <IconButton label={`Go to File (${MOD}P)`} onClick={onSearch}>
-          <Search className="size-3.5" strokeWidth={1.75} />
-        </IconButton>
-      ) : null}
-      {onNew ? (
-        <IconButton label={`New session (${MOD}T)`} onClick={onNew}>
-          <Plus className="size-3.5" strokeWidth={1.75} />
-        </IconButton>
-      ) : null}
-    </div>
-  );
-}
 
-function SessionsHeaderButton({
-  label,
-  active = false,
-  open = false,
-  hasPopup = false,
-  onClick,
-  children,
-}: {
-  label: string;
-  active?: boolean;
-  open?: boolean;
-  hasPopup?: boolean;
-  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-expanded={open}
-      aria-haspopup={hasPopup ? "menu" : undefined}
-      onPointerDown={(event) => event.stopPropagation()}
-      onClick={onClick}
-      className={`relative z-50 grid size-6 place-items-center rounded-md text-content/50 hover:bg-content/10 hover:text-content ${
-        open || active ? "bg-selection text-content" : ""
-      }`}
-    >
-      {children}
-    </button>
-  );
-}

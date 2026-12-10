@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split `src/app/shell/Sidebar.tsx` (2,507 → 1,595 lines) into `sidebar/` modules: remote-session source, drawer, folder-prune and card-action hooks, the session context-menu builder (with tests), the session list, header pieces and the props type. No behavior change.
+
 ## [2.5.0] - 2026-12-10
 
 ### Added
