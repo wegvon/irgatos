@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the Settings screen code into smaller section files (shared controls, color pickers, voice, keybindings and integrations); no visible change.
+
 ## [2.9.0] - 2026-12-10
 
 ### Changed
