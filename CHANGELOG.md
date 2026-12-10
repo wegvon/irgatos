@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal: App.tsx slice 3.** About 1,000 lines of harness event queues, session status sets, the provider sign-in prompt, automation scheduling, kept-turn takeover, Mail chats, Irgat child chats (board cards, ideas, feed), Irgat completion and long-turn loops, and orchestration card actions moved out of `App.tsx` into hooks under `src/app/hooks/`, with unit tests for the extracted helpers. No change in behavior.
+
 ## [2.1.0] - 2026-12-10
 
 ### Added
