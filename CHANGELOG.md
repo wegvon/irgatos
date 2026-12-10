@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Session controller slice 2: history-session removal/selection, automation launch, worktree removal and check repair, turn stop/takeover, and queued-message dispatch moved out of `sessionController.ts` (4,930 → 3,568 lines) into `src/app/controllers/session/`. No behavior change.
+
 ## [2.2.0] - 2026-12-10
 
 ### Changed
