@@ -52,6 +52,8 @@ export type AutoReviewStatus =
       reviewerHarness: HarnessId;
       reviewerModel: string;
       reviewerSessionId?: string;
+      /** Waiting for a free reviewer slot; no agent runs yet. */
+      queued?: true;
     }
   | {
       state: "patching";
@@ -434,6 +436,15 @@ export function createAutoReviewController(
       }
 
       dropWaiting(input.sessionId);
+      if (running >= MAX_CONCURRENT_REVIEWS)
+        setStatus(input.sessionId, {
+          state: "reviewing",
+          round,
+          maxRounds,
+          reviewerHarness: settings.reviewer.harness,
+          reviewerModel: settings.reviewer.model,
+          queued: true,
+        });
       if (!(await acquireSlot(input.sessionId))) return;
       try {
         if (entry.gen !== myGen || entry.stopped) return;
@@ -582,9 +593,14 @@ export function createAutoReviewController(
     } finally {
       // The status keeps the reviewer's id, score and findings; the chat
       // itself goes to Archived and its agent process ends.
-      await host.archive?.(reviewerSession.id).catch(() => undefined);
       setChildOutputCoalesce(reviewerSession.id, undefined);
-      unmarkSilentAutoReview(reviewerSession.id);
+      try {
+        await host.archive?.(reviewerSession.id);
+        unmarkSilentAutoReview(reviewerSession.id);
+      } catch (err) {
+        // Stay hidden and unsaved rather than surface as an ordinary chat.
+        console.warn("[auto-review] archive failed", err);
+      }
     }
   }
 }

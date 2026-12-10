@@ -2,8 +2,10 @@ import {
   respondSessionApproval,
   steerSessionTurn,
 } from "../../features/local-engine/model/localEngineRouting";
+import { isSilentAutoReview } from "../../features/code-pipeline/model/silentAutoReview";
 import {
   type LocalEngineHarness,
+  type LocalEngineUpdate,
   localEngineTransport,
   mergeLocalEngineTurn,
   prepareLocalEngineResume,
@@ -2263,6 +2265,15 @@ export function submitSessionTurn(
           return;
         }
       }
+      const heldEngineUpdates: LocalEngineUpdate[] = [];
+      const applyEngineUpdates = (updates: LocalEngineUpdate[]) =>
+        setSessions((prev) =>
+          prev.map((session) =>
+            session.id === sessionId
+              ? updates.reduce(mergeLocalEngineTurn, session)
+              : session,
+          ),
+        );
       const sendTurn = (text: string, turnAttachments = prepared) =>
         engineTurn
           ? localEngineTransport()
@@ -2285,14 +2296,16 @@ export function submitSessionTurn(
                 onEvent: routeTurnEvent,
                 onUpdate: (update) => {
                   if (turnGen.current.get(sessionId) !== gen) return;
+                  // A headless Auto Review off screen renders once, at turn end.
+                  if (
+                    isSilentAutoReview(sessionId) &&
+                    sessionId !== activeSessionIdRef.current
+                  ) {
+                    heldEngineUpdates.push(update);
+                    return;
+                  }
                   flushHarnessEvents();
-                  setSessions((prev) =>
-                    prev.map((session) =>
-                      session.id === sessionId
-                        ? mergeLocalEngineTurn(session, update)
-                        : session,
-                    ),
-                  );
+                  applyEngineUpdates([...heldEngineUpdates.splice(0), update]);
                 },
               })
               .then(({ text: reply }) => {
@@ -2300,6 +2313,11 @@ export function submitSessionTurn(
                 // still gets its text.
                 if (options?.onSettled && reply)
                   controlText = (controlText + reply + "\n").slice(-20_000);
+              })
+              .finally(() => {
+                if (heldEngineUpdates.length === 0) return;
+                flushHarnessEvents();
+                applyEngineUpdates(heldEngineUpdates.splice(0));
               })
           : sendHarnessTurn({
               harness: current.harness,

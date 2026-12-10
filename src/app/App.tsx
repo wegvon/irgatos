@@ -41,6 +41,7 @@ import {
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
+import { archiveReviewerSession } from "./model/autoReviewArchive";
 import { updateSessionState } from "./model/sessionState";
 import { workspaceChatTarget } from "./model/chatTarget";
 import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
@@ -471,6 +472,7 @@ import {
   registerAutoReviewController,
 } from "../features/code-pipeline/model/autoReview";
 import {
+  claimAutoReviewSweep,
   idleAutoReviewIds,
   isSilentAutoReview,
 } from "../features/code-pipeline/model/silentAutoReview";
@@ -2666,11 +2668,14 @@ function Workspace({
     setHistoryErrorCwd((prev) => (prev === key ? null : prev));
     try {
       let rows = await listSessionsByProject(cwd);
-      // Reviewer chats older builds left in the sidebar move to Archived.
+      // Reviewer chats older builds left in the sidebar move to Archived,
+      // once per project, so a chat the user unarchives later stays put.
       const staleReviews = new Set(
-        idleAutoReviewIds(rows, (id) =>
-          sessionsRef.current.some((session) => session.id === id),
-        ),
+        claimAutoReviewSweep(key)
+          ? idleAutoReviewIds(rows, (id) =>
+              sessionsRef.current.some((session) => session.id === id),
+            )
+          : [],
       );
       if (staleReviews.size > 0) {
         const archived = new Set<string>();
@@ -6185,19 +6190,16 @@ function Workspace({
   useCodePipelineWatcher(
     {
       ...irgatRunHost,
-      archive: async (id) => {
-        // Apply the reviewer's held output before it is saved.
-        flushHarnessEvents();
-        const open = sessionsRef.current.find((session) => session.id === id);
-        if (open)
-          await Promise.all(
-            sessionChildHarnesses(open).map(async (harness) => {
-              await stopHarnessSession(harness, id).catch(() => undefined);
-              await forgetHarnessSession(harness, id).catch(() => undefined);
-            }),
-          );
-        await onRemoveHistorySession(id, "archive", true, "cli");
-      },
+      archive: (id) =>
+        archiveReviewerSession(id, {
+          flush: flushHarnessEvents,
+          find: (sessionId) =>
+            sessionsRef.current.find((session) => session.id === sessionId),
+          stop: stopHarnessSession,
+          forget: forgetHarnessSession,
+          archive: (sessionId) =>
+            onRemoveHistorySession(sessionId, "archive", true, "cli"),
+        }),
     },
     pipelineProjectPaths,
   );

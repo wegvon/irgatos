@@ -19,7 +19,7 @@ import {
 } from "./pipelineSettings";
 import type { PipelineAgentHost } from "./pipelineRunner";
 import type { ControlOutcome } from "../../orchestration/model/orchestration";
-import { idleAutoReviewIds } from "./silentAutoReview";
+import { claimAutoReviewSweep, idleAutoReviewIds } from "./silentAutoReview";
 
 const changedDiff = async () => ({
   base: "main",
@@ -290,6 +290,8 @@ describe("per-chat & per-project Auto Review", () => {
     await flushAsync();
     expect(h.added).toHaveLength(2);
     expect(h.pending.size).toBe(2);
+    expect(autoReviewStatus("c")).toMatchObject({ state: "reviewing", queued: true });
+    expect(autoReviewStatus("a")).not.toHaveProperty("queued");
 
     h.finish(h.added[0], review("APPROVE"));
     await flushAsync();
@@ -323,6 +325,7 @@ describe("per-chat & per-project Auto Review", () => {
     // Stopped while waiting: settles at once, never spawns.
     ctrl.stop("c");
     await queuedC;
+    expect(autoReviewStatus("c")).toBeUndefined();
     // Superseded by a new user turn while waiting.
     ctrl.noteUserTurn("d");
     await queuedD;
@@ -354,5 +357,39 @@ describe("cleanup of reviewer chats left by older builds", () => {
       { id: "plain", title: "Auto Review notes" },
     ];
     expect(idleAutoReviewIds(rows, (id) => id === "busy")).toEqual(["r1", "r2"]);
+  });
+
+  it("keeps a reviewer hidden when its archive fails", async () => {
+    saveSessionAutoReview("chat", "on");
+    const added: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host: PipelineAgentHost = {
+      add: (s) => {
+        added.push(s.id);
+      },
+      run: async () => review("APPROVE"),
+      archive: async () => {
+        throw new Error("disk full");
+      },
+    };
+    const ctrl = createAutoReviewController({
+      submitPatch: vi.fn(),
+      getHost: () => host,
+      getSettings: defaultCodePipelineSettings,
+      getReviewDiff: changedDiff,
+    });
+    await ctrl.afterTurn(turn("chat"));
+    expect(isSilentAutoReview(added[0])).toBe(true);
+    expect(autoReviewStatus("chat")).toMatchObject({ state: "approved" });
+    warn.mockRestore();
+  });
+});
+
+describe("one-time sweep claim", () => {
+  it("is granted once per project", () => {
+    localStorage.clear();
+    expect(claimAutoReviewSweep("/work/app")).toBe(true);
+    expect(claimAutoReviewSweep("/work/app")).toBe(false);
+    expect(claimAutoReviewSweep("/work/other")).toBe(true);
   });
 });
