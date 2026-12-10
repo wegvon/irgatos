@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the secrets vault backend (`secrets.rs`) into `agent`, `commands` and `tests` submodules so every file stays under ~1,200 lines; no behavior change.
+
 ## [2.2.0] - 2026-12-10
 
 ### Changed
