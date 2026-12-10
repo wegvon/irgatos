@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal: App.tsx slice 4.** About 1,000 lines of file, plan and artifact opening, history session actions (rename, pin, archive, delete, worktree removal), history loading and saving, Kanban card sessions, the sidebar's Irgat rail and Fleet row actions, Irgat Codex context migration and harness probing, Inbox/note/remote session starters and the add-to-chat listener moved out of `App.tsx` into hooks under `src/app/hooks/`, with unit tests for the extracted helpers. No change in behavior.
+
 ## [2.5.0] - 2026-12-10
 
 ### Added
