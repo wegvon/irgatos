@@ -69,6 +69,8 @@ let lastRun: DataBackupRun | null;
 let health: SystemHealth;
 let healthError: string;
 let bear: MemoryBearSettings;
+let sessions: unknown[];
+let stored: Record<string, { blocks: unknown[] }>;
 const diagnosticsCalls = () =>
   invoke.mock.calls.filter(([command]) => command === "app_diagnostics").length;
 
@@ -86,6 +88,8 @@ beforeEach(() => {
   lastRun = null;
   resetMemoryBearCache();
   healthError = "";
+  sessions = [];
+  stored = {};
   health = {
     rssBytes: 412 * 1024 * 1024,
     duty: {
@@ -104,13 +108,16 @@ beforeEach(() => {
     recallStrategy: "express",
     enableRerank: false,
   };
-  invoke.mockImplementation(async (command: string) => {
+  invoke.mockImplementation(async (command: string, args?: unknown) => {
     if (command === "list_data_backups") return { backups, lastRun };
     if (command === "system_health") {
       if (healthError) throw new Error(healthError);
       return health;
     }
     if (command === "memory_bear_settings") return bear;
+    if (command === "session_list_recent") return sessions;
+    if (command === "session_get")
+      return stored[(args as { sessionId: string }).sessionId] ?? null;
     if (command === "create_data_backup") {
       backups = [backup(1_765_000_100_000), ...backups];
       lastRun = { atMs: backups[0].createdAtMs, error: null, skipped: 2 };
@@ -263,4 +270,41 @@ it("says a failed health read on the card instead of All good", async () => {
   expect(
     invoke.mock.calls.filter(([command]) => command === "list_data_backups"),
   ).toHaveLength(1);
+});
+
+it("shows token usage right below the system health card", async () => {
+  diagnosticsQueue.push(async () => diagnostics(1));
+  sessions = [
+    {
+      id: "s1",
+      cwd: "/code/alpha",
+      harness: "claude",
+      model: "opus",
+      runtimeMode: "default",
+      title: "Fix login",
+      createdAt: 1,
+      updatedAt: 2,
+    },
+  ];
+  stored = {
+    s1: {
+      blocks: [
+        {
+          role: "user",
+          turnMetrics: { inputTokens: 1_500, outputTokens: 500 },
+        },
+      ],
+    },
+  };
+  await act(async () => {
+    root.render(createElement(DiagnosticsSettings));
+  });
+  const labels = [...container.querySelectorAll("section[aria-label]")].map(
+    (section) => section.getAttribute("aria-label"),
+  );
+  expect(labels.slice(0, 2)).toEqual(["System health", "Token usage"]);
+  expect(container.textContent).toContain("Fix login");
+  expect(
+    container.querySelector('[data-testid="token-total"]')?.textContent,
+  ).toBe("2.0K");
 });

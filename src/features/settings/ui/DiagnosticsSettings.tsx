@@ -18,6 +18,7 @@ import {
   type DataBackupOverview,
 } from "../model/diagnostics";
 import { SystemHealthCard } from "./SystemHealthCard";
+import { TokenUsageCard } from "./TokenUsageCard";
 
 const yes = (on: boolean) => (on ? "Yes" : "No");
 const when = (at: number | null) =>
@@ -183,6 +184,7 @@ export function DiagnosticsSettings() {
         loading={loading}
         onRefresh={refresh}
       />
+      <TokenUsageCard refreshKey={diagnostics} />
       <div className="flex flex-wrap items-center gap-2 pb-5">
         <SecondaryButton onClick={copy} disabled={!diagnostics}>
           <Copy className="size-3.5" />
