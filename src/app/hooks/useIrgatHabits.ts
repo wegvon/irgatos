@@ -20,7 +20,11 @@ import {
 } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
-import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import {
+  cachedIrgatWorkspaceDir,
+  irgatWorkspacePath,
+  removeIrgatSessionScope,
+} from "../../features/irgats/model/irgatScope";
 import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import {
   artifactCards,
@@ -163,8 +167,15 @@ export async function watchRun(
   const answered = new Set<number>();
   // Tasks pass the chat to report to here; the run knows its Irgat.
   const owner = findIrgat(hiddenRunIrgat(runId) ?? irgatId);
+  // The run was added with its cwd in the Irgat's workspace (habits and
+  // tasks alike); a home-folder fallback is never treated as one.
+  const ownWorkspace =
+    owner &&
+    (cachedIrgatWorkspaceDir(owner.id) ??
+      irgatWorkspacePath(owner.id, host.sessions().find((s) => s.id === runId)?.cwd));
   const scope = owner && {
     assignedProjects: owner.projects,
+    ...(ownWorkspace ? { ownWorkspace } : {}),
     isChief: owner.id === mainIrgatId(),
   };
   while (!settled) {

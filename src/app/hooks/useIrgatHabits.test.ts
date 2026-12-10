@@ -78,7 +78,7 @@ function fireDutyTick() {
   for (const handler of dutyListeners.get("irgat:duty-tick") ?? []) handler({ payload: Date.now() });
 }
 
-const { useIrgatHabits } = await import("./useIrgatHabits");
+const { useIrgatHabits, watchRun } = await import("./useIrgatHabits");
 const { approveHabit } = await import(
   "../../features/irgats/model/habitGuards"
 );
@@ -657,4 +657,46 @@ it("checks for due habits on every native duty tick, even when timers are thrott
   act(() => root.unmount());
   expect(dutyListeners.get("irgat:duty-tick")?.size ?? 0).toBe(0);
   root = createRoot(document.createElement("div"));
+});
+
+it.each([
+  ["/data/irgats/irgat-1/workspace", "allow"],
+  ["/Users/me", "ask"],
+])("a run in %s may write its workspace without asking: %s", async (cwd, expected) => {
+  vi.useFakeTimers();
+  const path = "/data/irgats/irgat-1/workspace/notes.md";
+  const run = {
+    id: "irgat-run-ws",
+    cwd,
+    blocks: [
+      {
+        id: "w",
+        role: "approval",
+        text: "",
+        tool: { title: "Write notes.md", kind: "edit", preview: { kind: "write", path } },
+        approval: { requestId: 3 },
+      },
+    ],
+  } as unknown as Session;
+  const respond = vi.fn();
+  const askApproval = vi.fn();
+  const host = { sessions: () => [run], respond, askApproval } as never;
+  let finish!: () => void;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, () =>
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "done", text: "" });
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(2_100);
+  finish();
+  await vi.advanceTimersByTimeAsync(10);
+  await done;
+  vi.useRealTimers();
+  if (expected === "allow") {
+    expect(respond).toHaveBeenCalledWith(run.id, 3, "allow");
+    expect(askApproval).not.toHaveBeenCalled();
+  } else {
+    expect(respond).not.toHaveBeenCalled();
+    expect(askApproval).toHaveBeenCalled();
+  }
 });

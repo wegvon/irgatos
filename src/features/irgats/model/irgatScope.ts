@@ -50,6 +50,32 @@ export function irgatToolsAllowed(
 const inTauri = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Each Irgat's own `<app data>/irgats/<id>/workspace`, once Rust named it. */
+const workspaceDirs = new Map<string, string>();
+
+export function rememberIrgatWorkspaceDir(irgatId: string, dir: string | undefined): void {
+  const trimmed = dir?.trim();
+  if (trimmed) workspaceDirs.set(irgatId, trimmed);
+  else workspaceDirs.delete(irgatId);
+}
+
+export function cachedIrgatWorkspaceDir(irgatId: string): string | undefined {
+  return workspaceDirs.get(irgatId);
+}
+
+export function clearCachedIrgatWorkspaceDirsForTest(): void {
+  workspaceDirs.clear();
+}
+
+/**
+ * `cwd` when it is this Irgat's own workspace folder, never a fallback such
+ * as the home folder.
+ */
+export function irgatWorkspacePath(irgatId: string, cwd: string | undefined): string | undefined {
+  const path = cwd?.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return path?.endsWith(`/irgats/${irgatId}/workspace`) ? cwd?.trim() : undefined;
+}
+
 /**
  * Every Irgat and the chats it owns, whenever the roster changes; retried,
  * and reported when it still fails. A chat Rust does not know runs as a
@@ -63,6 +89,14 @@ export async function syncIrgatScopes(
   retryDelaysMs: readonly number[] = [1_000, 5_000],
 ): Promise<void> {
   if (!inTauri()) return;
+  const live = new Set(irgats.map((irgat) => irgat.id));
+  for (const id of workspaceDirs.keys()) if (!live.has(id)) workspaceDirs.delete(id);
+  for (const irgat of irgats) {
+    if (workspaceDirs.has(irgat.id)) continue;
+    void invoke<string>("irgat_workspace_dir", { irgatId: irgat.id })
+      .then((dir) => rememberIrgatWorkspaceDir(irgat.id, dir))
+      .catch(() => undefined);
+  }
   const entries = irgats.map((irgat) => ({
     ...irgatScopeOf(irgat, chiefId),
     sessionIds: irgatSessionIds(irgat),

@@ -44,19 +44,14 @@ pub(super) fn access_of(
     session_id: &str,
     irgat_session: bool,
 ) -> Result<MailAccessPolicy, String> {
-    let mut access = load_access(dir)?;
-    let own = access.remove(session_id).or_else(|| {
-        let rest = session_id.strip_prefix("app-")?;
-        access
-            .iter()
-            .filter(|(parent, _)| {
-                rest.len() > parent.len()
-                    && rest.starts_with(parent.as_str())
-                    && rest[parent.len()..].starts_with('-')
-            })
-            .max_by_key(|(parent, _)| parent.len())
-            .map(|(_, policy)| policy.clone())
-    });
+    let access = load_access(dir)?;
+    let id = session_id.trim();
+    let id = id.split_once('#').map_or(id, |(session, _)| session);
+    // A started chat never gets more than its parent: the parent's current
+    // policy beats the snapshot taken when the chat started.
+    let own = ancestor_access(&access, id)
+        .or_else(|| access.get(id))
+        .cloned();
     let policy = own.unwrap_or_else(|| {
         if irgat_session {
             MailAccessPolicy::none()
@@ -65,6 +60,34 @@ pub(super) fn access_of(
         }
     });
     Ok(MailAccessPolicy { at: 0, ..policy })
+}
+
+/// The policy of the root-most chat that started `id` (`app-<parent>-<req>`,
+/// nested up to 8 deep), the longest matching parent at each hop.
+fn ancestor_access<'a>(
+    access: &'a HashMap<String, MailAccessPolicy>,
+    id: &str,
+) -> Option<&'a MailAccessPolicy> {
+    let mut found = None;
+    let mut cursor = id;
+    for _ in 0..8 {
+        let Some(rest) = cursor.strip_prefix("app-") else {
+            break;
+        };
+        if let Some((_, policy)) = access
+            .iter()
+            .filter(|(parent, _)| {
+                rest.len() > parent.len()
+                    && rest.starts_with(parent.as_str())
+                    && rest[parent.len()..].starts_with('-')
+            })
+            .max_by_key(|(parent, _)| parent.len())
+        {
+            found = Some(policy);
+        }
+        cursor = rest;
+    }
+    found
 }
 
 /// The policy a `mail.*` action runs under, refused outright when the Irgat

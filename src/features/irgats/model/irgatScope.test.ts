@@ -2,7 +2,15 @@ import { expect, it } from "vitest";
 import type { Block } from "../../sessions/model/session";
 import { habitStepDecision, readOnlyStepDecision } from "./irgatHabits";
 import { ruleDecision } from "./irgatRules";
-import { irgatScopeOf, outsideAssignedProjects, withinProjects } from "./irgatScope";
+import {
+  cachedIrgatWorkspaceDir,
+  clearCachedIrgatWorkspaceDirsForTest,
+  irgatScopeOf,
+  irgatWorkspacePath,
+  outsideAssignedProjects,
+  rememberIrgatWorkspaceDir,
+  withinProjects,
+} from "./irgatScope";
 
 const step = (kind: string, paths: string[]): Block => ({
   id: "b",
@@ -104,4 +112,20 @@ it("lets the user grant tools and Feed to a project Irgat", () => {
     .toMatchObject({ allowTools: true, allowFeed: true });
   expect(irgatScopeOf({ id: "ops", projects: [], allowTools: false }, undefined))
     .toMatchObject({ allowTools: false, allowFeed: false });
+});
+
+it("remembers an Irgat's workspace folder and forgets an empty one", () => {
+  clearCachedIrgatWorkspaceDirsForTest();
+  rememberIrgatWorkspaceDir("a", "  /data/irgats/a/workspace ");
+  expect(cachedIrgatWorkspaceDir("a")).toBe("/data/irgats/a/workspace");
+  rememberIrgatWorkspaceDir("a", " ");
+  expect(cachedIrgatWorkspaceDir("a")).toBeUndefined();
+});
+
+it("takes only the Irgat's own workspace folder as its workspace", () => {
+  expect(irgatWorkspacePath("a", "/data/irgats/a/workspace/")).toBe("/data/irgats/a/workspace/");
+  expect(irgatWorkspacePath("a", "C:\\data\\irgats\\a\\workspace")).toBeTruthy();
+  expect(irgatWorkspacePath("a", "/Users/me")).toBeUndefined();
+  expect(irgatWorkspacePath("a", "/data/irgats/b/workspace")).toBeUndefined();
+  expect(irgatWorkspacePath("a", undefined)).toBeUndefined();
 });

@@ -872,6 +872,38 @@ fn a_started_chat_inherits_its_parents_mailboxes() {
 }
 
 #[test]
+fn tightening_a_parent_restricts_its_started_chats_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    record_session_access(dir.path(), "irgat-1", policy("all", &[])).unwrap();
+    // The snapshot taken when the started chats began.
+    record_session_access(dir.path(), "app-irgat-1-req1", policy("all", &[])).unwrap();
+    record_session_access(dir.path(), "app-app-irgat-1-req1-req2", policy("all", &[])).unwrap();
+    record_session_access(dir.path(), "irgat-1", policy("none", &[])).unwrap();
+    for id in [
+        "app-irgat-1-req1",
+        "app-app-irgat-1-req1-req2",
+        "app-irgat-1-req1#2",
+    ] {
+        assert_eq!(
+            access_of(dir.path(), id, false).unwrap().mode(),
+            "none",
+            "{id}"
+        );
+    }
+    record_session_access(dir.path(), "irgat-1", policy("selected", &["a@b"])).unwrap();
+    let nested = access_of(dir.path(), "app-app-irgat-1-req1-req2", false).unwrap();
+    assert_eq!(nested.mode(), "selected");
+    // With no parent on file, the started chat keeps its own entry.
+    remove_session_access(dir.path(), "irgat-1").unwrap();
+    assert_eq!(
+        access_of(dir.path(), "app-irgat-1-req1", false)
+            .unwrap()
+            .mode(),
+        "all"
+    );
+}
+
+#[test]
 fn a_draft_argument_is_trimmed_and_optional() {
     assert_eq!(clean_option(Some("  a@b ")), Some("a@b".into()));
     assert_eq!(clean_option(Some("   ")), None);

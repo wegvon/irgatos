@@ -390,15 +390,32 @@ export function irgatActiveSessionIds(
   ];
 }
 
-/** The Irgat whose chat started an `app-<caller>-<request>` session. */
+/**
+ * The Irgat whose chat started an `app-<caller>-<request>` session, nested
+ * up to 8 deep (`app-app-<caller>-<r1>-<r2>`). At each hop the longest chat
+ * id wins, so `chat-1` never shadows `chat-1-x`.
+ */
 export function irgatThatStarted(
   sessionId: string,
   irgats: readonly Irgat[] = listIrgats(),
 ): Irgat | undefined {
-  if (!sessionId.startsWith("app-")) return undefined;
-  return irgats.find((irgat) =>
-    irgatSessionIds(irgat).some((id) => sessionId.startsWith(`app-${id}-`)),
-  );
+  let cursor = sessionId.split("#")[0];
+  for (let hop = 0; hop < 8 && cursor.startsWith("app-"); hop++) {
+    const rest = cursor.slice("app-".length);
+    let best: { irgat: Irgat; length: number } | undefined;
+    for (const irgat of irgats)
+      for (const owned of irgatSessionIds(irgat))
+        if (
+          rest.length > owned.length &&
+          rest.startsWith(owned) &&
+          rest[owned.length] === "-" &&
+          owned.length > (best?.length ?? -1)
+        )
+          best = { irgat, length: owned.length };
+    if (best) return best.irgat;
+    cursor = rest;
+  }
+  return undefined;
 }
 
 /**
@@ -538,6 +555,16 @@ export function updateIrgat(
 
 /** Forgets the Irgat and its background. Its folder of files stays on disk. */
 export function removeIrgat(id: string): void {
+  const target = findIrgat(id);
+  // Its chats lose the scope and mailboxes Rust held for them.
+  for (const sessionId of target ? irgatSessionIds(target) : []) {
+    void Promise.resolve()
+      .then(() => invoke("irgat_scope_remove_session", { sessionId }))
+      .catch(() => {});
+    void Promise.resolve()
+      .then(() => invoke("mail_remove_session_access", { sessionId }))
+      .catch(() => {});
+  }
   removeIrgatBackground(id);
   // Its MemoryBear end user leaves the backend's cache; memories stay on the server.
   void Promise.resolve()

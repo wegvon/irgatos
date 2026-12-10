@@ -4,7 +4,9 @@ import type { Block, Session } from "../../sessions/model/session";
 import { newSession } from "../../sessions/model/session";
 import { createIrgat, findIrgat, saveIrgatSessionId } from "./irgat";
 import { markGroupSeat, unmarkGroupSeat } from "./irgatGroupSeats";
+import { clearCachedIrgatWorkspaceDirsForTest, rememberIrgatWorkspaceDir } from "./irgatScope";
 import {
+  irgatPathScopeFor,
   irgatRulesFor,
   normalizePreapproved,
   parseIrgatRules,
@@ -152,4 +154,19 @@ it("applies an Irgat's rules in the seats it speaks from in a group room", () =>
   expect(irgatRulesFor({ id: "seat-9" })).toEqual({ execute: "allow" });
   unmarkGroupSeat("seat-9");
   expect(irgatRulesFor({ id: "seat-9" })).toBeUndefined();
+});
+
+it("a specialist's path scope includes its own workspace once known", () => {
+  clearCachedIrgatWorkspaceDirsForTest();
+  const { id } = createIrgat(["/code/app"]);
+  saveIrgatSessionId(id, "spec-chat");
+  const dir = `/data/irgats/${id}/workspace`;
+  expect(irgatPathScopeFor({ id: "spec-chat" }, undefined)).toEqual({
+    assignedProjects: ["/code/app"],
+    isChief: false,
+  });
+  rememberIrgatWorkspaceDir(id, dir);
+  expect(irgatPathScopeFor({ id: "spec-chat" }, undefined)?.ownWorkspace).toBe(dir);
+  expect(irgatPathScopeFor({ id: "app-spec-chat-r1" }, undefined)?.ownWorkspace).toBe(dir);
+  clearCachedIrgatWorkspaceDirsForTest();
 });

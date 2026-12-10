@@ -134,6 +134,7 @@ import {
   isIrgatSession,
   irgatForSession,
   irgatMailAccess,
+  irgatThatStarted,
 } from "../../features/irgats/model/irgat";
 import { ingestIrgatTurn } from "../../features/irgats/model/memoryBear";
 import {
@@ -152,7 +153,11 @@ import { SECOND_OPINION_TITLE } from "../../features/sessions/model/secondOpinio
 import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
 import { inboxAskPrompt } from "../../features/inbox/model/inboxAsk";
 import { setSessionMailAccess } from "../../features/mail/model/mail";
-import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import {
+  bindIrgatSessionScope,
+  irgatWorkspacePath,
+  rememberIrgatWorkspaceDir,
+} from "../../features/irgats/model/irgatScope";
 import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import { migratedIrgatCwd, movedIrgatSession } from "../../features/irgats/model/irgatWorkspace";
 import {
@@ -921,6 +926,8 @@ export function submitSessionTurn(
       sessionsRef.current = sessionsRef.current.map(moved);
       setSessions((prev) => prev.map(moved));
     }
+    const ownWorkspace = ownIrgat && irgatWorkspacePath(ownIrgat.id, workCwd);
+    if (ownIrgat && ownWorkspace) rememberIrgatWorkspaceDir(ownIrgat.id, ownWorkspace);
     // An Irgat chat with no provider session (just moved, or reset earlier)
     // starts a fresh one briefed on the chat, never a blank one.
     if (irgat && !pendingSwitch && !editedResend && !irgatRotation)
@@ -1361,7 +1368,9 @@ export function submitSessionTurn(
       // Rust holds the mailboxes this chat may reach, for every turn: the
       // policy its Irgat has now, whatever changed since the last one.
       const mailOwner =
-        irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
+        irgatRecord ??
+        findIrgat(hiddenRunIrgat(sessionId) ?? "") ??
+        irgatThatStarted(sessionId);
       if (mailOwner) {
         await setSessionMailAccess(sessionId, irgatMailAccess(mailOwner));
         // And the projects and app areas it may reach (irgat_scope.rs).

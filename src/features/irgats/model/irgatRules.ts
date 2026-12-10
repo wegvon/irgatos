@@ -9,7 +9,11 @@ import {
   type Irgat,
 } from "./irgat";
 import { groupSeatOf } from "./irgatGroupSeats";
-import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
+import {
+  cachedIrgatWorkspaceDir,
+  stepOutsideScope,
+  type IrgatPathScope,
+} from "./irgatScope";
 
 /**
  * What an Irgat may do when its agent asks before a step, per kind of step:
@@ -203,9 +207,11 @@ export function irgatPathScopeFor(
   irgats?: readonly Irgat[],
 ): IrgatPathScope | undefined {
   const irgat = ruledIrgat(session, irgats);
+  const ownWorkspace = irgat && cachedIrgatWorkspaceDir(irgat.id);
   return (
     irgat && {
       assignedProjects: irgat.projects,
+      ...(ownWorkspace ? { ownWorkspace } : {}),
       isChief: !!chiefId && irgat.id === chiefId,
     }
   );

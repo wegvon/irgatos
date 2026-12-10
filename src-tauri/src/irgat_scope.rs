@@ -199,25 +199,36 @@ impl Store {
         if let Some(scope) = self.owned_by_roster(id) {
             return Some(scope);
         }
-        // `app-<parent>-<request>`: the longest parent that matches, so a
-        // parent id that contains dashes is never cut short.
-        let rest = id.strip_prefix("app-")?;
-        let parents = self.sessions.keys().chain(
-            self.irgats
-                .values()
-                .flat_map(|policy| policy.session_ids.iter()),
-        );
-        let parent = parents
-            .filter(|parent| {
-                rest.len() > parent.len()
-                    && rest.starts_with(parent.as_str())
-                    && rest[parent.len()..].starts_with('-')
-            })
-            .max_by_key(|parent| parent.len())?;
-        match self.sessions.get(parent.as_str()) {
-            Some(scope) => Some(self.current(scope.clone())),
-            None => self.owned_by_roster(parent),
+        // `app-<parent>-<request>`, nested up to 8 deep (`app-app-...`): at
+        // each hop the longest parent that matches, so a parent id that
+        // contains dashes is never cut short, and an evicted middle
+        // generation still reaches the chat at the root.
+        let mut cursor = id;
+        for _ in 0..8 {
+            let Some(rest) = cursor.strip_prefix("app-") else {
+                break;
+            };
+            let parents = self.sessions.keys().chain(
+                self.irgats
+                    .values()
+                    .flat_map(|policy| policy.session_ids.iter()),
+            );
+            let parent = parents
+                .filter(|parent| {
+                    rest.len() > parent.len()
+                        && rest.starts_with(parent.as_str())
+                        && rest[parent.len()..].starts_with('-')
+                })
+                .max_by_key(|parent| parent.len());
+            if let Some(parent) = parent {
+                return match self.sessions.get(parent.as_str()) {
+                    Some(scope) => Some(self.current(scope.clone())),
+                    None => self.owned_by_roster(parent),
+                };
+            }
+            cursor = rest;
         }
+        None
     }
 
     /// A stored scope with its Irgat's current policy on top.
@@ -492,6 +503,29 @@ mod tests {
         // The longest parent wins, so `chat-1-x` is not read as `chat-1`.
         assert_eq!(store.resolve("app-chat-1-x-req9").unwrap().irgat_id, "b");
         assert!(store.resolve("app-chat-1").is_none());
+    }
+
+    #[test]
+    fn nested_started_sessions_reach_the_root_chat() {
+        let mut store = Store::default();
+        store.sync(
+            vec![
+                entry("a", &["/code/a"], &["chat-1"]),
+                entry("b", &["/code/b"], &["chat-1-x"]),
+            ],
+            1,
+        );
+        // The middle generation `app-chat-1-x-r1` was never bound.
+        assert_eq!(
+            store.resolve("app-app-chat-1-x-r1-r2").unwrap().irgat_id,
+            "b"
+        );
+        assert_eq!(
+            store.resolve("app-app-chat-1-r1-r2#3").unwrap().irgat_id,
+            "a"
+        );
+        assert!(store.resolve("app-app-chat-1").is_none());
+        assert!(store.resolve("app-app-plain-r1-r2").is_none());
     }
 
     #[test]
