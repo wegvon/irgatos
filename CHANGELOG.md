@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split the Azure DevOps backend (`azure_devops.rs`) into focused submodules under `azure_devops/` (HTTP, parsing, diffs, remotes, config); no behavior change.
+- Internal: split the 2,359-line `checkpoint.rs` into `store`, `diff`, `snapshot` and `tests` submodules with no behavior change.
 
 ## [2.5.0] - 2026-12-10
 
