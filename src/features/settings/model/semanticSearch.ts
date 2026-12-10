@@ -1,9 +1,148 @@
 import { invoke } from "@tauri-apps/api/core";
 import { pathKey } from "../../../shared/lib/paths";
+import { parseRemotePath } from "../../connections/model/remoteProjects";
 import { looksLikeProject } from "../../projects/model/recents";
 
 /** Emitted by the indexer while a project is being embedded and when it stops. */
 export const SEMANTIC_INDEX_EVENT = "semantic-index:progress";
+
+export const SEMANTIC_AUTO_REFRESH_KEY = "irgat.semanticSearch.autoRefresh.v1";
+export const SEMANTIC_AUTO_REFRESH_EVENT = "irgat:semantic-search-auto-refresh";
+
+export type SemanticAutoRefreshSettings = {
+  /** 0 = off; otherwise minutes between automatic incremental passes per project. */
+  intervalMinutes: number;
+  /** Also periodically index projects on connected remote SSH hosts. */
+  includeRemote: boolean;
+  /** Automatically index listed projects that do not have an index yet. */
+  indexUnindexed: boolean;
+};
+
+export const SEMANTIC_AUTO_REFRESH_PRESETS = [
+  { minutes: 0, label: "Kapalı" },
+  { minutes: 15, label: "15 dk" },
+  { minutes: 30, label: "30 dk" },
+  { minutes: 60, label: "1 saat" },
+  { minutes: 180, label: "3 saat" },
+  { minutes: 360, label: "6 saat" },
+] as const;
+
+export function defaultSemanticAutoRefresh(): SemanticAutoRefreshSettings {
+  return {
+    intervalMinutes: 30,
+    includeRemote: true,
+    indexUnindexed: true,
+  };
+}
+
+export function parseSemanticAutoRefresh(
+  raw: unknown,
+): SemanticAutoRefreshSettings {
+  const defaults = defaultSemanticAutoRefresh();
+  if (!raw || typeof raw !== "object") return defaults;
+  const record = raw as Record<string, unknown>;
+  const rawMinutes = record.intervalMinutes;
+  const intervalMinutes =
+    typeof rawMinutes === "number" &&
+    Number.isFinite(rawMinutes) &&
+    rawMinutes >= 0
+      ? Math.min(1440, Math.round(rawMinutes))
+      : defaults.intervalMinutes;
+  const includeRemote =
+    typeof record.includeRemote === "boolean"
+      ? record.includeRemote
+      : defaults.includeRemote;
+  const indexUnindexed =
+    typeof record.indexUnindexed === "boolean"
+      ? record.indexUnindexed
+      : defaults.indexUnindexed;
+  return { intervalMinutes, includeRemote, indexUnindexed };
+}
+
+let cachedAutoRefresh: SemanticAutoRefreshSettings | undefined;
+
+export function loadSemanticAutoRefresh(): SemanticAutoRefreshSettings {
+  if (cachedAutoRefresh) return cachedAutoRefresh;
+  try {
+    const raw =
+      typeof localStorage === "undefined"
+        ? null
+        : localStorage.getItem(SEMANTIC_AUTO_REFRESH_KEY);
+    cachedAutoRefresh = raw
+      ? parseSemanticAutoRefresh(JSON.parse(raw))
+      : defaultSemanticAutoRefresh();
+  } catch {
+    cachedAutoRefresh = defaultSemanticAutoRefresh();
+  }
+  return cachedAutoRefresh;
+}
+
+export function saveSemanticAutoRefresh(
+  next: SemanticAutoRefreshSettings,
+): SemanticAutoRefreshSettings {
+  const normalized = parseSemanticAutoRefresh(next);
+  cachedAutoRefresh = normalized;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(
+        SEMANTIC_AUTO_REFRESH_KEY,
+        JSON.stringify(normalized),
+      );
+    }
+  } catch {
+    // Ignore storage quota / private-mode errors.
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SEMANTIC_AUTO_REFRESH_EVENT));
+  }
+  return normalized;
+}
+
+export function subscribeSemanticAutoRefresh(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onEvent = () => {
+    cachedAutoRefresh = undefined;
+    onChange();
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key && event.key !== SEMANTIC_AUTO_REFRESH_KEY) return;
+    cachedAutoRefresh = undefined;
+    onChange();
+  };
+  window.addEventListener(SEMANTIC_AUTO_REFRESH_EVENT, onEvent);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(SEMANTIC_AUTO_REFRESH_EVENT, onEvent);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function resetSemanticAutoRefreshCache() {
+  cachedAutoRefresh = undefined;
+}
+
+/** Rust stores `updated_at` in Unix seconds; normalize both seconds and ms. */
+export function toSemanticEpochMs(timestamp: number): number {
+  return timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+}
+
+/** Relative Turkish timestamp shown under each indexed project. */
+export function formatSemanticUpdatedAt(
+  updatedAt: number | null,
+  now = Date.now(),
+): string | null {
+  if (updatedAt == null || !Number.isFinite(updatedAt) || updatedAt <= 0) {
+    return null;
+  }
+  const diffMs = Math.max(0, now - toSemanticEpochMs(updatedAt));
+  if (diffMs < 60_000) return "Az önce";
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) return `${minutes} dk önce`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} saat önce`;
+  const days = Math.floor(hours / 24);
+  return `${days} gün önce`;
+}
 
 export type SemanticSearchSettings = {
   enabled: boolean;
@@ -126,6 +265,64 @@ export function semanticIndexSummary(status: SemanticIndexStatus): string {
     case "complete":
       return `Indexed · ${indexed}, ${count(status.chunks, "chunk", "chunks")}`;
   }
+}
+
+/** Same as `semanticIndexSummary`, with relative last-updated time appended. */
+export function semanticIndexSummaryWithTime(
+  status: SemanticIndexStatus,
+  now = Date.now(),
+): string {
+  const base = semanticIndexSummary(status);
+  if (status.state === "none" || status.state === "indexing") return base;
+  const rel = formatSemanticUpdatedAt(status.updatedAt, now);
+  return rel ? `${base} · ${rel}` : base;
+}
+
+/**
+ * Picks at most one due project for sequential periodic indexing.
+ *
+ * Returns `null` if scheduling is disabled, if any project is currently indexing,
+ * or if every eligible project is still fresh (or in failure cooldown).
+ * Stale already-indexed projects run before unindexed ones so fast incremental
+ * refreshes are never starved behind a large first-time index.
+ */
+export function pickNextDueSemanticProject(params: {
+  statuses: readonly SemanticIndexStatus[];
+  settings: SemanticAutoRefreshSettings;
+  now?: number;
+  failedAt?: ReadonlyMap<string, number>;
+}): string | null {
+  const { statuses, settings, now = Date.now(), failedAt } = params;
+  if (settings.intervalMinutes <= 0) return null;
+  if (statuses.some((item) => item.state === "indexing")) return null;
+
+  const intervalMs = settings.intervalMinutes * 60_000;
+  let bestStale: { root: string; lastMs: number } | null = null;
+  let firstUnindexed: string | null = null;
+
+  for (const item of statuses) {
+    if (!settings.includeRemote && Boolean(parseRemotePath(item.root))) {
+      continue;
+    }
+    const lastFailure = failedAt?.get(item.root);
+    if (lastFailure !== undefined && now - lastFailure < intervalMs) {
+      continue;
+    }
+    if (item.state === "none") {
+      if (settings.indexUnindexed && firstUnindexed === null) {
+        firstUnindexed = item.root;
+      }
+      continue;
+    }
+    const lastMs = item.updatedAt ? toSemanticEpochMs(item.updatedAt) : 0;
+    if (lastMs === 0 || now - lastMs >= intervalMs) {
+      if (!bestStale || lastMs < bestStale.lastMs) {
+        bestStale = { root: item.root, lastMs };
+      }
+    }
+  }
+
+  return bestStale?.root ?? firstUnindexed;
 }
 
 /** The one-time hint that tells an agent the search exists. */

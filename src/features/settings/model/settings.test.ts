@@ -617,6 +617,7 @@ describe("settings navigation", () => {
       "skills",
       "irgats",
       "code-pipeline",
+      "semantic-search",
       "inbox",
       "archive",
       "worktrees",

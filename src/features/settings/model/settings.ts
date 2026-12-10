@@ -33,6 +33,7 @@ export type SettingsSectionId =
   | "skills"
   | "irgats"
   | "code-pipeline"
+  | "semantic-search"
   | "inbox"
   | "worktrees"
   | "archive";
@@ -186,6 +187,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       "code pipeline review patch pr pull request merge github action irgat builder reviewer auto",
   },
   {
+    id: "semantic-search",
+    group: "agents",
+    label: "Semantic Search",
+    description:
+      "Embedding service, periodic automatic background updates, and per-project semantic code indexes.",
+    keywords:
+      "semantic search embed embedding embeddinggemma vector index code.search periodic auto update schedule remote",
+  },
+  {
     id: "inbox",
     group: "workspace",
     label: "Inbox",
@@ -285,16 +295,24 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   },
   {
     id: "semantic-search-service",
-    section: "providers",
+    section: "semantic-search",
     label: "Semantic search",
     keywords:
       "semantic code search embedding embeddinggemma endpoint url api key vector agents turn on off",
   },
   {
+    id: "semantic-search-schedule",
+    section: "semantic-search",
+    label: "Periyodik otomatik güncelleme",
+    keywords:
+      "semantic periodic auto update refresh schedule interval remote minutes background",
+  },
+  {
     id: "semantic-search-projects",
-    section: "providers",
+    section: "semantic-search",
     label: "Semantic search indexes",
-    keywords: "semantic index rebuild progress status project code embedding",
+    keywords:
+      "semantic index rebuild progress status project code embedding update all",
   },
   {
     id: "irgats-enabled",

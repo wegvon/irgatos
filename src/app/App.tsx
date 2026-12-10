@@ -523,6 +523,7 @@ import {
 import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
 import { useIrgatTasks } from "./hooks/useIrgatTasks";
 import { useCodePipelineWatcher } from "./hooks/useCodePipelineWatcher";
+import { useSemanticIndexScheduler } from "./hooks/useSemanticIndexScheduler";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { registerMainIrgatAsk } from "../features/irgats/model/mainIrgatAsk";
 import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
@@ -6118,6 +6119,7 @@ function Workspace({
     [recents],
   );
   useCodePipelineWatcher(irgatRunHost, pipelineProjectPaths);
+  useSemanticIndexScheduler(sidebarCwd, recents);
 
   const automationSessionReservations = useRef(new Set<string>());
   const heldAutomationRuns = useRef(
@@ -10894,7 +10896,7 @@ function Workspace({
                         besideRail
                         recents={recents}
                         onOpenSettings={() =>
-                          openSettings("providers", "semantic-search-service")
+                          openSettings("semantic-search", "semantic-search-service")
                         }
                         onClose={close}
                       />
@@ -11468,7 +11470,7 @@ function Workspace({
                   compactRail={compactRailActive}
                   recents={recents}
                   onOpenSettings={() =>
-                    openSettings("providers", "semantic-search-service")
+                    openSettings("semantic-search", "semantic-search-service")
                   }
                   onClose={onLeaveIdeas}
                   onToggleSidebar={onToggleSidebar}
