@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal: App.tsx slice 8.** About 1,000 more lines moved out of `App.tsx` (5,545 → 4,537 lines) into hooks under `src/app/hooks/` (where the sidebar points, session status signals, loading closed chats, tab-deck navigation, chat card dismissals, reminders, chats opened beside another, stopping turns, approval and question answers, group rooms, sidebar session lists) and the project sidebar into `src/app/ui/WorkspaceSidebar.tsx`. Every hook still runs in its original order. Tab-deck navigation and card dismissals have unit tests. No change in behavior.
+
 ## [2.9.0] - 2026-12-10
 
 ### Changed
