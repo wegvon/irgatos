@@ -40,6 +40,7 @@ mod irgat;
 #[cfg(target_os = "macos")]
 mod irgat_chat;
 mod irgat_groups;
+mod irgat_scope;
 #[cfg(target_os = "macos")]
 mod island;
 mod irgat_transcript;
@@ -678,6 +679,9 @@ pub fn run() {
             mail::mail_sync_access,
             mail::mail_set_session_access,
             mail::mail_remove_session_access,
+            irgat_scope::irgat_scope_sync,
+            irgat_scope::irgat_scope_set_session,
+            irgat_scope::irgat_scope_remove_session,
             cursor_store::cursor_tool_calls,
             cursor_store::cursor_subagent_runs,
             harness::harness_resolve_cursor,

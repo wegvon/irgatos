@@ -19,6 +19,7 @@ import {
   type IrgatGroupHost,
 } from "../../features/irgats/model/irgatGroupRunner";
 import { removeSessionMailAccess } from "../../features/mail/model/mail";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import type { IrgatGroupMessage } from "../../features/irgats/model/irgatGroups";
 
 export type IrgatGroupChatHost = {
@@ -85,6 +86,7 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
         unmarkGroupSeat(seatId);
         // A seat's mailbox policy goes with it, so seats never pile up there.
         await removeSessionMailAccess(seatId).catch(() => undefined);
+        await removeIrgatSessionScope(seatId).catch(() => undefined);
       }
     },
     onReply: (groupId, message) => host.onReply?.(groupId, message),

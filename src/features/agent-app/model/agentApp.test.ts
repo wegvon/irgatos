@@ -1844,4 +1844,69 @@ describe("agent app commands", () => {
       ),
     ).rejects.toThrow("body is required");
   });
+
+  it("keeps a project Irgat to its own projects' artifacts, Claude sessions and widgets", async () => {
+    const { source, host } = fixture();
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "web", projects: ["/w/web"], sessionIds: [source.id, "web-2"] });
+    const art = (id: string, extra: Partial<Artifact>): Artifact => ({ ...artifact, id, ...extra });
+    const all = [
+      art("a-web", { sourceCwd: "/w/web" }),
+      art("a-own", { sourceSessionId: "web-2" }),
+      art("a-other", { sourceCwd: "/w/secret", sourceSessionId: "secret-chat" }),
+    ];
+    host.artifacts = vi.fn(async () => all);
+    host.artifact = vi.fn(async (id) => all.find((entry) => entry.id === id) ?? null);
+    host.saveArtifact = vi.fn(async (input) => ({ ...artifact, ...input }));
+    host.postArtifact = vi.fn();
+    const listed = (await handleAgentApp(source, "l", "artifacts.list", {}, host)) as {
+      artifacts: { id: string }[];
+    };
+    expect(listed.artifacts.map((entry) => entry.id)).toEqual(["a-web", "a-own"]);
+    await expect(handleAgentApp(source, "r", "artifacts.read", { id: "a-other" }, host))
+      .rejects.toThrow("not found");
+    await expect(handleAgentApp(source, "w", "artifacts.write", {
+      id: "a-other", kind: "document", body: "mine now",
+    }, host)).rejects.toThrow("not found");
+    expect(host.saveArtifact).not.toHaveBeenCalled();
+
+    host.externalClaudeSessions = async () => [
+      { sessionId: "s-web", pid: 1, cwd: "/w/web/api", name: "api", status: "idle", canMessage: true },
+      { sessionId: "s-secret", pid: 2, cwd: "/w/secret", name: "secret", status: "idle", canMessage: true },
+    ];
+    host.messageExternalClaude = vi.fn(async () => {});
+    expect(await handleAgentApp(source, "cl", "claude.list", {}, host)).toEqual({
+      sessions: [{ id: "s-web", name: "api", folder: "/w/web/api", busy: false, canMessage: true }],
+    });
+    await expect(handleAgentApp(source, "cs", "claude.send", { session: "secret", message: "Hi" }, host))
+      .rejects.toThrow("do not have access");
+
+    // The chief keeps seeing everything.
+    host.irgatOf = () => ({ id: "boss", chief: true, projects: [] });
+    const boss = (await handleAgentApp(source, "l2", "artifacts.list", {}, host)) as { total: number };
+    expect(boss.total).toBe(3);
+  });
+
+  it("binds a started chat to its Irgat and keeps its split beside its own projects", async () => {
+    const { source, host } = fixture();
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "web", projects: [source.cwd], sessionIds: [source.id] });
+    host.bindStartedSession = vi.fn(async () => {});
+    host.session = vi.fn(async (id) =>
+      id === "other"
+        ? { ...newSession("codex", "/w/secret"), id }
+        : id === "mine"
+          ? { ...newSession("codex", source.cwd), id }
+          : null,
+    );
+    await expect(handleAgentApp(source, "beside", "sessions.start", {
+      prompt: "Go", placement: "right", besideSessionId: "other",
+    }, host)).rejects.toThrow("do not have access");
+    expect(host.start).not.toHaveBeenCalled();
+    await handleAgentApp(source, "ok", "sessions.start", {
+      prompt: "Go", placement: "right", besideSessionId: "mine",
+    }, host);
+    expect(host.bindStartedSession).toHaveBeenCalledWith("app-lead-ok", "web");
+    expect(host.start).toHaveBeenCalledTimes(1);
+  });
 });

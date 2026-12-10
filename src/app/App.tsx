@@ -723,6 +723,7 @@ import {
   setSessionMailAccess,
   syncMailAccess,
 } from "../features/mail/model/mail";
+import { syncIrgatScopes } from "../features/irgats/model/irgatScope";
 import { useMailUnread } from "../features/mail/hooks/useMailUnread";
 import type {
   MailAskRequest,
@@ -1416,6 +1417,7 @@ function Workspace({
       }
     }
     void syncMailAccess(entries).catch(() => undefined);
+    void syncIrgatScopes(irgatRoster, mainIrgatId()).catch(() => undefined);
   }, [irgatRoster]);
   const [providerSignInRequest, setProviderSignInRequest] = useState<{
     key: string;

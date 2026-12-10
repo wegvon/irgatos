@@ -19,6 +19,8 @@ import {
 } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import {
   artifactCards,
   type ArtifactCard,
@@ -35,6 +37,7 @@ import {
   runsWhilePaused,
   HABIT_STOPPED_REASON,
   habitStopRequested,
+  hiddenRunIrgat,
   readOnlyStepDecision,
   habitAppActions,
   habitStepDecision,
@@ -157,6 +160,12 @@ export async function watchRun(
   let working = 0;
   let waiting = 0;
   const answered = new Set<number>();
+  // Tasks pass the chat to report to here; the run knows its Irgat.
+  const owner = findIrgat(hiddenRunIrgat(runId) ?? irgatId);
+  const scope = owner && {
+    assignedProjects: owner.projects,
+    isChief: owner.id === mainIrgatId(),
+  };
   while (!settled) {
     await Promise.race([turn, new Promise((r) => setTimeout(r, POLL_MS))]);
     if (settled) break;
@@ -174,8 +183,12 @@ export async function watchRun(
       if (habit.readOnly) {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
-        host.respond(runId, requestId, readOnlyStepDecision(block, habitAppActions(habit)));
-      } else if (!habit.freeHand && habitStepDecision(block) === "allow") {
+        host.respond(
+          runId,
+          requestId,
+          readOnlyStepDecision(block, habitAppActions(habit), scope),
+        );
+      } else if (!habit.freeHand && habitStepDecision(block, scope) === "allow") {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
         host.respond(runId, requestId, "allow");
@@ -452,6 +465,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         outcome.status !== "completed" ? ranSession?.usageLimit : undefined;
       host.endApprovals(run.id);
       await host.remove(run.id).catch(() => undefined);
+      void removeIrgatSessionScope(run.id).catch(() => undefined);
       clearHabitRun(run.id);
       setHabitRunning(habit.id);
 

@@ -355,7 +355,13 @@ struct SearchInput {
 /// in, or to another project the user has indexed (`project`), which may be
 /// on a connected machine. Works without an index (grep only) and on a
 /// partial one.
-pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result<Value, String> {
+pub(crate) fn agent_search(
+    app: &AppHandle,
+    session_id: &str,
+    cwd: &Path,
+    input: &Value,
+) -> Result<Value, String> {
+    let irgat = crate::irgat_scope::restricted_scope(app, session_id);
     let input: SearchInput = serde_json::from_value(input.clone())
         .map_err(|e| format!("code.search takes {{\"query\":\"...\",\"limit\":8}}: {e}"))?;
     let query = input.query.trim();
@@ -369,9 +375,33 @@ pub(crate) fn agent_search(app: &AppHandle, cwd: &Path, input: &Value) -> Result
     let dir = data_dir(app)?;
     let active = active(&dir)?;
     let store = Store::open(&dir.join(DB_FILE))?;
+    let allowed = irgat
+        .as_ref()
+        .map(|scope| move |key: &str| project_allowed(scope, key));
+    let allowed = allowed.as_ref().map(|f| f as &dyn Fn(&str) -> bool);
     let cwd = match input.project.as_deref().map(str::trim) {
-        Some(project) if !project.is_empty() => indexed_project(&store, project)?,
-        _ => source::local_key(&std::fs::canonicalize(cwd).map_err(|e| e.to_string())?),
+        Some(project) if !project.is_empty() => indexed_project_in(&store, project, allowed)?,
+        _ => {
+            let here = std::fs::canonicalize(cwd)
+                .map(|path| source::local_key(&path))
+                .map_err(|e| e.to_string());
+            match irgat.as_ref() {
+                // An Irgat outside its projects searches only its own.
+                Some(scope) if !here.as_deref().is_ok_and(|key| project_allowed(scope, key)) => {
+                    match scope.projects.as_slice() {
+                        [] => return Err(crate::irgat_scope::NO_PROJECT_ACCESS.into()),
+                        [one] => source::folder_key(one).unwrap_or_else(|_| one.clone()),
+                        many => {
+                            return Err(format!(
+                                "Name one of your projects with \"project\": {}",
+                                many.join(", ")
+                            ))
+                        }
+                    }
+                }
+                _ => here?,
+            }
+        }
     };
 
     let embed = active.as_ref().map(|(endpoint, key)| {
@@ -441,9 +471,32 @@ struct Found {
     note: Option<String>,
 }
 
+/// Whether an index key is one of an Irgat's projects or inside one.
+fn project_allowed(scope: &crate::irgat_scope::SessionIrgatScope, key: &str) -> bool {
+    scope.allows_path(key)
+        || scope.projects.iter().any(|project| {
+            let root = folder_key(project).unwrap_or_else(|_| project.clone());
+            key == root || key.starts_with(&format!("{root}/"))
+        })
+}
+
 /// An indexed project named by path or by folder name, as its index key.
+#[cfg(test)]
 fn indexed_project(store: &Store, project: &str) -> Result<String, String> {
-    let scopes = store.scopes(CODE)?;
+    indexed_project_in(store, project, None)
+}
+
+/// As `indexed_project`, among the projects `allowed` passes only. A name
+/// outside them is refused without listing what else is indexed.
+fn indexed_project_in(
+    store: &Store,
+    project: &str,
+    allowed: Option<&dyn Fn(&str) -> bool>,
+) -> Result<String, String> {
+    let mut scopes = store.scopes(CODE)?;
+    if let Some(allowed) = allowed {
+        scopes.retain(|scope| allowed(scope));
+    }
     if let Ok(key) = folder_key(project) {
         if scopes
             .iter()
@@ -458,6 +511,7 @@ fn indexed_project(store: &Store, project: &str) -> Result<String, String> {
         .collect();
     match named.as_slice() {
         [one] => Ok((*one).clone()),
+        [] if allowed.is_some() => Err(crate::irgat_scope::NO_PROJECT_ACCESS.into()),
         [] => Err(format!(
             "{project} has no semantic index. Indexed projects: {}",
             scopes.join(", ")
@@ -941,5 +995,29 @@ mod code_meaning_tests {
         assert!(indexed_project(&store, "app").unwrap_err().contains("More than one"));
         assert!(indexed_project(&store, "remote://env/home/boss/other").is_err());
         assert!(indexed_project(&store, "nothing").unwrap_err().contains("no semantic index"));
+    }
+
+    #[test]
+    fn an_irgat_reaches_only_its_own_indexed_projects() {
+        let store = Store::open_in_memory().unwrap();
+        for scope in ["/Users/me/code/app", "/Users/me/code/secret-client"] {
+            store.set_scope_state(CODE, scope, true, None).unwrap();
+        }
+        let scope = crate::irgat_scope::SessionIrgatScope {
+            irgat_id: "a".into(),
+            projects: vec!["/Users/me/code/app".into()],
+            ..Default::default()
+        };
+        let allowed = |key: &str| project_allowed(&scope, key);
+        let allowed = Some(&allowed as &dyn Fn(&str) -> bool);
+        assert_eq!(
+            indexed_project_in(&store, "app", allowed).unwrap(),
+            "/Users/me/code/app"
+        );
+        let refused = indexed_project_in(&store, "secret-client", allowed).unwrap_err();
+        assert_eq!(refused, crate::irgat_scope::NO_PROJECT_ACCESS);
+        assert!(!refused.contains("secret-client"));
+        let refused = indexed_project_in(&store, "nothing", allowed).unwrap_err();
+        assert!(!refused.contains("secret-client"));
     }
 }

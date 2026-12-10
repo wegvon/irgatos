@@ -156,6 +156,28 @@ import {
   resolveExternalClaude,
   type ExternalClaudeSession,
 } from "../../irgats/model/externalClaude";
+import { withinProjects } from "../../irgats/model/irgatScope";
+
+const NO_PROJECT_ACCESS =
+  "You do not have access to that project. Use app projects.list and projects.requestAccess.";
+
+/** The Irgat a session works for, when it keeps to its own projects. */
+function scopedIrgat(source: Session, host: AgentAppHost) {
+  const irgat = host.irgatOf?.(source.id);
+  return irgat && !irgat.chief ? irgat : undefined;
+}
+
+/** An artifact from one of the Irgat's projects or its own chats. */
+function artifactInScope(
+  artifact: Pick<Artifact, "sourceCwd" | "sourceSessionId">,
+  source: Session,
+  irgat: { projects: readonly string[]; sessionIds?: readonly string[] } | undefined,
+): boolean {
+  if (!irgat) return true;
+  if (artifact.sourceCwd && withinProjects(artifact.sourceCwd, irgat.projects)) return true;
+  const from = artifact.sourceSessionId;
+  return !!from && (from === source.id || (irgat.sessionIds ?? []).includes(from));
+}
 
 export type AppSessionListing = {
   id: string;
@@ -220,6 +242,8 @@ export type AgentAppHost = {
    */
   irgatOf?(sessionId: string): {
     id: string;
+    /** Asistan, which reaches every project; others keep to their own. */
+    chief?: boolean;
     projects: readonly string[];
     /** Main and child chats belonging to this Irgat, independent of projects. */
     sessionIds?: readonly string[];
@@ -256,6 +280,11 @@ export type AgentAppHost = {
     requestId: string,
     notifyIrgatId: string,
   ): Promise<void>;
+  /**
+   * Gives a session an Irgat starts that Irgat's mailboxes and project
+   * scope, before its first turn, so a child never reaches more than it.
+   */
+  bindStartedSession?(sessionId: string, irgatId: string): Promise<void>;
   /** A hidden run of one of a Irgat's habits: it may remember, not schedule. */
   isHabitRun?(sessionId: string): boolean;
   /** A look-only habit's run, which may only read. */
@@ -1439,6 +1468,7 @@ async function handleArtifacts(
   if (!(speaksAsIrgat(source, host) || host.isHabitRun?.(source.id)))
     throw new Error("Only a Irgat can create or read artifacts");
   if (!host.artifact) throw new Error("Artifacts are unavailable");
+  const irgat = scopedIrgat(source, host);
   if (action === "artifacts.list") {
     if (!host.artifacts) throw new Error("Artifacts are unavailable");
     const kind =
@@ -1454,7 +1484,9 @@ async function handleArtifacts(
     if (!Number.isInteger(offset) || (offset as number) < 0)
       throw new Error("offset must be a non-negative integer");
     const artifacts = (await host.artifacts()).filter(
-      (artifact) => kind === undefined || artifact.kind === kind,
+      (artifact) =>
+        (kind === undefined || artifact.kind === kind) &&
+        artifactInScope(artifact, source, irgat),
     );
     return {
       total: artifacts.length,
@@ -1471,7 +1503,8 @@ async function handleArtifacts(
   }
   if (action === "artifacts.read") {
     const artifact = await host.artifact(requiredString(input.id, "id", 256));
-    if (!artifact) throw new Error("Artifact was not found");
+    if (!artifact || !artifactInScope(artifact, source, irgat))
+      throw new Error("Artifact was not found");
     return artifact;
   }
   if (!host.saveArtifact || !host.postArtifact)
@@ -1494,7 +1527,9 @@ async function handleArtifacts(
     if (title === undefined && body === undefined)
       throw new Error("Supply title or body to update an artifact");
     const current = await host.artifact(id);
-    if (!current) throw new Error("Artifact was not found");
+    // Never another Irgat's or another project's artifact.
+    if (!current || !artifactInScope(current, source, irgat))
+      throw new Error("Artifact was not found");
     if (current.kind !== kind)
       throw new Error("An artifact's kind cannot be changed");
     artifact = await host.saveArtifact({
@@ -1659,7 +1694,10 @@ export async function handleAgentApp(
     if (!self) throw new Error("Widgets belong to an Irgat's chat or its habits");
     if (action === "widgets.list")
       return {
-        widgets: listWidgets().map((widget) => ({
+        // A project specialist sees its own widgets; Asistan sees the board.
+        widgets: listWidgets()
+          .filter((widget) => self.chief || widget.irgatId === self.id)
+          .map((widget) => ({
           id: widget.id,
           title: widget.title,
           kind: widget.kind,
@@ -1729,12 +1767,16 @@ export async function handleAgentApp(
     if (!host.isIrgat(source.id) || !host.externalClaudeSessions || !host.messageExternalClaude)
       throw new Error("Only a Irgat's chat can message Claude Code sessions outside Irgatos");
     const sessions = await host.externalClaudeSessions();
+    const irgat = scopedIrgat(source, host);
+    const inScope = (session: ExternalClaudeSession) =>
+      !irgat || withinProjects(session.cwd, irgat.projects);
     if (action === "claude.list")
-      return { sessions: sessions.map(externalClaudeContact) };
+      return { sessions: sessions.filter(inScope).map(externalClaudeContact) };
     const target = resolveExternalClaude(
       sessions,
       requiredString(input.session, "session", 4096),
     );
+    if (!inScope(target)) throw new Error(NO_PROJECT_ACCESS);
     const message = requiredString(input.message, "message", 240_000);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
       throw new Error("Invalid request ID");
@@ -1965,7 +2007,21 @@ export async function handleAgentApp(
           ? undefined
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
             (speaksAsIrgat(source, host) ? undefined : source.id));
+      const scoped = scopedIrgat(source, host);
+      if (scoped && input.besideSessionId !== undefined && besideSessionId) {
+        const own =
+          besideSessionId === source.id ||
+          (scoped.sessionIds ?? []).includes(besideSessionId);
+        const beside = own ? null : await host.session(besideSessionId);
+        if (!own && !(beside && withinProjects(beside.cwd, scoped.projects)))
+          throw new Error(NO_PROJECT_ACCESS);
+      }
       const requestedId = `app-${source.id}-${requestId}`;
+      // An Irgat's child gets its mailboxes and projects before it starts,
+      // so starting a chat never reaches more than the Irgat itself.
+      const starter = host.irgatOf?.(source.id);
+      if (starter && host.bindStartedSession)
+        await host.bindStartedSession(requestedId, starter.id);
       // The machine that runs a remote session names it, so the ID it
       // returns is the one to read, follow up and report on.
       const started = besideSessionId

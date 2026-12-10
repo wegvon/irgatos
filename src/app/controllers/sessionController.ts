@@ -397,6 +397,8 @@ import {
   peekMailHint,
   setSessionMailAccess,
 } from "../../features/mail/model/mail";
+import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import {
   resolveLinkedWorkItem,
   linkedWorkItemFromAutomationEvent,
@@ -2617,6 +2619,8 @@ export function submitSessionTurn(
         irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
       if (mailOwner) {
         await setSessionMailAccess(sessionId, irgatMailAccess(mailOwner));
+        // And the projects and app areas it may reach (irgat_scope.rs).
+        await bindIrgatSessionScope(sessionId, mailOwner, mainIrgatId());
       }
       await sendTurn(sendText);
       if (mailLink) markMailHintSent(sessionId, mailHintProvider);

@@ -2732,6 +2732,8 @@ struct DeleteInput {
     permanent: Option<bool>,
 }
 
+use crate::irgat_scope::SessionIrgatScope;
+
 fn parse_agent_input<T: serde::de::DeserializeOwned>(
     input: &Value,
     usage: &str,
@@ -2763,17 +2765,196 @@ pub(crate) fn agent_action(
     }
     let mut scrubbed = input.clone();
     crate::secrets::scrub_saved(app, &mut scrubbed);
-    kanban_dispatch(app, session_id, cwd, request_id, action, &scrubbed)
+    let scope = crate::irgat_scope::restricted_scope(app, session_id);
+    kanban_dispatch(
+        app,
+        scope.as_ref(),
+        session_id,
+        cwd,
+        request_id,
+        action,
+        &scrubbed,
+    )
+}
+
+/// A board a scoped Irgat may read: one of its projects', General, or a
+/// custom board holding a card assigned to it.
+fn board_allowed(
+    conn: &Connection,
+    scope: &SessionIrgatScope,
+    project: &str,
+) -> Result<bool, String> {
+    if scope.allows_path(project) || project.eq_ignore_ascii_case(DEFAULT_CUSTOM_BOARD) {
+        return Ok(true);
+    }
+    if !is_custom_project(project) {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT 1 FROM kanban_cards k
+         JOIN kanban_columns c ON c.id = k.column_id
+         JOIN kanban_boards b ON b.id = c.board_id
+         WHERE b.project = ?1 AND k.assignee_irgat_id = ?2 LIMIT 1",
+        params![project, scope.irgat_id],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|found| found.is_some())
+    .map_err(sql)
+}
+
+/// A board name that points at a project board the Irgat was not given.
+/// Checked before resolving, which could make the board.
+fn project_board_denied(
+    conn: &Connection,
+    scope: &SessionIrgatScope,
+    name: &str,
+) -> Result<bool, String> {
+    let name = name.trim();
+    if is_custom_project(name) {
+        return Ok(false);
+    }
+    if looks_like_project_path(name) {
+        return Ok(!scope.allows_path(&normalize_project(name)?));
+    }
+    Ok(find_board_key(conn, name)?
+        .is_some_and(|key| !is_custom_project(&key) && !scope.allows_path(&key)))
+}
+
+/// `kanban.*` for an Irgat that works on some projects only. Answers
+/// `kanban.boards` and the wide `kanban.list` itself; for everything else
+/// it refuses a board or card out of reach and lets the action run.
+fn scoped_kanban<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: &SessionIrgatScope,
+    session_id: &str,
+    cwd: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Option<Value>, String> {
+    fn refuse<T>() -> Result<T, String> {
+        Err(crate::irgat_scope::NO_PROJECT_ACCESS.into())
+    }
+    let store = kanban_store(app)?;
+    let conn = store.lock_conn()?;
+    let named = |field: &str| input.get(field).and_then(Value::as_str);
+    let board_name = named("board")
+        .or(named("project"))
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let allowed_boards = || -> Result<Vec<String>, String> {
+        let mut allowed = Vec::new();
+        for project in all_board_projects(&conn)? {
+            if board_allowed(&conn, scope, &project)? {
+                allowed.push(project);
+            }
+        }
+        Ok(allowed)
+    };
+    match action {
+        "kanban.boards" => {
+            let _: BoardsInput = parse_agent_input(input, BOARDS_USAGE)?;
+            let allowed = allowed_boards()?;
+            let boards: Vec<BoardSummary> = list_boards(&conn)?
+                .into_iter()
+                .filter(|board| allowed.contains(&board.project))
+                .collect();
+            Ok(Some(json!({ "boards": boards })))
+        }
+        "kanban.list" => {
+            let list: ListInput = parse_agent_input(input, LIST_USAGE)?;
+            let here = project_from_cwd(cwd).filter(|project| scope.allows_path(project));
+            match board_name {
+                Some("*") => {}
+                Some(name) => {
+                    let key = find_board_key(&conn, name)?;
+                    if project_board_denied(&conn, scope, name)?
+                        || key
+                            .is_some_and(|key| !board_allowed(&conn, scope, &key).unwrap_or(false))
+                    {
+                        return refuse();
+                    }
+                    return Ok(None);
+                }
+                None if here.is_some() => return Ok(None),
+                None => {}
+            }
+            let mut projects = allowed_boards()?;
+            if projects.is_empty() {
+                ensure_custom_board(&conn, DEFAULT_CUSTOM_BOARD)?;
+                projects.push(DEFAULT_CUSTOM_BOARD.to_string());
+            }
+            let include_archived = list.include_archived.unwrap_or(false);
+            let boards = projects
+                .iter()
+                .map(|project| {
+                    agent_board_view(&conn, project, include_archived, list.assignee.as_deref())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(json!({ "boards": boards })))
+        }
+        "kanban.add" => {
+            let denied = match board_name {
+                Some(name) => project_board_denied(&conn, scope, name)?,
+                None => project_from_cwd(cwd).is_some_and(|project| {
+                    normalize_project(&project).is_ok_and(|project| !scope.allows_path(&project))
+                }),
+            };
+            if denied {
+                return refuse();
+            }
+            Ok(None)
+        }
+        "kanban.read" | "kanban.update" | "kanban.move" | "kanban.done" | "kanban.delete" => {
+            let Some(card_id) = named("cardId") else {
+                return Ok(None);
+            };
+            validate_id(card_id, "card")?;
+            let card = get_card(&conn, card_id)?;
+            let assigned = card.assignee_irgat_id.as_deref() == Some(scope.irgat_id.as_str());
+            let on_allowed_board = match card_project(&conn, card_id)? {
+                Some(project) => board_allowed(&conn, scope, &project)?,
+                None => false,
+            };
+            if !assigned && !on_allowed_board {
+                return refuse();
+            }
+            if action == "kanban.move" {
+                if let Some(name) = board_name {
+                    if project_board_denied(&conn, scope, name)? {
+                        return refuse();
+                    }
+                }
+            }
+            // `app-<session>-<request>`: a card this very chat filed.
+            let filed_here = agent_card_id(session_id, "x");
+            let filed_here = &filed_here[..filed_here.len() - 1];
+            if action == "kanban.delete" && !assigned && !card.id.starts_with(filed_here) {
+                return Err(
+                    "An Irgat deletes only cards it filed in this chat or cards assigned to it."
+                        .into(),
+                );
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn kanban_dispatch<R: tauri::Runtime>(
     app: &AppHandle<R>,
+    scope: Option<&SessionIrgatScope>,
     session_id: &str,
     cwd: &str,
     request_id: &str,
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    if let Some(scope) = scope {
+        if let Some(answer) = scoped_kanban(app, scope, session_id, cwd, action, input)? {
+            return Ok(answer);
+        }
+    }
     match action {
         "kanban.boards" => {
             let _: BoardsInput = parse_agent_input(input, BOARDS_USAGE)?;
@@ -4424,5 +4605,102 @@ mod tests {
             .unwrap();
         assert_eq!(title, "Kept");
         assert_eq!((parent, blockers, brief), (None, None, None));
+    }
+
+    #[test]
+    fn a_scoped_irgat_reaches_only_its_boards_and_cards() {
+        let app = tauri::test::mock_app();
+        app.manage(SessionStore::open_in_memory().unwrap());
+        let handle = app.handle();
+        let run = |scope: Option<&SessionIrgatScope>,
+                   session: &str,
+                   request: &str,
+                   action: &str,
+                   input: Value| {
+            kanban_dispatch(
+                handle,
+                scope,
+                session,
+                "/home/none",
+                request,
+                action,
+                &input,
+            )
+        };
+        let add =
+            |request: &str, input: Value| run(None, "user", request, "kanban.add", input).unwrap();
+        let mine = add("r1", json!({"title": "App task", "board": "/work/app"}));
+        let secret = add(
+            "r2",
+            json!({"title": "Secret task", "board": "/work/secret"}),
+        );
+        let assigned = add(
+            "r3",
+            json!({"title": "Help", "board": "/work/secret", "assigneeIrgatId": "irgat-a"}),
+        );
+        let scope = SessionIrgatScope {
+            irgat_id: "irgat-a".into(),
+            projects: vec!["/work/app".into()],
+            ..Default::default()
+        };
+        let scoped = |action: &str, input: Value| run(Some(&scope), "irgat-s", "q1", action, input);
+        let id = |card: &Value| {
+            card["card"]["id"]
+                .as_str()
+                .or(card["id"].as_str())
+                .unwrap()
+                .to_string()
+        };
+        let refused = crate::irgat_scope::NO_PROJECT_ACCESS;
+
+        let boards = scoped("kanban.boards", json!({})).unwrap().to_string();
+        assert!(boards.contains("/work/app"));
+        assert!(!boards.contains("/work/secret"));
+        for input in [json!({}), json!({"board": "*"})] {
+            let listed = scoped("kanban.list", input).unwrap().to_string();
+            assert!(listed.contains("App task"));
+            assert!(!listed.contains("Secret task"));
+        }
+        assert_eq!(
+            scoped("kanban.list", json!({"board": "/work/secret"})).unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped("kanban.list", json!({"board": "secret"})).unwrap_err(),
+            refused
+        );
+
+        assert!(scoped("kanban.read", json!({"cardId": id(&mine)})).is_ok());
+        assert!(scoped("kanban.read", json!({"cardId": id(&assigned)})).is_ok());
+        for action in ["kanban.read", "kanban.done", "kanban.delete"] {
+            assert_eq!(
+                scoped(action, json!({"cardId": id(&secret)})).unwrap_err(),
+                refused
+            );
+        }
+        assert_eq!(
+            scoped(
+                "kanban.update",
+                json!({"cardId": id(&secret), "title": "x"})
+            )
+            .unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped(
+                "kanban.move",
+                json!({"cardId": id(&mine), "column": "Done", "board": "/work/secret"})
+            )
+            .unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped("kanban.add", json!({"title": "x", "board": "/work/secret"})).unwrap_err(),
+            refused
+        );
+        // On its own board but filed by someone else: not its to delete.
+        assert!(scoped("kanban.delete", json!({"cardId": id(&mine)})).is_err());
+        let own = scoped("kanban.add", json!({"title": "Own", "board": "/work/app"})).unwrap();
+        assert!(scoped("kanban.delete", json!({"cardId": id(&own)})).is_ok());
     }
 }

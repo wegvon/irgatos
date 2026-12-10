@@ -10,6 +10,7 @@ import {
 import { irgatCardsOf } from "../../features/irgats/model/irgatCards";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import {
   clearHabitRun,
   habitReport,
@@ -188,6 +189,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       const cards = irgatCardsOf(ranSession?.blocks ?? []);
       host.endApprovals(run.id);
       await host.remove(run.id).catch(() => undefined);
+      void removeIrgatSessionScope(run.id).catch(() => undefined);
       clearHabitRun(run.id);
       const report = outcome.status === "completed" ? habitReport(reply) : undefined;
       if (report) {

@@ -9,6 +9,7 @@ import {
   type Irgat,
 } from "./irgat";
 import { groupSeatOf } from "./irgatGroupSeats";
+import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 
 /**
  * What an Irgat may do when its agent asks before a step, per kind of step:
@@ -158,10 +159,13 @@ export function preapprovedStep(block: Block, list: readonly string[]): boolean 
 export function ruleDecision(
   rules: IrgatRules | undefined,
   block: Block,
+  scope?: IrgatPathScope,
 ): "allow" | "handoff" | "ask" {
   if (!rules) return "ask";
   // No rule sends a message to other people on the user's behalf.
   if (sendsMessage(rawCommand(block))) return "ask";
+  // Nor lets a project specialist into files outside its projects.
+  if (stepOutsideScope(block, scope)) return "ask";
   const level = rules[ruleCategory(block.tool?.kind, block)] ?? "ask";
   if (level === "allow") return "allow";
   if (level === "handoff") return "handoff";
@@ -179,11 +183,32 @@ export function irgatRulesFor(
   session: Pick<Session, "id">,
   irgats?: readonly Irgat[],
 ): IrgatRules | undefined {
+  return ruledIrgat(session, irgats)?.rules;
+}
+
+function ruledIrgat(
+  session: Pick<Session, "id">,
+  irgats?: readonly Irgat[],
+): Irgat | undefined {
   const seat = groupSeatOf(session.id);
-  const irgat = seat
+  return seat
     ? (irgats ?? listIrgats()).find((entry) => entry.id === seat.irgatId)
     : (irgatForSession(session.id) ?? irgatThatStarted(session.id, irgats));
-  return irgat?.rules;
+}
+
+/** The projects the Irgat whose rules cover a session was given. */
+export function irgatPathScopeFor(
+  session: Pick<Session, "id">,
+  chiefId: string | undefined,
+  irgats?: readonly Irgat[],
+): IrgatPathScope | undefined {
+  const irgat = ruledIrgat(session, irgats);
+  return (
+    irgat && {
+      assignedProjects: irgat.projects,
+      isChief: !!chiefId && irgat.id === chiefId,
+    }
+  );
 }
 
 /**
@@ -194,13 +219,14 @@ export function irgatRulesFor(
 export function ruledApprovals(
   session: Session,
   rules: IrgatRules | undefined,
+  scope?: IrgatPathScope,
 ): { block: Block; decision: "allow" | "handoff" }[] {
   if (!rules) return [];
   const ruled: { block: Block; decision: "allow" | "handoff" }[] = [];
   for (const block of session.blocks) {
     if (!block.approval || block.approval.decided) continue;
     if (block.irgatProjectAccess || block.irgatProposal || block.irgatHabit) continue;
-    const decision = ruleDecision(rules, block);
+    const decision = ruleDecision(rules, block, scope);
     if (decision !== "ask") ruled.push({ block, decision });
   }
   return ruled;
