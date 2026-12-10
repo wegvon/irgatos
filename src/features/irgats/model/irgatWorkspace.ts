@@ -14,11 +14,15 @@ import {
   irgatForSession,
   resolveIrgatChoice,
   saveIrgatSessionId,
+  unarchiveIrgatChildSession,
   updateIrgat,
   type Irgat,
 } from "./irgat";
 import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
+import { removeIrgatSessionScope } from "./irgatScope";
+import { removeSessionMailAccess } from "../../mail/model/mail";
+import { setSessionArchived } from "../../sessions/data/sessionStore";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
 
@@ -230,6 +234,27 @@ export function syncIrgatChildRemoval(
   updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
+  forgetSessionGrants(sessionId);
+}
+
+/** A gone chat's scope and mail access must not linger for a reused id. */
+function forgetSessionGrants(sessionId: string): void {
+  void removeIrgatSessionScope(sessionId).catch(() => undefined);
+  void removeSessionMailAccess(sessionId).catch(() => undefined);
+}
+
+/**
+ * Brings an archived child chat back onto the rail when something lands in
+ * it that the user should see (a report, approval or completion turn).
+ * Returns whether it was archived.
+ */
+export function revealArchivedIrgatChildSession(sessionId: string): boolean {
+  const irgat = irgatForSession(sessionId);
+  if (!irgat || !irgat.archivedChildSessionIds?.includes(sessionId))
+    return false;
+  unarchiveIrgatChildSession(irgat.id, sessionId);
+  void setSessionArchived(sessionId, false).catch(() => undefined);
+  return true;
 }
 
 /** Reset only the Irgat's chat, keeping its identity, habits and memory. */
@@ -258,6 +283,7 @@ export async function resetIrgatSession(
   await host.remove(stopped);
   forgetAgentContext(current.id);
   forgetIrgatRotation(current.id);
+  forgetSessionGrants(current.id);
   if (irgatId)
     updateIrgat(irgatId, (irgat) =>
       irgat.sessionId === current.id

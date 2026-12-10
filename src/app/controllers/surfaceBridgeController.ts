@@ -142,9 +142,11 @@ import {
   type Session,
   HARNESSES,
   newSession,
+  sessionNeedsInput,
   sessionWorkCwd,
 } from "../../features/sessions/model/session";
 import {
+  setSessionArchived,
   getSession,
   listSessionsByProject,
   upsertSession,
@@ -155,7 +157,9 @@ import {
 import { completionGateStatus } from "../../features/sessions/model/completionGate";
 import { operatorEnabledInThread } from "../../features/sessions/model/operatorCommand";
 import {
+  archiveIrgatChildSession,
   findIrgat,
+  irgatState,
   isIrgatSession,
   listIrgats,
   irgatForSession,
@@ -189,6 +193,7 @@ import {
   createIrgatChildSession,
   deleteIrgatChildSession,
   ensureIrgatSession,
+  revealArchivedIrgatChildSession,
 } from "../../features/irgats/model/irgatWorkspace";
 import { NOTES_CHANGED_EVENT, upsertNote } from "../../features/notes";
 import {
@@ -281,6 +286,30 @@ export type WebAccessContext = {
   onUsageLimitResume: (sessionId: string) => unknown;
   onResumeInterrupted: (sessionId: string) => unknown;
 };
+
+/**
+ * Whether a delegated thread's one turn ended with nothing for the user: done,
+ * idle, nothing queued or waiting on them, and no message from a person.
+ */
+export function delegatedThreadSettledQuietly(
+  session: Session | undefined,
+  outcome: ControlOutcome,
+): boolean {
+  return (
+    outcome.status === "completed" &&
+    !!session &&
+    !session.busy &&
+    irgatState(session).status === "idle" &&
+    !sessionNeedsInput(session) &&
+    !session.queuedMessages?.length &&
+    session.blocks.every(
+      (block) =>
+        (block.role !== "user" || block.draft || !!block.fromIrgat) &&
+        !block.irgatProjectAccess &&
+        !block.irgatProposal,
+    )
+  );
+}
 
 export function buildWebAccessDeps(ctx: WebAccessContext): WebAccessDeps {
   const {
@@ -1183,6 +1212,9 @@ export async function handleControlRequest(
           !!topic ||
           !!main.busy ||
           !!main.queuedMessages?.length;
+        // A busy-fallback thread, unlike a topic the sender asked for, leaves
+        // the rail once its one turn ends with nothing for the user.
+        const autoBusyThread = ownThread && !thread.newThread && !topic;
         let current = main;
         if (ownThread) {
           const child = createIrgatChildSession(
@@ -1210,7 +1242,7 @@ export async function handleControlRequest(
           }
           current = child;
         }
-        const onSettled = monitorCompletion(
+        const report = monitorCompletion(
           notifyIrgatId,
           current.id,
           requestId,
@@ -1218,6 +1250,27 @@ export async function handleControlRequest(
           message,
           name,
         );
+        const delegated = current;
+        const onSettled =
+          autoBusyThread && delegated !== main
+            ? Object.assign(
+                (outcome: ControlOutcome) => {
+                  report(outcome);
+                  // The ref catches up with the turn's end on the next render.
+                  window.setTimeout(() => {
+                    const settled = sessionsRef.current.find(
+                      (session) => session.id === delegated.id,
+                    );
+                    if (!delegatedThreadSettledQuietly(settled, outcome)) return;
+                    archiveIrgatChildSession(irgatId, delegated.id);
+                    void setSessionArchived(delegated.id, true).catch(
+                      () => undefined,
+                    );
+                  }, 1_000);
+                },
+                { accept: report.accept, discard: report.discard },
+              )
+            : report;
         let accepted = false;
         try {
           accepted = await submitWithSettlement({
@@ -1332,6 +1385,8 @@ export async function handleControlRequest(
         );
         setSessions(sessionsRef.current);
         persistSession(updated);
+        // A permission card must never wait unseen in an archived chat.
+        revealArchivedIrgatChildSession(sessionId);
       },
       proposeIrgat: (sessionId, irgatId, proposal) => {
         const session = sessionsRef.current.find(
@@ -1347,6 +1402,8 @@ export async function handleControlRequest(
         );
         setSessions(sessionsRef.current);
         persistSession(updated);
+        // A permission card must never wait unseen in an archived chat.
+        revealArchivedIrgatChildSession(sessionId);
       },
       bindStartedSession: async (sessionId, irgatId) => {
         const irgat = findIrgat(irgatId);
