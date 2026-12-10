@@ -247,8 +247,6 @@ export type AgentAppHost = {
     projects: readonly string[];
     /** Main and child chats belonging to this Irgat, independent of projects. */
     sessionIds?: readonly string[];
-    /** The Irgat's main chat, where reports from its group seats land. */
-    mainSessionId?: string;
     showStartedSessionsInSidebar?: boolean;
     /** Files the sessions it starts into a folder named after it. */
     folder?: { name: string; color: string };
@@ -506,6 +504,10 @@ function completionRecipient(
     );
   if (input.draft === true)
     throw new Error("An unsent draft cannot send a completion notification");
+  // Only the user can open the main chat, so a report the seat did not ask
+  // for is skipped rather than failing the start.
+  if (requested === undefined && host.isGroupSeat?.(source.id))
+    return seatMainChat(source, host);
   return reportTarget(source, host);
 }
 
@@ -2288,19 +2290,19 @@ const NO_MAIN_CHAT =
   "Open this Irgat's main chat once before starting background work that reports back from a group room";
 
 /**
- * Where a report lands: the caller, or for a group seat (deleted when its turn
- * ends) the Irgat's main chat. Never a child chat, never the seat itself.
+ * A group seat's Irgat main chat, where its reports land (the seat is deleted
+ * when its turn ends). Never a child chat, never the seat itself.
  */
+function seatMainChat(source: Session, host: AgentAppHost): string | undefined {
+  const owner = host.irgatOf?.(source.id);
+  const record = owner ? findIrgat(owner.id) : undefined;
+  if (record) return record.sessionId || undefined;
+  return owner?.sessionIds?.find((id) => id && id !== source.id);
+}
+
 function reportTarget(source: Session, host: AgentAppHost): string {
   if (!host.isGroupSeat?.(source.id)) return source.id;
-  const owner = host.irgatOf?.(source.id);
-  if (owner?.mainSessionId) return owner.mainSessionId;
-  const record = owner ? findIrgat(owner.id) : undefined;
-  if (record) {
-    if (record.sessionId) return record.sessionId;
-    throw new Error(NO_MAIN_CHAT);
-  }
-  const candidate = owner?.sessionIds?.find((id) => id && id !== source.id);
-  if (candidate) return candidate;
-  throw new Error(NO_MAIN_CHAT);
+  const target = seatMainChat(source, host);
+  if (!target) throw new Error(NO_MAIN_CHAT);
+  return target;
 }

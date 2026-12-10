@@ -62,26 +62,21 @@ it.each(Object.keys(calls) as (keyof typeof calls)[])(
 );
 
 it.each(Object.keys(calls) as (keyof typeof calls)[])(
-  "%s from a group seat prefers the main chat irgatOf names",
-  async (which) => {
-    const { run, host } = seat({ id: "irgat-x", mainSessionId: "main", sessionIds: ["child"] });
-    await run(...calls[which]());
-    expect(reportedTo(host, which)).toBe("main");
-  },
-);
-
-it.each(Object.keys(calls) as (keyof typeof calls)[])(
-  "%s from a group seat refuses when the Irgat has no main chat yet",
+  "%s from a group seat refuses an asked-for report when the Irgat has no main chat yet",
   async (which) => {
     const irgat = createIrgat(["/code/app"]);
     updateIrgat(irgat.id, (record) => ({ ...record, childSessionIds: ["child"] }));
     const { run } = seat({ id: irgat.id, sessionIds: ["child", "seat-1"] });
-    await expect(run(...calls[which]())).rejects.toThrow(NO_MAIN);
+    const [action, input] = calls[which]();
+    await expect(run(action, { ...input, ...(which === "start" ? { notifyOnComplete: true } : {}) }))
+      .rejects.toThrow(NO_MAIN);
   },
 );
 
 it("never reports to the seat itself when irgatOf lists nothing else", async () => {
-  const { run } = seat({ id: "irgat-x", sessionIds: ["seat-1"] });
+  const { run, host } = seat({ id: "irgat-x", sessionIds: ["seat-1"] });
+  await run(...calls.start());
+  expect((host.start as ReturnType<typeof vi.fn>).mock.calls[0][3]).toBeUndefined();
   await expect(run(...calls.send())).rejects.toThrow(NO_MAIN);
   await expect(run(...calls.irgat())).rejects.toThrow(NO_MAIN);
 });
@@ -91,7 +86,9 @@ it("still starts a session with no report from a seat without a main chat", asyn
   const { run, host } = seat({ id: irgat.id, sessionIds: [] });
   await run("sessions.start", { project: "/code/app", prompt: "a", notifyOnComplete: false });
   await run("sessions.start", { project: "/code/app", prompt: "b", draft: true });
-  expect(host.start).toHaveBeenCalledTimes(2);
+  // The report was only defaulted, so the start goes ahead without one.
+  await run("sessions.start", { project: "/code/app", prompt: "c" });
+  expect(host.start).toHaveBeenCalledTimes(3);
   for (const args of (host.start as ReturnType<typeof vi.fn>).mock.calls)
     expect(args[3]).toBeUndefined();
 });
