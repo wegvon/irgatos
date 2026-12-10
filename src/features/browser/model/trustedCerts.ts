@@ -1,5 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
-
 /**
  * Servers whose self-signed certificate the user chose to trust, kept as
  * `host:port` keys by the native side. Nothing here trusts a server by itself:
@@ -18,17 +16,11 @@ export function certKey(url: string | null | undefined): string | null {
   }
 }
 
-export function trustCert(originOrUrl: string) {
-  return invoke<string>("browser_trust_cert", { originOrUrl });
-}
-
-export function untrustCert(originOrUrl: string) {
-  return invoke<void>("browser_untrust_cert", { originOrUrl });
-}
-
-export function trustedCerts() {
-  return invoke<string[]>("browser_trusted_certs");
-}
+export {
+  trustCert,
+  trustedCerts,
+  untrustCert,
+} from "../../../platform/tauri/browser";
 
 /** The note an agent gets when `browser.open` hits an untrusted certificate. */
 export function certErrorNote(host: string) {

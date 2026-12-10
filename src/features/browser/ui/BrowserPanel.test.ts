@@ -867,11 +867,27 @@ it("asks before trusting a self-signed server, and trusts only it", async () => 
       action: { navigate: "https://185.98.60.9:8007/" },
     });
     expect(panel.container.querySelector('[role="alertdialog"]')).toBeNull();
+    const shield = panel.container.querySelector<HTMLElement>(
+      '[aria-label^="Stop trusting the self-signed certificate"]',
+    )!;
+    expect(shield).not.toBeNull();
+
+    // Removing trust reloads the page, which WebKit accepted at load time.
+    vi.mocked(invoke).mockClear();
+    act(() => shield.click());
+    await flush();
+    expect(invoke).toHaveBeenCalledWith("browser_untrust_cert", {
+      originOrUrl: "185.98.60.9:8007",
+    });
+    expect(invoke).toHaveBeenCalledWith("browser_action", {
+      id: "main",
+      action: "reload",
+    });
     expect(
       panel.container.querySelector(
         '[aria-label^="Stop trusting the self-signed certificate"]',
       ),
-    ).not.toBeNull();
+    ).toBeNull();
   } finally {
     panel.unmount();
   }
