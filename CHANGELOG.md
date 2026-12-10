@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Internal: split the 1,771-line `automations.rs` into `store`, `commands`, `runs` and `tests` submodules under `automations/`; no behavior change.
 - Internal: split the 1,769-line `memory_bear.rs` into `endpoint`, `cache`, `client`, `recall`, `scrub`, `validate` and `tests` submodules under `memory_bear/`; no behavior change.
+- **Internal: App.tsx slice 6.** About 1,000 lines of the Irgat view state and overview panels, side panes, the artifacts panel, Irgat background runs (habits, tasks, code pipeline, live host), terminal dock sizing, Settings and Back/Forward navigation, window chrome commands and docked-view routing moved out of `App.tsx` (7,504 → 6,530 lines) into hooks under `src/app/hooks/`; the sidebar's session-row builders are now pure helpers with unit tests. No change in behavior.
 
 ## [2.7.0] - 2026-12-10
 

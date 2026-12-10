@@ -1,5 +1,4 @@
 import {
-  respondSessionApproval,
   respondSessionQuestion,
 } from "../features/local-engine/model/localEngineRouting";
 import {
@@ -12,9 +11,7 @@ import {
   remoteAgentSessionProject,
 } from "../features/connections/model/remoteAgentSessions";
 import { useBrowserPanel } from "./hooks/useBrowserPanel";
-import { useIrgatLaunchCards } from "./hooks/useIrgatLaunchCards";
 import { useUsageLimitControls } from "./hooks/useUsageLimitControls";
-import type { IrgatSpawnedSession } from "../features/sessions/model/session";
 import {
   useWindowCloseHandler,
   useWindowFocusSync,
@@ -64,7 +61,6 @@ import {
   useSessionStatusSets,
 } from "./hooks/useSessionStatus";
 import { useActiveProvider, useUsageSession } from "./hooks/useProviderSignIn";
-import { archiveReviewerSession } from "./model/autoReviewArchive";
 import { workspaceChatTarget } from "./model/chatTarget";
 import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
 import { submitWithSettlement } from "./model/managedSubmission";
@@ -84,11 +80,9 @@ import {
   OrchestrationActions,
   OrchestrationWorkers,
 } from "../features/orchestration/ui/OrchestrationActions";
-import { createPortal, flushSync } from "react-dom";
-import { listen } from "@tauri-apps/api/event";
+import { createPortal } from "react-dom";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
-  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -97,7 +91,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import { useStableValue } from "../shared/hooks/useStableValue";
 import { Sidebar } from "./shell/Sidebar";
@@ -107,19 +100,9 @@ import { WhatsNewDialog } from "./shell/WhatsNewDialog";
 import { UpdateDialog } from "./shell/UpdateDialog";
 import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
 import { TitleBar, type Tab as TitleTab } from "./shell/TitleBar";
-import { WindowControls } from "./shell/WindowControls";
-import {
-  IrgatOverview,
-  type IrgatOverviewTab,
-} from "../features/irgats/ui/IrgatOverview";
-import { IrgatActivityPanel } from "../features/irgats/ui/IrgatActivityPanel";
 import {
   irgatSpawnedSessions,
 } from "../features/irgats/model/irgatSpawnedSessions";
-import {
-  resolveIrgatActivity,
-  type IrgatActivitySelection,
-} from "../features/irgats/model/irgatActivity";
 import { MenuBar } from "./shell/MenuBar";
 import { FilePicker } from "../features/files/ui/FilePicker";
 import {
@@ -145,7 +128,6 @@ import type { KanbanFocusRequest } from "../features/kanban/ui/KanbanView";
 import {
   loadProjectRailOpen,
   loadSessionSidebarOpen,
-  saveProjectRailOpen,
   saveSessionSidebarOpen,
   type SidebarTabId,
 } from "../features/settings/model/appearance";
@@ -189,20 +171,8 @@ import {
   type SplitDir,
   type WorkspaceTab,
 } from "../features/workspace/model/layout";
-import {
-  closeSidePane,
-  forgetSidePane,
-  irgatSidePaneKey,
-  loadSidePanes,
-  saveSidePanes,
-  shownSidePanes,
-  type SidePaneKey,
-  type SidePaneMap,
-} from "../features/workspace/model/sidePanes";
-import { SidePaneRow } from "../features/workspace/ui/SidePaneRow";
 import { releaseNotesForVersion } from "./model/releaseNotes";
 import {
-  applyDockGridStyle,
   canOpenDockTerminal,
   findProjectTerminal,
   viewDock,
@@ -235,8 +205,6 @@ import {
   sessionChildHarnesses,
   sessionThroughTurn,
 } from "../features/sessions/model/handoff";
-import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
-import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
   createEditedResendCoordinator,
 } from "../features/sessions/model/editLastTurn";
@@ -282,7 +250,6 @@ import { linkSessionToGoal } from "../features/goals/model/goalStore";
 import type { Goal } from "../features/goals/model/goals";
 import {
   appendComposerInsert,
-  requestAddToChat,
   requestInsertIntoChat,
 } from "../features/sessions/model/quoteDraft";
 import {
@@ -334,9 +301,6 @@ import {
   createAutoReviewController,
   registerAutoReviewController,
 } from "../features/code-pipeline/model/autoReview";
-import {
-  unmarkSilentAutoReview,
-} from "../features/code-pipeline/model/silentAutoReview";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
 import {
@@ -345,7 +309,6 @@ import {
 import { useUnseenReplyCounts } from "../features/sessions/hooks/useUnseenReplyCounts";
 import {
   loadNotificationsEnabled,
-  announceSessionFinished,
   primeNotificationPermission,
 } from "../features/notifications/model/notifications";
 import { useInputNotifications } from "../features/notifications/hooks/useInputNotifications";
@@ -385,14 +348,22 @@ import {
   subscribeIrgats,
   type IrgatMailAccess,
 } from "../features/irgats/model/irgat";
-import { useIrgatHabits, type IrgatHabitHost } from "./hooks/useIrgatHabits";
-import { useIrgatTasks } from "./hooks/useIrgatTasks";
-import { useCodePipelineWatcher } from "./hooks/useCodePipelineWatcher";
-import { useSemanticIndexScheduler } from "./hooks/useSemanticIndexScheduler";
-import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
-import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
+import { useIrgatViewState } from "./hooks/useIrgatViewState";
+import { useSidePanes } from "./hooks/useSidePanes";
+import { useArtifactsPanel } from "./hooks/useArtifactsPanel";
+import { useIrgatBackgroundRuns } from "./hooks/useIrgatBackgroundRuns";
+import { useIrgatOverviewPanels } from "./hooks/useIrgatOverviewPanels";
+import { useDockLayout } from "./hooks/useDockLayout";
+import { useSettingsNavigation } from "./hooks/useSettingsNavigation";
+import { useChromeCommands } from "./hooks/useChromeCommands";
+import { useDockedSurfaceRouting } from "./hooks/useDockedSurfaceRouting";
+import {
+  inboxRelatedSessionSummaries,
+  openProjectSessionSummaries,
+  projectRowHint,
+} from "./hooks/sidebarSessionRows";
+import { mainIrgatId } from "../features/irgats/model/mainIrgat";
 import { useIrgatApprovalRules } from "./hooks/useIrgatApprovalRules";
-import { useHabitWebhooks } from "./hooks/useHabitWebhooks";
 import { decideHabitApproval } from "../features/irgats/model/habitApprovals";
 import {
   useIrgatGroupChat,
@@ -413,15 +384,10 @@ import {
 } from "../features/irgats/model/irgatGroups";
 import { groupSeatOf } from "../features/irgats/model/irgatGroupSeats";
 import { IrgatGroupView } from "../features/irgats/ui/IrgatGroupView";
-import { useLightpandaAutostart } from "./hooks/useLightpandaAutostart";
-import { useCuaDriverAutoUpdate } from "./hooks/useCuaDriverAutoUpdate";
 import { useFloatingIrgat } from "./hooks/useFloatingIrgat";
 import {
-  dropRelays,
   isHiddenRun,
-  relayApproval,
 } from "../features/irgats/model/irgatHabits";
-import { setLiveHost } from "../features/voice/live/liveHost";
 import {
   detachIrgatTabs,
   ensureIrgatSession,
@@ -441,34 +407,9 @@ import {
   openNoteChatTargets,
 } from "../features/notes/noteChatTargets";
 import {
-  artifactCards,
-  removeArtifactCard,
-  ARTIFACT_DELETED_EVENT,
-} from "../features/artifacts/artifacts";
-import { useProjectArtifacts } from "../features/artifacts/hooks/useArtifacts";
-import {
-  loadArtifactScope,
-  saveArtifactScope,
-} from "../features/artifacts/model/artifactScopePref";
-import {
-  irgatArtifactScope,
-  projectArtifactScope,
-} from "../features/artifacts/model/pinnedArtifacts";
-import {
-  type ArtifactScope,
-} from "../features/artifacts/model/workspaceArtifacts";
-import {
   ArtifactHostContext,
-  type ArtifactHost,
 } from "../features/artifacts/ui/artifactContext";
-import {
-  irgatReviewScope,
-  projectReviewScope,
-  setActiveReviewScope,
-} from "../features/redline/model/reviewStore";
 import { RedlineReviewBadge } from "../features/redline/ui/RedlineReviewBadge";
-import { ArtifactsList } from "../features/artifacts/ui/ArtifactsList";
-import type { IrgatChangesRequest } from "../features/irgats/ui/IrgatChangesView";
 import {
   listAutomations,
 } from "../features/automations/model/automations";
@@ -515,14 +456,9 @@ import {
   dockedProjectPath,
   setDockedProjectChat,
   useDockedProjectChats,
-  getDockLayout,
-  isDocked as isSurfaceDocked,
-  openInDock,
   revealDockedSurface,
   undockSurfaceNow,
   useDockedKindsKey,
-  type DockItem,
-  type DockKind,
 } from "../features/workspace/model/surfaceDock";
 import { preloadNavigationWhenIdle } from "./model/preloadNavigation";
 import { requestTranscriptJump } from "../features/sessions/model/transcriptJump";
@@ -535,8 +471,6 @@ import {
 import { SessionReferenceHost } from "../features/sessions/ui/SessionReferenceHost";
 import type { SettingsAnchor } from "../features/settings/ui/SettingsView";
 import {
-  OPEN_CONNECTIONS_EVENT,
-  OPEN_REMOTE_PROJECT_EVENT,
   REMOTE_HISTORY_UPDATED,
   remoteTabCwd,
 } from "../features/connections/model/connections";
@@ -556,7 +490,6 @@ import {
 } from "../features/connections/model/remoteProjects";
 import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
-import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
 import {
   syncMailAccess,
@@ -581,7 +514,6 @@ import {
   loadIrgatsEnabled,
   subscribeIrgatsEnabled,
   loadSettingsSection,
-  saveSettingsSection,
   subscribeLiveAgentsEnabled,
   subscribeNotesEnabled,
   type CollapsedProjectRailMode,
@@ -591,7 +523,6 @@ import {
 import {
   historyWithLiveSessions,
   sameSessionSummaries,
-  summaryFromSession,
 } from "../features/sessions/data/sessionHistory";
 import {
   setOrchestratedCheck,
@@ -609,13 +540,11 @@ import {
 } from "../features/projects/model/lastConversation";
 import type { InstalledUpdate } from "./model/updateNotice";
 import {
-  isFreeChatCwd,
   isFreeChatSession,
   loadFreeChatView,
 } from "../features/freechat/model/freeChat";
 import {
   bindResumedSessions,
-  confirmReload,
   isAppQuitting,
   persistQuitState,
   reapWindowRuntime,
@@ -642,7 +571,6 @@ import {
 import {
   NO_TITLE_TABS,
   NO_USAGE_PROVIDERS,
-  NO_SIDE_PANES,
   titleTabsEqual,
   selectedChangePath,
   selectedChangeKind,
@@ -653,10 +581,8 @@ import {
   type LinkedWorkItemPanelState,
   activateWorkspaceTab,
   focusWorkspacePane,
-  openBesideInWorkspace,
   replaceBlankPane,
   placeTabOnPane,
-  railBack,
   useWorkspaceIsland,
 } from "./controllers/workspaceLayoutController";
 import {
@@ -717,6 +643,8 @@ function Workspace({
   const [sessions, setSessions] = useState<Session[]>(
     () => windowTransfer?.sessions ?? resumed?.sessions ?? [seed.session],
   );
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   const [sessionDeleteDialog, setSessionDeleteDialog] = useState<{
     title: string;
     unusedWorktree?: string;
@@ -741,90 +669,27 @@ function Workspace({
   const [activeTabId, setActiveTabIdState] = useState(
     () => windowTransfer?.activeTabId ?? resumed?.activeTabId ?? seed.tab.id,
   );
-  const [irgatViewId, setIrgatViewId] = useState<string | null>(null);
-  // A Irgat opens with its overview beside the chat until it is hidden, on
-  // the Settings tab: who it is and what it may reach come first.
-  const [irgatOverviewOpen, setIrgatOverviewOpen] = useState(true);
-  const [irgatOverviewTab, setIrgatOverviewTab] =
-    useState<IrgatOverviewTab>("settings");
-  // The Irgat whose settings dialog is open; another Irgat's view closes it.
-  // A document opened from the chat shows on the overview's Documents tab,
-  // the same page the tab opens it on.
-  const onOpenIrgatArtifact = useCallback((_sessionId: string, id: string) => {
-    setIrgatActivity(null);
-    setIrgatShownSession(null);
-    setIrgatOverviewDocument(id);
-    setIrgatOverviewTab((tab) => (tab === "all" ? tab : "documents"));
-    setIrgatOverviewOpen(true);
-  }, []);
-  // What the overview's Changes tab was last asked to show.
-  const [irgatChangesRequest, setIrgatChangesRequest] =
-    useState<IrgatChangesRequest>({});
-  useEffect(() => {
-    const listening = listen<string>(
-      ARTIFACT_DELETED_EVENT,
-      ({ payload: id }) => {
-        const previous = sessionsRef.current;
-        const updated = previous.map((session) =>
-          removeArtifactCard(session, id),
-        );
-        if (updated.some((session, index) => session !== previous[index])) {
-          sessionsRef.current = updated;
-          setSessions(updated);
-        }
-        setIrgatOverviewDocument((current) => (current === id ? null : current));
-      },
-    );
-    return () => {
-      void listening.then((unlisten) => unlisten());
-    };
-  }, []);
-  const [irgatActivity, setIrgatActivity] =
-    useState<IrgatActivitySelection | null>(null);
-  // A launched session or a document open over the overview's list. Hiding
-  // the overview leaves them, so it opens on its list again.
-  const [irgatShownSession, setIrgatShownSession] = useState<string | null>(null);
-  const [irgatOverviewDocument, setIrgatOverviewDocument] = useState<
-    string | null
-  >(null);
-  const [irgatOverviewArtifact, setIrgatOverviewArtifact] = useState<
-    string | null
-  >(null);
-  useEffect(() => {
-    if (irgatOverviewOpen) return;
-    setIrgatShownSession(null);
-    setIrgatOverviewDocument(null);
-    setIrgatOverviewArtifact(null);
-  }, [irgatOverviewOpen]);
-  // Whether the shown session, rather than the Irgat's chat, holds focus.
-  const [irgatShownSessionFocused, setIrgatShownSessionFocused] = useState(false);
-  const shownIrgatSessionId =
-    irgatViewId && irgatOverviewOpen && irgatShownSession
-      ? irgatShownSession
-      : undefined;
-  const shownIrgatSessionIdRef = useRef(shownIrgatSessionId);
-  shownIrgatSessionIdRef.current = shownIrgatSessionId;
-  const onShowIrgatActivity = useCallback(
-    (sessionId: string, turnId: string, blocks: Block[]) => {
-      setIrgatOverviewOpen(false);
-      setIrgatActivity((previous) =>
-        previous?.sessionId === sessionId && previous.turnId === turnId
-          ? null
-          : { sessionId, turnId, blocks },
-      );
-    },
-    [],
-  );
-  const irgatViewIdRef = useRef(irgatViewId);
-  irgatViewIdRef.current = irgatViewId;
-  const irgatViewRequest = useRef(0);
-  const closeIrgatView = useCallback(() => {
-    irgatViewRequest.current += 1;
-    irgatViewIdRef.current = null;
-    saveOpenIrgat(undefined);
-    setIrgatViewId(null);
-    setIrgatActivity(null);
-  }, []);
+  const irgatViewState = useIrgatViewState({ sessionsRef, setSessions });
+  const {
+    irgatViewId,
+    setIrgatViewId,
+    setIrgatOverviewOpen,
+    setIrgatOverviewTab,
+    onOpenIrgatArtifact,
+    setIrgatChangesRequest,
+    setIrgatActivity,
+    setIrgatShownSession,
+    setIrgatOverviewDocument,
+    setIrgatOverviewArtifact,
+    irgatShownSessionFocused,
+    setIrgatShownSessionFocused,
+    shownIrgatSessionId,
+    shownIrgatSessionIdRef,
+    onShowIrgatActivity,
+    irgatViewIdRef,
+    irgatViewRequest,
+    closeIrgatView,
+  } = irgatViewState;
   const [composerFocused, setComposerFocused] = useState(() => {
     if (windowTransfer) return true;
     if (!resumed) return false;
@@ -1019,8 +884,6 @@ function Workspace({
   /** Project whose listing failed, so the error cannot leak to another one. */
   const [historyErrorCwd, setHistoryErrorCwd] = useState<string | null>(null);
 
-  const sessionsRef = useRef(sessions);
-  sessionsRef.current = sessions;
   const linkedSessionUpdatesRef = useRef<
     ReadonlyMap<string, LinkedSessionUpdate>
   >(new Map());
@@ -1057,7 +920,7 @@ function Workspace({
       irgatViewIdRef.current = migration.agentViewId;
       setIrgatViewId(migration.agentViewId);
     }
-  }, [tabs, sessions, activeTabId, projectCwd]);
+  }, [tabs, sessions, activeTabId, projectCwd, irgatViewIdRef, setIrgatViewId]);
 
   const projectWorktree = useWorktreeFocus(projectCwd);
   /** Tab or session id -> the workspace it was opened or moved in. A tab
@@ -1169,7 +1032,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [cancelWorkspaceNavigation, closeIrgatView],
+    [cancelWorkspaceNavigation, closeIrgatView, irgatViewIdRef],
   );
   const notesViewOpenRef = useRef(notesViewOpen);
   notesViewOpenRef.current = notesViewOpen;
@@ -2097,6 +1960,7 @@ function Workspace({
       );
       setComposerFocused(true);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- newChatBesideRef and sidePaneKeyRef (refs) are declared further down.
     [activeTab, closeIrgatView, projectCwd, sessionDefaults?.cwd, sessionDefaults?.runtimeMode],
   );
 
@@ -2244,7 +2108,7 @@ function Workspace({
     const index = deckProjectTabs.findIndex((t) => t.id === activeTabId);
     if (index >= 0)
       activateTab(deckProjectTabs[(index + 1) % deckProjectTabs.length].id);
-  }, [activateTab, activeTabId, deckProjectTabs]);
+  }, [activateTab, activeTabId, deckProjectTabs, irgatViewIdRef]);
 
   const onPrev = useCallback(() => {
     if (irgatViewIdRef.current) {
@@ -2259,7 +2123,7 @@ function Workspace({
         ].id,
       );
     }
-  }, [activateTab, activeTabId, deckProjectTabs]);
+  }, [activateTab, activeTabId, deckProjectTabs, irgatViewIdRef]);
 
   const onVisitBack = useCallback(() => {
     if (irgatViewIdRef.current) {
@@ -2277,7 +2141,7 @@ function Workspace({
     tabVisitFromHistoryRef.current = true;
     commitTabVisit(next);
     activateTab(next.current);
-  }, [activateTab, commitTabVisit]);
+  }, [activateTab, commitTabVisit, irgatViewIdRef]);
 
   const onVisitForward = useCallback(() => {
     if (irgatViewIdRef.current) {
@@ -2295,7 +2159,7 @@ function Workspace({
     tabVisitFromHistoryRef.current = true;
     commitTabVisit(next);
     activateTab(next.current);
-  }, [activateTab, commitTabVisit]);
+  }, [activateTab, commitTabVisit, irgatViewIdRef]);
 
   const onActivate = useCallback(
     (slot: number) => {
@@ -2328,7 +2192,7 @@ function Workspace({
         },
         paneId,
       ),
-    [closeIrgatView, cancelWorkspaceNavigation, inboxAskPortal, activeTabId],
+    [irgatViewIdRef, setIrgatShownSessionFocused, shownIrgatSessionIdRef, closeIrgatView, cancelWorkspaceNavigation, inboxAskPortal, activeTabId],
   );
 
   const {
@@ -2431,7 +2295,7 @@ function Workspace({
       }
       return true;
     },
-    [closeIrgatView, focusOpenSession],
+    [closeIrgatView, focusOpenSession, irgatViewIdRef],
   );
 
 
@@ -2700,7 +2564,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [cancelWorkspaceNavigation, setFleetViewOpen, ensureOpenSession],
+    [setIrgatActivity, cancelWorkspaceNavigation, irgatViewRequest, setFleetViewOpen, ensureOpenSession, irgatViewIdRef, setIrgatOverviewTab, setIrgatViewId, setIrgatShownSession, setIrgatShownSessionFocused, setIrgatOverviewDocument, setIrgatOverviewArtifact],
   );
 
   /**
@@ -2835,7 +2699,7 @@ function Workspace({
     const irgatId =
       (last && findIrgat(last) ? last : undefined) ?? listIrgats()[0]?.id;
     if (irgatId) void onOpenIrgat(irgatId);
-  }, [closeIrgatView, irgatsEnabled, onOpenIrgat]);
+  }, [closeIrgatView, irgatViewIdRef, irgatsEnabled, onOpenIrgat]);
 
   /**
    * A group room covers the workspace the way an Irgat does, through the same
@@ -2863,7 +2727,7 @@ function Workspace({
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
     },
-    [cancelWorkspaceNavigation, setFleetViewOpen],
+    [cancelWorkspaceNavigation, irgatViewIdRef, irgatViewRequest, setFleetViewOpen, setIrgatActivity, setIrgatViewId],
   );
 
   /** A new Irgat opens straight away, ready to be told what it works on. */
@@ -2873,7 +2737,7 @@ function Workspace({
     setIrgatOverviewTab("settings");
     setIrgatOverviewOpen(true);
     void onOpenIrgat(irgatId);
-  }, [onOpenIrgat]);
+  }, [onOpenIrgat, setIrgatActivity, setIrgatOverviewOpen, setIrgatOverviewTab]);
 
   const onResetIrgat = useCallback(
     (sessionId: string): Promise<void> =>
@@ -2895,7 +2759,7 @@ function Workspace({
         },
         sessionId,
       ),
-    [invalidateLoadedSession, stopSessionForRemoval],
+    [invalidateLoadedSession, irgatViewIdRef, irgatViewRequest, setIrgatViewId, stopSessionForRemoval],
   );
 
   const onSelectHistorySession = useCallback(
@@ -2923,7 +2787,7 @@ function Workspace({
         sessionId,
       );
     },
-    [cancelWorkspaceNavigation, closeIrgatView, ensureOpenSession, onOpenIrgat, openFreeChat, focusOpenSession, revealLinkedSessionUpdate, replaceBlankPaneWithSession, appendTab, setActiveTabId],
+    [irgatViewIdRef, closeIrgatView, cancelWorkspaceNavigation, ensureOpenSession, onOpenIrgat, openFreeChat, focusOpenSession, revealLinkedSessionUpdate, replaceBlankPaneWithSession, appendTab, setActiveTabId],
   );
 
   const onOpenIrgatLaunchedSession = useCallback(
@@ -2984,7 +2848,8 @@ function Workspace({
       setProjectTerminalFocused(false);
       setComposerFocused(true);
     },
-    [ensureOpenSession, closeIrgatView, setSidebarTab, onSelectRemoteSession],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- irgatLaunchesRef (a ref) is declared further down.
+    [shownIrgatSessionIdRef, ensureOpenSession, irgatViewIdRef, setIrgatActivity, setIrgatOverviewTab, setIrgatOverviewDocument, setIrgatOverviewOpen, setIrgatShownSession, setIrgatShownSessionFocused, closeIrgatView, setSidebarTab, onSelectRemoteSession],
   );
   const onOpenIrgatSession = useCallback(
     (
@@ -3114,77 +2979,28 @@ function Workspace({
     [ensureOpenSession, setActiveTabId],
   );
 
-  // Chats open beside the Irgat's or the Chat page's own chat.
-  const [sidePanes, setSidePanes] = useState<SidePaneMap>(loadSidePanes);
-  const sidePanesRef = useRef(sidePanes);
-  sidePanesRef.current = sidePanes;
-  useEffect(() => saveSidePanes(sidePanes), [sidePanes]);
-  const [sidePaneFocusId, setSidePaneFocusId] = useState<string | null>(null);
-  const sidePaneIrgat = irgatViewId ? irgatForSession(irgatViewId) : undefined;
-  const sidePaneKey: SidePaneKey | null = sidePaneIrgat
-    ? irgatSidePaneKey(sidePaneIrgat.id)
-    : chatViewOpen && !irgatViewId
-      ? "chats"
-      : null;
-  const sidePaneKeyRef = useRef(sidePaneKey);
-  sidePaneKeyRef.current = sidePaneKey;
-  // Starts a new chat beside the open one; set once the creators exist below.
-  const newChatBesideRef = useRef<() => void>(() => {});
-  // Focus goes back to the main chat when the view changes.
-  useEffect(() => setSidePaneFocusId(null), [sidePaneKey]);
-  // A row saved before a restart loads its chats; ones that are gone leave it.
-  useEffect(() => {
-    if (!sidePaneKey) return;
-    for (const id of sidePanesRef.current[sidePaneKey]?.ids ?? []) {
-      if (sessionsRef.current.some((session) => session.id === id)) continue;
-      void ensureOpenSession(id)
-        .catch(() => null)
-        .then((session) => {
-          if (!session) setSidePanes((map) => forgetSidePane(map, id));
-        });
-    }
-    // Only on entering a view; opening beside loads its chat itself.
-  }, [sidePaneKey, ensureOpenSession]);
-
-  /**
-   * Shows `sessionId` next to what is open: beside the Irgat's or the Chat
-   * page's chat, or as a split right of the focused pane in a project.
-   */
-  const onOpenBeside = useCallback(
-    (sessionId: string) =>
-      openBesideInWorkspace(
-        {
-          sidePaneKeyRef,
-          ensureOpenSession,
-          freeChatIdRef,
-          irgatViewIdRef,
-          openFreeChat,
-          setSidePanes,
-          setSidePaneFocusId,
-          setProjectTerminalFocused,
-          setComposerFocused,
-          setComposerFocusToken,
-          tabsRef,
-          activeTabIdRef,
-          sessionsRef,
-          onPlaceSessionOnPane,
-        },
-        sessionId,
-      ),
-    [ensureOpenSession, onPlaceSessionOnPane, openFreeChat],
-  );
-  const onCloseSidePane = useCallback((sessionId: string) => {
-    const key = sidePaneKeyRef.current;
-    if (!key) return;
-    setSidePanes((map) => {
-      const next = { ...map };
-      const after = closeSidePane(map[key], sessionId);
-      if (after) next[key] = after;
-      else delete next[key];
-      return next;
-    });
-    setSidePaneFocusId((focused) => (focused === sessionId ? null : focused));
-  }, []);
+  const sidePaneState = useSidePanes({
+    irgatViewId,
+    chatViewOpen,
+    sessionsRef,
+    ensureOpenSession,
+    freeChatIdRef,
+    irgatViewIdRef,
+    openFreeChat,
+    setProjectTerminalFocused,
+    setComposerFocused,
+    setComposerFocusToken,
+    tabsRef,
+    activeTabIdRef,
+    onPlaceSessionOnPane,
+  });
+  const {
+    sidePaneFocusId,
+    sidePaneKey,
+    sidePaneKeyRef,
+    newChatBesideRef,
+    onOpenBeside,
+  } = sidePaneState;
 
   const onPlaceTabOnPane = useCallback(
     (sourceTabId: string, targetId: string, edge: PaneEdge) =>
@@ -3284,7 +3100,7 @@ function Workspace({
         },
       );
     },
-    [onArchiveHistorySession],
+    [irgatViewIdRef, onArchiveHistorySession],
   );
 
 
@@ -3312,7 +3128,7 @@ function Workspace({
       pruneIrgatGroupMembers();
       if (lastIrgatIdRef.current === irgatId) lastIrgatIdRef.current = undefined;
     },
-    [closeIrgatView, onRemoveHistorySession],
+    [closeIrgatView, irgatViewIdRef, onRemoveHistorySession],
   );
 
   const onDeleteHistorySessions = useCallback(
@@ -3648,220 +3464,25 @@ function Workspace({
   useEffect(() => syncSessionMessages(sessions), [sessions]);
   useEffect(() => startSessionMessageGuardTimer(() => sessionsRef.current), []);
 
-  // onApproval is created once; it reaches the current helper through this.
-  const decideIrgatBlockRef = useRef<
-    (
-      irgatId: string,
-      blockId: string,
-      decided: "allow" | "deny" | "cancelled",
-    ) => void
-  >(() => {});
-  /** Adds a block to a Irgat's chat outside any turn, once no reply is streaming. */
-  const appendToIrgat = (
-    irgatId: string,
-    block: Block,
-    then?: (irgat: Session) => void,
-    attempt = 0,
-  ) => {
-    const irgat = sessionsRef.current.find((session) => session.id === irgatId);
-    if (!irgat) return;
-    if (irgat.busy && attempt < 120) {
-      window.setTimeout(
-        () => appendToIrgat(irgatId, block, then, attempt + 1),
-        5_000,
-      );
-      return;
-    }
-    const next: Session = { ...irgat, blocks: [...irgat.blocks, block] };
-    sessionsRef.current = sessionsRef.current.map((session) =>
-      session.id === irgatId ? next : session,
-    );
-    setSessions(sessionsRef.current);
-    persistSession(next);
-    then?.(next);
-  };
-  const decideIrgatBlock = (
-    irgatId: string,
-    blockId: string,
-    decided: "allow" | "deny" | "cancelled",
-  ) => {
-    const decide = (session: Session) =>
-      session.id === irgatId
-        ? {
-            ...session,
-            blocks: session.blocks.map((block) =>
-              block.id === blockId && block.approval
-                ? { ...block, approval: { ...block.approval, decided } }
-                : block,
-            ),
-          }
-        : session;
-    sessionsRef.current = sessionsRef.current.map(decide);
-    setSessions(sessionsRef.current);
-    persistSession(sessionsRef.current.find((session) => session.id === irgatId));
-  };
-  decideIrgatBlockRef.current = decideIrgatBlock;
-  const appendLiveRef = useRef(appendToIrgat);
-  appendLiveRef.current = appendToIrgat;
-  useEffect(
-    () =>
-      setLiveHost({
-        session: (sessionId) => {
-          const session = sessionsRef.current.find(
-            (candidate) => candidate.id === sessionId,
-          );
-          return session
-            ? {
-                id: session.id,
-                title: irgatForSession(session.id)
-                  ? irgatLook(irgatForSession(session.id)!).name
-                  : session.title,
-                cwd: session.cwd,
-                blocks: session.blocks,
-              }
-            : undefined;
-        },
-        append: (sessionId, block) => appendLiveRef.current(sessionId, block),
-        delegate: async (sessionId, prompt) => {
-          let settle!: (text: string | undefined) => void;
-          const done = new Promise<string | undefined>((resolve) => {
-            settle = resolve;
-          });
-          const accepted = await submitSessionRef.current(sessionId, prompt, [], {
-            onSettled: (outcome) =>
-              settle(outcome.status === "completed" ? outcome.text : undefined),
-          });
-          return accepted
-            ? { started: true, done }
-            : {
-                started: false,
-                reason: "The agent could not take the work right now",
-              };
-        },
-      }),
-    [],
-  );
-
-  // The main Irgat follows every project that comes onto the rail.
-  useEffect(() => {
-    void ensureMainIrgat(projectCwd).catch(() => undefined);
-  }, [projectCwd, recents]);
-
-  // The watch Irgat keeps an eye on servers and sites; set up once.
-  useEffect(() => {
-    void ensureWatchIrgat().catch(() => undefined);
-  }, []);
-
-  useLightpandaAutostart();
-  useCuaDriverAutoUpdate();
-  useHabitWebhooks();
-  // Habits and task wake-ups run the same way: a hidden run per job.
-  const irgatRunHost: IrgatHabitHost = {
-    sessions: () => sessionsRef.current,
-    open: async (id) => (await ensureOpenSession(id)) ?? undefined,
-    add: (session) => {
-      sessionsRef.current = [...sessionsRef.current, session];
-      setSessions(sessionsRef.current);
-    },
-    run: (id, prompt) =>
-      new Promise((resolve) => {
-        void submitWithSettlement({
-          submit: (onSettled) => submitSession(id, prompt, [], { onSettled }),
-          onSettled: resolve,
-          rejectionMessage: "The habit's run could not start.",
-        });
-      }),
-    remove: async (id) => {
-      const open = await stopSessionForRemoval(id);
-      if (open)
-        await Promise.all(
-          sessionChildHarnesses(open).map((harness) =>
-            forgetHarnessSession(harness, id),
-          ),
-        );
-      await deleteSession(id, []);
-      sessionsRef.current = sessionsRef.current.filter(
-        (session) => session.id !== id,
-      );
-      setSessions(sessionsRef.current);
-    },
-    post: (irgatId, habit, text, name, artifacts, cards) =>
-      appendToIrgat(
-        irgatId,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text,
-          irgatHabit: { id: habit.id, name: habit.name, at: Date.now() },
-          ...(artifacts?.length ? { artifactCards: artifacts } : {}),
-          ...(cards?.length ? { irgatCards: cards } : {}),
-        },
-        (posted) => {
-          irgatReplies.noteReply(irgatId);
-          void announceSessionFinished(
-            { ...posted, title: name },
-            irgatId === activeSessionIdRef.current,
-          );
-        },
-      ),
-    // The chat shows it like any approval, and the usual approval banner
-    // fires for the Irgat; the answer is routed back in onApproval.
-    askApproval: (irgatId, habit, runId, block) => {
-      const blockId = crypto.randomUUID();
-      const requestId = relayApproval({
-        irgatId,
-        runId,
-        requestId: block.approval!.requestId,
-        blockId,
-      });
-      appendToIrgat(irgatId, {
-        id: blockId,
-        role: "approval",
-        text: block.text,
-        ...(block.tool ? { tool: block.tool } : {}),
-        approval: { requestId },
-        irgatHabit: { id: habit.id, name: habit.name, at: Date.now() },
-      });
-    },
-    endApprovals: (runId) => {
-      for (const relay of dropRelays(runId))
-        decideIrgatBlock(relay.irgatId, relay.blockId, "cancelled");
-    },
-    respond: (runId, requestId, decision) => {
-      const run = sessionsRef.current.find((session) => session.id === runId);
-      if (run) respondSessionApproval(run.harness, run.id, requestId, decision);
-    },
-  };
-  useIrgatHabits(irgatRunHost);
-  useIrgatTasks(irgatRunHost);
-  const pipelineProjectPaths = useMemo(
-    () => recents.map((item) => item.path).filter(Boolean),
-    [recents],
-  );
-  useCodePipelineWatcher(
-    {
-      ...irgatRunHost,
-      archive: (id) =>
-        archiveReviewerSession(id, {
-          flush: flushHarnessEvents,
-          find: (sessionId) =>
-            sessionsRef.current.find((session) => session.id === sessionId),
-          stop: stopHarnessSession,
-          forget: forgetHarnessSession,
-          archive: (sessionId) =>
-            onRemoveHistorySession(sessionId, "archive", true, "cli"),
-          keep: (sessionId) => {
-            unmarkSilentAutoReview(sessionId);
-            const open = sessionsRef.current.find(
-              (session) => session.id === sessionId,
-            );
-            if (open) persistSession(open);
-          },
-        }),
-    },
-    pipelineProjectPaths,
-  );
-  useSemanticIndexScheduler(sidebarCwd, recents);
+  const submitSessionRef = useRef(submitSession);
+  submitSessionRef.current = submitSession;
+  const { decideIrgatBlockRef, appendLiveRef, pipelineProjectPaths } =
+    useIrgatBackgroundRuns({
+      sessionsRef,
+      setSessions,
+      persistSession,
+      submitSession,
+      submitSessionRef,
+      ensureOpenSession,
+      stopSessionForRemoval,
+      onRemoveHistorySession,
+      flushHarnessEvents,
+      irgatReplies,
+      activeSessionIdRef,
+      projectCwd,
+      sidebarCwd,
+      recents,
+    });
 
   const launchAutomation = useAutomationLauncher({
     ensureOpenSession,
@@ -3925,9 +3546,7 @@ function Workspace({
   useQuickComposerLaunches(launchQuickSession);
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
-  const submitSessionRef = useRef(submitSession);
   useLongIrgatTurnNudges(sessionsRef);
-  submitSessionRef.current = submitSession;
 
   useIrgatIntroductions(sessions, submitSessionRef);
   const saveDraftRef = useRef(onSaveDraft);
@@ -4052,7 +3671,7 @@ function Workspace({
       );
       openSessionBeside(sourceId, session, source.cwd, true);
     },
-    [openSessionBeside, sessionDefaults?.runtimeMode],
+    [newChatBesideRef, openSessionBeside, sessionDefaults?.runtimeMode, sidePaneKeyRef],
   );
 
   const onSecondOpinion = useCallback(
@@ -4207,7 +3826,7 @@ function Workspace({
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [onStop]);
+  }, [irgatViewIdRef, onStop]);
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) =>
@@ -4223,7 +3842,7 @@ function Workspace({
         requestId,
         decision,
       ),
-    [],
+    [appendLiveRef, decideIrgatBlockRef],
   );
 
   // What an Irgat's rules settle never reaches the user; a step left to
@@ -4417,7 +4036,7 @@ function Workspace({
         closeIrgatView();
       removeIrgatGroup(groupId);
     },
-    [irgatGroups, closeIrgatView],
+    [irgatGroups, irgatViewIdRef, closeIrgatView],
   );
   const removeSessionRef = useRef(onRemoveHistorySession);
   removeSessionRef.current = onRemoveHistorySession;
@@ -4583,14 +4202,7 @@ function Workspace({
         // A habit's hidden run is never one of the project's chats.
         promptableSessions,
         sidebarCwd,
-        {
-          ...(projectBranches?.current
-            ? { branch: projectBranches.current }
-            : {}),
-          ...(sidebarCwd && sidebarCwd !== "~"
-            ? { repo: projectName(sidebarCwd) }
-            : {}),
-        },
+        projectRowHint(sidebarCwd, projectBranches?.current),
         orchestrationRuns,
       ),
     [
@@ -4615,59 +4227,21 @@ function Workspace({
   // Mail's own badge, counted calmly in the background while it is closed.
   const mailUnreadCount = useMailUnread();
   linkedSessionUpdatesRef.current = linkedSessionUpdates;
-  const inboxRelatedSessions = useMemo(() => {
-    const byId = new Map<string, SessionSummary>();
-    for (const session of storedLinkedSessions) byId.set(session.id, session);
-    for (const session of history) {
-      if (session.linkedWorkItem) byId.set(session.id, session);
-    }
-    for (const session of sessions) {
-      if (session.inboxAsk || !session.linkedWorkItem) continue;
-      const current = byId.get(session.id);
-      const summary = summaryFromSession(session);
-      byId.set(
-        session.id,
-        current
-          ? {
-              ...current,
-              harness: summary.harness,
-              model: summary.model,
-              runtimeMode: summary.runtimeMode,
-              title: summary.title,
-              cwd: summary.cwd,
-              linkedWorkItem: summary.linkedWorkItem,
-            }
-          : summary,
-      );
-    }
-    return [...byId.values()].sort(
-      (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
-    );
-  }, [history, sessions, storedLinkedSessions]);
+  const inboxRelatedSessions = useMemo(
+    () => inboxRelatedSessionSummaries(storedLinkedSessions, history, sessions),
+    [history, sessions, storedLinkedSessions],
+  );
   const repairSessions = useMemo(
     () => ciRepairSessions(history, sessions),
     [history, sessions],
   );
   const openProjectSessionRows = useMemo(
     () =>
-      sessions
-        .filter(
-          (session) =>
-            !session.inboxAsk &&
-            !session.ephemeral &&
-            !session.orchestrationLeadId &&
-            sameProjectPath(session.cwd, sidebarCwd),
-        )
-        .map((session) =>
-          summaryFromSession(session, {
-            ...(projectBranches?.current
-              ? { branch: projectBranches.current }
-              : {}),
-            ...(sidebarCwd && sidebarCwd !== "~"
-              ? { repo: projectName(sidebarCwd) }
-              : {}),
-          }),
-        ),
+      openProjectSessionSummaries(
+        sessions,
+        sidebarCwd,
+        projectBranches?.current,
+      ),
     [projectBranches, sessions, sidebarCwd],
   );
   const openProjectSessions = useStableValue(
@@ -4675,93 +4249,33 @@ function Workspace({
     sameSessionSummaries,
   );
 
-  const onToggleSidebar = useCallback(() => {
-    setProjectRailOpen((open) => {
-      const next = !open;
-      saveProjectRailOpen(next);
-      return next;
-    });
-  }, []);
-
-  const onToggleSessionSidebar = useCallback(() => {
-    setSessionSidebarOpen((open) => {
-      const next = !open;
-      saveSessionSidebarOpen(next);
-      return next;
-    });
-  }, []);
-
-  const onToggleProjectRail = useCallback(() => {
-    setProjectRailOpen((open) => {
-      const next = !open;
-      saveProjectRailOpen(next);
-      return next;
-    });
-  }, []);
-
-  const onGoToFile = useCallback(() => {
-    setSearchViewOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setKanbanViewOpen(false);
-    setFleetViewOpen(false);
-    setFilePickerInitialQuery("");
-    setFilePickerResetToken((token) => token + 1);
-    setFilePickerOpen(true);
-  }, [setFleetViewOpen]);
-  const onOpenCommandPalette = useCallback(() => {
-    setSearchViewOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setKanbanViewOpen(false);
-    setFleetViewOpen(false);
-    setFilePickerInitialQuery(">");
-    setFilePickerResetToken((token) => token + 1);
-    setFilePickerOpen(true);
-  }, [setFleetViewOpen]);
-  const onReload = useCallback(() => {
-    void (async () => {
-      if (!(await confirmReload(dirtyFilesRef.current.size > 0))) return;
-      window.location.reload();
-    })();
-  }, []);
-
-  const onFindInProject = useCallback(() => {
-    setSearchViewOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setKanbanViewOpen(false);
-    setFleetViewOpen(false);
-    setSidebarTab("files");
-    setFilesSearchOpen(true);
-    setSearchFocusToken((token) => token + 1);
-  }, [setFleetViewOpen, setSidebarTab]);
-
   const {
-    onOpenSearch,
-    onLeaveSearch,
-    onOpenInbox,
-    onLeaveInbox,
-    onOpenNotes,
-    onLeaveNotes,
-    onOpenAutomations,
-    onLeaveAutomations,
-    onOpenKanban,
-    onLeaveKanban,
-    onOpenFleet,
-    onLeaveFleet,
-    onOpenMail,
-    onOpenMailDraft,
-    onLeaveMail,
-    onOpenIdeas,
-    onLeaveIdeas,
-    onOpenFeed,
-    onLeaveFeed,
-    fleetGoalFocus,
-  } = useSurfacePageNavigation({
+    onToggleSidebar,
+    onToggleSessionSidebar,
+    onToggleProjectRail,
+    onGoToFile,
+    onOpenCommandPalette,
+    onReload,
+    onFindInProject,
+  } = useChromeCommands({
+    setProjectRailOpen,
+    setSessionSidebarOpen,
+    setSearchViewOpen,
+    setInboxViewOpen,
+    setNotesViewOpen,
+    setAutomationsViewOpen,
+    setKanbanViewOpen,
+    setFleetViewOpen,
+    setFilePickerOpen,
+    setFilePickerInitialQuery,
+    setFilePickerResetToken,
+    setFilesSearchOpen,
+    setSearchFocusToken,
+    setSidebarTab,
+    dirtyFilesRef,
+  });
+
+  const surfacePages = useSurfacePageNavigation({
     cancelWorkspaceNavigation,
     fleetViewOpen,
     setFleetViewOpen,
@@ -4779,6 +4293,23 @@ function Workspace({
     setIdeasViewOpen,
     setFeedViewOpen,
   });
+  const {
+    onOpenSearch,
+    onLeaveSearch,
+    onOpenInbox,
+    onLeaveInbox,
+    onOpenNotes,
+    onLeaveNotes,
+    onLeaveAutomations,
+    onLeaveKanban,
+    onOpenFleet,
+    onLeaveFleet,
+    onOpenMailDraft,
+    onLeaveMail,
+    onLeaveIdeas,
+    onLeaveFeed,
+    fleetGoalFocus,
+  } = surfacePages;
 
   const onOpenLinkedWorkItem = useCallback(
     (item: LinkedWorkItem, sessionId: string) => {
@@ -4854,119 +4385,25 @@ function Workspace({
     ],
   );
 
-  const [artifactScope, setArtifactScopeState] =
-    useState<ArtifactScope>(loadArtifactScope);
-  const setArtifactScope = useCallback((scope: ArtifactScope) => {
-    saveArtifactScope(scope);
-    setArtifactScopeState(scope);
-  }, []);
-  // "This session" stays on the last chat while an artifact tab is in front.
-  const lastChatSessionRef = useRef<string | undefined>(undefined);
-  if (active?.id && !active.ephemeral) lastChatSessionRef.current = active.id;
-  const projectArtifacts = useProjectArtifacts({
-    cwd: sidebarCwd,
-    sessions: promptableSessions,
-    history: projectHistory,
-    activeSessionId: active?.id ?? lastChatSessionRef.current,
-    scope: artifactScope,
+  const { projectArtifacts, artifactsPanel, artifactHost } = useArtifactsPanel({
+    active,
+    sidebarCwd,
+    promptableSessions,
+    projectHistory,
     enabled: sidebarTab === "artifacts" && !irgatCovers,
+    selectedArtifactId: activeFile?.artifact?.id,
+    openArtifact,
+    onOpenFile,
+    onOpenNotes: notesEnabled ? onOpenNotes : undefined,
+    setSidebarTab,
+    activateTab,
+    setComposerFocused,
+    tabsRef,
+    sessionsRef,
+    activeTabIdRef,
+    activeSessionIdRef,
+    irgatViewIdRef,
   });
-  const selectedArtifactId = activeFile?.artifact?.id;
-  const artifactsPanel = useMemo(
-    () =>
-      sidebarCwd && sidebarCwd !== "~" ? (
-        <ArtifactsList
-          artifacts={projectArtifacts.artifacts}
-          selectedId={selectedArtifactId}
-          onOpen={openArtifact}
-          scope={artifactScope}
-          onScopeChange={setArtifactScope}
-          hasActiveSession={projectArtifacts.hasActiveSession}
-          loading={projectArtifacts.loading}
-          error={projectArtifacts.error}
-          onRetry={projectArtifacts.retry}
-          createScope={projectArtifactScope(sidebarCwd)}
-        />
-      ) : undefined,
-    [
-      sidebarCwd,
-      projectArtifacts,
-      selectedArtifactId,
-      openArtifact,
-      artifactScope,
-      setArtifactScope,
-    ],
-  );
-  const artifactChatTargets = useCallback(() => {
-    const open = new Set(tabsRef.current.flatMap((tab) => leafIds(tab.layout)));
-    const current = activeSessionIdRef.current ?? lastChatSessionRef.current;
-    return sessionsRef.current
-      .filter(
-        (session) =>
-          open.has(session.id) && !session.ephemeral && !session.inboxAsk,
-      )
-      .map((session) => ({
-        sessionId: session.id,
-        title: sessionDisplayTitle(session.title, session.harness),
-        active: session.id === current,
-      }));
-  }, []);
-  const addArtifactToChat = useCallback(
-    (text: string, sessionId?: string) => {
-      const activeEntry = tabsRef.current.find(
-        (entry) => entry.id === activeTabIdRef.current,
-      );
-      const chatInFront =
-        !!activeEntry &&
-        leafIds(activeEntry.layout).some((id) =>
-          sessionsRef.current.some((session) => session.id === id),
-        );
-      const targetId =
-        sessionId ??
-        (irgatViewIdRef.current || chatInFront
-          ? undefined
-          : lastChatSessionRef.current);
-      const owner = targetId
-        ? tabsRef.current.find((entry) =>
-            leafIds(entry.layout).includes(targetId),
-          )
-        : undefined;
-      if (!owner || !targetId) {
-        requestAddToChat(text, "plain");
-        return;
-      }
-      // The pane only listens once it is the target, after this render.
-      flushSync(() => activateTab(owner.id, targetId));
-      setComposerFocused(true);
-      window.setTimeout(() => requestAddToChat(text, "plain"), 0);
-    },
-    [activateTab],
-  );
-  const artifactHost = useMemo<ArtifactHost>(
-    () => ({
-      chatTargets: artifactChatTargets,
-      addToChat: addArtifactToChat,
-      openFile: (path) => onOpenFile(path, undefined, { pin: true }),
-      revealInExplorer: (path) => {
-        setSidebarTab("files");
-        onOpenFile(path);
-      },
-      openNotes: notesEnabled ? onOpenNotes : undefined,
-      defaultScope:
-        sidebarCwd && sidebarCwd !== "~"
-          ? projectArtifactScope(sidebarCwd)
-          : undefined,
-    }),
-    [
-      artifactChatTargets,
-      addArtifactToChat,
-      onOpenFile,
-      setSidebarTab,
-      notesEnabled,
-      onOpenNotes,
-      sidebarCwd,
-    ],
-  );
 
   const onOpenGoalChanges = useGoalChangesRequest({
     activeSessionId,
@@ -5030,7 +4467,7 @@ function Workspace({
         });
       }
     },
-    [cancelWorkspaceNavigation, closeIrgatView, setFleetViewOpen, setSidebarTab],
+    [cancelWorkspaceNavigation, closeIrgatView, irgatViewIdRef, setFleetViewOpen, setSidebarTab],
   );
 
   const {
@@ -5111,108 +4548,37 @@ function Workspace({
     openFreeChat();
   }, [openFreeChat]);
 
-  // Views docked beside the workspace (dragged there from the sidebar).
-  // A docked view never also opens as a page: its sidebar icon highlights
-  // the docked copy, and anything that opens the page lands in the dock.
-  useLayoutEffect(() => {
-    if (dockedSurfaces.size === 0) return;
-    if (dockedSurfaces.has("search")) setSearchViewOpen(false);
-    if (dockedSurfaces.has("inbox")) setInboxViewOpen(false);
-    if (dockedSurfaces.has("notes")) setNotesViewOpen(false);
-    if (dockedSurfaces.has("automations")) setAutomationsViewOpen(false);
-    if (dockedSurfaces.has("kanban")) setKanbanViewOpen(false);
-    if (dockedSurfaces.has("fleet")) setFleetViewOpenState(false);
-    if (dockedSurfaces.has("mail")) setMailViewOpen(false);
-    if (dockedSurfaces.has("ideas")) setIdeasViewOpen(false);
-    if (dockedSurfaces.has("feed")) setFeedViewOpen(false);
-    if (dockedSurfaces.has("chat")) setChatViewOpen(false);
-  }, [
-    dockedSurfaces,
-    searchViewOpen,
-    inboxViewOpen,
-    notesViewOpen,
-    automationsViewOpen,
-    kanbanViewOpen,
-    fleetViewOpen,
-    mailViewOpen,
-    ideasViewOpen,
-    feedViewOpen,
-    chatViewOpen,
-  ]);
-  const openSurfacePage = useMemo<Record<DockKind, () => void>>(
-    () => ({
-      search: onOpenSearch,
-      inbox: onOpenInbox,
-      notes: onOpenNotes,
-      automations: onOpenAutomations,
-      kanban: onOpenKanban,
-      fleet: onOpenFleet,
-      mail: onOpenMail,
-      ideas: onOpenIdeas,
-      feed: onOpenFeed,
-      chat: () => openFreeChat(),
-    }),
-    [
-      onOpenSearch,
-      onOpenInbox,
-      onOpenNotes,
-      onOpenAutomations,
-      onOpenKanban,
-      onOpenFleet,
-      onOpenMail,
-      onOpenIdeas,
-      onOpenFeed,
+  const { openSurface, onExpandDockedSurface, onOpenChatInPanel } =
+    useDockedSurfaceRouting({
+      dockedSurfaces,
+      surfacePages,
+      onOpenChat,
       openFreeChat,
-    ],
-  );
-  const openSurface = useMemo(() => {
-    const wrap = (kind: DockKind, open: () => void) => () => {
-      if (isSurfaceDocked(getDockLayout(), kind)) revealDockedSurface(kind);
-      else open();
-    };
-    return {
-      search: wrap("search", onOpenSearch),
-      inbox: wrap("inbox", onOpenInbox),
-      notes: wrap("notes", onOpenNotes),
-      automations: wrap("automations", onOpenAutomations),
-      kanban: wrap("kanban", onOpenKanban),
-      fleet: wrap("fleet", onOpenFleet),
-      mail: wrap("mail", onOpenMail),
-      ideas: wrap("ideas", onOpenIdeas),
-      feed: wrap("feed", onOpenFeed),
-      chat: wrap("chat", onOpenChat),
-    };
-  }, [
-    onOpenSearch,
-    onOpenInbox,
-    onOpenNotes,
-    onOpenAutomations,
-    onOpenKanban,
-    onOpenFleet,
-    onOpenMail,
-    onOpenIdeas,
-    onOpenFeed,
-    onOpenChat,
-  ]);
-  const onExpandDockedSurface = useCallback(
-    (item: DockItem) => {
-      undockSurfaceNow(item);
-      const chatId = dockedChatId(item);
-      const irgatId = dockedIrgatId(item);
-      const projectPath = dockedProjectPath(item);
-      if (chatId) {
-        if (isFreeChatSession(sessionsRef.current.find((s) => s.id === chatId)))
-          openFreeChat(chatId);
-        else void onSelectHistorySession(chatId);
-      } else if (irgatId) void onOpenIrgat(irgatId);
-      else if (projectPath) onSelectProject(projectPath);
-      else openSurfacePage[item as DockKind]();
-    },
-    [openSurfacePage, openFreeChat, onOpenIrgat, onSelectProject, onSelectHistorySession],
-  );
-  const onOpenChatInPanel = useCallback((id: string) => {
-    openInDock(chatDockItem(id));
-  }, []);
+      searchViewOpen,
+      inboxViewOpen,
+      notesViewOpen,
+      automationsViewOpen,
+      kanbanViewOpen,
+      fleetViewOpen,
+      mailViewOpen,
+      ideasViewOpen,
+      feedViewOpen,
+      chatViewOpen,
+      setSearchViewOpen,
+      setInboxViewOpen,
+      setNotesViewOpen,
+      setAutomationsViewOpen,
+      setKanbanViewOpen,
+      setFleetViewOpenState,
+      setMailViewOpen,
+      setIdeasViewOpen,
+      setFeedViewOpen,
+      setChatViewOpen,
+      sessionsRef,
+      onSelectHistorySession,
+      onOpenIrgat,
+      onSelectProject,
+    });
   const dockedChatLabel = useDockedPanels({
     dockedSurfaces,
     sessions,
@@ -5263,153 +4629,71 @@ function Workspace({
       setRecents(rememberProject(session.cwd));
       await onSelectHistorySession(sessionId);
     },
-    [closeIrgatView, ensureOpenSession, onSelectHistorySession, onSelectRemoteSession, openFreeChat, setFleetViewOpen, setSidebarTab],
+    [closeIrgatView, ensureOpenSession, irgatViewIdRef, onSelectHistorySession, onSelectRemoteSession, openFreeChat, setFleetViewOpen, setSidebarTab],
   );
 
   useCardSessionsPublisher(promptableSessions, onOpenAutomationSession);
 
-  const openSettings = useCallback(
-    (section?: SettingsSectionId, anchor?: SettingsAnchor) => {
-      cancelWorkspaceNavigation();
-      if (!settingsOpenRef.current) {
-        settingsReturnViewRef.current = {
-          search: searchViewOpenRef.current,
-          inbox: inboxViewOpenRef.current,
-          notes: notesViewOpenRef.current,
-          automations: automationsViewOpenRef.current,
-          kanban: kanbanViewOpenRef.current,
-          fleet: fleetViewOpenRef.current,
-          chat: chatViewOpenRef.current,
-          mail: mailViewOpenRef.current,
-          ideas: ideasViewOpenRef.current,
-          feed: feedViewOpenRef.current,
-        };
-      }
-      startTransition(() => {
-        setFilePickerOpen(false);
-        setSearchViewOpen(false);
-        setInboxViewOpen(false);
-        setNotesViewOpen(false);
-        setAutomationsViewOpen(false);
-        setKanbanViewOpen(false);
-        setFleetViewOpen(false);
-        if (section) {
-          setSettingsSection(section);
-          saveSettingsSection(section);
-        }
-        setSettingsAnchor(anchor ?? null);
-        setNotificationProjectPath(null);
-        setSettingsOpen(true);
-      });
-    },
-    [cancelWorkspaceNavigation, setFleetViewOpen],
-  );
-
-  const onOpenSettings = useCallback(() => openSettings(), [openSettings]);
-  useEffect(() => {
-    const openConnections = () => openSettings("connections");
-    window.addEventListener(OPEN_CONNECTIONS_EVENT, openConnections);
-    return () =>
-      window.removeEventListener(OPEN_CONNECTIONS_EVENT, openConnections);
-  }, [openSettings]);
-  const [remoteProjectDialogOpen, setRemoteProjectDialogOpen] = useState(false);
-  useEffect(() => {
-    const open = () => setRemoteProjectDialogOpen(true);
-    window.addEventListener(OPEN_REMOTE_PROJECT_EVENT, open);
-    return () => window.removeEventListener(OPEN_REMOTE_PROJECT_EVENT, open);
-  }, []);
-
-  useEffect(() => {
-    const onOpenMcp = () => openSettings("mcp");
-    window.addEventListener("irgat:open-mcp-settings", onOpenMcp);
-    return () =>
-      window.removeEventListener("irgat:open-mcp-settings", onOpenMcp);
-  }, [openSettings]);
-
-  const onOpenNotificationSettings = useCallback(
-    (path?: string) => {
-      openSettings("inbox", "project-notifications");
-      setNotificationProjectPath(path ?? null);
-      setNotificationSettingsRequest((request) => request + 1);
-    },
-    [openSettings],
-  );
-
-  const onOpenInboxIntegrations = useCallback(
-    (source: ConnectableInboxSource) => openSettings("inbox", source),
-    [openSettings],
-  );
-
-  const onCloseSettings = useCallback(() => {
-    const returnView = settingsReturnViewRef.current;
-    setSearchViewOpen(returnView.search);
-    setInboxViewOpen(returnView.inbox);
-    setNotesViewOpen(returnView.notes && loadNotesEnabled());
-    setAutomationsViewOpen(returnView.automations);
-    setKanbanViewOpen(returnView.kanban);
-    setFleetViewOpen(returnView.fleet);
-    setChatViewOpen(!!returnView.chat);
-    setMailViewOpen(!!returnView.mail);
-    setIdeasViewOpen(!!returnView.ideas);
-    setFeedViewOpen(!!returnView.feed);
-    setSettingsOpen(false);
-  }, [setFleetViewOpen]);
-
-  const onSelectSettingsSection = useCallback((section: SettingsSectionId) => {
-    setSettingsSection(section);
-    saveSettingsSection(section);
-  }, []);
-
-  const onOpenArchivedSession = useCallback(
-    (sessionId: string) => {
-      setSettingsOpen(false);
-      void onSelectHistorySession(sessionId);
-    },
-    [onSelectHistorySession],
-  );
-
-  const onRailBack = useCallback(() =>
-                                   railBack(
-                                     {
-                                       settingsOpen,
-                                       onCloseSettings,
-                                       searchViewOpen,
-                                       setSearchViewOpen,
-                                       inboxViewOpen,
-                                       setInboxViewOpen,
-                                       notesViewOpen,
-                                       setNotesViewOpen,
-                                       automationsViewOpen,
-                                       setAutomationsViewOpen,
-                                       kanbanViewOpen,
-                                       setKanbanViewOpen,
-                                       fleetViewOpen,
-                                       setFleetViewOpen,
-                                       chatViewOpen,
-                                       setChatViewOpen,
-                                       mailViewOpen,
-                                       setMailViewOpen,
-                                       ideasViewOpen,
-                                       setIdeasViewOpen,
-                                       feedViewOpen,
-                                       setFeedViewOpen,
-                                       irgatViewIdRef,
-                                       closeIrgatView,
-                                       setComposerFocused,
-                                       onVisitBack,
-                                     },
-                                   ), [settingsOpen, onCloseSettings, searchViewOpen, inboxViewOpen, notesViewOpen, automationsViewOpen, kanbanViewOpen, fleetViewOpen, setFleetViewOpen, chatViewOpen, mailViewOpen, ideasViewOpen, feedViewOpen, closeIrgatView, onVisitBack]);
-
-  const onRailForward = useCallback(() => {
-    setSearchViewOpen(false);
-    setSettingsOpen(false);
-    setInboxViewOpen(false);
-    setNotesViewOpen(false);
-    setAutomationsViewOpen(false);
-    setKanbanViewOpen(false);
-    setFleetViewOpen(false);
-    onVisitForward();
-  }, [onVisitForward, setFleetViewOpen]);
+  const {
+    openSettings,
+    onOpenSettings,
+    remoteProjectDialogOpen,
+    setRemoteProjectDialogOpen,
+    onOpenNotificationSettings,
+    onOpenInboxIntegrations,
+    onCloseSettings,
+    onSelectSettingsSection,
+    onOpenArchivedSession,
+    onRailBack,
+    onRailForward,
+  } = useSettingsNavigation({
+    cancelWorkspaceNavigation,
+    settingsOpen,
+    settingsOpenRef,
+    settingsReturnViewRef,
+    searchViewOpen,
+    searchViewOpenRef,
+    setSearchViewOpen,
+    inboxViewOpen,
+    inboxViewOpenRef,
+    setInboxViewOpen,
+    notesViewOpen,
+    notesViewOpenRef,
+    setNotesViewOpen,
+    automationsViewOpen,
+    automationsViewOpenRef,
+    setAutomationsViewOpen,
+    kanbanViewOpen,
+    kanbanViewOpenRef,
+    setKanbanViewOpen,
+    fleetViewOpen,
+    fleetViewOpenRef,
+    setFleetViewOpen,
+    chatViewOpen,
+    chatViewOpenRef,
+    setChatViewOpen,
+    mailViewOpen,
+    mailViewOpenRef,
+    setMailViewOpen,
+    ideasViewOpen,
+    ideasViewOpenRef,
+    setIdeasViewOpen,
+    feedViewOpen,
+    feedViewOpenRef,
+    setFeedViewOpen,
+    setFilePickerOpen,
+    setSettingsOpen,
+    setSettingsSection,
+    setSettingsAnchor,
+    setNotificationProjectPath,
+    setNotificationSettingsRequest,
+    onSelectHistorySession,
+    irgatViewIdRef,
+    closeIrgatView,
+    setComposerFocused,
+    onVisitBack,
+    onVisitForward,
+  });
 
   useEffect(() => {
     if (sidebarTab === "inbox") setSidebarTab("sessions");
@@ -5514,75 +4798,27 @@ function Workspace({
     menuRefs: { projectTerminalsRef, tabsRef, sessionsRef },
   });
 
-  const dockGridRef = useRef<HTMLDivElement>(null);
-  const dockDragSize = useRef<number | null>(null);
-  const paintDockSize = useCallback((size: number) => {
-    const dock = findProjectTerminal(
-      projectTerminalsRef.current,
-      viewDockRef.current.path,
-    );
-    const el = dockGridRef.current;
-    if (!dock || !el || viewDockRef.current.kind === "chat") return;
-    dockDragSize.current = size;
-    applyDockGridStyle(el, dock.side, size);
-  }, []);
-  const commitDockSize = useCallback(
-    (size: number) => {
-      dockDragSize.current = null;
-      onProjectTerminalSize(size);
-    },
-    [onProjectTerminalSize],
-  );
-  // The chat's dock lives in the chat view, so the workspace grid leaves it.
-  const workspaceDocks = useMemo(
-    () => projectTerminals.filter((dock) => !isFreeChatCwd(dock.projectPath)),
-    [projectTerminals],
-  );
-  const chatDocks = useMemo(
-    () => projectTerminals.filter((dock) => isFreeChatCwd(dock.projectPath)),
-    [projectTerminals],
-  );
-  // Each chat dock renders once, into a host node the chat view adopts while
-  // it is open, so leaving the chat keeps its shells alive.
-  const chatDockHosts = useRef(new Map<string, HTMLDivElement>());
-  const chatDockHost = useCallback((projectPath: string) => {
-    const key = pathKey(projectPath);
-    let host = chatDockHosts.current.get(key);
-    if (!host) {
-      host = document.createElement("div");
-      host.className = "h-full min-h-0 min-w-0";
-      chatDockHosts.current.set(key, host);
-    }
-    return host;
-  }, []);
-  const paintChatDockSize = useCallback(
-    (size: number) => {
-      const slot = chatDockHost(viewDockRef.current.path).parentElement;
-      if (slot) slot.style.height = `${size}px`;
-    },
-    [chatDockHost],
-  );
-  // The status bar's Terminal button in an Irgat or chat, acting on its dock.
-  const viewTerminalFooterProps = dockTerminalAllowed
-    ? {
-        onNewTerminal,
-        onShowTerminal: onShowProjectTerminal,
-        projectTerminalActive:
-          !!currentProjectDock && currentProjectDock.pane.files.length > 0,
-      }
-    : {};
-  const workspaceDockShown =
-    dockVisible && currentViewDock.kind !== "chat" && !!currentProjectDock;
-  useLayoutEffect(() => {
-    if (dockDragSize.current != null) return;
-    const el = dockGridRef.current;
-    if (!el) return;
-    applyDockGridStyle(
-      el,
-      workspaceDockShown && currentProjectDock ? currentProjectDock.side : null,
-      currentProjectDock?.size ?? 0,
-    );
-  }, [currentProjectDock, workspaceDockShown]);
+  const {
+    dockGridRef,
+    paintDockSize,
+    commitDockSize,
+    workspaceDocks,
+    chatDocks,
+    chatDockHost,
+    paintChatDockSize,
+    viewTerminalFooterProps,
+  } = useDockLayout({
+    projectTerminals,
+    projectTerminalsRef,
+    currentViewDock,
+    viewDockRef,
+    currentProjectDock,
+    dockVisible,
+    dockTerminalAllowed,
+    onProjectTerminalSize,
+    onNewTerminal,
+    onShowProjectTerminal,
+  });
 
   const lastRemoteSnapshot = useRef(new Map<string, HostSession>());
   const onRemoteSnapshot = useCallback(
@@ -5707,262 +4943,52 @@ function Workspace({
     onNewTerminal: onNewTerminalInSession,
   };
 
-  // Renames, mascot picks and new projects show up on the rail.
-  const irgatViewIrgat = irgatViewId ? irgatForSession(irgatViewId) : undefined;
-  const reviewIrgat =
-    irgatViewIrgat ??
-    (active && !activeFile ? irgatForSession(active.id) : undefined);
-  const activeReviewScope = reviewIrgat
-    ? irgatReviewScope(reviewIrgat.id)
-    : sidebarCwd && sidebarCwd !== "~"
-      ? projectReviewScope(sidebarCwd)
-      : null;
-  useEffect(() => {
-    setActiveReviewScope(activeReviewScope);
-  }, [activeReviewScope]);
-  const selectedIrgatActivity = resolveIrgatActivity(
-    irgatActivity,
-    irgatViewSession,
-  );
-  const irgatSidebarOpen = irgatOverviewOpen || !!selectedIrgatActivity;
-  const irgatViewBlocks = irgatViewSession?.blocks;
-  const irgatViewBusy = !!irgatViewSession?.busy;
-  const irgatEditedPaths = useMemo(
-    () =>
-      irgatViewBlocks && !irgatViewBusy
-        ? sessionEditPaths(irgatViewBlocks)
-        : undefined,
-    [irgatViewBlocks, irgatViewBusy],
-  );
-  // The session's changes, on the overview's tab instead of under a message.
-  const irgatChangeTotals = useSessionChangeTotals(
-    irgatViewSession?.id ?? "",
-    irgatViewCwd,
-    {
-      enabled: !irgatViewSession?.worktreeRemoved,
-      busy: irgatViewBusy,
-      editedPaths: irgatEditedPaths,
-    },
-  );
-  const irgatLaunchesRef = useRef<IrgatSpawnedSession[]>([]);
-  const { irgatLaunches, irgatLaunchedSessions } = useIrgatLaunchCards(
+  const {
     irgatViewIrgat,
-    irgatViewSession,
-    sessions,
+    activeReviewScope,
+    selectedIrgatActivity,
+    irgatSidebarOpen,
     irgatLaunchesRef,
-  );
-  const irgatDocuments = useMemo(
-    () => (irgatViewBlocks ? artifactCards(irgatViewBlocks) : []),
-    [irgatViewBlocks],
-  );
-  // Another sidebar opened over it hides the overview until that one closes.
-  const irgatOverviewShown = irgatOverviewOpen && !selectedIrgatActivity;
-  const irgatActivityPanel =
-    irgatViewIrgat && irgatViewSession && selectedIrgatActivity ? (
-      <IrgatActivityPanel
-        key={`${irgatViewIrgat.id}:${selectedIrgatActivity.turnId}`}
-        agent={irgatLook(irgatViewIrgat)}
-        blocks={selectedIrgatActivity.blocks}
-        live={selectedIrgatActivity.live}
-        cwd={sessionWorkCwd(irgatViewSession)}
-        onClose={() => setIrgatActivity(null)}
-        onApproval={
-          irgatViewSession.worktreeRemoved
-            ? undefined
-            : (requestId, decision) =>
-                onApproval(irgatViewSession.id, requestId, decision)
-        }
-        onOpenFile={onOpenFile}
-        onOpenDiff={onOpenDiff}
-        windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
-      />
-    ) : null;
-  // The view's chat with the chats opened beside it. Every Irgat chat and the
-  // Chat page's chat render through this, with or without side panes, so
-  // opening the first one does not remount the chat already shown.
-  const withSidePanes = (
-    main: ReactNode,
-    mainId: string | undefined,
-    showSides: boolean,
-  ) => {
-    const shown =
-      showSides && sidePaneKey
-        ? shownSidePanes(sidePanes[sidePaneKey], mainId, (id) =>
-            sessions.some((session) => session.id === id),
-          )
-        : undefined;
-    const key = sidePaneKey;
-    return (
-      <SidePaneRow
-        main={main}
-        layout={shown ?? NO_SIDE_PANES}
-        panes={(shown?.ids ?? []).flatMap((id) => {
-          const session = sessions.find((entry) => entry.id === id);
-          if (!session) return [];
-          const focused = sidePaneFocusId === id && !projectTerminalFocused;
-          return [
-            {
-              id,
-              node: (
-                <SessionPane
-                  {...sessionPaneProps}
-                  key={id}
-                  session={session}
-                  visible
-                  focused={focused}
-                  inSplit
-                  addToChatTarget={false}
-                  composerFocused={focused && composerFocused}
-                  composerFocusToken={composerFocusToken}
-                  onFocus={() => setSidePaneFocusId(id)}
-                  onClose={onCloseSidePane}
-                  // Handing off or a second opinion belongs in its own tab.
-                  onSecondOpinion={undefined}
-                  onHandoff={undefined}
-                />
-              ),
-            },
-          ];
-        })}
-        onResize={(layout) =>
-          key && setSidePanes((map) => ({ ...map, [key]: layout }))
-        }
-        onFocusMain={() => setSidePaneFocusId(null)}
-        onFocusPane={(id) => {
-          setSidePaneFocusId(id);
-          setProjectTerminalFocused(false);
-        }}
-      />
-    );
-  };
-  const irgatShownSessionPane = shownIrgatSessionId
-    ? sessions.find((session) => session.id === shownIrgatSessionId)
-    : undefined;
-  const irgatShownSessionActive =
-    !!irgatShownSessionPane && irgatShownSessionFocused;
-  const irgatShownSessionView = irgatShownSessionPane
-    ? {
-        sessionId: irgatShownSessionPane.id,
-        title: sessionDisplayTitle(
-          irgatShownSessionPane.title,
-          irgatShownSessionPane.harness,
-        ),
-        pane: (
-          <SessionPane
-            {...sessionPaneProps}
-            session={irgatShownSessionPane}
-            // The Irgat view covers the workspace, so a review opens
-            // beside the chat rather than in a hidden tab.
-            onOpenDiff={onOpenIrgatDiff}
-            // The Irgat runs this session; handing it off or asking for a
-            // second opinion belongs in its own tab.
-            onSecondOpinion={undefined}
-            onHandoff={undefined}
-            visible={irgatCovers}
-            focused={irgatShownSessionActive && !projectTerminalFocused}
-            inSplit={false}
-            addToChatTarget={false}
-            composerFocused={
-              irgatShownSessionActive &&
-              composerFocused &&
-              !projectTerminalFocused
-            }
-            composerFocusToken={composerFocusToken}
-          />
-        ),
-      }
-    : undefined;
-  artifactIrgatRef.current =
-    irgatViewIrgat && irgatViewSession
-      ? {
-          scope: irgatArtifactScope(irgatViewIrgat.id),
-          sessionIds: new Set([
-            irgatViewSession.id,
-            ...irgatLaunches.map((launch) => launch.sessionId),
-          ]),
-        }
-      : null;
-  const irgatOverviewPanel =
-    irgatViewIrgat && irgatViewSession ? (
-      <IrgatOverview
-        key={irgatViewIrgat.id}
-        open={irgatOverviewShown}
-        irgatId={irgatViewIrgat.id}
-        cwd={irgatViewSession.cwd}
-        agent={irgatLook(irgatViewIrgat)}
-        state={irgatState(irgatViewSession)}
-        launches={irgatLaunches}
-        sessions={sessions}
-        history={history}
-        documents={irgatDocuments}
-        changes={{
-          sessionId: irgatViewSession.id,
-          cwd: irgatViewCwd,
-          totals: irgatChangeTotals,
-          request: irgatChangesRequest,
-          textHarness: irgatViewSession.harness,
-          projects: irgatViewIrgat.projects,
-        }}
-        settings={{
-          cwd: irgatViewSession.cwd,
-          harness: irgatViewSession.harness,
-          model: irgatViewSession.model,
-          modelSettings: irgatViewSession.modelSettings,
-          runtimeMode: irgatViewSession.runtimeMode,
-          busy: !!irgatViewSession.busy,
-          onModelChange: (harness, model) =>
-            onModelChange(irgatViewSession.id, harness, model),
-          onModelSettingsChange: (settings) =>
-            onModelSettingsChange(irgatViewSession.id, settings),
-          onRuntimeModeChange: (mode) =>
-            onRuntimeModeChange(irgatViewSession.id, mode),
-          onReset: () => onResetIrgat(irgatViewSession.id),
-        }}
-        tab={irgatOverviewTab}
-        onTabChange={setIrgatOverviewTab}
-        onOpenSession={(sessionId) =>
-          showIrgatLaunchedSession(irgatViewSession.id, sessionId)
-        }
-        sessionActions={{
-          unseenIds: unseenFinishedIds,
-          interruptedIds: interruptedSessionIds,
-          onRename: (sessionId, title) =>
-            void onRenameHistorySession(sessionId, title),
-          onArchive: (sessionId, archived) =>
-            void onArchiveHistorySession(sessionId, archived),
-          onDelete: (sessionId) => void onDeleteHistorySession(sessionId),
-        }}
-        shownSession={irgatShownSessionView}
-        // Back lands on every session it started.
-        onBackFromSession={() => {
-          setIrgatShownSession(null);
-          setIrgatShownSessionFocused(false);
-        }}
-        onOpenSessionInWorkspace={onOpenIrgatLaunchedSession}
-        onRetryAgent={onRetryAgent}
-        onOpenDocument={(id) => {
-          setIrgatShownSession(null);
-          setIrgatOverviewDocument(id);
-        }}
-        shownDocumentId={irgatOverviewDocument ?? undefined}
-        onBackFromDocument={() => setIrgatOverviewDocument(null)}
-        irgatSessionId={irgatViewSession.id}
-        shownArtifactId={
-          irgatOverviewTab === "artifacts"
-            ? (irgatOverviewArtifact ?? undefined)
-            : undefined
-        }
-        onOpenArtifact={(id) => {
-          setIrgatShownSession(null);
-          setIrgatOverviewDocument(null);
-          setIrgatOverviewArtifact(id);
-        }}
-        onBackFromArtifact={() => setIrgatOverviewArtifact(null)}
-        onOpenFile={onOpenFile}
-        onClose={() => setIrgatOverviewOpen(false)}
-        windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
-      />
-    ) : null;
+    irgatLaunchedSessions,
+    irgatOverviewShown,
+    irgatActivityPanel,
+    withSidePanes,
+    irgatShownSessionActive,
+    irgatOverviewPanel,
+  } = useIrgatOverviewPanels({
+    irgatViewState,
+    sidePaneState,
+    sessions,
+    history,
+    active,
+    activeFile,
+    sidebarCwd,
+    irgatCovers,
+    irgatViewSession,
+    irgatViewCwd,
+    sessionPaneProps,
+    composerFocused,
+    composerFocusToken,
+    projectTerminalFocused,
+    setProjectTerminalFocused,
+    artifactIrgatRef,
+    unseenFinishedIds,
+    interruptedSessionIds,
+    onApproval,
+    onOpenFile,
+    onOpenDiff,
+    onOpenIrgatDiff,
+    onModelChange,
+    onModelSettingsChange,
+    onRuntimeModeChange,
+    onResetIrgat,
+    showIrgatLaunchedSession,
+    onOpenIrgatLaunchedSession,
+    onRetryAgent,
+    onRenameHistorySession,
+    onArchiveHistorySession,
+    onDeleteHistorySession,
+  });
   const {
     irgatStoredTitles,
     irgatRailState,
@@ -6026,7 +5052,7 @@ function Workspace({
       return;
     }
     onSplit("right");
-  }, [onCreateIrgatChat, onNewChat, onSplit]);
+  }, [onCreateIrgatChat, onNewChat, onSplit, sidePaneKeyRef]);
   newChatBesideRef.current = onNewChatBeside;
   const { fleetActions, sidebarIrgats } = useSidebarIrgats({
     irgatsEnabled,
