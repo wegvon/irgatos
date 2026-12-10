@@ -1,0 +1,300 @@
+textarea,
+input,
+.agent-transcript,
+.markdown-preview,
+.whats-new-md,
+.inbox-pr-diff,
+.unified-diff,
+.inbox-comment-md,
+.irgat-terminal,
+.irgat-terminal .xterm,
+.irgat-terminal .xterm-viewport {
+  user-select: text;
+}
+
+.markdown-view-actions {
+  top: 0.5rem;
+}
+
+.markdown-view-shell:has([data-file-preview-search-open])
+  > .markdown-view-actions,
+.markdown-view-shell:has(> [data-markdown-view-active] .cm-panel.cm-find)
+  > .markdown-view-actions {
+  top: calc(35px + 0.5rem);
+}
+
+.inbox-comment-md.agent-markdown p:first-child,
+.inbox-comment-md.agent-markdown li:first-child,
+.inbox-comment-md.agent-markdown blockquote:first-child {
+  margin-top: 0;
+}
+
+.inbox-comment-md.agent-markdown p:last-child,
+.inbox-comment-md.agent-markdown li:last-child,
+.inbox-comment-md.agent-markdown blockquote:last-child {
+  margin-bottom: 0;
+}
+
+.agent-markdown [data-streamdown="blockquote"] {
+  padding-left: 0;
+  padding-inline-start: 1rem;
+  border-left: 0;
+  border-inline-start: 4px solid
+    color-mix(in srgb, var(--color-content) 20%, transparent);
+}
+
+.agent-markdown [data-streamdown="ordered-list"],
+.agent-markdown [data-streamdown="unordered-list"] {
+  list-style-position: outside;
+  padding-left: 0;
+  padding-inline-start: 1.5rem;
+}
+
+.agent-markdown li > [data-streamdown="ordered-list"],
+.agent-markdown li > [data-streamdown="unordered-list"] {
+  padding-left: 0;
+  padding-inline-start: 1.5rem;
+}
+
+.inbox-comment-md.agent-markdown blockquote {
+  margin: 0.4em 0;
+  padding: 0.15em 0;
+  padding-inline-start: 0.75em;
+  border: 0;
+  border-inline-start: 2px solid
+    color-mix(in srgb, var(--color-content) 16%, transparent);
+  color: color-mix(in srgb, var(--color-content) 55%, transparent);
+}
+
+.workspace-surface[aria-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+html.is-reordering,
+html.is-reordering * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+html.is-explorer-file-dragging,
+html.is-explorer-file-dragging * {
+  cursor: grabbing !important;
+}
+
+.explorer-file-drag-preview {
+  position: fixed !important;
+  inset: 0 auto auto 0 !important;
+  z-index: 2147483647;
+  display: flex !important;
+  width: max-content !important;
+  max-width: min(280px, calc(100vw - 16px));
+  height: 26px !important;
+  align-items: center;
+  gap: 6px;
+  margin: 0 !important;
+  padding: 0 9px 0 7px !important;
+  overflow: hidden;
+  pointer-events: none !important;
+  border: 1px solid color-mix(in srgb, var(--color-content) 12%, transparent);
+  border-radius: 5px;
+  background: color-mix(
+    in srgb,
+    var(--color-background-base) 96%,
+    var(--color-content) 4%
+  ) !important;
+  box-shadow:
+    0 4px 12px rgb(0 0 0 / 18%),
+    0 1px 2px rgb(0 0 0 / 20%);
+  color: var(--color-content) !important;
+  font-size: 12px !important;
+  line-height: 1 !important;
+  white-space: nowrap;
+  opacity: 0.94 !important;
+  will-change: transform;
+  contain: paint;
+}
+
+.explorer-file-drag-preview > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+html.theme-light .explorer-file-drag-preview {
+  background: var(--color-background-base) !important;
+  opacity: 1 !important;
+}
+
+html.is-resizing,
+html.is-resizing * {
+  cursor: col-resize !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+.composer-toolbar {
+  container: composer-toolbar / inline-size;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+@container composer-toolbar (width < 220px) {
+  [data-access-picker-trigger] > span,
+  [data-access-picker-trigger] > svg:last-child {
+    display: none;
+  }
+}
+
+html.theme-light [data-composer-box],
+html.theme-light .agent-chat-composer {
+  background: var(--color-background-base);
+  box-shadow:
+    0 6px 24px color-mix(in srgb, var(--color-content) 9%, transparent),
+    0 2px 6px color-mix(in srgb, var(--color-content) 6%, transparent);
+}
+
+/* Solid primary actions share the composer submit treatment. */
+.primary-action:not(:disabled) {
+  background: white;
+  color: black;
+}
+
+.primary-action:not(:disabled):hover {
+  background: color-mix(in srgb, white 90%, transparent);
+}
+
+.primary-action:disabled {
+  background: color-mix(in srgb, white 30%, transparent);
+  color: color-mix(in srgb, black 40%, transparent);
+}
+
+html.theme-light .primary-action:not(:disabled) {
+  background: var(--color-content);
+  color: var(--color-background-base);
+}
+
+html.theme-light .primary-action:not(:disabled):hover {
+  background: color-mix(in srgb, var(--color-content) 90%, transparent);
+}
+
+html.theme-light .primary-action:disabled {
+  background: color-mix(in srgb, var(--color-content) 25%, transparent);
+  color: color-mix(in srgb, var(--color-background-base) 75%, transparent);
+}
+
+html.has-user-accent .primary-action:not(:disabled) {
+  background: var(--user-accent-color);
+  color: var(--user-accent-foreground);
+}
+
+html.has-user-accent .primary-action:not(:disabled):hover {
+  background: color-mix(
+    in srgb,
+    var(--user-accent-color) 88%,
+    var(--color-content)
+  );
+}
+
+html.has-user-accent .primary-action:disabled {
+  background: color-mix(in srgb, var(--user-accent-color) 28%, transparent);
+  color: color-mix(in srgb, var(--color-content) 35%, transparent);
+}
+
+.composer-field {
+  color: transparent;
+  caret-color: var(--color-content);
+  -webkit-text-fill-color: transparent;
+}
+
+/* Keep selected text hidden so the styled highlight layer still shows through,
+   rather than the raw `/command` and `@path` text. */
+.composer-field::selection {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background: color-mix(
+    in srgb,
+    var(--user-accent-color, var(--color-accent)) 30%,
+    transparent
+  );
+}
+
+.composer-field::placeholder {
+  color: color-mix(in srgb, var(--color-content) 40%, transparent);
+  -webkit-text-fill-color: color-mix(
+    in srgb,
+    var(--color-content) 40%,
+    transparent
+  );
+}
+
+.markdown-source-heading {
+  color: var(--color-markdown-heading);
+}
+
+.markdown-source-field {
+  color: transparent;
+  caret-color: var(--color-content);
+  -webkit-text-fill-color: transparent;
+}
+
+.markdown-source-field::placeholder {
+  color: color-mix(in srgb, var(--color-content) 35%, transparent);
+  -webkit-text-fill-color: color-mix(
+    in srgb,
+    var(--color-content) 35%,
+    transparent
+  );
+}
+
+.composer-toolbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+[data-tauri-drag-region] button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+[data-tauri-drag-region="false"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Window drag regions use a grab cursor; keep title-bar controls on the arrow. */
+header[data-tauri-drag-region] [data-tauri-drag-region="false"],
+header[data-tauri-drag-region] [data-tauri-drag-region="false"] *,
+header[data-tauri-drag-region] button {
+  cursor: default !important;
+}
+
+.material-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.sidebar-opacity-slider {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-content) 15%, transparent);
+  outline: none;
+}
+
+.sidebar-opacity-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--color-content);
+  cursor: pointer;
+}
+

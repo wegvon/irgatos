@@ -1,0 +1,632 @@
+/* Keep the original glass tint in dark mode. Light popovers use an opaque
+   surface so underlying content cannot show through. */
+.popover-backdrop {
+  background: color-mix(in srgb, var(--color-content) 2%, transparent);
+}
+
+html.theme-light .popover-backdrop {
+  background: var(--color-background-base);
+}
+
+/* Animate content only; its sibling glass stays still. Finish at `none` and
+   do not retain the animation's transform/opacity compositing state with a
+   forwards fill. Hover repaints should happen in the ordinary resting state. */
+@keyframes popover-open {
+  from {
+    opacity: 0;
+    transform: translate(var(--popover-shift, 0), var(--popover-lift, 0))
+      scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.popover-open {
+  animation: popover-open 170ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.popover-open[data-popover-side="bottom"] {
+  --popover-lift: -8px;
+}
+
+.popover-open[data-popover-side="top"] {
+  --popover-lift: 8px;
+}
+
+.popover-open[data-popover-side="right"] {
+  --popover-shift: -8px;
+}
+
+.popover-open[data-popover-side="left"] {
+  --popover-shift: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-open {
+    animation: none;
+  }
+}
+
+/* /btw: a sheet that morphs out of the composer box over the transcript
+   (the clip is animated from BtwSheet). Its surface is the popover glass:
+   the same tint, blur, border, and shadow. */
+/* The session composer steps aside while the glass sheet's own composer
+   sits over it, so the two never show through each other. BtwSheet fades it
+   in step with the morph; this is its resting state under an open sheet. */
+[data-session-composer][inert] {
+  opacity: 0;
+}
+
+/* Held on the first frame until the freshly mounted sheet has painted. */
+.btw-overlay[data-morph="pending"] .btw-sheet-body,
+.btw-overlay[data-morph="pending"] .btw-burst,
+.btw-overlay[data-morph="pending"] .btw-burst * {
+  animation-play-state: paused;
+}
+
+/* The composer's outline, carried between the session composer's box and
+   the side composer's box while their contents cross-fade inside it. */
+.btw-morph-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--color-content) 12%, transparent);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: color-mix(in srgb, var(--color-content) 3%, transparent);
+}
+
+html.theme-light .btw-morph-frame {
+  background: var(--color-background-base);
+  box-shadow:
+    0 6px 24px color-mix(in srgb, var(--color-content) 9%, transparent),
+    0 2px 6px color-mix(in srgb, var(--color-content) 6%, transparent);
+}
+
+/*
+ * Opening a side question: question marks drift up out of the composer into
+ * the panel, wobbling as they rise, while the composer box glows and a sheen
+ * crosses it. The /operator sparkles' cousin, in the accent color.
+ */
+.btw-burst {
+  --burst-color: color-mix(
+    in srgb,
+    var(--user-accent-color, var(--color-accent)) 70%,
+    white
+  );
+  --burst-glow: color-mix(
+    in srgb,
+    var(--user-accent-color, var(--color-accent)) 75%,
+    transparent
+  );
+  position: absolute;
+  pointer-events: none;
+  border-radius: var(--radius-lg, 0.5rem);
+  animation: btw-burst-halo 1100ms 60ms ease-out both;
+}
+
+html.theme-light .btw-burst {
+  --burst-color: var(--user-accent-color, var(--color-accent));
+  --burst-glow: color-mix(
+    in srgb,
+    var(--user-accent-color, var(--color-accent)) 45%,
+    transparent
+  );
+}
+
+.btw-burst-sheen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.btw-burst-sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    color-mix(in srgb, var(--burst-color) 30%, transparent) 50%,
+    transparent 70%
+  );
+  transform: translateX(-120%);
+  animation: btw-burst-sheen 900ms 140ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.btw-burst-mark {
+  position: absolute;
+  bottom: 45%;
+  left: var(--x);
+  width: 0;
+  height: 0;
+  animation: btw-mark-rise var(--duration) var(--delay)
+    cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
+.btw-burst-glyph {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--size) / -2);
+  width: var(--size);
+  color: var(--burst-color);
+  font-size: var(--size);
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  text-shadow: 0 0 6px var(--burst-glow);
+  transform-origin: 50% 80%;
+  animation: btw-mark-wobble var(--duration) var(--delay) ease-in-out both;
+}
+
+.btw-burst-ember {
+  left: calc(var(--size) / -2);
+  height: var(--size);
+  border-radius: 9999px;
+  background: radial-gradient(circle, white, var(--burst-color) 70%);
+  box-shadow: 0 0 6px var(--burst-glow);
+}
+
+@keyframes btw-mark-rise {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(var(--drift), calc(var(--rise) * -1));
+  }
+}
+
+@keyframes btw-mark-wobble {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) rotate(0deg);
+  }
+  15% {
+    opacity: 1;
+    transform: scale(1.15) rotate(var(--tilt));
+  }
+  45% {
+    transform: scale(0.9) rotate(calc(var(--tilt) * -0.6));
+  }
+  70% {
+    opacity: 0.9;
+    transform: scale(1) rotate(calc(var(--tilt) * 0.4));
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.6) rotate(0deg);
+  }
+}
+
+@keyframes btw-burst-halo {
+  0% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+  30% {
+    box-shadow:
+      0 0 0 1px var(--burst-glow),
+      0 0 28px 4px color-mix(in srgb, var(--burst-glow) 45%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+}
+
+@keyframes btw-burst-sheen {
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btw-burst {
+    display: none;
+  }
+}
+
+.btw-sheet {
+  top: clamp(2.5rem, 18%, 12rem);
+}
+
+/* Match the composer box it morphs out of. */
+.btw-sheet-glass {
+  border: 1px solid color-mix(in srgb, var(--color-content) 10%, transparent);
+  border-bottom: 0;
+  border-radius: var(--radius-lg, 0.5rem) var(--radius-lg, 0.5rem) 0 0;
+  box-shadow:
+    0 20px 25px -5px rgb(0 0 0 / 0.1),
+    0 8px 10px -6px rgb(0 0 0 / 0.1);
+}
+
+/* Tabs and messages arrive once the panel has mostly opened; the composer
+   is where the morph starts, so it stays put. */
+.btw-sheet-body {
+  animation: btw-body-in 240ms 100ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.btw-overlay[data-state="closed"] {
+  pointer-events: none;
+}
+
+/* On close the side composer gives way to the session composer beneath
+   right away, while the panel is still folding down. */
+.btw-overlay[data-state="closed"] .btw-sheet-body,
+.btw-overlay[data-state="closed"] .btw-sheet-composer {
+  animation: btw-fade-out 120ms ease-in both;
+}
+
+@keyframes btw-body-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes btw-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btw-sheet-body,
+  .btw-overlay[data-state="closed"] .btw-sheet-body,
+  .btw-overlay[data-state="closed"] .btw-sheet-composer {
+    animation: none;
+  }
+}
+
+.btw-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, #f87171 24%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, #f87171 7%, transparent);
+}
+
+/* The selected project mascot turns banked resets into a tiny status scene. */
+.reset-mascot-scene {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.reset-mascot-glow {
+  position: absolute;
+  inset: 14px 8px 3px;
+  z-index: -1;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.14;
+  filter: blur(12px);
+}
+
+.reset-mascot-sprite {
+  width: 56px;
+  height: 56px;
+  overflow: visible;
+  filter: drop-shadow(0 5px 6px rgb(0 0 0 / 0.18));
+  transform-origin: 50% 100%;
+}
+
+.reset-mascot-scene[data-reset-mascot-mood="happy"] .reset-mascot-sprite {
+  animation: reset-mascot-happy-in 720ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.reset-mascot-spark {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  transform: rotate(45deg);
+  animation: reset-mascot-spark-in 620ms 260ms cubic-bezier(0.16, 1, 0.3, 1)
+    both;
+}
+
+.reset-mascot-spark-a {
+  top: 8px;
+  right: 7px;
+}
+
+.reset-mascot-spark-b {
+  top: 19px;
+  left: 3px;
+  width: 3px;
+  height: 3px;
+  animation-delay: 360ms;
+}
+
+@keyframes reset-mascot-happy-in {
+  0% {
+    opacity: 0;
+    transform: translateY(9px) scale(0.82);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-10px) rotate(-3deg) scaleY(1.05);
+  }
+  68% {
+    transform: translateY(0) scaleX(1.08) scaleY(0.92);
+  }
+  84% {
+    transform: translateY(-4px) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes reset-mascot-spark-in {
+  from {
+    opacity: 0;
+    transform: rotate(45deg) scale(0);
+  }
+  to {
+    opacity: 0.7;
+    transform: rotate(45deg) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reset-mascot-sprite,
+  .reset-mascot-spark {
+    animation: none !important;
+  }
+}
+
+/* Centered modals: lift the content inside the stationary glass frame. */
+@keyframes modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.modal-backdrop {
+  animation: modal-backdrop-in 160ms ease-out both;
+}
+
+.modal-panel {
+  animation: modal-panel-in 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .modal-panel {
+    animation: none;
+  }
+}
+
+/* Status-bar mark for a running terminal: three orange bars that light
+   one after another. */
+.terminal-live {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.terminal-live-bar {
+  display: block;
+  width: 4px;
+  height: 8px;
+  border-radius: 0;
+  background: #e39b4a;
+  opacity: 0.4;
+}
+
+.terminal-live-bar:nth-child(1) {
+  animation: terminal-live-bar-1 3.2s linear infinite;
+}
+
+.terminal-live-bar:nth-child(2) {
+  animation: terminal-live-bar-2 3.2s linear infinite;
+}
+
+.terminal-live-bar:nth-child(3) {
+  animation: terminal-live-bar-3 3.2s linear infinite;
+}
+
+@keyframes terminal-live-bar-1 {
+  0%,
+  24.99%,
+  100% {
+    opacity: 0.4;
+  }
+  25%,
+  99.99% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes terminal-live-bar-2 {
+  0%,
+  49.99%,
+  100% {
+    opacity: 0.4;
+  }
+  50%,
+  99.99% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes terminal-live-bar-3 {
+  0%,
+  74.99%,
+  100% {
+    opacity: 0.4;
+  }
+  75%,
+  99.99% {
+    opacity: 0.85;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-live-bar {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* Graph node cutouts so lane strokes do not show through the circles. */
+.git-history-item svg {
+  display: block;
+  overflow: visible;
+}
+.git-history-item svg circle {
+  stroke: var(--color-background-base);
+}
+.git-history-item:hover svg circle:first-of-type {
+  stroke: transparent;
+}
+.git-history-item:hover svg circle:nth-of-type(2) {
+  stroke: color-mix(
+    in srgb,
+    var(--color-content) 5%,
+    var(--color-background-base)
+  );
+}
+.git-history-item.is-selected svg circle:nth-of-type(2) {
+  stroke: color-mix(
+    in srgb,
+    var(--color-content) 10%,
+    var(--color-background-base)
+  );
+}
+.git-history-item.is-head svg circle:last-child {
+  fill: var(--color-background-base);
+}
+.git-history-item.is-head:hover svg circle:last-child {
+  fill: color-mix(
+    in srgb,
+    var(--color-content) 5%,
+    var(--color-background-base)
+  );
+}
+.git-history-item.is-head.is-selected svg circle:last-child {
+  fill: color-mix(
+    in srgb,
+    var(--color-content) 10%,
+    var(--color-background-base)
+  );
+}
+
+/* Agent status card above a coding chat's composer (AgentRunCard). */
+.agent-run-star--running svg {
+  animation: agent-run-star-spin 2.4s linear infinite;
+}
+.agent-run-star--waiting svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--color-accent) 70%, transparent));
+}
+@keyframes agent-run-star-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.agent-run-progress-fill {
+  width: 100%;
+  background: color-mix(in srgb, var(--color-accent) 45%, var(--color-content) 12%);
+  transition: background-color 300ms var(--motion-ease-out);
+}
+.agent-run-progress[data-state="running"] .agent-run-progress-fill {
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-accent) 35%,
+    color-mix(in srgb, var(--color-accent) 40%, white) 55%,
+    var(--color-accent) 70%,
+    transparent
+  );
+  animation: agent-run-glide 1.6s var(--motion-ease-out) infinite;
+}
+.agent-run-progress[data-state="waiting_approval"] .agent-run-progress-fill {
+  background: var(--color-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+.agent-run-progress[data-state="done"] .agent-run-progress-fill {
+  background: color-mix(in srgb, var(--color-diff-add) 70%, var(--color-content) 10%);
+}
+.agent-run-progress[data-state="failed"] .agent-run-progress-fill {
+  background: rgb(239 68 68 / 0.85);
+}
+.agent-run-progress[data-state="paused"] .agent-run-progress-fill,
+.agent-run-progress[data-state="stopped"] .agent-run-progress-fill {
+  background: color-mix(in srgb, var(--color-content) 22%, transparent);
+}
+@keyframes agent-run-glide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(270%);
+  }
+}
+.agent-run-log-list {
+  transition: transform 320ms var(--motion-ease-out);
+}
+.agent-run-row-enter {
+  animation: agent-run-row-in 320ms var(--motion-ease-out);
+}
+@keyframes agent-run-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-run-star--running svg,
+  .agent-run-progress[data-state="running"] .agent-run-progress-fill,
+  .agent-run-row-enter {
+    animation: none;
+  }
+  .agent-run-log-list {
+    transition: none;
+  }
+}

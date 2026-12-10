@@ -1,0 +1,484 @@
+.agent-markdown [data-streamdown="code-block"],
+.agent-markdown [data-streamdown="table-wrapper"] {
+  gap: 0;
+  padding: 0;
+  border-color: color-mix(in srgb, var(--color-content) 10%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-content) 6%, transparent);
+}
+
+.agent-markdown [data-streamdown="code-block"] {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.agent-markdown [data-streamdown="table-wrapper"] {
+  overflow: hidden;
+}
+
+.agent-markdown .markdown-code-shell {
+  position: relative;
+  margin-block: 16px;
+  min-width: 0;
+  max-width: 100%;
+  unicode-bidi: isolate;
+}
+
+.agent-markdown a[dir],
+.agent-markdown code[dir] {
+  unicode-bidi: isolate;
+}
+
+.agent-markdown .markdown-code-shell [data-streamdown="code-block"] {
+  margin-block: 0;
+}
+
+.agent-markdown .markdown-code-copy {
+  appearance: none;
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  right: 8px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: color-mix(in srgb, var(--color-content) 45%, transparent);
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+.agent-markdown .markdown-code-copy:hover {
+  background: color-mix(in srgb, var(--color-content) 10%, transparent);
+  color: var(--color-content);
+}
+
+.agent-markdown .markdown-code-copy:focus-visible {
+  background: color-mix(in srgb, var(--color-content) 10%, transparent);
+  color: var(--color-content);
+}
+
+.agent-markdown .markdown-code-copy svg {
+  width: 15px;
+  height: 15px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.agent-markdown .markdown-code-copy-pages,
+.agent-markdown .markdown-code-copy-check {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.agent-markdown .markdown-code-copy-pages {
+  transition:
+    opacity 120ms ease 100ms,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-markdown .markdown-code-copy-check {
+  opacity: 0;
+  stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  transform: scale(0.65) rotate(-12deg);
+  transition:
+    opacity 80ms ease 180ms,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke-dashoffset 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-markdown .markdown-code-copy.is-copied .markdown-code-copy-pages {
+  opacity: 0;
+  transform: scale(0.55) rotate(12deg);
+  transition:
+    opacity 120ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-markdown .markdown-code-copy.is-copied .markdown-code-copy-check {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transform: scale(1) rotate(0);
+  transition:
+    opacity 80ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke-dashoffset 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-markdown .markdown-code-icon {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  height: 16px;
+}
+
+.agent-markdown .markdown-code-path {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 34px;
+  right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-content) 65%, transparent);
+  pointer-events: none;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-copy)
+  .markdown-code-path {
+  right: 42px;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-artifact)
+  .markdown-code-path {
+  right: 70px;
+}
+
+.agent-markdown .markdown-code-artifact {
+  appearance: none;
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  right: 36px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-content) 45%, transparent);
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.agent-markdown .markdown-code-artifact:hover,
+.agent-markdown .markdown-code-artifact:focus-visible {
+  background: color-mix(in srgb, var(--color-content) 10%, transparent);
+  color: var(--color-content);
+}
+
+.agent-markdown .markdown-code-artifact-solo {
+  right: 8px;
+  background: color-mix(in srgb, var(--color-background-base) 70%, transparent);
+}
+
+.agent-markdown .mermaid-shell:not(:hover) .markdown-code-artifact-solo:not(:focus-visible) {
+  opacity: 0;
+}
+
+.agent-markdown .markdown-code-path-link {
+  pointer-events: auto;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-markdown .markdown-code-path-link:hover {
+  color: var(--link-color);
+  text-decoration: underline;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-path)
+  [data-streamdown="code-block-header"]
+  > span {
+  visibility: hidden;
+}
+
+.agent-markdown .markdown-code-fallback-label {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 34px;
+  right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: lowercase;
+  color: color-mix(in srgb, var(--color-content) 65%, transparent);
+  pointer-events: none;
+}
+
+/* highlightLanguageFor swaps text/plaintext/txt/untagged fences to the "js"
+   grammar so Shiki still colors them, but Streamdown's own header reuses
+   that same value as its visible label. Hide the vendor label here and show
+   the real fence language via .markdown-code-fallback-label instead. */
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-fallback-label)
+  [data-streamdown="code-block-header"]
+  > span {
+  visibility: hidden;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-fallback-label:empty)
+  [data-streamdown="code-block-header"] {
+  display: none;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-fallback-label:empty)
+  [data-streamdown="code-block-header"]
+  + [data-streamdown="code-block-body"] {
+  border-top: 0;
+}
+
+.agent-markdown [data-streamdown="heading-1"] {
+  font-size: 22px;
+}
+
+.agent-markdown [data-streamdown="heading-2"] {
+  font-size: 18px;
+}
+
+.whats-new-md.agent-markdown [data-streamdown="heading-3"] {
+  margin-top: 1.15rem;
+  margin-bottom: 0.35rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--color-content) 55%, transparent);
+}
+
+.whats-new-md.agent-markdown [data-streamdown="heading-3"]:first-child {
+  margin-top: 0;
+}
+
+.whats-new-md.agent-markdown ul {
+  margin-top: 0.15rem;
+}
+
+.agent-markdown [data-streamdown="code-block-header"] {
+  height: auto;
+  min-height: 36px;
+  padding: 8px 10px;
+  color: color-mix(in srgb, var(--color-content) 65%, transparent);
+}
+
+.agent-markdown [data-streamdown="code-block-header"] > span {
+  margin-left: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.agent-markdown .markdown-code-shell [data-streamdown="code-block-header"] {
+  padding-left: 34px;
+}
+
+.agent-markdown [data-streamdown="code-block-header"]:has(span:empty) {
+  display: none;
+}
+
+.agent-markdown
+  .markdown-code-shell:has(.markdown-code-copy)
+  [data-streamdown="code-block-header"]:has(span:empty) {
+  display: flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-markdown .markdown-code-copy-pages,
+  .agent-markdown .markdown-code-copy-check {
+    transition: none;
+  }
+}
+
+.agent-markdown [data-streamdown="code-block-body"] {
+  padding: 10px 8px 10px 0;
+  border: 0;
+  border-top: 1px solid
+    color-mix(in srgb, var(--color-content) 10%, transparent);
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.agent-markdown
+  [data-streamdown="code-block-header"]:has(span:empty)
+  + [data-streamdown="code-block-body"] {
+  border-top: 0;
+}
+
+.agent-markdown [data-streamdown="code-block-body"] pre {
+  margin: 0;
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+}
+
+.agent-markdown [data-streamdown="code-block-body"] code > span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+}
+
+.agent-markdown [data-streamdown="code-block-body"] code > span::before {
+  width: 24px;
+  margin-right: 8px;
+  color: color-mix(in srgb, var(--color-content) 35%, transparent);
+  font-size: 10px;
+}
+
+.markdown-code-numbered-line::before {
+  content: counter(line);
+  counter-increment: line;
+  display: inline-block;
+  text-align: right;
+  user-select: none;
+}
+
+.markdown-code-token {
+  color: var(--sdm-c, inherit);
+  background-color: var(--sdm-tbg, transparent);
+}
+
+html:not(.theme-light) .markdown-code-token {
+  color: var(--shiki-dark, var(--sdm-c, inherit));
+  background-color: var(--shiki-dark-bg, var(--sdm-tbg, transparent));
+}
+
+.agent-markdown [data-streamdown="table-wrapper"] > div {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-markdown [data-streamdown="table"] > :not(:last-child),
+.agent-markdown [data-streamdown="table-body"] > :not(:last-child) {
+  border-color: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+.agent-markdown [data-streamdown="table-header-cell"],
+.agent-markdown [data-streamdown="table-cell"] {
+  padding: 8px 10px;
+  font-size: 12px;
+  /* Keep columns readable; narrow panes use the table's existing scroller. */
+  min-width: 10rem;
+  vertical-align: top;
+}
+
+.agent-markdown [data-streamdown="horizontal-rule"] {
+  border: 0;
+  border-top: 1px solid
+    color-mix(in srgb, var(--color-content) 10%, transparent);
+}
+
+.agent-markdown p,
+.agent-markdown li {
+  color: color-mix(in srgb, var(--color-content) 78%, transparent);
+}
+
+/* AgentMarkdown passes dir="auto", so every block sits in its own
+   <div dir="..." class="agent-markdown-block"> wrapper (a real block box, not
+   Streamdown's display:contents one, so triple-click stops at the block; #496).
+   The wrapper carries no margin of its own: Streamdown's `space-y-4` on the
+   root would otherwise space every wrapper, including empty ones, and override
+   the tighter list gap below. Headings, blockquotes and rules keep their
+   spacing because their margin sits on the element itself (mt-6/mb-2, my-4,
+   my-6) and collapses through the wrapper; paragraphs and lists carry none, so
+   every "\n\n" would start a new <p> with no visible gap (#218).
+   Put the gap back on the block inside the wrapper, top side only, so a reply
+   never ends with a trailing gap. Ignore empty wrappers before the first
+   visible block, and keep lists closer to the paragraph that introduces them. */
+.agent-markdown > .agent-markdown-block {
+  margin: 0;
+}
+
+.agent-markdown > div:not(:empty) ~ div > p {
+  margin-top: 1rem;
+}
+
+/* Nested blocks do not get Streamdown's root spacing. Keep blank-line
+   paragraphs inside a quote distinct without adding space above the first. */
+.agent-markdown [data-streamdown="blockquote"] > p:not(:first-child) {
+  margin-top: 1rem;
+}
+
+.agent-markdown > div:not(:empty) ~ div > [data-streamdown="unordered-list"],
+.agent-markdown > div:not(:empty) ~ div > [data-streamdown="ordered-list"] {
+  margin-top: 0.5rem;
+}
+
+.agent-markdown p strong,
+.agent-markdown p em,
+.agent-markdown p [data-streamdown="strong"] {
+  color: var(--color-content) !important;
+  opacity: 1;
+}
+
+.agent-markdown li strong,
+.agent-markdown li em,
+.agent-markdown li [data-streamdown="strong"] {
+  color: var(--color-content) !important;
+  opacity: 1;
+}
+
+.agent-reasoning.agent-markdown p,
+.agent-reasoning.agent-markdown li {
+  color: color-mix(in srgb, var(--color-content) 48%, transparent);
+}
+
+.agent-reasoning.agent-markdown p strong,
+.agent-reasoning.agent-markdown p em,
+.agent-reasoning.agent-markdown p [data-streamdown="strong"],
+.agent-reasoning.agent-markdown li strong,
+.agent-reasoning.agent-markdown li em,
+.agent-reasoning.agent-markdown li [data-streamdown="strong"] {
+  color: color-mix(in srgb, var(--color-content) 62%, transparent) !important;
+}
+
+.agent-markdown .mermaid-block svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+.agent-markdown .inbox-media {
+  vertical-align: middle;
+}
+
+.agent-markdown .inbox-media img,
+.agent-markdown .inbox-media video {
+  vertical-align: middle;
+}
+

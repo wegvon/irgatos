@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
 }));
 import { hslToRgb } from "../../../shared/lib/colorUtils";
+import { readIndexCss } from "../../../styles/readIndexCss";
 import {
   THEME_DARK_LIGHTNESS_DEFAULT,
   THEME_PALETTE_DEFAULT,
@@ -16,7 +17,7 @@ import {
 
 // Palette values live in index.css, the boot splash in index.html and the
 // Settings swatches. These tests keep the three copies in step.
-const css = readFileSync(new URL("../../../styles/index.css", import.meta.url), "utf8");
+const css = readIndexCss();
 const html = readFileSync(new URL("../../../../index.html", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../../../styles/studio.css", import.meta.url), "utf8");
 const LIGHT_BACKGROUND = 95;

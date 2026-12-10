@@ -1,0 +1,30 @@
+/* Linux/Windows: explicit sans. macOS keeps default text rendering. */
+html:not(.is-mac),
+html:not(.is-mac) body,
+html:not(.is-mac) #root {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Hide native scrollbars app-wide while preserving scrolling on both axes.
+   Custom editor and terminal scrollbars are separate elements. */
+* {
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Tint-less transparent rather than `transparent`, which browsers interpolate
+   through black and would dim the page on the way in and out of glass. */
+html.has-native-glass:not(.theme-light),
+html.has-native-glass:not(.theme-light) body,
+html.has-native-glass:not(.theme-light) #root {
+  background: color-mix(in srgb, var(--color-background-base) 0%, transparent);
+}
+
