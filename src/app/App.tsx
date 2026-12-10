@@ -1,24 +1,13 @@
 import {
   respondSessionApproval,
   respondSessionQuestion,
-  steerSessionTurn,
 } from "../features/local-engine/model/localEngineRouting";
 import {
-  localEngineStatus,
-  setLocalEngineEnabled,
-} from "../features/local-engine/model/localEngine";
-import {
   localEngineTransport,
-  mergeLocalEngineTurn,
 } from "../features/local-engine/model/localEngineTransport";
-import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import {
   noteBrowserShown,
 } from "../features/browser/model/browserAgent";
-import {
-  enqueueIrgatSessionCompletion,
-  IrgatSessionCompletionBatches,
-} from "../features/irgats/model/irgatSessionCompletion";
 import {
   remoteAgentSessionProject,
 } from "../features/connections/model/remoteAgentSessions";
@@ -42,10 +31,23 @@ import { useGoalChangesRequest } from "./hooks/useGoalChangesRequest";
 import { useCardSessionsPublisher } from "./hooks/useCardSessionsPublisher";
 import { useSidebarListNavigation } from "./hooks/useSidebarListNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
-import { HarnessEventQueue } from "./model/harnessFlush";
-import { LocalEngineUpdateQueue } from "./model/localEngineFlush";
+import { useSessionEventQueues } from "./hooks/useSessionEventQueues";
+import { useAutomationLauncher } from "./hooks/useAutomationLauncher";
+import { useTurnTakeover } from "./hooks/useTurnTakeover";
+import { useMailChats } from "./hooks/useMailChats";
+import { useIrgatChildChats } from "./hooks/useIrgatChildChats";
+import { useOrchestrationPanels } from "./hooks/useOrchestrationPanels";
+import {
+  useIrgatIntroductions,
+  useIrgatSessionCompletions,
+  useLongIrgatTurnNudges,
+} from "./hooks/useIrgatSessionLoops";
+import {
+  useFleetNeedsYouCount,
+  useSessionStatusSets,
+} from "./hooks/useSessionStatus";
+import { useActiveProvider, useUsageSession } from "./hooks/useProviderSignIn";
 import { archiveReviewerSession } from "./model/autoReviewArchive";
-import { updateSessionState } from "./model/sessionState";
 import { workspaceChatTarget } from "./model/chatTarget";
 import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
 import { submitWithSettlement } from "./model/managedSubmission";
@@ -58,19 +60,12 @@ import {
   type ControlOutcome,
 } from "../features/orchestration/model/orchestration";
 import {
-  validateOrchestrationSettings,
-  withOrchestrationProposal,
-  type OrchestrationProposal,
-} from "../features/orchestration/model/orchestrationPlan";
-import {
   attachOrchestrationWorkers,
   consolidateOrchestrationTabs,
-  prepareOrchestrationWorkerDetails,
 } from "../features/orchestration/model/orchestrationWorkspace";
 import {
   OrchestrationActions,
   OrchestrationWorkers,
-  type OrchestrationWorkerDetail,
 } from "../features/orchestration/ui/OrchestrationActions";
 import { createPortal, flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
@@ -141,10 +136,8 @@ import {
 import { ensureGeneralBoard, GENERAL_BOARD } from "../features/kanban/model/generalBoard";
 import { liveSessionStatus } from "../features/kanban/model/cardSession";
 import {
-  countNeedsYou,
   waitsInGroupRoom,
 } from "../features/fleet/model/fleet";
-import { useDecisionDeferrals } from "../features/notifications/hooks/useDecisionDeferrals";
 import {
   deskSessionsChanged,
   registerDesk,
@@ -203,7 +196,6 @@ import {
   newTab,
   openChangesTab,
   openCommitTab,
-  newAgentTab,
   openEditorTab,
   pinEditorFile,
   openWorkspaceFile,
@@ -251,28 +243,20 @@ import {
   newTerminalCwd,
 } from "../features/terminal/model/terminalTab";
 import {
-  applyHarnessEvents,
   cancelHarnessTurn,
-  canSteerHarness,
   forgetHarnessSession,
   migrateIrgatxSession,
   isLiveHarness,
-  latestTurnNeedsHarnessLogin,
   probeHarnessAvailability,
   refreshHarnessCatalogs,
   registerBuiltinHarnesses,
   keepHarnessQuestionOpen,
-  acquireHarnessBridge,
-  discardKeptChat,
-  keptChats,
   startHarnessBridge,
   stopHarnessSession,
-  configureHarnessIdlePark,
   pickTextHarness,
   type ApprovalDecision,
   type UserQuestionReply,
 } from "../integrations/harness";
-import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
 import {
   buildDeterministicHandoff,
   buildHandoffComposerCard,
@@ -345,7 +329,6 @@ import {
   setComposerDraft,
 } from "../features/sessions/model/draftCache";
 import {
-  DEFAULT_PROVIDER_ACCOUNT_ID,
   type ProviderAccountProvider,
 } from "../features/providers/model/providerAccounts";
 import {
@@ -362,7 +345,6 @@ import {
   type LinkedWorkItem,
   type ModelTarget,
   type PlanBuildTarget,
-  type QueuedMessage,
   type RuntimeMode,
   type Session,
   type WorkspaceMode,
@@ -373,12 +355,6 @@ import {
   dequeueQueuedMessage,
   queuedMessageForSubmit,
 } from "../features/sessions/model/messageQueue";
-import {
-  sessionInterruption,
-} from "../features/sessions/model/sessionInterruption";
-import {
-  usageLimitRegistry,
-} from "../features/quotas/model/usageLimitStore";
 import { useUsageLimitSnapshot } from "../features/quotas/hooks/useUsageLimitHold";
 import {
   discardDraftSessionRecord,
@@ -398,7 +374,6 @@ import {
   TranscriptPool,
   TranscriptPoolOutlet,
 } from "../features/sessions/ui/TranscriptPool";
-import { syncDockBadge } from "../features/notifications/model/dockBadge";
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
@@ -454,11 +429,9 @@ import {
   unarchiveIrgatChildSession,
   createIrgat,
   findIrgat,
-  updateIrgat,
   hiddenFromSidebar,
   isIrgatSession,
   listIrgats,
-  markIrgatIntroduced,
   loadOpenIrgat,
   irgatForSession,
   irgatSessionIds as allIrgatSessionIds,
@@ -477,15 +450,9 @@ import { useIrgatTasks } from "./hooks/useIrgatTasks";
 import { useCodePipelineWatcher } from "./hooks/useCodePipelineWatcher";
 import { useSemanticIndexScheduler } from "./hooks/useSemanticIndexScheduler";
 import { ensureMainIrgat, mainIrgatId } from "../features/irgats/model/mainIrgat";
-import { registerMainIrgatAsk } from "../features/irgats/model/mainIrgatAsk";
 import { ensureWatchIrgat } from "../features/irgats/model/watchIrgat";
 import { useIrgatApprovalRules } from "./hooks/useIrgatApprovalRules";
-import {
-  irgatIntroductionPrompt,
-  irgatsToIntroduce,
-} from "../features/irgats/model/irgatIntroduction";
 import { useHabitWebhooks } from "./hooks/useHabitWebhooks";
-import { useHabitApprovals } from "../features/irgats/hooks/useHabitApprovals";
 import { decideHabitApproval } from "../features/irgats/model/habitApprovals";
 import {
   useIrgatGroupChat,
@@ -518,8 +485,6 @@ import { setLiveHost } from "../features/voice/live/liveHost";
 import {
   detachIrgatTabs,
   ensureIrgatSession,
-  createIrgatChildSession,
-  deleteIrgatChildSession,
 } from "../features/irgats/model/irgatWorkspace";
 import { warmNativeSkills } from "../features/skills/model/skills";
 import { nativeSkillContextForSession } from "../features/sessions/model/sessionSkills";
@@ -581,13 +546,7 @@ import { RedlineReviewBadge } from "../features/redline/ui/RedlineReviewBadge";
 import { ArtifactsList } from "../features/artifacts/ui/ArtifactsList";
 import type { IrgatChangesRequest } from "../features/irgats/ui/IrgatChangesView";
 import {
-  claimDueAutomations,
   listAutomations,
-  adoptAutomationRuns,
-  unlaunchableHeldRuns,
-  subscribeAutomations,
-  type Automation,
-  type AutomationRun,
 } from "../features/automations/model/automations";
 import { useQuickComposerLaunches } from "../features/quick-composer/hooks/useQuickComposerLaunches";
 import type { QuickLaunch } from "../features/quick-composer/model/quickComposer";
@@ -666,15 +625,11 @@ import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProj
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
 import {
-  linkMailSession,
-  setSessionMailAccess,
   syncMailAccess,
 } from "../features/mail/model/mail";
 import { syncIrgatScopes } from "../features/irgats/model/irgatScope";
 import { useMailUnread } from "../features/mail/hooks/useMailUnread";
 import type {
-  MailAskRequest,
-  MailChat,
   MailOpenTarget,
 } from "../features/mail/ui/MailView";
 import {
@@ -691,14 +646,12 @@ import type { LinkedSessionUpdate } from "../features/inbox/model/linkedSessionU
 import { markLinkedSessionUpdateSeen } from "../features/inbox/model/linkedSessionSeen";
 import { inboxTrackerDescription } from "../features/inbox/model/inboxContext";
 import {
-  loadLocalEngineMode,
   loadCollapsedProjectRailMode,
   loadFileTabMode,
   loadLiveAgentsEnabled,
   loadNotesEnabled,
   loadIrgatsEnabled,
   subscribeIrgatsEnabled,
-  loadIdleAgentLimit,
   loadSettingsSection,
   saveSettingsSection,
   subscribeLiveAgentsEnabled,
@@ -715,11 +668,7 @@ import {
   summaryFromSession,
 } from "../features/sessions/data/sessionHistory";
 import {
-  wasTurnInterrupted,
-} from "../features/sessions/model/inFlight";
-import {
   setOrchestratedCheck,
-  survivesRestart,
 } from "../features/sessions/model/keptTurns";
 import {
   isBlankSession,
@@ -739,7 +688,6 @@ import {
   isFreeChatSession,
   loadFreeChatView,
   newFreeChatSession,
-  resolveFreeChatDir,
 } from "../features/freechat/model/freeChat";
 import {
   bindResumedSessions,
@@ -752,14 +700,11 @@ import {
 import {
   type SubmitOptions,
   type Submit,
-  setsEqual,
-  providerSignInRequestKey,
   sameSettings,
   SessionPersistence,
   useInFlightSessionSync,
   submitSessionTurn,
   removeHistorySession,
-  launchAutomationRun,
   answerApproval,
   removeSessionWorktree,
   compactSessionContext,
@@ -769,8 +714,6 @@ import {
   resetIrgatChat,
   askAboutInboxItem,
   stopSessionTurn,
-  takeOverKeptSessionTurn,
-  takeOverLocalEngineTurn,
   saveSessionDraft,
   resumeSessionQueue,
   changeSessionModel,
@@ -935,28 +878,6 @@ type AppProps = {
 
 
 /** What the usage meter needs from a session; stable while those fields are. */
-function useUsageSession(session: Session | undefined) {
-  const id = session?.id;
-  const harness = session?.harness;
-  const model = session?.model;
-  const blocks = session?.blocks;
-  const providerAccountId = session?.providerAccountId;
-  return useMemo(() => {
-    if (id === undefined || harness === undefined || blocks === undefined)
-      return undefined;
-    return {
-      id,
-      harness,
-      model,
-      authRequired: latestTurnNeedsHarnessLogin(blocks),
-      providerAccountId:
-        providerAccountId ??
-        (blocks.some((block) => block.role === "user")
-          ? DEFAULT_PROVIDER_ACCOUNT_ID
-          : undefined),
-    };
-  }, [id, harness, model, blocks, providerAccountId]);
-}
 /** The workspace a tab is pinned to, or else the worktree its sessions use. */
 function pinnedTabWorkspace(
   pins: ReadonlyMap<string, string>,
@@ -1208,12 +1129,6 @@ function Workspace({
   const [inspectedWorkerId, setInspectedWorkerId] = useState<string | null>(
     null,
   );
-  // Set while the lead's tab is still opening; the agent tab lands on the
-  // commit that brings it in.
-  const [workerDetailRequest, setWorkerDetailRequest] = useState<{
-    leadId: string;
-    workers: OrchestrationWorkerDetail[];
-  } | null>(null);
   const orchestrationRuns = useSyncExternalStore(
     orchestrator.subscribe,
     orchestrator.snapshot,
@@ -1267,25 +1182,6 @@ function Workspace({
     void syncMailAccess(entries).catch(() => undefined);
     void syncIrgatScopes(irgatRoster, mainIrgatId()).catch(() => undefined);
   }, [irgatRoster]);
-  const [providerSignInRequest, setProviderSignInRequest] = useState<{
-    key: string;
-    sessionId: string;
-    harness: HarnessId;
-  } | null>(null);
-  const [seenProviderSignInRequests] = useState(
-    () =>
-      new Set(
-        sessions.flatMap((session) => {
-          if (
-            !supportsHarnessLogin(session.harness) ||
-            !latestTurnNeedsHarnessLogin(session.blocks)
-          ) {
-            return [];
-          }
-          return [providerSignInRequestKey(session)];
-        }),
-      ),
-  );
   const [settingsSection, setSettingsSection] =
     useState<SettingsSectionId>(loadSettingsSection);
   const [settingsAnchor, setSettingsAnchor] = useState<SettingsAnchor | null>(
@@ -1461,57 +1357,6 @@ function Workspace({
   searchViewOpenRef.current = searchViewOpen;
   const inboxViewOpenRef = useRef(inboxViewOpen);
   inboxViewOpenRef.current = inboxViewOpen;
-  const foregroundSurfaceRef = useRef<{
-    workspaceVisible: boolean;
-    standaloneSessionId?: string;
-    /** A session shown beside the Irgat's chat. */
-    sideSessionId?: string;
-  }>({ workspaceVisible: true });
-  foregroundSurfaceRef.current = {
-    workspaceVisible:
-      !searchViewOpen &&
-      !inboxViewOpen &&
-      !notesViewOpen &&
-      !automationsViewOpen &&
-      !kanbanViewOpen &&
-      !fleetViewOpen &&
-      !mailViewOpen &&
-      !ideasViewOpen &&
-      !feedViewOpen &&
-      !chatViewOpen &&
-      !settingsOpen &&
-      !irgatViewId,
-    standaloneSessionId: inboxViewOpen
-      ? inboxAskPortal?.sessionId
-      : chatViewOpen && !settingsOpen && !searchViewOpen
-        ? freeChatId
-        : !searchViewOpen &&
-            !notesViewOpen &&
-            !automationsViewOpen &&
-            !kanbanViewOpen &&
-            !fleetViewOpen &&
-            !mailViewOpen &&
-            !ideasViewOpen &&
-            !feedViewOpen &&
-            !chatViewOpen &&
-            !settingsOpen
-          ? (irgatViewId ?? undefined)
-          : undefined,
-    sideSessionId:
-      !inboxViewOpen &&
-      !searchViewOpen &&
-      !notesViewOpen &&
-      !automationsViewOpen &&
-      !kanbanViewOpen &&
-      !fleetViewOpen &&
-      !mailViewOpen &&
-      !ideasViewOpen &&
-      !feedViewOpen &&
-      !chatViewOpen &&
-      !settingsOpen
-        ? shownIrgatSessionId
-        : undefined,
-  };
   const chatViewOpenRef = useRef(chatViewOpen);
   chatViewOpenRef.current = chatViewOpen;
   const freeChatIdRef = useRef(freeChatId);
@@ -1623,87 +1468,34 @@ function Workspace({
   const openingSessionIds = useRef(new Set<string>());
   const activeSessionPrefetch = useRef<Promise<Session | null> | null>(null);
   const [transcriptPool] = useState(() => new TranscriptPool());
-  // Visible output advances per frame; hidden streams keep their own cadence.
-  const [harnessEvents] = useState(
-    () =>
-      new HarnessEventQueue(
-        (sessionId) => {
-          const tab = tabsRef.current.find(
-            (entry) => entry.id === activeTabIdRef.current,
-          );
-          // Standalone conversations live outside the workspace tab tree.
-          return (
-            foregroundSurfaceRef.current.standaloneSessionId === sessionId ||
-            foregroundSurfaceRef.current.sideSessionId === sessionId ||
-            (foregroundSurfaceRef.current.workspaceVisible &&
-              !!tab &&
-              (leafIds(tab.layout).includes(sessionId) ||
-                tab.editorPanes.some((pane) =>
-                  pane.files.some(
-                    (file) =>
-                      file.id === pane.activeFileId &&
-                      file.agent?.sessionId === sessionId,
-                  ),
-                )))
-          );
-        },
-        (batches) => {
-          const previous = sessionsRef.current;
-          const next = updateSessionState(
-            sessionsRef,
-            setSessions,
-            (current) => {
-              const updated = current.map((session) => {
-                const events = batches.get(session.id);
-                return events ? applyHarnessEvents(session, events) : session;
-              });
-              return updated.some((session, index) => session !== current[index])
-                ? updated
-                : current;
-            },
-          );
-          if (next !== previous) syncDockBadge(next);
-        },
-        // A headless Auto Review re-renders the app once, when its turn ends.
-        isSilentAutoReview,
-      ),
-  );
-  // Engine pushes land once per cadence for all chats, not once per push.
-  const [engineUpdates] = useState(
-    () =>
-      new LocalEngineUpdateQueue(
-        harnessEvents.isForeground,
-        (batches) => {
-          // Events these chats got before this output still land first.
-          for (const id of batches.keys()) harnessEvents.flushSession(id);
-          const previous = sessionsRef.current;
-          const next = updateSessionState(
-            sessionsRef,
-            setSessions,
-            (current) => {
-              let changed = false;
-              const updated = current.map((session) => {
-                const update = batches.get(session.id);
-                if (!update) return session;
-                changed = true;
-                return mergeLocalEngineTurn(session, update);
-              });
-              return changed ? updated : current;
-            },
-          );
-          if (next !== previous) syncDockBadge(next);
-        },
-        // A headless Auto Review re-renders the app once, when its turn ends.
-        isSilentAutoReview,
-      ),
-  );
-  // Cap warm agent CLIs, sparing the conversations on screen.
-  useEffect(() => {
-    configureHarnessIdlePark({
-      limit: loadIdleAgentLimit,
-      keep: harnessEvents.isForeground,
-    });
-  }, [harnessEvents]);
+  const {
+    harnessEvents,
+    engineUpdates,
+    flushHarnessEvents,
+    flushForegroundHarnessEvents,
+  } = useSessionEventQueues({
+    views: {
+      searchViewOpen,
+      inboxViewOpen,
+      notesViewOpen,
+      automationsViewOpen,
+      kanbanViewOpen,
+      fleetViewOpen,
+      mailViewOpen,
+      ideasViewOpen,
+      feedViewOpen,
+      chatViewOpen,
+      settingsOpen,
+      irgatViewId,
+      inboxAskSessionId: inboxAskPortal?.sessionId,
+      freeChatId,
+      shownIrgatSessionId,
+    },
+    tabsRef,
+    activeTabIdRef,
+    sessionsRef,
+    setSessions,
+  });
   const skipForgetSessionIds = useRef(new Set<string>());
   const importedSessionsApplied = useRef(false);
   const projectLocationSyncs = useRef(
@@ -1755,15 +1547,6 @@ function Workspace({
     persistence.current.seed(imported);
   }, [windowTransfer, resumed]);
 
-  // Lifecycle flushes land held engine output too, ahead of later events.
-  const [flushHarnessEvents] = useState(() => () => {
-    engineUpdates.flush();
-    harnessEvents.flush();
-  });
-  const [flushForegroundHarnessEvents] = useState(() => () => {
-    engineUpdates.flushForeground();
-    harnessEvents.flushForeground();
-  });
   const enqueueEngineUpdate = engineUpdates.enqueue;
   const flushEngineUpdates = engineUpdates.flushSession;
 
@@ -2125,76 +1908,19 @@ function Workspace({
     Boolean(sidebarCwd) && sidebarCwd !== "~",
   );
 
-  const nextBusySessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (session.busy) {
-        ids.add(session.id);
-        if (session.orchestrationLeadId) ids.add(session.orchestrationLeadId);
-      }
-    }
-    return ids;
-  }, [sessions]);
-  const busySessionIdsRef = useRef(nextBusySessionIds);
-  if (!setsEqual(busySessionIdsRef.current, nextBusySessionIds)) {
-    busySessionIdsRef.current = nextBusySessionIds;
-  }
-  const busySessionIds = busySessionIdsRef.current;
+  const {
+    busySessionIds,
+    approvalSessionIds,
+    interruptedSessionIds,
+    interruptedSessionIdsRef,
+  } = useSessionStatusSets(sessions);
 
-  /** Probe the active session's harness for its live model catalog whenever
-   * the active harness changes. Catalogs load lazily (probing spawns a CLI
-   * process) and the boot refresh runs before restored sessions land, so a
-   * fresh session would otherwise show only the built-in fallback model
-   * until the picker happened to be opened. Idempotent: refreshHarnessCatalogs
-   * dedupes via hasLiveCatalog and its inflight map. */
-  const activeHarness = active?.harness;
-  useEffect(() => {
-    if (!activeHarness || !isLiveHarness(activeHarness)) return;
-    void refreshHarnessCatalogs([activeHarness]);
-  }, [activeHarness]);
-
-  const usageProviders = useMemo(() => {
-    if (
-      active?.harness === "claude" ||
-      active?.harness === "codex" ||
-      active?.harness === "opencode" ||
-      active?.harness === "devin"
-    ) {
-      return [active.harness];
-    }
-    return [];
-  }, [active?.harness]);
-  const usageSession = useUsageSession(active);
-  const activeProviderSignInRequest = useMemo(() => {
-    if (
-      !active ||
-      !supportsHarnessLogin(active.harness) ||
-      !latestTurnNeedsHarnessLogin(active.blocks)
-    ) {
-      return null;
-    }
-    return {
-      key: providerSignInRequestKey(active),
-      sessionId: active.id,
-      harness: active.harness,
-    };
-  }, [active]);
-  useEffect(() => {
-    if (!activeProviderSignInRequest) return;
-    if (seenProviderSignInRequests.has(activeProviderSignInRequest.key)) {
-      return;
-    }
-    seenProviderSignInRequests.add(activeProviderSignInRequest.key);
-    setProviderSignInRequest(activeProviderSignInRequest);
-  }, [activeProviderSignInRequest, seenProviderSignInRequests]);
-  useEffect(() => {
-    if (
-      providerSignInRequest &&
-      active?.id !== providerSignInRequest.sessionId
-    ) {
-      setProviderSignInRequest(null);
-    }
-  }, [active?.id, providerSignInRequest]);
+  const {
+    usageProviders,
+    usageSession,
+    providerSignInRequest,
+    setProviderSignInRequest,
+  } = useActiveProvider(sessions, active);
   const runningTerminals = useMemo(() => {
     const files: FilePaneTab[] = [];
     const dock = findProjectTerminal(projectTerminals, projectCwd);
@@ -2218,34 +1944,6 @@ function Workspace({
     return !!focused && ids.has(focused.id);
   }, [activeTab, currentProjectDock, runningTerminals]);
 
-  const nextApprovalSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (sessionNeedsInput(session)) {
-        ids.add(session.id);
-        if (session.orchestrationLeadId) ids.add(session.orchestrationLeadId);
-      }
-    }
-    return ids;
-  }, [sessions]);
-  const approvalSessionIdsRef = useRef(nextApprovalSessionIds);
-  if (!setsEqual(approvalSessionIdsRef.current, nextApprovalSessionIds)) {
-    approvalSessionIdsRef.current = nextApprovalSessionIds;
-  }
-  const approvalSessionIds = approvalSessionIdsRef.current;
-
-  const nextInterruptedSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (sessionInterruption(session)) ids.add(session.id);
-    }
-    return ids;
-  }, [sessions]);
-  const interruptedSessionIdsRef = useRef(nextInterruptedSessionIds);
-  if (!setsEqual(interruptedSessionIdsRef.current, nextInterruptedSessionIds)) {
-    interruptedSessionIdsRef.current = nextInterruptedSessionIds;
-  }
-  const interruptedSessionIds = interruptedSessionIdsRef.current;
 
   const activeSessionId = inboxViewOpen
     ? inboxAskPortal?.sessionId
@@ -2277,33 +1975,8 @@ function Workspace({
     () => withRemoteRunning(promptableSessions, remoteRunning),
     [promptableSessions, remoteRunning],
   );
-  const habitApprovals = useHabitApprovals();
-  // Snoozed requests stay out of the badge until they come back.
-  const decisionDeferrals = useDecisionDeferrals();
-  const [deferralClock, setDeferralClock] = useState(Date.now);
-  useEffect(() => {
-    const next = Object.values(decisionDeferrals)
-      .map((deferral) => deferral.remindAt)
-      .filter((at): at is number => at != null && at > Date.now())
-      .sort((a, b) => a - b)[0];
-    if (next == null) return;
-    const timer = window.setTimeout(
-      () => setDeferralClock(Date.now()),
-      Math.min(next - Date.now() + 500, 24 * 60 * 60 * 1000),
-    );
-    return () => window.clearTimeout(timer);
-  }, [decisionDeferrals, deferralClock]);
-  const fleetNeedsYouCount = useMemo(
-    () =>
-      countNeedsYou(
-        fleetSessions,
-        decisionDeferrals,
-        // Never behind the wall clock; the timer re-counts once a snooze
-        // runs out.
-        Math.max(deferralClock, Date.now()),
-      ) + habitApprovals.length,
-    [fleetSessions, habitApprovals, decisionDeferrals, deferralClock],
-  );
+  const { habitApprovals, decisionDeferrals, fleetNeedsYouCount } =
+    useFleetNeedsYouCount(fleetSessions);
   useInputNotifications(promptableSessions, activeSessionId);
   useTerminalAgentNotifications();
 
@@ -5484,22 +5157,6 @@ function Workspace({
    * keptTurns): its output since the turn began is read again into the
    * transcript, then followed live, and the turn ends like any other.
    */
-  const takeOverKeptTurn = useCallback(
-    (sessionId: string) =>
-      takeOverKeptSessionTurn(
-        {
-          sessionsRef,
-          setSessions,
-          turnGen,
-          enqueueHarnessEvent,
-          flushHarnessEvents,
-          activeSessionIdRef,
-        },
-        sessionId,
-      ),
-    [enqueueHarnessEvent, flushHarnessEvents],
-  );
-
   useEffect(() => {
     setOrchestratedCheck(
       (id) =>
@@ -5508,66 +5165,16 @@ function Workspace({
     );
   }, []);
 
-  // Once per window: take over this window's chats whose Claude turn went on
-  // working while the app was away. Kept chats no window claims end by
-  // themselves a little later (kept.rs).
-  const keptTakeoverStarted = useRef(false);
-  useEffect(() => {
-    if (keptTakeoverStarted.current) return;
-    keptTakeoverStarted.current = true;
-    void (async () => {
-      const kept = await keptChats().catch(() => []);
-      if (kept.length === 0) return;
-      // Replayed output must find the listeners in place.
-      const release = await acquireHarnessBridge().catch(() => null);
-      if (!release) return;
-      try {
-        await Promise.all(
-          kept.map(async ({ sessionId }) => {
-            const session = sessionsRef.current.find((s) => s.id === sessionId);
-            if (!session) return;
-            if (!survivesRestart(session) || !wasTurnInterrupted(session)) {
-              await discardKeptChat(sessionId).catch(() => undefined);
-              return;
-            }
-            await takeOverKeptTurn(sessionId);
-          }),
-        );
-      } finally {
-        release();
-      }
-    })();
-  }, [takeOverKeptTurn]);
-
-  // Once per window: the native side starts the local engine when it is on,
-  // and this window follows the chats whose turn the engine kept running
-  // while no window showed them.
-  const localEngineTakeoverStarted = useRef(false);
-  useEffect(() => {
-    if (localEngineTakeoverStarted.current) return;
-    localEngineTakeoverStarted.current = true;
-    const wanted = loadLocalEngineMode();
-    void localEngineStatus()
-      .then((status) =>
-        status.enabled === wanted ? status : setLocalEngineEnabled(wanted),
-      )
-      .catch(() => undefined);
-    if (!wanted) return;
-    for (const session of sessionsRef.current)
-      void takeOverLocalEngineTurn(
-        {
-          sessionsRef,
-          setSessions,
-          turnGen,
-          enqueueHarnessEvent,
-          flushHarnessEvents,
-          enqueueEngineUpdate,
-          flushEngineUpdates,
-          activeSessionIdRef,
-        },
-        session.id,
-      ).catch(() => false);
-  }, [enqueueHarnessEvent, flushHarnessEvents, enqueueEngineUpdate, flushEngineUpdates]);
+  useTurnTakeover({
+    sessionsRef,
+    setSessions,
+    turnGen,
+    enqueueHarnessEvent,
+    flushHarnessEvents,
+    enqueueEngineUpdate,
+    flushEngineUpdates,
+    activeSessionIdRef,
+  });
 
   const submitSession = useCallback(
     (
@@ -5849,135 +5456,33 @@ function Workspace({
   );
   useSemanticIndexScheduler(sidebarCwd, recents);
 
-  const automationSessionReservations = useRef(new Set<string>());
-  const heldAutomationRuns = useRef(
-    new Map<
-      string,
-      {
-        automation: Automation;
-        run: AutomationRun;
-        prompt: string;
-        sourceWorkItem?: LinkedWorkItem;
-      }
-    >(),
-  );
+  const launchAutomation = useAutomationLauncher({
+    ensureOpenSession,
+    sessionsRef,
+    setSessions,
+    appendTab,
+    setActiveTabId,
+    setComposerFocused,
+    tabsRef,
+    focusOpenSession,
+    setSearchViewOpen,
+    setInboxViewOpen,
+    setNotesViewOpen,
+    setAutomationsViewOpen,
+    setKanbanViewOpen,
+    setFleetViewOpen,
+    setSidebarTab,
+    submitSession,
+  });
 
-  const launchAutomation = useCallback(
-    (automation: Automation, run: AutomationRun, reveal = false, prompt = run.prompt ?? automation.prompt, sourceWorkItem?: LinkedWorkItem, force = false) =>
-      launchAutomationRun(
-        {
-          heldAutomationRuns,
-          automationSessionReservations,
-          ensureOpenSession,
-          sessionsRef,
-          setSessions,
-          appendTab,
-          setActiveTabId,
-          setComposerFocused,
-          tabsRef,
-          focusOpenSession,
-          setSearchViewOpen,
-          setInboxViewOpen,
-          setNotesViewOpen,
-          setAutomationsViewOpen,
-          setKanbanViewOpen,
-          setFleetViewOpen,
-          setSidebarTab,
-          submitSession,
-        },
-        automation,
-        run,
-        reveal,
-        prompt,
-        sourceWorkItem,
-        force,
-      ),
-    [appendTab, ensureOpenSession, focusOpenSession, setActiveTabId, setFleetViewOpen, setSidebarTab, submitSession],
-  );
-
-  // Held runs go once their hold ends, or right away on Run anyway.
-  useEffect(() => {
-    const drain = () => {
-      for (const item of usageLimitRegistry.takeReadyWork()) {
-        const held = heldAutomationRuns.current.get(item.id);
-        heldAutomationRuns.current.delete(item.id);
-        if (!held) continue;
-        void launchAutomation(
-          held.automation,
-          held.run,
-          false,
-          held.prompt,
-          held.sourceWorkItem,
-          true,
-        ).catch(() => undefined);
-      }
-    };
-    drain();
-    return usageLimitRegistry.subscribe(drain);
-  }, [launchAutomation]);
-
-  // A held run whose automation is turned off or deleted stops waiting.
-  useEffect(() => {
-    const prune = () => {
-      if (heldAutomationRuns.current.size === 0) return;
-      void listAutomations()
-        .then((automations) => {
-          for (const id of unlaunchableHeldRuns(
-            heldAutomationRuns.current,
-            automations,
-          )) {
-            heldAutomationRuns.current.delete(id);
-            usageLimitRegistry.dropWork(id);
-          }
-        })
-        .catch(() => undefined);
-    };
-    return subscribeAutomations(prune);
-  }, []);
-
-  const queueIrgatSessionCompletion = useCallback(
-    async (
-      irgatId: string,
-      message: QueuedMessage,
-      current: () => QueuedMessage | undefined = () => message,
-    ) => {
-      if (!isIrgatSession(irgatId) || removingSessionIds.current.has(irgatId))
-        return;
-      if (
-        !(await ensureOpenSession(irgatId)) ||
-        removingSessionIds.current.has(irgatId)
-      )
-        return;
-      setSessions((previous) => {
-        const latest = current();
-        return latest
-          ? previous.map((session) =>
-              session.id === irgatId
-                ? enqueueIrgatSessionCompletion(session, latest)
-                : session,
-            )
-          : previous;
-      });
-    },
-    [ensureOpenSession],
-  );
-  const queueIrgatSessionCompletionRef = useRef(queueIrgatSessionCompletion);
-  queueIrgatSessionCompletionRef.current = queueIrgatSessionCompletion;
-  const irgatCompletionBatches = useRef<IrgatSessionCompletionBatches | null>(
-    null,
-  );
-  if (!irgatCompletionBatches.current) {
-    irgatCompletionBatches.current = new IrgatSessionCompletionBatches(
-      (irgatId, message, current) =>
-        queueIrgatSessionCompletionRef.current(irgatId, message, current),
-    );
-  }
-  useEffect(() => {
-    irgatCompletionBatches.current!.closeInactive(({ irgatId, turn }) => {
-      const irgat = sessionsRef.current.find((session) => session.id === irgatId);
-      return !!irgat?.busy && turnGen.current.get(irgatId) === turn;
-    });
-  }, [sessions]);
+  const irgatCompletionBatches = useIrgatSessionCompletions({
+    sessions,
+    sessionsRef,
+    setSessions,
+    turnGen,
+    removingSessionIds,
+    ensureOpenSession,
+  });
 
   const launchQuickSession = useCallback(
     (launch: QuickLaunch, deliveryId: string, placement?: AppSessionPlacement, onSettled?: (outcome: ControlOutcome) => void, openTab?: boolean) =>
@@ -6014,50 +5519,10 @@ function Workspace({
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
   const submitSessionRef = useRef(submitSession);
-  // A turn that runs long in an Irgat's chat gets one note to report and hand off.
-  const longTurnsNudged = useRef(new Set<string>());
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      for (const session of sessionsRef.current) {
-        if (!isIrgatSession(session.id) || !canSteerHarness(session.harness)) continue;
-        const turnId = longTurnToNudge(session, longTurnsNudged.current);
-        if (!turnId) continue;
-        longTurnsNudged.current.add(turnId);
-        // Steered straight into the running turn; it never shows as a message.
-        void Promise.resolve(
-          steerSessionTurn({
-            harness: session.harness,
-            sessionId: session.id,
-            cwd: sessionWorkCwd(session),
-            model: session.model,
-            modelSettings: session.modelSettings,
-            text: LONG_TURN_NOTE,
-            attachments: [],
-          }),
-        ).catch(() => undefined);
-      }
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  useLongIrgatTurnNudges(sessionsRef);
   submitSessionRef.current = submitSession;
 
-  // A new Irgat says hello once its chat is open and idle, wherever it was
-  // made: the rail, the menu-bar chat or the phone.
-  useEffect(() => {
-    for (const { irgat, session, greet } of irgatsToIntroduce(
-      listIrgats(),
-      sessions,
-    )) {
-      markIrgatIntroduced(irgat.id);
-      if (greet)
-        void submitSessionRef.current(
-          session.id,
-          irgatIntroductionPrompt(irgatLook(irgat).name),
-          [],
-          { internal: true },
-        );
-    }
-  }, [sessions]);
+  useIrgatIntroductions(sessions, submitSessionRef);
   const saveDraftRef = useRef(onSaveDraft);
   saveDraftRef.current = onSaveDraft;
   const ensureOpenSessionRef = useRef(ensureOpenSession);
@@ -6066,53 +5531,6 @@ function Workspace({
   const appReceipts = useRef(
     new Map<string, { signature: string; promise: Promise<unknown> }>(),
   );
-
-  // Runs left by a closed window are adopted here; restart recovery already
-  // happened once in the backend, so opening a window never touches runs
-  // another window owns.
-  const adoptOrphanedAutomationRuns = useCallback(async () => {
-    for (const item of await adoptAutomationRuns()) {
-      void launchAutomation(
-        item.automation,
-        item.run,
-        false,
-        item.run.prompt ?? item.automation.prompt,
-      ).catch(() => undefined);
-    }
-  }, [launchAutomation]);
-
-  useEffect(() => {
-    let disposed = false;
-    let evaluating = false;
-    const evaluate = async () => {
-      if (disposed || evaluating) return;
-      evaluating = true;
-      try {
-        await adoptOrphanedAutomationRuns();
-        const due = await claimDueAutomations();
-        for (const item of due) {
-          if (disposed) break;
-          void launchAutomation(item.automation, item.run).catch(() => undefined);
-        }
-      } catch {
-        // Scheduling retries on the next tick; individual claimed runs record
-        // launch failures in launchAutomation.
-      } finally {
-        evaluating = false;
-      }
-    };
-    void evaluate();
-    const timer = window.setInterval(() => void evaluate(), 30_000);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void evaluate();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [adoptOrphanedAutomationRuns, launchAutomation]);
 
   const onInboxAppeared = useCallback(
     (items: Parameters<typeof claimInboxAutomationRuns>[0]) => {
@@ -6789,195 +6207,22 @@ function Workspace({
     },
   });
 
-  const confirmingOrchestration = useRef(new Set<string>());
-  const queueWorkerPanes = useCallback(
-    (workers: OrchestrationWorkerDetail[]) => {
-      // Finished workers are not open; load stored transcripts before the
-      // tabs appear so the pane does not flash the empty state.
-      void prepareOrchestrationWorkerDetails(workers, {
-        openLead: async (leadId) => {
-          if (!focusOpenSession(leadId)) await onSelectHistorySession(leadId);
-        },
-        openWorker: ensureOpenSession,
-        hasSession: (id) =>
-          sessionsRef.current.some((session) => session.id === id),
-      })
-        .then((request) => {
-          if (request?.workers.length) setWorkerDetailRequest(request);
-        })
-        .catch(console.error);
-    },
-    [ensureOpenSession, focusOpenSession, onSelectHistorySession],
-  );
-  const onOpenWorkerDetails = useCallback(
-    (worker: OrchestrationWorkerDetail) => {
-      setInspectedWorkerId(worker.sessionId);
-      queueWorkerPanes([worker]);
-    },
-    [queueWorkerPanes],
-  );
-  useEffect(() => {
-    if (!workerDetailRequest) return;
-    const { leadId, workers } = workerDetailRequest;
-    const tab = tabs.find((entry) => leafIds(entry.layout).includes(leadId));
-    if (!tab) {
-      // Still opening: this runs again on the commit that lands the lead. If
-      // the lead never arrived at all, drop the request rather than let it
-      // fire against some later tab change.
-      if (!sessionsRef.current.some((entry) => entry.id === leadId)) {
-        setWorkerDetailRequest(null);
-      }
-      return;
-    }
-    setWorkerDetailRequest(null);
-    // Every agent of a run shares one pane, the way files do: `openEditorTab`
-    // focuses an open tab, adds to the pane already beside the lead, or splits
-    // one off when there is none.
-    const cwd =
-      sessionsRef.current.find((entry) => entry.id === leadId)?.cwd ??
-      projectCwdRef.current;
-    const files = workers.map((worker) =>
-      newAgentTab(worker.title, cwd, {
-        sessionId: worker.sessionId,
-        leadId,
-        harness: worker.harness,
-      }),
-    );
-    setTabs((prev) =>
-      prev.map((entry) => {
-        if (entry.id !== tab.id) return entry;
-        const opened = files.reduce(
-          (next, file) => openEditorTab(next, file),
-          entry,
-        );
-        // Leave the first worker focused so View agents lands on the start
-        // of the run rather than the last tab added.
-        return files[0] ? openEditorTab(opened, files[0]) : opened;
-      }),
-    );
-    setActiveTabId(tab.id);
-    setComposerFocused(false);
-  }, [setActiveTabId, tabs, workerDetailRequest]);
-  const orchestrationWorkers = useMemo(
-    () => ({
-      selectedId: inspectedWorkerId,
-      inspect: setInspectedWorkerId,
-      openDetails: onOpenWorkerDetails,
-    }),
-    [inspectedWorkerId, onOpenWorkerDetails],
-  );
-  const updateOrchestrationCard = useCallback(
-    (leadId: string, blockId: string, proposal: OrchestrationProposal) => {
-      const next = sessionsRef.current.map((session) =>
-        session.id === leadId
-          ? withOrchestrationProposal(session, blockId, proposal)
-          : session,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
-      return next.find((session) => session.id === leadId);
-    },
-    [],
-  );
-  const orchestrationActions = useMemo(
-    () => ({
-      open: onOpenApprovalSession,
-      openAgents: queueWorkerPanes,
-      update: (
-        leadId: string,
-        blockId: string,
-        edited: OrchestrationProposal,
-      ) => {
-        const session = sessionsRef.current.find(
-          (entry) => entry.id === leadId,
-        );
-        const proposal = session?.blocks.find(
-          (block) => block.id === blockId,
-        )?.orchestration;
-        if (
-          !session ||
-          session.busy ||
-          proposal?.status !== "ready" ||
-          confirmingOrchestration.current.has(leadId)
-        )
-          return;
-        // Keep the discovered catalog authoritative while allowing task and parallelism edits.
-        const settings = validateOrchestrationSettings({
-          ...proposal.settings,
-          maxWorkers: edited.settings.maxWorkers,
-        });
-        updateOrchestrationCard(leadId, blockId, {
-          ...proposal,
-          settings,
-          tasks: edited.tasks,
-        });
-      },
-      confirm: async (leadId: string, blockId: string) => {
-        if (confirmingOrchestration.current.has(leadId)) return;
-        confirmingOrchestration.current.add(leadId);
-        let proposal: OrchestrationProposal | undefined;
-        try {
-          await orchestrator.hydrate(leadId);
-          const session = sessionsRef.current.find(
-            (entry) => entry.id === leadId,
-          );
-          proposal = session?.blocks.find(
-            (block) => block.id === blockId,
-          )?.orchestration;
-          if (!session || session.busy || proposal?.status !== "ready")
-            throw new Error(
-              "Wait for the proposal to finish before confirming.",
-            );
-          if (
-            session.harness !== proposal.author.harness ||
-            session.model !== proposal.author.model
-          )
-            throw new Error(
-              "The lead model has changed. Switch back to the model shown on this card, or generate a new proposal.",
-            );
-          const starting = updateOrchestrationCard(leadId, blockId, {
-            ...proposal,
-            status: "starting",
-          })!;
-          // Save the edited card before anything can execute.
-          await upsertSession(starting);
-          await orchestrator.startApproved(leadId, blockId, proposal);
-          updateOrchestrationCard(leadId, blockId, {
-            ...proposal,
-            status: "approved",
-          });
-        } catch (error) {
-          if (proposal)
-            updateOrchestrationCard(leadId, blockId, {
-              ...proposal,
-              status: "ready",
-            });
-          throw error;
-        } finally {
-          confirmingOrchestration.current.delete(leadId);
-        }
-      },
-      retry: (leadId: string, blockId: string) => {
-        const session = sessionsRef.current.find(
-          (entry) => entry.id === leadId,
-        );
-        const proposal = session?.blocks.find(
-          (block) => block.id === blockId,
-        )?.orchestration;
-        if (!session || session.busy || !proposal) return;
-        onSubmit(leadId, proposal.request, [], {
-          intent: "orchestrate",
-          orchestrationRetry: proposal,
-        });
-      },
-    }),
-    [
-      onOpenApprovalSession,
-      queueWorkerPanes,
-      onSubmit,
-      updateOrchestrationCard,
-    ],
-  );
+  const { orchestrationWorkers, orchestrationActions } = useOrchestrationPanels({
+    sessionsRef,
+    setSessions,
+    tabs,
+    setTabs,
+    setActiveTabId,
+    setComposerFocused,
+    projectCwdRef,
+    inspectedWorkerId,
+    setInspectedWorkerId,
+    ensureOpenSession,
+    focusOpenSession,
+    onSelectHistorySession,
+    onOpenApprovalSession,
+    onSubmit,
+  });
 
   const onOpenFleetSession = useCallback(
     (sessionId: string) => {
@@ -7488,146 +6733,18 @@ function Workspace({
     [appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen],
   );
 
-  const describeMailChat = useCallback(
-    (sessionId: string): MailChat | undefined => {
-      const open = sessions.find((session) => session.id === sessionId);
-      if (open) {
-        const answer = [...open.blocks]
-          .reverse()
-          .find((block) => block.role === "assistant" && block.text.trim());
-        // A chat that stopped on an error says so, unless a later turn took
-        // over; the Mail page must never just show "Working…".
-        const failed =
-          open.busy || open.usageLimit
-            ? undefined
-            : [...open.blocks]
-                .reverse()
-                .find(
-                  (block) =>
-                    block.role === "system" &&
-                    block.notice === "error" &&
-                    block.text.trim(),
-                );
-        return {
-          title: open.title,
-          busy: !!open.busy,
-          reply: answer?.text,
-          needsInput: sessionNeedsInput(open),
-          error: failed?.text.trim(),
-          usageLimit: Boolean(open.usageLimit),
-        };
-      }
-      const saved = history.find((session) => session.id === sessionId);
-      return saved ? { title: saved.title, busy: false } : undefined;
-    },
-    [sessions, history],
-  );
-
-  const onLoadMailChat = useCallback(
-    (sessionId: string) => void ensureOpenSession(sessionId),
-    [ensureOpenSession],
-  );
-
-  /** An Irgat's mail chat opens under that Irgat, memory and tasks in reach. */
-  const onOpenMailChat = useCallback(
-    (sessionId: string) => {
-      const irgat = irgatForSession(sessionId);
-      if (irgat) void onOpenIrgat(irgat.id, sessionId);
-      else onOpenFleetSession(sessionId);
-    },
-    [onOpenFleetSession, onOpenIrgat],
-  );
-
-  /** Runs a chat about a mail thread while the Mail page stays open; its
-   *  agent may read the thread and save a reply draft, never send. An Irgat's
-   *  chat is one of its own, so it carries its soul, memory and tasks; a
-   *  quick chat is an ordinary chat and needs no project. A follow-up goes to
-   *  the chat already working on the thread. */
-  const onAskMail = useCallback(
-    async ({
-      account,
-      threadId,
-      subject,
-      text,
-      sessionId,
-      irgatId,
-    }: MailAskRequest): Promise<string> => {
-      const existing = sessionId ? await ensureOpenSession(sessionId) : null;
-      if (existing) {
-        if (existing.busy)
-          throw new Error("The agent is still working on this mail.");
-        if (!onSubmit(existing.id, text, []))
-          throw new Error("The message could not be sent. Try again.");
-        return existing.id;
-      }
-      const titleOf = (id: string) =>
-        sessionsRef.current.find((entry) => entry.id === id)?.title;
-      const irgatRecord = irgatId ? findIrgat(irgatId) : undefined;
-      const irgatChat = irgatRecord?.id;
-      if (irgatRecord && irgatChat) {
-        // The Irgat's own conversation is the parent its chat inherits from.
-        const parent = await ensureIrgatSession(irgatChat, {
-          home: homeDir,
-          load: ensureOpenSession,
-          create: (path) => newDefaultSession(path),
-          add: (created) => {
-            sessionsRef.current = [...sessionsRef.current, created];
-            setSessions(sessionsRef.current);
-          },
-        });
-        if (!parent) throw new Error("That Irgat is no longer available.");
-        const child = {
-          ...createIrgatChildSession(irgatChat, parent, titleOf),
-          title: `Mail: ${subject}`,
-        };
-        sessionsRef.current = [...sessionsRef.current, child];
-        setSessions(sessionsRef.current);
-        try {
-          await linkMailSession(child.id, account, threadId, subject);
-          // Its own mailboxes, before it can ask for anything.
-          await setSessionMailAccess(child.id, irgatMailAccess(irgatRecord));
-        } catch (error) {
-          // A chat that cannot hear about its thread never starts.
-          await deleteIrgatChildSession(irgatChat, child.id, () =>
-            Promise.resolve(true),
-          ).catch(() => undefined);
-          sessionsRef.current = sessionsRef.current.filter(
-            (entry) => entry.id !== child.id,
-          );
-          setSessions(sessionsRef.current);
-          throw error;
-        }
-        if (!onSubmit(child.id, text, [])) {
-          await deleteIrgatChildSession(irgatChat, child.id, () =>
-            Promise.resolve(true),
-          ).catch(() => undefined);
-          sessionsRef.current = sessionsRef.current.filter(
-            (entry) => entry.id !== child.id,
-          );
-          setSessions(sessionsRef.current);
-          throw new Error("The chat could not start. Try again.");
-        }
-        return child.id;
-      }
-      const dir = await resolveFreeChatDir();
-      const session = {
-        ...newFreeChatSession(dir, sessionDefaults?.runtimeMode),
-        title: `Mail: ${subject}`,
-      };
-      await linkMailSession(session.id, account, threadId, subject);
-      sessionsRef.current = [...sessionsRef.current, session];
-      setSessions(sessionsRef.current);
-      if (!onSubmit(session.id, text, [])) {
-        sessionsRef.current = sessionsRef.current.filter(
-          (entry) => entry.id !== session.id,
-        );
-        setSessions(sessionsRef.current);
-        throw new Error("The chat could not start. Try again.");
-      }
-      return session.id;
-    },
-    [ensureOpenSession, onSubmit, sessionDefaults?.runtimeMode],
-  );
+  const { describeMailChat, onLoadMailChat, onOpenMailChat, onAskMail } =
+    useMailChats({
+      sessions,
+      history,
+      sessionsRef,
+      setSessions,
+      runtimeMode: sessionDefaults?.runtimeMode,
+      ensureOpenSession,
+      onSubmit,
+      onOpenIrgat,
+      onOpenFleetSession,
+    });
 
   // Not a transition: the compact drawer opens in the same batch and closes
   // itself if it renders while a full-page view still covers the sidebar.
@@ -7654,40 +6771,20 @@ function Workspace({
     [cancelWorkspaceNavigation, closeIrgatView, setFleetViewOpen, setSidebarTab],
   );
 
-  // Board cards: carry a session on, or hand the work to the main Irgat.
-  const onSendToCardSession = useCallback(
-    async (sessionId: string, text: string) => {
-      const session = await ensureOpenSessionRef.current(sessionId);
-      if (!session) throw new Error("That session is no longer available");
-      const accepted = await submitSessionRef.current(sessionId, text, []);
-      if (!accepted) throw new Error("The session could not take the message");
-    },
-    [],
-  );
-  const onAskMainIrgat = useCallback(
-    async (text: string) => {
-      const irgatId = mainIrgatId();
-      if (!irgatId) throw new Error("There is no main Irgat to hand this to");
-      const target = await ensureIrgatSession(irgatId, {
-        home: homeDir,
-        load: (id) => ensureOpenSessionRef.current(id),
-        create: (path) => newDefaultSession(path),
-        add: (created) => {
-          sessionsRef.current = [...sessionsRef.current, created];
-          setSessions(sessionsRef.current);
-        },
-      });
-      if (!target) throw new Error("The main Irgat is no longer available");
-      const accepted = await submitSessionRef.current(target.id, text, []);
-      if (!accepted) throw new Error("The main Irgat could not take the message");
-    },
-    [],
-  );
-  // The Plan tab's Fresh eyes button asks the main Irgat through this.
-  useEffect(() => {
-    registerMainIrgatAsk(onAskMainIrgat);
-    return () => registerMainIrgatAsk(undefined);
-  }, [onAskMainIrgat]);
+  const {
+    onSendToCardSession,
+    onAskMainIrgat,
+    onRunCardWithIrgat,
+    onResearchIdea,
+    onFeedAskIrgat,
+  } = useIrgatChildChats({
+    sessionsRef,
+    setSessions,
+    ensureOpenSession,
+    ensureOpenSessionRef,
+    submitSessionRef,
+    onOpenIrgat,
+  });
   const onStartCardSession = useCallback(
     (card: KanbanCard, project: string) => {
       // The card's session opens in the workspace, never hidden behind a chat.
@@ -7731,86 +6828,6 @@ function Workspace({
       linkKanbanSession(card.id, session.id).catch(console.error);
     },
     [appendTab, closeIrgatView, openFreeChat, sessionDefaults?.runtimeMode, setActiveTabId, setFleetViewOpen, setSidebarTab],
-  );
-
-  /**
-   * Runs a card under an Irgat: a real child chat of that Irgat, titled after
-   * the card, linked to it, opened, and given the card as its first message.
-   */
-  const onRunCardWithIrgat = useCallback(
-    async (project: string, card: KanbanCard, irgatId: string) => {
-      // An Irgat's chat exists before it can hold a child of its own.
-      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
-      const irgat = findIrgat(irgatId);
-      if (!irgat?.sessionId) throw new Error("That Irgat is no longer available");
-      const parent = await ensureOpenSession(irgat.sessionId);
-      if (!parent) throw new Error("That Irgat's chat is no longer available");
-      const chat = {
-        ...createIrgatChildSession(irgatId, parent, (id) =>
-          sessionsRef.current.find((entry) => entry.id === id)?.title,
-        ),
-        title: card.title,
-      };
-      sessionsRef.current = [...sessionsRef.current, chat];
-      setSessions(sessionsRef.current);
-      try {
-        await upsertSession(chat);
-      } catch (error) {
-        updateIrgat(irgatId, (current) => ({
-          ...current,
-          childSessionIds: current.childSessionIds?.filter((id) => id !== chat.id),
-        }));
-        sessionsRef.current = sessionsRef.current.filter((session) => session.id !== chat.id);
-        setSessions(sessionsRef.current);
-        throw error;
-      }
-      await linkKanbanSession(card.id, chat.id).catch(console.error);
-      await onOpenIrgat(irgatId, chat.id);
-      await submitSessionRef.current(chat.id, cardRunPrompt(card, project), []);
-    },
-    [ensureOpenSession, onOpenIrgat],
-  );
-
-  /** An idea or feed post looked into by an Irgat: a child chat of its own, opened. */
-  const onResearchIdea = useCallback(
-    async (irgatId: string, title: string, prompt: string) => {
-      if (!findIrgat(irgatId)?.sessionId) await onOpenIrgat(irgatId);
-      const irgat = findIrgat(irgatId);
-      if (!irgat?.sessionId) throw new Error("That Irgat is no longer available");
-      const parent = await ensureOpenSession(irgat.sessionId);
-      if (!parent) throw new Error("That Irgat's chat is no longer available");
-      const chat = {
-        ...createIrgatChildSession(irgatId, parent, (id) =>
-          sessionsRef.current.find((entry) => entry.id === id)?.title,
-        ),
-        title,
-      };
-      sessionsRef.current = [...sessionsRef.current, chat];
-      setSessions(sessionsRef.current);
-      try {
-        await upsertSession(chat);
-      } catch (error) {
-        updateIrgat(irgatId, (current) => ({
-          ...current,
-          childSessionIds: current.childSessionIds?.filter((id) => id !== chat.id),
-        }));
-        sessionsRef.current = sessionsRef.current.filter((session) => session.id !== chat.id);
-        setSessions(sessionsRef.current);
-        throw error;
-      }
-      await onOpenIrgat(irgatId, chat.id);
-      await submitSessionRef.current(chat.id, prompt, []);
-      return chat.id;
-    },
-    [ensureOpenSession, onOpenIrgat],
-  );
-
-  /** Feed → Irgat: reuses the same Irgat child-chat launcher. */
-  const onFeedAskIrgat = useCallback(
-    async (irgatId: string, title: string, prompt: string) => {
-      await onResearchIdea(irgatId, title, prompt);
-    },
-    [onResearchIdea],
   );
 
   const onSessionBoard = useCallback(
@@ -10510,21 +9527,4 @@ function DockedElsewhereNotice() {
       Open in the main area right now.
     </div>
   );
-}
-
-/** What an Irgat's new chat is handed so it can get a card done. */
-function cardRunPrompt(card: KanbanCard, project: string): string {
-  const notes = card.notes.trim();
-  const checklist = (card.checklist ?? [])
-    .map((item) => `- [${item.done ? "x" : " "}] ${item.text}`)
-    .join("\n");
-  return [
-    `Get this card done: “${card.title}”.`,
-    `It is filed on the ${looksLikeProject(project) ? projectName(project) : "General"} board.`,
-    notes ? `The card's own notes:\n\n${notes}` : "",
-    checklist ? `Its checklist:\n${checklist}` : "",
-    "Make the decisions you need on your own, check the result, and then tell me in plain words what you did and move the card to Done.",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
 }
