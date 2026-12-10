@@ -5,6 +5,7 @@ import {
   subscribeBrowserTabs,
   type BrowserTab,
 } from "./browserTabs";
+import { certErrorNote } from "./trustedCerts";
 
 /**
  * The UI half of the agents' `browser.*` app actions, and what a chat hears
@@ -120,6 +121,9 @@ export async function handleBrowserAgentRequest(
       else host.openUrl(address.url);
       const outcome = await loaded;
       if (outcome === "loaded") return browserState();
+      const certErrorHost = activeTab()?.certErrorHost;
+      if (outcome === "failed" && certErrorHost)
+        return { ...browserState(), note: certErrorNote(certErrorHost) };
       if (outcome === "failed")
         return {
           ...browserState(),

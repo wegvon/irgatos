@@ -22,6 +22,7 @@ import {
   MessageSquarePlus,
   Plus,
   RefreshCw,
+  Shield,
   X,
 } from "../../../shared/ui/icons";
 import {
@@ -91,6 +92,12 @@ import {
   selectionSize,
   selectionSummary,
 } from "../model/pageSelection";
+import {
+  certKey,
+  trustCert,
+  trustedCerts,
+  untrustCert,
+} from "../model/trustedCerts";
 
 const MIN_WIDTH = 360;
 const DEFAULT_WIDTH = 560;
@@ -168,18 +175,14 @@ function isOrHasOverlay(node: Node) {
  * `panel`. Everything else the app changes, such as streamed chat text or
  * terminal output, is passed over without measuring anything.
  */
-function touchesOverlay(
-  records: MutationRecord[],
-  panel: HTMLElement | null,
-) {
+function touchesOverlay(records: MutationRecord[], panel: HTMLElement | null) {
   for (const record of records) {
     if (panel?.contains(record.target)) continue;
     if (record.type === "attributes") {
       if (isOrHasOverlay(record.target)) return true;
       continue;
     }
-    for (const node of record.addedNodes)
-      if (isOrHasOverlay(node)) return true;
+    for (const node of record.addedNodes) if (isOrHasOverlay(node)) return true;
     for (const node of record.removedNodes)
       if (isOrHasOverlay(node)) return true;
   }
@@ -278,11 +281,13 @@ export function BrowserPanel({
   const [tabs, setTabs] = useState<BrowserTab[]>(initial.tabs);
   const [activeId, setActiveId] = useState(initial.activeId);
   const active = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
-  const { url, title, loading, started } = active;
+  const { url, title, loading, started, certErrorHost } = active;
   const [address, setAddress] = useState(() =>
     active.url ? displayAddress(active.url) : "",
   );
   const [notice, setNotice] = useState<string | null>(null);
+  /** `host:port` servers whose self-signed certificate the user trusted. */
+  const [trusted, setTrusted] = useState<string[]>([]);
   const [onePassword, setOnePassword] = useState(false);
   const [filling, setFilling] = useState(false);
   /** Several 1Password logins fit the page: the user picks one. */
@@ -356,6 +361,12 @@ export function BrowserPanel({
     [],
   );
 
+  useEffect(() => {
+    trustedCerts()
+      .then((keys) => setTrusted(Array.isArray(keys) ? keys : []))
+      .catch(() => undefined);
+  }, []);
+
   /** Loads `target` in the active tab, opening its view on first use. */
   const navigate = useCallback(
     async (target: string) => {
@@ -366,7 +377,11 @@ export function BrowserPanel({
       const bounds = slot ? boundsOf(slot) : null;
       setError(null);
       setNotice(null);
-      updateTab(id, { url: target, loadFailed: false });
+      updateTab(id, {
+        url: target,
+        loadFailed: false,
+        certErrorHost: undefined,
+      });
       setAddress(displayAddress(target));
       try {
         if (!tab.started) {
@@ -570,6 +585,17 @@ export function BrowserPanel({
       const id = event.id;
       if (!tabsRef.current.some((tab) => tab.id === id)) return;
       const isActive = id === activeIdRef.current;
+      // The system refused the page's self-signed certificate (url is its
+      // host:port): the panel asks the user instead of showing a blank page.
+      if ((event.kind as string) === "cert-error") {
+        clearLoadingTimer(id);
+        updateTab(id, {
+          loading: false,
+          loadFailed: true,
+          certErrorHost: event.url,
+        });
+        return;
+      }
       switch (event.kind) {
         case "loading":
           updateTab(id, { loading: true, loadFailed: false });
@@ -584,7 +610,12 @@ export function BrowserPanel({
           break;
         case "loaded":
           clearLoadingTimer(id);
-          updateTab(id, { loading: false, loadFailed: false, url: event.url });
+          updateTab(id, {
+            loading: false,
+            loadFailed: false,
+            certErrorHost: undefined,
+            url: event.url,
+          });
           if (isActive && !editing.current)
             setAddress(displayAddress(event.url));
           loadIcon(id, event.url);
@@ -641,7 +672,10 @@ export function BrowserPanel({
     return () => {
       disposed = true;
       unlisten?.();
-      for (const timer of [...loadingTimers.values(), ...stoppedTimers.values()])
+      for (const timer of [
+        ...loadingTimers.values(),
+        ...stoppedTimers.values(),
+      ])
         clearTimeout(timer);
     };
   }, [openTab, updateTab]);
@@ -650,8 +684,9 @@ export function BrowserPanel({
     if (!started) return;
     const id = active.id;
     const slot = slotRef.current;
-    // The native view draws above the DOM, so it steps aside for the import dialog.
-    if (!slot || !visible || importOpen) {
+    // The native view draws above the DOM, so it steps aside for the import
+    // dialog and the certificate notice.
+    if (!slot || !visible || importOpen || certErrorHost) {
       shown.current = null;
       void setBrowserBounds(id, null).catch(() => undefined);
       return;
@@ -697,11 +732,45 @@ export function BrowserPanel({
       shown.current = null;
       void setBrowserBounds(id, null).catch(() => undefined);
     };
-  }, [active.id, importOpen, started, visible]);
+  }, [active.id, certErrorHost, importOpen, started, visible]);
 
   useEffect(() => {
     if (visible && !started && !url) inputRef.current?.focus();
   }, [active.id, started, url, visible]);
+
+  /** The user's explicit "Trust & Continue" for the tab's refused server. */
+  const trustAndContinue = async () => {
+    const host = certErrorHost;
+    if (!host) return;
+    setError(null);
+    try {
+      const key = await trustCert(host);
+      setTrusted((current) =>
+        current.includes(key) ? current : [...current, key].sort(),
+      );
+      // The refused load may have come from a link, so the tab's address is
+      // only reused when it is on the trusted server.
+      void navigate(certKey(url) === key ? url! : `https://${key}/`);
+    } catch (reason) {
+      setError(message(reason));
+    }
+  };
+
+  const removeTrust = async (key: string) => {
+    setError(null);
+    try {
+      await untrustCert(key);
+      setTrusted((current) => current.filter((entry) => entry !== key));
+      setNotice(
+        `${key} is no longer trusted. Restart Irgatos if its page still loads.`,
+      );
+    } catch (reason) {
+      setError(message(reason));
+    }
+  };
+
+  const pageKey = certKey(url);
+  const trustedPage = pageKey && trusted.includes(pageKey) ? pageKey : null;
 
   const act = (action: BrowserAction) => {
     if (!started) return;
@@ -1108,6 +1177,17 @@ export function BrowserPanel({
             }}
             className="mx-1 h-6 min-w-0 flex-1 rounded-md bg-content/[0.06] px-2 text-[12px] text-content placeholder:text-content/35 focus:bg-content/[0.09] focus:outline-none"
           />
+          {trustedPage ? (
+            <button
+              type="button"
+              onClick={() => void removeTrust(trustedPage)}
+              title={`Self-signed certificate trusted for ${trustedPage}. Click to stop trusting it.`}
+              aria-label={`Stop trusting the self-signed certificate of ${trustedPage}`}
+              className="grid size-6 shrink-0 place-items-center rounded text-amber-500 hover:bg-content/10 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            >
+              <Shield className="size-3.5" strokeWidth={1.75} />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={openChromeImport}
@@ -1133,7 +1213,10 @@ export function BrowserPanel({
               onClick={() => void fillLogin()}
             >
               {filling ? (
-                <LoaderCircle className="size-3.5 animate-spin" strokeWidth={1.75} />
+                <LoaderCircle
+                  className="size-3.5 animate-spin"
+                  strokeWidth={1.75}
+                />
               ) : (
                 <Key className="size-3.5" strokeWidth={1.75} />
               )}
@@ -1305,7 +1388,9 @@ export function BrowserPanel({
             {!error && savedFile ? (
               <button
                 type="button"
-                onClick={() => void revealItemInDir(savedFile).catch(() => undefined)}
+                onClick={() =>
+                  void revealItemInDir(savedFile).catch(() => undefined)
+                }
                 className="ml-2 underline hover:text-content/80"
               >
                 Show in Finder
@@ -1356,6 +1441,46 @@ export function BrowserPanel({
           ref={slotRef}
           className="relative min-h-0 flex-1 bg-background-base"
         >
+          {certErrorHost ? (
+            <div
+              role="alertdialog"
+              aria-labelledby="browser-cert-title"
+              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background-base px-8 text-center"
+            >
+              <Shield className="size-6 text-amber-500" strokeWidth={1.5} />
+              <p
+                id="browser-cert-title"
+                className="max-w-96 text-[13px] text-content/85"
+              >
+                This server uses a self-signed security certificate (
+                <span className="font-mono">{certErrorHost}</span>)
+              </p>
+              <p className="max-w-96 text-[12px] leading-5 text-content/50">
+                macOS can&apos;t confirm who runs it. That is normal for your
+                own admin panels, such as Proxmox or iDRAC. Only continue if you
+                know and trust this server; only {certErrorHost} will be
+                trusted.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateTab(active.id, { certErrorHost: undefined })
+                  }
+                  className="rounded bg-content/[0.08] px-3 py-1.5 text-xs text-content/75 hover:bg-content/[0.12]"
+                >
+                  Go Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void trustAndContinue()}
+                  className="rounded bg-content px-3 py-1.5 text-xs font-medium text-background-base hover:opacity-80"
+                >
+                  Trust &amp; Continue
+                </button>
+              </div>
+            </div>
+          ) : null}
           {started || url ? null : (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background-base px-8 text-center">
               <Globe className="size-6 text-content/30" strokeWidth={1.5} />

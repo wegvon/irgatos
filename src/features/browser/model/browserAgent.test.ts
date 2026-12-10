@@ -119,6 +119,42 @@ describe("browser actions the panel answers", () => {
     });
   });
 
+  it("says a self-signed server needs the user's trust", async () => {
+    publishBrowserTabs(
+      [tab("main", { url: "https://a.test/", started: true })],
+      "main",
+    );
+    noteBrowserShown(true);
+    const pbs = "https://185.98.60.9:8007/";
+    const navigate = vi.fn(async (id: string) => {
+      publishBrowserTabs(
+        [tab(id, { url: pbs, started: true, loading: true })],
+        id,
+      );
+      publishBrowserTabs(
+        [
+          tab(id, {
+            url: pbs,
+            started: true,
+            loadFailed: true,
+            certErrorHost: "185.98.60.9:8007",
+          }),
+        ],
+        id,
+      );
+    });
+    const result = await handleBrowserAgentRequest(
+      "browser.open",
+      { url: pbs },
+      host({ navigate }),
+    );
+    expect(result).toMatchObject({
+      note: expect.stringMatching(
+        /185\.98\.60\.9:8007 uses a self-signed .*Trust & Continue/,
+      ),
+    });
+  });
+
   it("opens through the panel when nothing is started, and says when it is hidden", async () => {
     const target = host();
     const result = await handleBrowserAgentRequest(
@@ -210,7 +246,12 @@ describe("what a chat hears", () => {
     expect(claimBrowserToolsHint("hint-1")).toBe(false);
     const tools = browserToolsContext("irgatos app");
     expect(tools).toContain("irgatos app browser.state");
-    for (const action of ["browser.find", "browser.key", "browser.wait", "browser.batch"])
+    for (const action of [
+      "browser.find",
+      "browser.key",
+      "browser.wait",
+      "browser.batch",
+    ])
       expect(tools).toContain(action);
     expect(tools).toContain("Check every step");
     expect(tools).toContain("web console");

@@ -817,6 +817,66 @@ it("opens links that ask for a new window in a new tab", async () => {
   }
 });
 
+it("asks before trusting a self-signed server, and trusts only it", async () => {
+  const trusted: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "browser_trusted_certs") return [...trusted];
+    if (command === "browser_trust_cert") {
+      trusted.push("185.98.60.9:8007");
+      expect(args).toEqual({ originOrUrl: "185.98.60.9:8007" });
+      return "185.98.60.9:8007";
+    }
+    return undefined;
+  });
+  const panel = renderPanel();
+  try {
+    await panel.open("https://185.98.60.9:8007/");
+    const emit = listeners.at(-1)!;
+    vi.mocked(invoke).mockClear();
+    act(() =>
+      emit({
+        payload: { id: "main", kind: "cert-error", url: "185.98.60.9:8007" },
+      }),
+    );
+    await flush();
+    const card = panel.container.querySelector('[role="alertdialog"]')!;
+    expect(card.textContent).toContain(
+      "This server uses a self-signed security certificate (185.98.60.9:8007)",
+    );
+    // The native view would cover the notice, so it is hidden.
+    expect(invoke).toHaveBeenCalledWith("browser_set_bounds", {
+      id: "main",
+      bounds: null,
+      seq: expect.any(Number),
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "browser_trust_cert",
+      expect.anything(),
+    );
+
+    const trust = [...card.querySelectorAll("button")].find(
+      (button) => button.textContent === "Trust & Continue",
+    )!;
+    act(() => trust.click());
+    await flush();
+    expect(invoke).toHaveBeenCalledWith("browser_trust_cert", {
+      originOrUrl: "185.98.60.9:8007",
+    });
+    expect(invoke).toHaveBeenCalledWith("browser_action", {
+      id: "main",
+      action: { navigate: "https://185.98.60.9:8007/" },
+    });
+    expect(panel.container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      panel.container.querySelector(
+        '[aria-label^="Stop trusting the self-signed certificate"]',
+      ),
+    ).not.toBeNull();
+  } finally {
+    panel.unmount();
+  }
+});
+
 it("lets other features open, switch and close tabs", async () => {
   const panel = renderPanel();
   try {

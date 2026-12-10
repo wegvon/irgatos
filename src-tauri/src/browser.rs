@@ -3,14 +3,14 @@
 //! get no Tauri IPC, initialization scripts or app protocols, and existing
 //! `WebviewWindow` handling stays valid for windows that host one.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
 
 #[cfg(target_os = "macos")]
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, Url, WebviewWindow};
@@ -248,6 +248,128 @@ fn emit(window: &WebviewWindow, id: &str, kind: &'static str, url: String) {
     );
 }
 
+/// File under the app data folder listing the `host:port` servers whose
+/// self-signed certificates the user chose to trust.
+const TRUSTED_CERTS_FILE: &str = "browser-trusted-certs.json";
+
+/// The trusted set and the file it lives in, loaded on first use.
+static TRUSTED_CERTS: std::sync::Mutex<Option<(PathBuf, BTreeSet<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// The trust key for an address or bare `host[:port]`: `lowercase_host:port`,
+/// with HTTPS's 443 when no port is given. Only HTTPS servers have
+/// certificates, and wildcards or credentials are refused.
+fn cert_trust_key(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let invalid = || format!("\"{value}\" isn't a server address");
+    if value.is_empty() || value.contains('*') {
+        return Err(invalid());
+    }
+    let address = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("https://{value}")
+    };
+    let url = Url::parse(&address).map_err(|_| invalid())?;
+    if url.scheme() != "https" {
+        return Err("Only HTTPS servers have certificates to trust".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(invalid)?;
+    let port = url.port_or_known_default().ok_or_else(invalid)?;
+    Ok(format!("{}:{port}", host.to_ascii_lowercase()))
+}
+
+/// The trust key for a TLS challenge's host and port.
+#[cfg(any(target_os = "macos", test))]
+fn space_key(host: &str, port: isize) -> Option<String> {
+    let port = u16::try_from(port)
+        .ok()
+        .filter(|port| *port > 0)
+        .unwrap_or(443);
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    cert_trust_key(&format!("{host}:{port}")).ok()
+}
+
+fn with_trusted_certs<T>(
+    app: &tauri::AppHandle,
+    task: impl FnOnce(&mut BTreeSet<String>, &Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = TRUSTED_CERTS.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        let path = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(TRUSTED_CERTS_FILE);
+        let (saved, _) = crate::state_file::read_json_or_recover::<Vec<String>>(&path)?;
+        // Keys are re-checked so a hand-edited file can't widen trust.
+        let set = saved
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|key| cert_trust_key(key).ok())
+            .collect();
+        *guard = Some((path, set));
+    }
+    let (path, set) = guard.as_mut().ok_or("Trusted certificates unavailable")?;
+    task(set, path)
+}
+
+fn save_trusted_certs(set: &BTreeSet<String>, path: &Path) -> Result<(), String> {
+    crate::state_file::write_json_atomic(path, &set.iter().collect::<Vec<_>>(), true)
+}
+
+/// Whether the user trusted the self-signed certificate of `key`.
+#[cfg(target_os = "macos")]
+fn cert_trusted(app: &tauri::AppHandle, key: &str) -> bool {
+    with_trusted_certs(app, |set, _| Ok(set.contains(key))).unwrap_or(false)
+}
+
+/// Trusts the self-signed certificate of one `host:port`, after the user
+/// clicked "Trust & Continue". Returns the normalized key.
+#[tauri::command]
+pub fn browser_trust_cert(app: tauri::AppHandle, origin_or_url: String) -> Result<String, String> {
+    let key = cert_trust_key(&origin_or_url)?;
+    with_trusted_certs(&app, |set, path| {
+        if set.insert(key.clone()) {
+            if let Err(error) = save_trusted_certs(set, path) {
+                set.remove(&key);
+                return Err(error);
+            }
+        }
+        Ok(key)
+    })
+}
+
+#[tauri::command]
+pub fn browser_untrust_cert(app: tauri::AppHandle, origin_or_url: String) -> Result<(), String> {
+    let key = cert_trust_key(&origin_or_url)?;
+    with_trusted_certs(&app, |set, path| {
+        if set.remove(&key) {
+            if let Err(error) = save_trusted_certs(set, path) {
+                set.insert(key);
+                return Err(error);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The trusted `host:port` keys, sorted.
+#[tauri::command]
+pub fn browser_trusted_certs(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    with_trusted_certs(&app, |set, _| Ok(set.iter().cloned().collect()))
+}
+
 fn configure<'a>(
     builder: WebViewBuilder<'a>,
     window: &WebviewWindow,
@@ -354,11 +476,16 @@ mod watch {
     use std::ffi::c_void;
 
     use objc2::{
-        define_class, msg_send, rc::Retained, runtime::AnyObject, AllocAnyThread, DefinedClass,
+        class, define_class,
+        encode::{Encoding, RefEncode},
+        msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool, Sel},
+        AllocAnyThread, DefinedClass,
     };
     use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
     use objc2_web_kit::WKWebView;
-    use tauri::WebviewWindow;
+    use tauri::{Manager, WebviewWindow};
 
     const KEYS: [&str; 2] = ["URL", "loading"];
 
@@ -411,14 +538,167 @@ mod watch {
         }
     );
 
+    /// `SecTrustRef`, typed so message encodings match WebKit's.
+    #[repr(C)]
+    pub(super) struct SecTrust {
+        _private: [u8; 0],
+    }
+
+    unsafe impl RefEncode for SecTrust {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__SecTrust", &[]));
+    }
+
+    /// `NSURLSessionAuthChallengeDisposition` values.
+    const USE_CREDENTIAL: isize = 0;
+    const DEFAULT_HANDLING: isize = 1;
+    /// NSURLErrorDomain codes for a certificate the system does not trust,
+    /// from `NSURLErrorServerCertificateHasBadDate` to `...NotYetValid`.
+    const CERT_ERRORS: std::ops::RangeInclusive<isize> = -1204..=-1201;
+
+    type ChallengeHandler = block2::Block<dyn Fn(isize, *mut AnyObject)>;
+
+    pub(super) struct DelegateIvars {
+        window: WebviewWindow,
+        id: String,
+        /// Wry's own delegate; everything this class does not handle goes there.
+        original: Retained<AnyObject>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and `NavDelegate`
+        // does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "IrgatBrowserNavDelegate"]
+        #[ivars = DelegateIvars]
+        pub(super) struct NavDelegate;
+
+        unsafe impl NSObjectProtocol for NavDelegate {}
+
+        impl NavDelegate {
+            #[unsafe(method(respondsToSelector:))]
+            fn responds(&self, sel: Sel) -> Bool {
+                let own: Bool = unsafe { msg_send![super(self), respondsToSelector: sel] };
+                let theirs: Bool =
+                    unsafe { msg_send![&*self.ivars().original, respondsToSelector: sel] };
+                Bool::new(own.as_bool() || theirs.as_bool())
+            }
+
+            #[unsafe(method(forwardingTargetForSelector:))]
+            fn forward(&self, sel: Sel) -> *mut AnyObject {
+                let original = &self.ivars().original;
+                let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                if theirs.as_bool() {
+                    Retained::as_ptr(original).cast_mut()
+                } else {
+                    unsafe { msg_send![super(self), forwardingTargetForSelector: sel] }
+                }
+            }
+
+            #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+            fn challenge(
+                &self,
+                view: &AnyObject,
+                challenge: &AnyObject,
+                handler: &ChallengeHandler,
+            ) {
+                let DelegateIvars { window, original, .. } = self.ivars();
+                let space: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![challenge, protectionSpace] };
+                let Some(space) = space else {
+                    return handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+                };
+                let method: Option<Retained<NSString>> =
+                    unsafe { msg_send![&*space, authenticationMethod] };
+                if method.is_none_or(|m| m.to_string() != "NSURLAuthenticationMethodServerTrust") {
+                    let sel = objc2::sel!(webView:didReceiveAuthenticationChallenge:completionHandler:);
+                    let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                    if theirs.as_bool() {
+                        let _: () = unsafe {
+                            msg_send![
+                                &**original,
+                                webView: view,
+                                didReceiveAuthenticationChallenge: challenge,
+                                completionHandler: handler
+                            ]
+                        };
+                        return;
+                    }
+                    return handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+                }
+                let host: Option<Retained<NSString>> = unsafe { msg_send![&*space, host] };
+                let port: isize = unsafe { msg_send![&*space, port] };
+                let trust: *mut SecTrust = unsafe { msg_send![&*space, serverTrust] };
+                let key = host.and_then(|host| super::space_key(&host.to_string(), port));
+                // Only a server the user explicitly trusted skips the system's
+                // check; every other one gets macOS's normal verdict.
+                if !trust.is_null()
+                    && key.is_some_and(|key| super::cert_trusted(window.app_handle(), &key))
+                {
+                    let credential: Option<Retained<AnyObject>> = unsafe {
+                        msg_send![class!(NSURLCredential), credentialForTrust: trust]
+                    };
+                    if let Some(credential) = credential {
+                        return handler.call((USE_CREDENTIAL, Retained::as_ptr(&credential).cast_mut()));
+                    }
+                }
+                handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+            }
+
+            /// A top-level load the system refused for its certificate becomes
+            /// `cert-error`, so the panel can offer to trust that server.
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            fn failed(&self, view: &AnyObject, navigation: *mut AnyObject, error: &AnyObject) {
+                let DelegateIvars { window, id, original } = self.ivars();
+                let code: isize = unsafe { msg_send![error, code] };
+                let domain: Option<Retained<NSString>> = unsafe { msg_send![error, domain] };
+                if CERT_ERRORS.contains(&code)
+                    && domain.is_some_and(|d| d.to_string() == "NSURLErrorDomain")
+                {
+                    let info: Option<Retained<AnyObject>> = unsafe { msg_send![error, userInfo] };
+                    let key = NSString::from_str("NSErrorFailingURLStringKey");
+                    let url: Option<Retained<NSString>> =
+                        info.and_then(|info| unsafe { msg_send![&*info, objectForKey: &*key] });
+                    if let Some(key) = url.and_then(|url| super::cert_trust_key(&url.to_string()).ok())
+                    {
+                        super::emit(window, id, "cert-error", key);
+                    }
+                }
+                let sel = objc2::sel!(webView:didFailProvisionalNavigation:withError:);
+                let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                if theirs.as_bool() {
+                    let _: () = unsafe {
+                        msg_send![
+                            &**original,
+                            webView: view,
+                            didFailProvisionalNavigation: navigation,
+                            withError: error
+                        ]
+                    };
+                }
+            }
+        }
+    );
+
     /// Observes one view until dropped.
     pub(super) struct Watch {
         observer: Retained<PageObserver>,
         view: Retained<WKWebView>,
+        delegate: Retained<NavDelegate>,
     }
 
     impl Watch {
         pub(super) fn new(window: WebviewWindow, id: String, view: Retained<WKWebView>) -> Self {
+            let original: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*view, navigationDelegate] };
+            let original = original.unwrap_or_else(|| unsafe { msg_send![class!(NSObject), new] });
+            let delegate = NavDelegate::alloc().set_ivars(DelegateIvars {
+                window: window.clone(),
+                id: id.clone(),
+                original,
+            });
+            let delegate: Retained<NavDelegate> = unsafe { msg_send![super(delegate), init] };
+            // WebKit holds its delegate weakly; `Watch` keeps this one alive.
+            let _: () = unsafe { msg_send![&*view, setNavigationDelegate: &*delegate] };
             let observer = PageObserver::alloc().set_ivars(Ivars { window, id });
             let observer: Retained<PageObserver> = unsafe { msg_send![super(observer), init] };
             for key in KEYS {
@@ -433,12 +713,18 @@ mod watch {
                     ];
                 }
             }
-            Self { observer, view }
+            Self {
+                observer,
+                view,
+                delegate,
+            }
         }
     }
 
     impl Drop for Watch {
         fn drop(&mut self) {
+            let original = &self.delegate.ivars().original;
+            let _: () = unsafe { msg_send![&*self.view, setNavigationDelegate: &**original] };
             for key in KEYS {
                 let key = NSString::from_str(key);
                 unsafe {
@@ -1489,6 +1775,51 @@ mod tests {
         assert!(!in_site(site, &cookie_host("example.org.evil.test")));
         assert!(!in_site(site, &cookie_host("other.test")));
         assert!(!in_site("", "example.org"));
+    }
+
+    #[test]
+    fn cert_trust_keys_are_one_lowercase_host_and_port() {
+        assert_eq!(
+            cert_trust_key("https://185.98.60.9:8007/#/dashboard").unwrap(),
+            "185.98.60.9:8007"
+        );
+        assert_eq!(
+            cert_trust_key("PVE.Example.LAN:8006").unwrap(),
+            "pve.example.lan:8006"
+        );
+        assert_eq!(
+            cert_trust_key("https://idrac.local").unwrap(),
+            "idrac.local:443"
+        );
+        assert_eq!(cert_trust_key(" [::1]:9443 ").unwrap(), "[::1]:9443");
+        for bad in [
+            "",
+            "   ",
+            "*.example.com",
+            "https://*:8006",
+            "http://185.98.60.9:8007",
+            "file:///etc/hosts",
+            "https://user:pass@host:8006",
+            "https://:8006",
+            "host:99999",
+        ] {
+            assert!(cert_trust_key(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn challenge_hosts_map_to_the_same_keys() {
+        assert_eq!(
+            space_key("185.98.60.9", 8007).as_deref(),
+            Some("185.98.60.9:8007")
+        );
+        assert_eq!(space_key("PVE.lan", 0).as_deref(), Some("pve.lan:443"));
+        assert_eq!(space_key("::1", 8006).as_deref(), Some("[::1]:8006"));
+        assert_eq!(space_key("", 443), None);
+        assert_eq!(
+            space_key("185.98.60.9", 8007),
+            cert_trust_key("https://185.98.60.9:8007/").ok()
+        );
     }
 
     #[test]
