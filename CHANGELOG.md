@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Internal: session controller slice 3. `compactSessionContext`, `saveSessionDraft`, `changeSessionModel`, `forkSessionAt`, `launchQuickComposerSession`, `selectProviderAccount`, `resetIrgatChat` and the Inbox link actions moved out of `sessionController.ts` (3,572 → 2,559 lines) into six modules under `src/app/controllers/session/`. No behavior change.
+
 ## [2.6.0] - 2026-12-10
 
 ### Changed

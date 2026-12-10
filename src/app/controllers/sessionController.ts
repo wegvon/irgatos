@@ -4,18 +4,8 @@ import {
   localEngineTransport,
   routesToLocalEngine,
 } from "../../features/local-engine/model/localEngineTransport";
-import {
-  type LinkedWorkItemPanelState,
-  currentWorkspace,
-} from "./workspaceLayoutController";
-import { message } from "@tauri-apps/plugin-dialog";
+import { currentWorkspace } from "./workspaceLayoutController";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import {
-  type WorkspaceTab,
-  leafIds,
-  newTab,
-  splitPane,
-} from "../../features/workspace/model/layout";
 import {
   type SubmissionAcceptance,
   submitAfterProjectSync,
@@ -54,14 +44,8 @@ import {
   stopStreaming,
   pickTextHarness,
   bindHarnessSession,
-  applyHarnessEvent,
-  canCompactHarnessContext,
-  compactHarnessContext,
-  canForkHarnessSession,
-  forkHarnessSession,
 } from "../../integrations/harness";
 import {
-  planComposerSwitch,
   appendPreparingHandoff,
   chooseHandoffBrief,
   completeHandoff,
@@ -73,7 +57,6 @@ import {
   shouldAskOutgoingAgent,
   userMessagesAfterHandoff,
   wrapHandoffPrompt,
-  sessionChildHarnesses,
 } from "../../features/sessions/model/handoff";
 import {
   notifyReviewChanged,
@@ -82,29 +65,18 @@ import {
   flushSessionCheckpoint,
 } from "../../features/sessions/model/checkpoint";
 import { nudgeWatchedFiles } from "../../features/files/model/fileWatch";
-import {
-  resolveModel,
-  saveRecentModelChoice,
-  preferredModelSettings,
-  saveLastModelSettings,
-} from "../../features/sessions/model/models";
+import { resolveModel, saveRecentModelChoice } from "../../features/sessions/model/models";
 import { isEqualOrInside, pathKey } from "../../shared/lib/paths";
 import {
   HARNESS_LABEL,
   formatSessionTitle,
   type Attachment,
   type Block,
-  type HarnessId,
   type Session,
   canReplaceSessionTitle,
   sessionWorkCwd,
   titleFromPrompt,
   type QueuedMessage,
-  HARNESS_TITLE,
-  newSession,
-  type LinkedWorkItem,
-  newDefaultSession,
-  sessionDraftBlock,
 } from "../../features/sessions/model/session";
 import {
   holdAccountId,
@@ -112,13 +84,7 @@ import {
 } from "../../features/quotas/model/usageLimitStore";
 import { composeNoteMessage } from "../../features/notes";
 import { loadFollowUpBehavior } from "../../features/settings/model/settings";
-import {
-  upsertSession,
-  type SessionSummary,
-  deleteSession,
-  wholeSessionBlocks,
-  setSessionLinkedWorkItem,
-} from "../../features/sessions/data/sessionStore";
+import { upsertSession } from "../../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT } from "../../features/sessions/model/inFlight";
 import { VOICE_MODE_CONTEXT } from "../../features/voice/model/spokenReply";
 import { followThroughNudge } from "../../features/irgats/model/irgatFollowThrough";
@@ -187,11 +153,7 @@ import {
   planTurnPrompt,
 } from "../../features/sessions/model/plan";
 import { synchronizeProjectLocation } from "../../features/projects/model/projectLocation";
-import {
-  looksLikeProject,
-  type RecentProject,
-  sameProjectPath,
-} from "../../features/projects/model/recents";
+import { looksLikeProject } from "../../features/projects/model/recents";
 import {
   planGoalContext,
   recordGoalContext,
@@ -200,11 +162,8 @@ import { shouldGenerateSessionTitle } from "../../features/sessions/model/sessio
 import { siblingThreadsContext } from "../../features/irgats/model/irgatThreads";
 import {
   providerAccountExists,
-  providerAccountLabel,
   selectedProviderAccountId,
   supportsProviderAccounts,
-  DEFAULT_PROVIDER_ACCOUNT_ID,
-  type ProviderAccountProvider,
 } from "../../features/providers/model/providerAccounts";
 import {
   canSteerQueuedHead,
@@ -262,7 +221,6 @@ import {
   irgatForSession,
   irgatLook,
   irgatMailAccess,
-  updateIrgat,
 } from "../../features/irgats/model/irgat";
 import {
   loadIrgatFiles,
@@ -311,10 +269,7 @@ import {
   submitWhenRemoteReady,
 } from "../../features/connections/model/remoteSessionActions";
 import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
-import {
-  inboxAskPrompt,
-  inboxAskKey,
-} from "../../features/inbox/model/inboxAsk";
+import { inboxAskPrompt } from "../../features/inbox/model/inboxAsk";
 import {
   mailContext,
   markMailHintSent,
@@ -328,62 +283,22 @@ import {
 } from "../../features/irgats/model/mainIrgat";
 import { resolveLinkedWorkItem } from "../../features/sessions/model/sessionWorkItem";
 import { isFreeChatSession } from "../../features/freechat/model/freeChat";
-import { submitWithSettlement } from "../model/managedSubmission";
-import type { SidebarTabId } from "../../features/settings/model/appearance";
-import { acceptQuickLaunch } from "../model/quickLaunchSession";
-import type { AppSessionPlacement } from "../../features/agent-app/model/agentApp";
-import type { QuickLaunch } from "../../features/quick-composer/model/quickComposer";
-import { updateSessionState } from "../model/sessionState";
-import {
-  createIrgatChildSession,
-  migratedIrgatCwd,
-  movedIrgatSession,
-  resetIrgatSession,
-} from "../../features/irgats/model/irgatWorkspace";
+import { migratedIrgatCwd, movedIrgatSession } from "../../features/irgats/model/irgatWorkspace";
 import {
   irgatContextScope,
   owningIrgatId,
 } from "../../features/irgats/model/irgatContextScope";
-import {
-  githubWorkItemThread,
-  type InboxItem,
-} from "../../features/inbox/model/githubTasks";
-import {
-  completeLinkedWorkItemUpdateCard,
-  failLinkedWorkItemUpdateCard,
-  pendingLinkedWorkItemUpdateCard,
-  type LinkedWorkItemUpdateCard,
-} from "../../features/inbox/model/linkedWorkItemActivity";
-import type { LinkedSessionUpdate } from "../../features/inbox/model/linkedSessionUpdates";
-import { inboxTrackerDescription } from "../../features/inbox/model/inboxContext";
-import {
-  gitlabWorkItemDetails,
-  peekGitlabWorkItemDetails,
-} from "../../features/inbox/model/gitlab";
-import {
-  azureDevOpsWorkItemDetails,
-  peekAzureDevOpsWorkItemDetails,
-} from "../../features/inbox/model/azureDevOps";
-import { resumeIrgatUsageLimit } from "../../features/irgats/model/irgatUsageLimit";
-import { resumeUsageLimitedSession } from "../../features/sessions/model/usageLimit";
-import {
-  canForkSession,
-  forkedSession,
-  planFork,
-} from "../../features/sessions/model/forkSession";
 import {
   type SubmitOptions,
   type Submit,
   withPlanStatus,
   lastAssistantTextInTurn,
   userTurnCards,
-  withHarnessChoice,
   withPlanBuildTarget,
   trackSessionEdits,
   nudgeWorkspace,
   nudgeOpenEditors,
 } from "./session/sessionHelpers";
-import { SessionPersistence } from "./session/sessionPersistence";
 import { patchRoundModelSettings } from "../../features/code-pipeline/model/patchRoundEffort";
 
 export {
@@ -460,6 +375,34 @@ export type {
   ResumeSessionQueueContext,
   DispatchQueuedMessagesContext,
 } from "./session/queuedMessages";
+export {
+  compactSessionContext,
+  saveSessionDraft,
+  changeSessionModel,
+} from "./session/sessionContextActions";
+export type {
+  CompactSessionContextContext,
+  SaveSessionDraftContext,
+  ChangeSessionModelContext,
+} from "./session/sessionContextActions";
+export { forkSessionAt } from "./session/forkSessionAt";
+export type { ForkSessionAtContext } from "./session/forkSessionAt";
+export { launchQuickComposerSession } from "./session/launchQuickComposerSession";
+export type { LaunchQuickComposerSessionContext } from "./session/launchQuickComposerSession";
+export { selectProviderAccount } from "./session/selectProviderAccount";
+export type { SelectProviderAccountContext } from "./session/selectProviderAccount";
+export {
+  revealLinkedUpdate,
+  askAboutInboxItem,
+  linkSessionWorkItem,
+} from "./session/inboxSessionActions";
+export type {
+  RevealLinkedUpdateContext,
+  AskAboutInboxItemContext,
+  LinkSessionWorkItemContext,
+} from "./session/inboxSessionActions";
+export { resetIrgatChat } from "./session/resetIrgatChat";
+export type { ResetIrgatChatContext } from "./session/resetIrgatChat";
 
 /** What a turn reads and changes while it starts, streams and settles. */
 export type SessionTurnContext = {
@@ -2613,960 +2556,4 @@ export function submitSessionTurn(
       }
     });
   return true;
-}
-
-export type CompactSessionContextContext = {
-  sessionsRef: RefObject<Session[]>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  turnGen: RefObject<Map<string, number>>;
-  enqueueHarnessEvent: (sessionId: string, event: HarnessEvent) => void;
-  flushHarnessEvents: () => void;
-};
-
-export function compactSessionContext(
-  ctx: CompactSessionContextContext,
-  sessionId: string,
-) {
-  const {
-    sessionsRef,
-    setSessions,
-    turnGen,
-    enqueueHarnessEvent,
-    flushHarnessEvents,
-  } = ctx;
-  const current = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  if (current && remoteProjectFor(current.cwd))
-    return remoteSessionActions(sessionId)?.compact() ?? false;
-  if (!current || current.busy || current.worktreeRemoved) return false;
-  if (!canCompactHarnessContext(current.harness)) {
-    const unsupported = sessionsRef.current.map((session) =>
-      session.id === sessionId
-        ? applyHarnessEvent(session, {
-            type: "status",
-            text: `${HARNESS_TITLE[current.harness]} does not support manual context compaction.`,
-          })
-        : session,
-    );
-    sessionsRef.current = unsupported;
-    syncDockBadge(unsupported);
-    setSessions(unsupported);
-    return true;
-  }
-
-  const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
-  turnGen.current.set(sessionId, gen);
-  const workCwd = sessionWorkCwd(current);
-  const started = sessionsRef.current.map((session) =>
-    session.id === sessionId
-      ? applyHarnessEvent(
-          { ...session, busy: true },
-          { type: "status", text: "Compacting context…" },
-        )
-      : session,
-  );
-  sessionsRef.current = started;
-  syncDockBadge(started);
-  setSessions(started);
-
-  void (async () => {
-    try {
-      await compactHarnessContext({
-        harness: current.harness,
-        sessionId,
-        cwd: workCwd,
-        model: current.model,
-        modelSettings: current.modelSettings,
-        providerAccountId: supportsProviderAccounts(current.harness)
-          ? (current.providerAccountId ??
-            selectedProviderAccountId(current.harness, current.cwd))
-          : undefined,
-        runtimeMode: current.runtimeMode,
-        ephemeral: current.ephemeral === true,
-        codexStore: isIrgatSession(sessionId) ? "irgat" : undefined,
-        controlsAgents:
-          isIrgatSession(sessionId) ||
-          operatorEnabledInThread(current.blocks) ||
-          orchestrator.run(sessionId)?.status === "active",
-        onEvent: (event) => {
-          if (turnGen.current.get(sessionId) !== gen) return;
-          enqueueHarnessEvent(sessionId, event);
-        },
-      });
-      if (turnGen.current.get(sessionId) !== gen) return;
-      enqueueHarnessEvent(sessionId, {
-        type: "status",
-        text: "Compacted context",
-      });
-    } catch (error: unknown) {
-      if (turnGen.current.get(sessionId) !== gen) return;
-      enqueueHarnessEvent(sessionId, {
-        type: "session.error",
-        message:
-          error instanceof Error
-            ? error.message
-            : `${current.harness} could not compact this context`,
-      });
-    } finally {
-      if (turnGen.current.get(sessionId) !== gen) return;
-      flushHarnessEvents();
-      const finished = sessionsRef.current.map((session) =>
-        session.id === sessionId ? { ...session, busy: false } : session,
-      );
-      sessionsRef.current = finished;
-      syncDockBadge(finished);
-      setSessions(finished);
-    }
-  })();
-  return true;
-}
-
-export type LaunchQuickComposerSessionContext = {
-  sessionsRef: RefObject<Session[]>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  appendTab: (tab: WorkspaceTab, cwd?: string) => void;
-  tabsRef: RefObject<WorkspaceTab[]>;
-  setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
-  setProjectCwd: Dispatch<SetStateAction<string>>;
-  setRecents: Dispatch<SetStateAction<RecentProject[]>>;
-  setActiveTabId: (id: string) => void;
-  setComposerFocused: Dispatch<SetStateAction<boolean>>;
-  setSearchViewOpen: Dispatch<SetStateAction<boolean>>;
-  setInboxViewOpen: Dispatch<SetStateAction<boolean>>;
-  setNotesViewOpen: Dispatch<SetStateAction<boolean>>;
-  setAutomationsViewOpen: Dispatch<SetStateAction<boolean>>;
-  setKanbanViewOpen: Dispatch<SetStateAction<boolean>>;
-  setFleetViewOpen: (open: boolean) => void;
-  setSidebarTab: (tab: SidebarTabId, project?: string) => void;
-  submitSession: (
-    sessionId: string,
-    text: string,
-    attachments?: Attachment[],
-    options?: SubmitOptions,
-  ) => SubmissionAcceptance;
-  onSaveDraft: (
-    sessionId: string,
-    text: string,
-    attachments?: Attachment[],
-    appRequestId?: string,
-  ) => boolean;
-};
-
-export function launchQuickComposerSession(
-  ctx: LaunchQuickComposerSessionContext,
-  launch: QuickLaunch,
-  deliveryId: string,
-  placement?: AppSessionPlacement,
-  onSettled?: (outcome: ControlOutcome) => void,
-  openTab?: boolean,
-) {
-  const {
-    sessionsRef,
-    setSessions,
-    appendTab,
-    tabsRef,
-    setTabs,
-    setProjectCwd,
-    setRecents,
-    setActiveTabId,
-    setComposerFocused,
-    setSearchViewOpen,
-    setInboxViewOpen,
-    setNotesViewOpen,
-    setAutomationsViewOpen,
-    setKanbanViewOpen,
-    setFleetViewOpen,
-    setSidebarTab,
-    submitSession,
-    onSaveDraft,
-  } = ctx;
-  return acceptQuickLaunch(
-    launch,
-    deliveryId,
-    {
-      getSessions: () => sessionsRef.current,
-      updateSessions: (update) => {
-        sessionsRef.current = update(sessionsRef.current);
-        // Compose with submission's queued transcript updates.
-        setSessions(update);
-      },
-      appendTab,
-      placeSession: (sessionId, target, cwd) => {
-        const anchor = sessionsRef.current.find(
-          (session) => session.id === target.besideSessionId,
-        );
-        const tab = tabsRef.current.find((entry) =>
-          leafIds(entry.layout).includes(target.besideSessionId),
-        );
-        if (!anchor || !sameProjectPath(anchor.cwd, cwd) || !tab)
-          throw new Error("The target session must be open in this project");
-        const nextTabs = tabsRef.current.map((entry) =>
-          entry.id === tab.id
-            ? {
-                ...entry,
-                layout: splitPane(
-                  entry.layout,
-                  target.besideSessionId,
-                  target.direction,
-                  sessionId,
-                ),
-                focusedId: launch.reveal ? sessionId : entry.focusedId,
-                diffFocused: launch.reveal ? false : entry.diffFocused,
-              }
-            : entry,
-        );
-        tabsRef.current = nextTabs;
-        setTabs(nextTabs);
-        return tab.id;
-      },
-      setProjectCwd,
-      setRecents,
-      revealTab: (id, cwd) => {
-        setActiveTabId(id);
-        setComposerFocused(false);
-        setSearchViewOpen(false);
-        setInboxViewOpen(false);
-        setNotesViewOpen(false);
-        setAutomationsViewOpen(false);
-        setKanbanViewOpen(false);
-        setFleetViewOpen(false);
-        setSidebarTab("sessions", cwd);
-      },
-      submit: (id, text, attachments, options) =>
-        onSettled
-          ? submitWithSettlement({
-              submit: (settle) =>
-                submitSession(id, text, attachments, {
-                  ...options,
-                  appRequestId: deliveryId,
-                  onSettled: settle,
-                }),
-              onSettled,
-              rejectionMessage: "The monitored session could not start.",
-            })
-          : submitSession(id, text, attachments, options),
-      saveDraft: (id, prompt, attachments, requestId) =>
-        flushSync(() => onSaveDraft(id, prompt, attachments, requestId)),
-    },
-    placement,
-    openTab,
-  );
-}
-
-export type SelectProviderAccountContext = {
-  sessionsRef: RefObject<Session[]>;
-  activeSessionIdRef: RefObject<string | undefined>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
-  openFreeChat: (id?: string) => void;
-  appendTab: (tab: WorkspaceTab, cwd?: string) => void;
-  setActiveTabId: (id: string) => void;
-  setComposerFocused: Dispatch<SetStateAction<boolean>>;
-};
-
-export function selectProviderAccount(
-  ctx: SelectProviderAccountContext,
-  provider: ProviderAccountProvider,
-  accountId: string,
-  sessionId?: string,
-) {
-  const {
-    sessionsRef,
-    activeSessionIdRef,
-    setSessions,
-    onOpenIrgat,
-    openFreeChat,
-    appendTab,
-    setActiveTabId,
-    setComposerFocused,
-  } = ctx;
-  const current = sessionsRef.current.find(
-    (session) => session.id === (sessionId ?? activeSessionIdRef.current),
-  );
-  if (!current || current.harness !== provider) return;
-
-  if (current.blocks.length === 0 && !current.busy) {
-    if (current.providerAccountId === accountId) return;
-    updateSessionState(sessionsRef, setSessions, (sessions) =>
-      sessions.map((session) =>
-        session.id === current.id
-          ? { ...session, providerAccountId: accountId }
-          : session,
-      ),
-    );
-    return;
-  }
-
-  const currentId = current.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
-  if (currentId === accountId) return;
-
-  // Provider thread ids are account-owned. Keep the current conversation
-  // pinned to its account and open a clean one for the selected profile.
-  const owner = irgatForSession(current.id);
-  const session = {
-    ...(owner
-      ? createIrgatChildSession(
-          owner.id,
-          current,
-          (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
-          {
-            // "Coolify (Work)", not "Coolify (Home) (Work)" on a second switch.
-            title: `${current.title.replace(/\s*\([^()]*\)$/, "")} (${providerAccountLabel(provider, accountId)})`,
-            keepParentModel: true,
-          },
-        )
-      : newSession(
-          current.harness,
-          current.cwd,
-          current.model,
-          current.runtimeMode,
-          current.modelSettings,
-        )),
-    providerAccountId: accountId,
-  };
-  const tab = newTab(session.id);
-  updateSessionState(sessionsRef, setSessions, (sessions) => [
-    ...sessions,
-    session,
-  ]);
-  if (owner) {
-    // Like New chat: the roster lists this child, so store it before
-    // opening, or a restart leaves a row with nothing behind it.
-    void upsertSession(session).then(
-      () => onOpenIrgat(owner.id, session.id),
-      (error) => {
-        updateIrgat(owner.id, (irgat) => ({
-          ...irgat,
-          childSessionIds: irgat.childSessionIds?.filter(
-            (id) => id !== session.id,
-          ),
-        }));
-        updateSessionState(sessionsRef, setSessions, (sessions) =>
-          sessions.filter((entry) => entry.id !== session.id),
-        );
-        void message(String(error), {
-          title: "Could not open a chat for this account",
-          kind: "error",
-        });
-      },
-    );
-  } else if (isFreeChatSession(current)) openFreeChat(session.id);
-  else {
-    appendTab(tab, current.cwd);
-    setActiveTabId(tab.id);
-  }
-  setComposerFocused(true);
-}
-
-export type RevealLinkedUpdateContext = {
-  sessionsRef: RefObject<Session[]>;
-  linkedWorkItemActivityFetches: RefObject<Map<string, number>>;
-  setLinkedWorkItemUpdateCard: (
-    sessionId: string,
-    update: (
-      card: LinkedWorkItemUpdateCard | undefined,
-    ) => LinkedWorkItemUpdateCard | undefined,
-  ) => void;
-  linkedSessionUpdatesRef: RefObject<ReadonlyMap<string, LinkedSessionUpdate>>;
-};
-
-export function revealLinkedUpdate(
-  ctx: RevealLinkedUpdateContext,
-  sessionId: string,
-  update: LinkedSessionUpdate,
-) {
-  const {
-    sessionsRef,
-    linkedWorkItemActivityFetches,
-    setLinkedWorkItemUpdateCard,
-    linkedSessionUpdatesRef,
-  } = ctx;
-  const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-  if (!session?.linkedWorkItem) return;
-  if (
-    session.linkedWorkItemUpdateCard?.updatedAt === update.updatedAt &&
-    session.linkedWorkItemUpdateCard.status !== "error"
-  ) {
-    return;
-  }
-  if (
-    linkedWorkItemActivityFetches.current.get(sessionId) === update.updatedAt
-  ) {
-    return;
-  }
-  const pending = pendingLinkedWorkItemUpdateCard(update);
-  linkedWorkItemActivityFetches.current.set(sessionId, update.updatedAt);
-  // A stale/error card should not remain visible while fresh details load.
-  // The session itself is already open; this request stays fully detached
-  // from the navigation path.
-  setLinkedWorkItemUpdateCard(sessionId, (current) =>
-    current?.updatedAt === update.updatedAt && current.status === "ready"
-      ? current
-      : undefined,
-  );
-
-  void githubWorkItemThread(
-    session.cwd,
-    session.linkedWorkItem.repo,
-    session.linkedWorkItem.kind,
-    session.linkedWorkItem.number,
-    { force: true },
-  ).then(
-    (thread) => {
-      if (
-        linkedWorkItemActivityFetches.current.get(sessionId) !==
-        pending.updatedAt
-      ) {
-        return;
-      }
-      linkedWorkItemActivityFetches.current.delete(sessionId);
-      if (
-        linkedSessionUpdatesRef.current.get(sessionId)?.updatedAt !==
-        pending.updatedAt
-      ) {
-        return;
-      }
-      setLinkedWorkItemUpdateCard(sessionId, () =>
-        completeLinkedWorkItemUpdateCard(pending, thread),
-      );
-    },
-    () => {
-      if (
-        linkedWorkItemActivityFetches.current.get(sessionId) !==
-        pending.updatedAt
-      ) {
-        return;
-      }
-      linkedWorkItemActivityFetches.current.delete(sessionId);
-      if (
-        linkedSessionUpdatesRef.current.get(sessionId)?.updatedAt !==
-        pending.updatedAt
-      ) {
-        return;
-      }
-      setLinkedWorkItemUpdateCard(sessionId, () =>
-        failLinkedWorkItemUpdateCard(pending),
-      );
-    },
-  );
-}
-
-export type ResetIrgatChatContext = {
-  sessionsRef: RefObject<Session[]>;
-  removingSessionIds: RefObject<Set<string>>;
-  persistence: RefObject<SessionPersistence>;
-  invalidateLoadedSession: (sessionId: string) => void;
-  stopSessionForRemoval: (sessionId: string) => Promise<Session | undefined>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  setHistory: Dispatch<SetStateAction<SessionSummary[]>>;
-  setStoredLinkedSessions: Dispatch<SetStateAction<SessionSummary[]>>;
-  irgatViewIdRef: RefObject<string | null>;
-  irgatViewRequest: RefObject<number>;
-  setIrgatViewId: Dispatch<SetStateAction<string | null>>;
-  setComposerFocused: Dispatch<SetStateAction<boolean>>;
-  setComposerFocusToken: Dispatch<SetStateAction<number>>;
-};
-
-export async function resetIrgatChat(
-  ctx: ResetIrgatChatContext,
-  sessionId: string,
-): Promise<void> {
-  const {
-    sessionsRef,
-    removingSessionIds,
-    persistence,
-    invalidateLoadedSession,
-    stopSessionForRemoval,
-    setSessions,
-    setHistory,
-    setStoredLinkedSessions,
-    irgatViewIdRef,
-    irgatViewRequest,
-    setIrgatViewId,
-    setComposerFocused,
-    setComposerFocusToken,
-  } = ctx;
-  const current = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  if (!current || !isIrgatSession(sessionId))
-    throw new Error("This Irgat's conversation is no longer available.");
-  if (removingSessionIds.current.has(sessionId))
-    throw new Error("This conversation is already being reset.");
-
-  removingSessionIds.current.add(sessionId);
-  persistence.current.pending.delete(sessionId);
-  invalidateLoadedSession(sessionId);
-  try {
-    await resetIrgatSession(current, {
-      stop: async (id) => {
-        const latest = (await stopSessionForRemoval(id)) ?? current;
-        const stopped = {
-          ...stopStreaming(latest),
-          queueStatus: "paused" as const,
-        };
-        sessionsRef.current = sessionsRef.current.map((session) =>
-          session.id === id ? stopped : session,
-        );
-        setSessions(sessionsRef.current);
-        return stopped;
-      },
-      remove: async (stopped) => {
-        await Promise.all(
-          sessionChildHarnesses(stopped).map((harness) =>
-            forgetHarnessSession(harness, sessionId),
-          ),
-        );
-        await flushSessionCheckpoint(sessionId);
-        const imagePaths = stopped.blocks.flatMap((block) =>
-          block.role === "image" && block.image ? [block.image.path] : [],
-        );
-        await orchestrator.deleteSession(sessionId, () =>
-          deleteSession(sessionId, imagePaths),
-        );
-      },
-      replace: (fresh) => {
-        persistence.current.pending.delete(sessionId);
-        persistence.current.lastPersisted.delete(sessionId);
-        persistence.current.lastPersistedUserBlock.delete(sessionId);
-        persistence.current.lastBoundProvider.delete(sessionId);
-        invalidateLoadedSession(sessionId);
-        sessionsRef.current = sessionsRef.current.map((session) =>
-          session.id === sessionId ? fresh : session,
-        );
-        setSessions(sessionsRef.current);
-        setHistory((history) =>
-          history.filter((entry) => entry.id !== sessionId),
-        );
-        setStoredLinkedSessions((history) =>
-          history.filter((entry) => entry.id !== sessionId),
-        );
-        if (irgatViewIdRef.current === sessionId) {
-          irgatViewRequest.current += 1;
-          irgatViewIdRef.current = fresh.id;
-          setIrgatViewId(fresh.id);
-          setComposerFocused(true);
-          setComposerFocusToken((token) => token + 1);
-        }
-      },
-    });
-  } finally {
-    removingSessionIds.current.delete(sessionId);
-  }
-}
-
-export type AskAboutInboxItemContext = {
-  openingInboxSessions: RefObject<Map<string, Promise<string>>>;
-  sessionsRef: RefObject<Session[]>;
-  sidebarCwd: string;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-};
-
-export function askAboutInboxItem(
-  ctx: AskAboutInboxItemContext,
-  item: InboxItem,
-): Promise<string> {
-  const { openingInboxSessions, sessionsRef, sidebarCwd, setSessions } = ctx;
-  const key = inboxAskKey(item);
-  const pending = openingInboxSessions.current.get(key);
-  if (pending) return pending;
-  const opening = (async () => {
-    let session = sessionsRef.current.find(
-      (entry) => entry.inboxAsk?.key === key,
-    );
-    if (!session) {
-      const candidate = item.projectPath || sidebarCwd;
-      const cwd =
-        candidate && candidate !== "~"
-          ? candidate
-          : await invoke<string>("default_cwd");
-      const description =
-        item.provider === "linear" || item.provider === "jira"
-          ? await inboxTrackerDescription(item)
-          : item.provider === "gitlab" &&
-              (item.kind === "issue" || item.kind === "pr")
-            ? (
-                peekGitlabWorkItemDetails(item.repo, item.kind, item.number) ??
-                (await gitlabWorkItemDetails(item.repo, item.kind, item.number))
-              ).body
-            : item.provider === "azuredevops" &&
-                (item.kind === "issue" || item.kind === "pr")
-              ? (
-                  peekAzureDevOpsWorkItemDetails(
-                    item.repo,
-                    item.kind,
-                    item.number,
-                  ) ??
-                  (await azureDevOpsWorkItemDetails(
-                    item.repo,
-                    item.kind,
-                    item.number,
-                  ))
-                ).body
-              : undefined;
-      session = {
-        ...newDefaultSession(cwd),
-        title: `Ask · ${item.title}`,
-        inboxAsk: {
-          key,
-          title: item.title,
-          url: item.url,
-          provider: item.provider,
-          description,
-        },
-      };
-      sessionsRef.current = [...sessionsRef.current, session];
-      setSessions(sessionsRef.current);
-    }
-    return session.id;
-  })();
-  openingInboxSessions.current.set(key, opening);
-  void opening.then(
-    () => openingInboxSessions.current.delete(key),
-    () => openingInboxSessions.current.delete(key),
-  );
-  return opening;
-}
-
-export type SaveSessionDraftContext = {
-  sessionsRef: RefObject<Session[]>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-};
-
-export function saveSessionDraft(
-  ctx: SaveSessionDraftContext,
-  sessionId: string,
-  text: string,
-  attachments: Attachment[] = [],
-  appRequestId?: string,
-) {
-  const { sessionsRef, setSessions } = ctx;
-  const current = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  if (current && remoteProjectFor(current.cwd))
-    return !!remoteSessionActions(sessionId)?.saveDraft(text, attachments);
-  if (
-    !current ||
-    current.busy ||
-    sessionDraftBlock(current) ||
-    current.inboxAsk ||
-    current.worktreeRemoved ||
-    (!text.trim() && attachments.length === 0)
-  ) {
-    return false;
-  }
-  const placeholderTitle = canReplaceSessionTitle(
-    current.title,
-    current.harness,
-    HARNESS_LABEL[current.harness],
-  );
-  const title = placeholderTitle
-    ? titleFromPrompt(text, current.harness, attachments)
-    : current.title;
-  setSessions((prev) =>
-    prev.map((session) =>
-      session.id === sessionId && !sessionDraftBlock(session)
-        ? {
-            ...session,
-            title,
-            blocks: [
-              ...session.blocks,
-              {
-                id: crypto.randomUUID(),
-                role: "user",
-                text,
-                ...(attachments.length > 0 ? { attachments } : {}),
-                draft: true,
-                ...(appRequestId ? { appRequestId } : {}),
-              },
-            ],
-          }
-        : session,
-    ),
-  );
-  return true;
-}
-
-export type ChangeSessionModelContext = {
-  sessionsRef: RefObject<Session[]>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-};
-
-export function changeSessionModel(
-  ctx: ChangeSessionModelContext,
-  sessionId: string,
-  harness: HarnessId,
-  model: string,
-) {
-  const { sessionsRef, setSessions } = ctx;
-  const current = sessionsRef.current.find((s) => s.id === sessionId);
-  if (!current) return;
-  if (isPreparingHandoff(current)) return;
-  const resolved = resolveModel(harness, model);
-  saveRecentModelChoice(resolved.harness, resolved.id);
-  if (current.modelSettings) {
-    saveLastModelSettings(current.modelSettings, "fill");
-  }
-  const modelSettings = preferredModelSettings(resolved, current.modelSettings);
-  const plan = planComposerSwitch(current, harness);
-  const recoverLimit =
-    !current.busy &&
-    !!current.usageLimit &&
-    (current.harness !== harness || current.model !== resolved.id);
-  if (plan.kind === "empty") {
-    void forgetHarnessSession(plan.forget, sessionId);
-  }
-  setSessions((prev) =>
-    prev.map((s) => {
-      if (s.id !== sessionId) return s;
-      let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
-      if (plan.kind === "arm") {
-        next = { ...next, pendingSwitch: plan.pending };
-      } else if (plan.kind === "revert") {
-        next = {
-          ...next,
-          pendingSwitch: undefined,
-          ...(plan.restoreProviderSessionId
-            ? { providerSessionId: plan.restoreProviderSessionId }
-            : { providerSessionId: undefined }),
-          ...(plan.restoreProviderAccountId
-            ? { providerAccountId: plan.restoreProviderAccountId }
-            : { providerAccountId: undefined }),
-        };
-      } else if (plan.kind === "empty") {
-        next = { ...next, pendingSwitch: undefined };
-      }
-      return recoverLimit
-        ? isIrgatSession(sessionId)
-          ? resumeIrgatUsageLimit(next)
-          : resumeUsageLimitedSession(next)
-        : next;
-    }),
-  );
-}
-
-export type ForkSessionAtContext = {
-  sessionsRef: RefObject<Session[]>;
-  enqueueHarnessEvent: (sessionId: string, event: HarnessEvent) => void;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  onOpenIrgat: (irgatId: string, childId?: string) => Promise<void>;
-  openFreeChat: (id?: string) => void;
-  appendTab: (tab: WorkspaceTab, cwd?: string) => void;
-  setActiveTabId: (id: string) => void;
-  setComposerFocused: Dispatch<SetStateAction<boolean>>;
-};
-
-export async function forkSessionAt(
-  ctx: ForkSessionAtContext,
-  sourceId: string,
-  turn?: Block[],
-  reveal = true,
-): Promise<Session | undefined> {
-  const {
-    sessionsRef,
-    enqueueHarnessEvent,
-    setSessions,
-    onOpenIrgat,
-    openFreeChat,
-    appendTab,
-    setActiveTabId,
-    setComposerFocused,
-  } = ctx;
-  const loaded = sessionsRef.current.find((session) => session.id === sourceId);
-  if (!loaded || !canForkSession(loaded)) return undefined;
-  const source = loaded.irgatTranscript
-    ? { ...loaded, blocks: await wholeSessionBlocks(loaded) }
-    : loaded;
-  const plan = planFork(source, turn);
-  // The end of a running turn is not a place to cut yet.
-  if (!plan || (source.busy && plan.nextPrompt == null)) return undefined;
-  const owner = irgatForSession(source.id);
-  const cwd = sessionWorkCwd(source);
-  let providerSessionId: string | null = null;
-  if (
-    source.providerSessionId &&
-    canForkHarnessSession(source.harness) &&
-    (!source.busy || source.harness === "claude")
-  ) {
-    providerSessionId = await forkHarnessSession({
-      harness: source.harness,
-      sessionId: source.id,
-      cwd,
-      model: source.model,
-      modelSettings: source.modelSettings,
-      providerAccountId: source.providerAccountId,
-      runtimeMode: source.runtimeMode,
-      ephemeral: source.ephemeral === true,
-      codexStore: owner ? "irgat" : undefined,
-      providerSessionId: source.providerSessionId,
-      keepTurns: plan.keepTurns,
-      ...(plan.nextPrompt != null ? { nextPrompt: plan.nextPrompt } : {}),
-      ...(plan.throughProviderTurnId
-        ? { throughProviderTurnId: plan.throughProviderTurnId }
-        : {}),
-      onEvent: (event) => enqueueHarnessEvent(source.id, event),
-    }).catch(() => null);
-  }
-  const fresh = owner
-    ? createIrgatChildSession(
-        owner.id,
-        source,
-        (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
-      )
-    : newSession(
-        source.harness,
-        source.cwd,
-        source.model,
-        source.runtimeMode,
-        source.modelSettings,
-      );
-  const session = forkedSession({
-    source,
-    plan,
-    fresh,
-    dividerId: crypto.randomUUID(),
-    providerSessionId,
-  });
-  if (providerSessionId) {
-    bindHarnessSession(
-      session.harness,
-      session.id,
-      providerSessionId,
-      cwd,
-      session.providerAccountId,
-    );
-  }
-  updateSessionState(sessionsRef, setSessions, (sessions) => [
-    ...sessions,
-    session,
-  ]);
-  if (owner) {
-    // Like New chat: the roster lists this child, so store it first.
-    try {
-      await upsertSession(session);
-    } catch (error) {
-      updateIrgat(owner.id, (irgat) => ({
-        ...irgat,
-        childSessionIds: irgat.childSessionIds?.filter(
-          (id) => id !== session.id,
-        ),
-      }));
-      updateSessionState(sessionsRef, setSessions, (sessions) =>
-        sessions.filter((entry) => entry.id !== session.id),
-      );
-      throw error;
-    }
-    if (reveal) await onOpenIrgat(owner.id, session.id);
-  }
-  if (!reveal) return session;
-  if (owner) {
-    // Opened on its Irgat's page above.
-  } else if (isFreeChatSession(source)) openFreeChat(session.id);
-  else {
-    const tab = newTab(session.id);
-    appendTab(tab, source.cwd);
-    setActiveTabId(tab.id);
-  }
-  setComposerFocused(true);
-  return session;
-}
-
-export type LinkSessionWorkItemContext = {
-  sessionsRef: RefObject<Session[]>;
-  history: SessionSummary[];
-  invalidateLoadedSession: (sessionId: string) => void;
-  loadedSessionCache: RefObject<Map<string, Session>>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  setHistory: Dispatch<SetStateAction<SessionSummary[]>>;
-  setStoredLinkedSessions: Dispatch<SetStateAction<SessionSummary[]>>;
-  setLinkedWorkItemPanels: Dispatch<
-    SetStateAction<ReadonlyMap<string, LinkedWorkItemPanelState>>
-  >;
-  refreshHistory: (cwd: string) => Promise<void>;
-  sidebarCwd: string;
-};
-
-export function linkSessionWorkItem(
-  ctx: LinkSessionWorkItemContext,
-  sessionId: string,
-  linkedWorkItem: LinkedWorkItem | undefined,
-) {
-  const {
-    sessionsRef,
-    history,
-    invalidateLoadedSession,
-    loadedSessionCache,
-    setSessions,
-    setHistory,
-    setStoredLinkedSessions,
-    setLinkedWorkItemPanels,
-    refreshHistory,
-    sidebarCwd,
-  } = ctx;
-  const previousLinkedWorkItem =
-    sessionsRef.current.find((session) => session.id === sessionId)
-      ?.linkedWorkItem ??
-    history.find((session) => session.id === sessionId)?.linkedWorkItem;
-  invalidateLoadedSession(sessionId);
-  loadedSessionCache.current.delete(sessionId);
-
-  const nextSessions = sessionsRef.current.map((session) =>
-    session.id === sessionId ? { ...session, linkedWorkItem } : session,
-  );
-  sessionsRef.current = nextSessions;
-  setSessions(nextSessions);
-  setHistory((current) =>
-    current.map((session) =>
-      session.id === sessionId ? { ...session, linkedWorkItem } : session,
-    ),
-  );
-  setStoredLinkedSessions((current) =>
-    linkedWorkItem
-      ? current.map((session) =>
-          session.id === sessionId ? { ...session, linkedWorkItem } : session,
-        )
-      : current.filter((session) => session.id !== sessionId),
-  );
-  setLinkedWorkItemPanels((current) => {
-    if (!current.has(sessionId)) return current;
-    const next = new Map(current);
-    next.delete(sessionId);
-    return next;
-  });
-
-  void setSessionLinkedWorkItem(sessionId, linkedWorkItem).catch((error) => {
-    const rolledBackSessions = sessionsRef.current.map((session) =>
-      session.id === sessionId && session.linkedWorkItem === linkedWorkItem
-        ? { ...session, linkedWorkItem: previousLinkedWorkItem }
-        : session,
-    );
-    sessionsRef.current = rolledBackSessions;
-    setSessions(rolledBackSessions);
-    setHistory((current) =>
-      current.map((session) =>
-        session.id === sessionId && session.linkedWorkItem === linkedWorkItem
-          ? { ...session, linkedWorkItem: previousLinkedWorkItem }
-          : session,
-      ),
-    );
-    setStoredLinkedSessions((current) =>
-      previousLinkedWorkItem
-        ? current.map((session) =>
-            session.id === sessionId
-              ? {
-                  ...session,
-                  linkedWorkItem: previousLinkedWorkItem,
-                }
-              : session,
-          )
-        : current.filter((session) => session.id !== sessionId),
-    );
-    void refreshHistory(sidebarCwd);
-    void message(
-      `Could not update this conversation's GitHub link.\n\n${String(error)}`,
-      { title: "Irgatos", kind: "error" },
-    );
-  });
 }
