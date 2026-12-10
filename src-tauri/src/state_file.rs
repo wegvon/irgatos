@@ -61,14 +61,14 @@ pub fn corrupt_path(path: &Path, millis: u128) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
     std::fs::File::open(dir)
         .and_then(|handle| handle.sync_all())
         .map_err(|e| display_err(dir, e))
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_dir(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 

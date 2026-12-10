@@ -37,6 +37,33 @@ export type AppDiagnostics = {
 export const loadAppDiagnostics = () =>
   invoke<AppDiagnostics>("app_diagnostics");
 
+/** One rolling copy of the app's data in `<app data>/backups/`. */
+export type DataBackup = {
+  name: string;
+  path: string;
+  createdAtMs: number;
+  bytes: number;
+  files: number;
+};
+
+/** How the latest backup attempt went, daily or on demand. */
+export type DataBackupRun = {
+  atMs: number;
+  error: string | null;
+  skipped: number;
+};
+
+/** Backups newest first, and the latest attempt (null before the first). */
+export type DataBackupOverview = {
+  backups: DataBackup[];
+  lastRun: DataBackupRun | null;
+};
+
+export const listDataBackups = () =>
+  invoke<DataBackupOverview>("list_data_backups");
+
+export const createDataBackup = () => invoke<DataBackup>("create_data_backup");
+
 export function formatBytes(size: number | null): string {
   if (size == null) return "None";
   const units = ["B", "KB", "MB", "GB"];

@@ -85,8 +85,10 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 112] = [
+const APP_ACTIONS: [&str; 114] = [
     "code.search",
+    "backups.list",
+    "backups.create",
     "secrets.request",
     "secrets.list",
     "secrets.http",
@@ -200,8 +202,8 @@ const APP_ACTIONS: [&str; 112] = [
     "chat.card",
 ];
 const APP_USAGE: &str = r#"Irgatos app access — use in a thread enabled by /operator.
-code.search, browser.*, mail.*, feed.*, secrets.*, tools.*, servers.*,
-notes.*, kanban.* and ideas.* are the exceptions: they work during any agent
+code.search, backups.*, browser.*, mail.*, feed.*, secrets.*, tools.*,
+servers.*, notes.*, kanban.* and ideas.* are the exceptions: they work during any agent
 turn started in Irgatos. The mail, notes, kanban and ideas actions work in a
 habit too — a 24/7 Irgat with no project can watch a mailbox, keep its notes,
 keep the board and file ideas — and none of the mail actions can send.
@@ -227,6 +229,19 @@ Actions:
                   project the user has indexed instead, including one on a
                   connected machine (a remote:// path); paths are then
                   relative to that project.
+  backups.list  {}
+                  This Mac's rolling copies of Irgatos data: backups (newest
+                  first, each with name, path, createdAtMs, bytes, files) and
+                  lastRun (atMs, error, skipped) for the latest attempt. One
+                  is taken daily and the newest 10 are kept.
+  backups.create {}
+                  Take a copy now; within an hour of the last one, returns
+                  that one instead. Symlinks, executables, files over 512 MB,
+                  caches, logs, provider API keys and tokens, the secrets
+                  vault and phone pairing keys are left out by design
+                  (lastRun.skipped counts the first three). Fails, and keeps
+                  nothing as finished, when the disk is low or a file it
+                  tried to copy could not be copied.
   secrets.request {"name":"STRIPE_KEY","label":"Stripe secret key",
                   "description":"To list your recent charges",
                   "hosts":["api.stripe.com"],"allowIn":["header"],

@@ -1,12 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { copyText } from "../../../platform/tauri/clipboard";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { Copy, RefreshCw } from "../../../shared/ui/icons";
 import {
+  createDataBackup,
   formatBytes,
+  listDataBackups,
   loadAppDiagnostics,
   relayLabel,
   type AppDiagnostics,
+  type DataBackupOverview,
 } from "../model/diagnostics";
 
 const yes = (on: boolean) => (on ? "Yes" : "No");
@@ -31,6 +40,82 @@ function Card({ title, rows }: { title: string; rows: [string, ReactNode][] }) {
         ))}
       </dl>
     </section>
+  );
+}
+
+const message = (caught: unknown) =>
+  caught instanceof Error ? caught.message : String(caught);
+
+/** The daily rolling copies of this Mac's Irgatos data, and a way to take one now. */
+function DataBackups() {
+  const [overview, setOverview] = useState<DataBackupOverview | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void listDataBackups().then(
+      (next) => live && setOverview(next),
+      (caught: unknown) => live && setError(message(caught)),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const backUp = () => {
+    setBusy(true);
+    setError("");
+    void createDataBackup()
+      .catch((caught: unknown) => setError(message(caught)))
+      // Reload either way: a failed attempt is recorded with its reason.
+      .then(() => listDataBackups())
+      .then(setOverview)
+      .catch((caught: unknown) => setError(message(caught)))
+      .finally(() => setBusy(false));
+  };
+
+  const latest = overview?.backups[0];
+  const lastRun = overview?.lastRun;
+  const extra: [string, ReactNode][] = [];
+  if (lastRun?.error) {
+    extra.push([
+      "Last attempt failed",
+      `${when(lastRun.atMs)}: ${lastRun.error}`,
+    ]);
+  }
+  if (lastRun && !lastRun.error && lastRun.skipped > 0) {
+    extra.push(["Left out of last backup", `${lastRun.skipped} files`]);
+  }
+  return (
+    <div className="pt-6">
+      <Card
+        title="Data backups"
+        rows={[
+          ["Last backup", when(latest?.createdAtMs ?? null)],
+          ["Size of last backup", formatBytes(latest?.bytes ?? null)],
+          ["Backups kept", overview?.backups.length ?? "…"],
+          [
+            "Folder",
+            latest ? latest.path.replace(/[\\/][^\\/]+$/, "") : "None",
+          ],
+          ...extra,
+        ]}
+      />
+      <div className="flex flex-wrap items-center gap-2 pt-3">
+        <SecondaryButton onClick={backUp} disabled={busy}>
+          {busy ? "Backing Up…" : "Back Up Now"}
+        </SecondaryButton>
+        <span className="text-[12px] text-content/40">
+          Taken daily; the newest 10 are kept.
+        </span>
+      </div>
+      {error ? (
+        <p role="alert" className="pt-2 text-[12px] text-red-400">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -173,6 +258,7 @@ export function DiagnosticsSettings() {
           />
         </>
       ) : null}
+      <DataBackups />
     </div>
   );
 }

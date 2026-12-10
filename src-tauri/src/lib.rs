@@ -19,6 +19,7 @@ mod control;
 pub mod control_cli;
 mod cursor_store;
 mod cursor_usage;
+mod data_backup;
 mod dev_environment;
 mod devin_config;
 mod devin_usage;
@@ -317,6 +318,7 @@ pub fn run() {
             session_store::init(app.handle())?;
             automations::init(app.handle());
             duty::init(app.handle());
+            data_backup::init(app.handle());
             control::init(app.handle())?;
             secrets::init(app.handle());
             handoff_transcript::clear();
@@ -368,6 +370,8 @@ pub fn run() {
             remote::remote_ssh_cancel,
             diagnostics::app_diagnostics,
             duty::duty_status,
+            data_backup::create_data_backup,
+            data_backup::list_data_backups,
             local_engine::local_engine_status,
             local_engine::local_engine_set_enabled,
             local_engine::local_engine_request,
