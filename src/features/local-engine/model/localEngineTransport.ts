@@ -101,7 +101,11 @@ export function foldLocalEngineUpdates(
       ...held.blocks.filter((block) => !next.shownIds.has(block.id)),
       ...next.blocks,
     ],
-    shownIds: new Set([...held.shownIds, ...next.shownIds]),
+    // One turn's pushes share its growing set: no per-push copy.
+    shownIds:
+      held.shownIds === next.shownIds
+        ? next.shownIds
+        : new Set([...held.shownIds, ...next.shownIds]),
     session: next.session,
   };
 }

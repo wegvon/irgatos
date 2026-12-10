@@ -7,7 +7,10 @@ import {
   localEngineStatus,
   setLocalEngineEnabled,
 } from "../features/local-engine/model/localEngine";
-import { localEngineTransport } from "../features/local-engine/model/localEngineTransport";
+import {
+  localEngineTransport,
+  mergeLocalEngineTurn,
+} from "../features/local-engine/model/localEngineTransport";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
@@ -41,6 +44,7 @@ import {
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
+import { LocalEngineUpdateQueue } from "./model/localEngineFlush";
 import { archiveReviewerSession } from "./model/autoReviewArchive";
 import { updateSessionState } from "./model/sessionState";
 import { workspaceChatTarget } from "./model/chatTarget";
@@ -1858,6 +1862,35 @@ function Workspace({
         isSilentAutoReview,
       ),
   );
+  // Engine pushes land once per cadence for all chats, not once per push.
+  const [engineUpdates] = useState(
+    () =>
+      new LocalEngineUpdateQueue(
+        harnessEvents.isForeground,
+        (batches) => {
+          // Events these chats got before this output still land first.
+          for (const id of batches.keys()) harnessEvents.flushSession(id);
+          const previous = sessionsRef.current;
+          const next = updateSessionState(
+            sessionsRef,
+            setSessions,
+            (current) => {
+              let changed = false;
+              const updated = current.map((session) => {
+                const update = batches.get(session.id);
+                if (!update) return session;
+                changed = true;
+                return mergeLocalEngineTurn(session, update);
+              });
+              return changed ? updated : current;
+            },
+          );
+          if (next !== previous) syncDockBadge(next);
+        },
+        // A headless Auto Review re-renders the app once, when its turn ends.
+        isSilentAutoReview,
+      ),
+  );
   // Cap warm agent CLIs, sparing the conversations on screen.
   useEffect(() => {
     configureHarnessIdlePark({
@@ -1916,8 +1949,17 @@ function Workspace({
     persistence.current.seed(imported);
   }, [windowTransfer, resumed]);
 
-  const flushHarnessEvents = harnessEvents.flush;
-  const flushForegroundHarnessEvents = harnessEvents.flushForeground;
+  // Lifecycle flushes land held engine output too, ahead of later events.
+  const [flushHarnessEvents] = useState(() => () => {
+    engineUpdates.flush();
+    harnessEvents.flush();
+  });
+  const [flushForegroundHarnessEvents] = useState(() => () => {
+    engineUpdates.flushForeground();
+    harnessEvents.flushForeground();
+  });
+  const enqueueEngineUpdate = engineUpdates.enqueue;
+  const flushEngineUpdates = engineUpdates.flushSession;
 
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
@@ -1976,8 +2018,9 @@ function Workspace({
       window.removeEventListener("beforeunload", reap);
       stopBridge();
       harnessEvents.cancelScheduled();
+      engineUpdates.cancelScheduled();
     };
-  }, [resumed, readProjectReturnMemory, harnessEvents]);
+  }, [resumed, readProjectReturnMemory, harnessEvents, engineUpdates]);
 
   useEffect(() => {
     let cancelled = false;
@@ -5932,11 +5975,13 @@ function Workspace({
           turnGen,
           enqueueHarnessEvent,
           flushHarnessEvents,
+          enqueueEngineUpdate,
+          flushEngineUpdates,
           activeSessionIdRef,
         },
         session.id,
       ).catch(() => false);
-  }, [enqueueHarnessEvent, flushHarnessEvents]);
+  }, [enqueueHarnessEvent, flushHarnessEvents, enqueueEngineUpdate, flushEngineUpdates]);
 
   const submitSession = useCallback(
     (
@@ -5952,6 +5997,8 @@ function Workspace({
           turnGen,
           flushHarnessEvents,
           enqueueHarnessEvent,
+          enqueueEngineUpdate,
+          flushEngineUpdates,
           projectLocationSyncs,
           dismissNoticesForContinuedSession,
           editedResends,
@@ -5972,7 +6019,7 @@ function Workspace({
         attachments,
         options,
       ),
-    [applyProjectLocationChange, autoReview, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, flushHarnessEvents, isWorkspaceSwitching],
+    [applyProjectLocationChange, autoReview, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, enqueueEngineUpdate, flushEngineUpdates, flushHarnessEvents, isWorkspaceSwitching],
   );
   submitAfterProjectSyncRef.current = submitSession;
   completionGateSubmitRef.current = submitSession;

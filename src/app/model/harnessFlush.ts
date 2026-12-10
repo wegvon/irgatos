@@ -77,6 +77,10 @@ export class HarnessEventQueue {
   /** Tab activation catches up its visible panes without flushing hidden work. */
   flushForeground = () => this.flushMatching((id) => this.visible(id));
 
+  /** Lands one chat's events, e.g. before engine output that followed them. */
+  flushSession = (sessionId: string) =>
+    this.flushMatching((id) => id === sessionId);
+
   cancelScheduled = () => {
     cancelScheduledFlush(this.foregroundFlush);
     cancelScheduledFlush(this.backgroundFlush);
