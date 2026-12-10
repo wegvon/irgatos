@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split the browser-access backend (`web_access.rs`) into focused submodules (HTTP serving, engine views, actions, Tailscale probing, tests) with no behavior change.
+- Split the secrets vault backend (`secrets.rs`) into `agent`, `commands` and `tests` submodules so every file stays under ~1,200 lines; no behavior change.
+- Split the Rust ideas backend (`src-tauri/src/ideas.rs`, 2,848 lines) into submodules under `src-tauri/src/ideas/` (search, normalize, store, agent actions, tests); behavior and saved data are unchanged.
+- Session controller slice 2: history-session removal/selection, automation launch, worktree removal and check repair, turn stop/takeover, and queued-message dispatch moved out of `sessionController.ts` (4,930 → 3,568 lines) into `src/app/controllers/session/`. No behavior change.
 
 ## [2.2.0] - 2026-12-10
 
