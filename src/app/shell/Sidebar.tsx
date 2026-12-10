@@ -1,9 +1,5 @@
 import type { ChatsRailProps } from "./ChatsRailSection";
-import {
-  hasRailAlert,
-  railAlertLabel,
-  type RailAlertCounts,
-} from "./RailAlert";
+import { type RailAlertCounts } from "./RailAlert";
 import { NO_BRANCH_LABEL } from "../../features/source-control/model/worktrees";
 import {
   type WorktreeFocus,
@@ -11,39 +7,27 @@ import {
   useWorktreeFocus,
 } from "../../features/source-control/model/worktreeFocus";
 import { SidebarWorktreeSwitcher } from "../../features/source-control/ui/SidebarWorktreeSwitcher";
-import { OrchestrationSidebarAgents } from "../../features/orchestration/ui/OrchestrationSidebarAgents";
+import {
+  OrchestrationSidebarAgents,
+} from "../../features/orchestration/ui/OrchestrationSidebarAgents";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Archive,
-  Artifacts,
-  Chatting,
   Check,
-  ChevronDown,
-  ChevronRight,
   CircleAlert,
   CircleDashed,
   CircleDot,
   Clock,
-  FileScript,
   Folder,
   GitBranch,
   GitPullRequest,
-  Inbox,
-  Mail,
-  Idea,
-  Feed,
-  Kanban,
-  MessageSquare,
   ListFilter,
-  PanelLeft,
   Pin,
   RotateCcw,
   Plus,
-  Radar,
   Search,
   Share,
   Settings,
-  StickyNote,
   Zap,
 } from "../../shared/ui/icons";
 import { useStableValue } from "../../shared/hooks/useStableValue";
@@ -56,7 +40,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -70,11 +53,7 @@ import {
   workspaceHeaderTabs,
   type SidebarTabId,
 } from "../../features/settings/model/appearance";
-import { formatInteger } from "../../shared/lib/numbers";
-import {
-  type GitFileDiffKind,
-  type GitHistoryCommit,
-} from "../../platform/tauri/fs";
+import { type GitFileDiffKind, type GitHistoryCommit } from "../../platform/tauri/fs";
 import { IS_MAC, MOD } from "../../platform/tauri/platform";
 import { copyText } from "../../platform/tauri/clipboard";
 import { resolveModel } from "../../features/sessions/model/models";
@@ -90,10 +69,7 @@ import {
   pruneSessionSelection,
   toggleSessionSelection,
 } from "../../features/sessions/model/sessionSelection";
-import {
-  paneDropFromPoint,
-  setExternalPaneDrop,
-} from "../../features/workspace/model/paneDrop";
+import { paneDropFromPoint, setExternalPaneDrop } from "../../features/workspace/model/paneDrop";
 import type { PaneEdge } from "../../features/workspace/model/layout";
 import { suppressTextSelection } from "../../shared/lib/drag";
 import {
@@ -107,7 +83,6 @@ import {
   buildSessionList,
   createFolderWithSessions,
   dissolveFolder,
-  folderAccent,
   folderContaining,
   folderShellFill,
   loadPinnedSessionsCollapsed,
@@ -141,52 +116,29 @@ import {
   saveSessionSidebarFilters,
   type SessionSidebarFilters,
 } from "../../features/sessions/model/sessionFilters";
-import type {
-  HarnessId,
-  LinkedWorkItem,
-} from "../../features/sessions/model/session";
+import type { HarnessId, LinkedWorkItem } from "../../features/sessions/model/session";
 import type { LiveAgent } from "../../features/sessions/model/liveAgents";
 import type { SessionSummary } from "../../features/sessions/data/sessionStore";
 import type { SettingsSectionId } from "../../features/settings/model/settings";
 import type { InstalledUpdate } from "../model/updateNotice";
-import { TAB_GROUP_COLORS } from "../../features/workspace/model/tabGroups";
 import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useGitFileStatuses } from "../../features/source-control/hooks/useGitFileStatuses";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
 import { useProjectDiffStats } from "../../features/source-control/hooks/useProjectDiffStats";
 import { useSortable } from "../../shared/hooks/useSortable";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
-import { normalizeHex } from "../../shared/lib/colorUtils";
 import {
-  collectRailProjects,
   looksLikeProject,
   isRemoteProjectPath,
   sameProjectPath,
   type RecentProject,
 } from "../../features/projects/model/recents";
-import {
-  ColorPickerPopover,
-  ColorSwatchRow,
-} from "../../shared/ui/ColorPickerPopover";
-import {
-  ExplorerMenu,
-  type ExplorerMenuItem,
-} from "../../features/files/ui/ExplorerMenu";
+import { ExplorerMenu, type ExplorerMenuItem } from "../../features/files/ui/ExplorerMenu";
 import { FileTree } from "../../features/files/ui/FileTree";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectRail } from "./ProjectRail";
-import { CompactRailAction } from "./CompactRailAction";
-import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
-import {
-  ArtifactCount,
-  artifactsLabel as artifactsMenuLabel,
-  ChatCount,
-  chatLabel,
-  FleetNeedsYouCount,
-  RailAction,
-  type ChatIndicator,
-} from "./RailAction";
+import { artifactsLabel as artifactsMenuLabel, RailAction, type ChatIndicator } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { DevModeSlot, IconButton, TabVisitNav } from "./TitleBar";
 import {
@@ -197,9 +149,6 @@ import {
 } from "../../features/workspace/model/surfaceDock";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
 import { Popover } from "../../shared/ui/Popover";
-import { uiFontBump } from "../../shared/ui/uiFontBump";
-import { SearchableProjectPicker } from "../../features/projects/ui/SearchableProjectPicker";
-import { useProjectMenu } from "./useProjectMenu";
 import { SessionFiltersMenu } from "../../features/sessions/ui/SessionFiltersMenu";
 import { LinkSessionWorkItemDialog } from "../../features/sessions/ui/LinkSessionWorkItemDialog";
 import { sessionReminderPresets } from "../../features/sessions/ui/sessionReminderPresets";
@@ -216,24 +165,12 @@ import {
   hiddenFromSidebar,
   isIrgatSession,
   listIrgats,
-  IRGAT_STATUS_LABEL,
-  irgatLook,
   irgatsSnapshot,
-  irgatsView,
   subscribeIrgats,
-  type IrgatStatus,
 } from "../../features/irgats/model/irgat";
-import { IrgatRailMascot } from "../../features/irgats/ui/IrgatRailMascot";
-import {
-  useDeveloperMode,
-  useRailIrgatsPinned,
-} from "../../features/settings/model/displayPrefs";
-import type { PickerIrgats } from "../../features/projects/ui/SearchableProjectPicker";
+import { useDeveloperMode } from "../../features/settings/model/displayPrefs";
 import { isHiddenRun } from "../../features/irgats/model/irgatHabits";
-import {
-  IrgatContextMenu,
-  type IrgatRailProps,
-} from "./IrgatRailSection";
+import { type IrgatRailProps } from "./IrgatRailSection";
 import {
   refreshRemoteProjectSessions,
   remoteRequest,
@@ -241,8 +178,27 @@ import {
   remoteSessionFor,
   useRemoteProjectSessions,
 } from "../../features/connections/model/connections";
-import { parseRemotePath, remotePath, remoteProjectFor } from "../../features/connections/model/remoteProjects";
-import { useFeedUnread } from "../../features/feed/hooks/useFeedUnread";
+import {
+  parseRemotePath,
+  remotePath,
+  remoteProjectFor,
+} from "../../features/connections/model/remoteProjects";
+import { SidebarProjectPicker } from "./sidebar/SidebarProjectPicker";
+import { CompactProjectRail, TAB_LABELS } from "./sidebar/CompactProjectRail";
+import {
+  FolderColorSwatches,
+  FolderRenameRow,
+  FolderRow,
+  sessionListDropFromPoint,
+} from "./sidebar/SessionFolders";
+import {
+  DiffStat,
+  formatGitLabel,
+  formatRelative,
+  SessionRenameRow,
+} from "./sidebar/SessionCardParts";
+
+export { SessionRenameRow };
 
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 560;
@@ -252,22 +208,6 @@ const REMINDERS_COLOR = "#f59e0b";
 let rememberedWidth = DEFAULT_WIDTH;
 
 type SidebarTab = SidebarTabId;
-
-const TAB_LABELS: Record<SidebarTab, string> = {
-  sessions: "Sessions",
-  inbox: "Inbox",
-  files: "Explorer",
-  changes: "Changes",
-  artifacts: "Artifacts",
-};
-
-const COMPACT_TAB_ICONS: Record<SidebarTab, typeof PanelLeft> = {
-  sessions: Chatting,
-  inbox: Inbox,
-  files: FileScript,
-  changes: GitBranch,
-  artifacts: Artifacts,
-};
 
 function projectPathBusy(
   paths: Iterable<string> | undefined,
@@ -2547,779 +2487,6 @@ function SidebarComponent({
 
 export const Sidebar = memo(SidebarComponent);
 
-/** Project picker whose rows open the shared project context menu. */
-function SearchableProjectPickerWithMenu({
-  onRemoveProject,
-  onOpenNotificationSettings,
-  ...pickerProps
-}: Omit<
-  ComponentProps<typeof SearchableProjectPicker>,
-  "onProjectContextMenu" | "projectMenuActive"
-> & {
-  onRemoveProject?: Props["onRemoveProject"];
-  onOpenNotificationSettings?: (projectPath?: string) => void;
-}) {
-  const projectMenu = useProjectMenu({
-    onRemoveProject,
-    onOpenNotificationSettings,
-  });
-  return (
-    <>
-      <SearchableProjectPicker
-        {...pickerProps}
-        onProjectContextMenu={projectMenu.open}
-        projectMenuActive={projectMenu.isActive}
-      />
-      {projectMenu.element}
-    </>
-  );
-}
-
-function SidebarProjectPicker({
-  cwd,
-  recents,
-  busy,
-  busyPaths,
-  onSelectProject,
-  onOpenProject,
-  onRemoveProject,
-  onNew,
-  onSearch,
-  onOpenInbox,
-  onOpenChat,
-  chatActive = false,
-  chatIndicator,
-  chatShortcut,
-  onOpenNotificationSettings,
-  onOpenNotes,
-  onOpenAutomations,
-  onOpenKanban,
-  onOpenFleet,
-  onOpenMail,
-  onOpenIdeas,
-  onOpenFeed,
-  searchActive = false,
-  inboxActive = false,
-  notesActive = false,
-  automationsActive = false,
-  kanbanActive = false,
-  fleetActive = false,
-  mailActive = false,
-  ideasActive = false,
-  feedActive = false,
-  fleetNeedsYou = 0,
-  onOpenArtifacts,
-  artifactsActive = false,
-  artifactCount = 0,
-  inboxUnseen = false,
-  mailUnreadCount = 0,
-}: {
-  cwd: string;
-  recents: RecentProject[];
-  busy: boolean;
-  /** Projects with an agent at work, marked in the picker. */
-  busyPaths?: Iterable<string>;
-  onSelectProject: (path: string) => void;
-  onOpenProject?: () => void;
-  onRemoveProject?: Props["onRemoveProject"];
-  onNew?: () => string | void;
-  onOpenArtifacts?: () => void;
-  artifactsActive?: boolean;
-  artifactCount?: number;
-  onSearch?: () => void;
-  onOpenInbox?: () => void;
-  onOpenChat?: () => void;
-  chatActive?: boolean;
-  chatIndicator?: ChatIndicator;
-  chatShortcut?: string;
-  onOpenNotificationSettings?: (projectPath?: string) => void;
-  onOpenNotes?: () => void;
-  onOpenAutomations?: () => void;
-  onOpenKanban?: () => void;
-  onOpenFleet?: () => void;
-  onOpenMail?: () => void;
-  onOpenIdeas?: () => void;
-  onOpenFeed?: () => void;
-  searchActive?: boolean;
-  inboxActive?: boolean;
-  notesActive?: boolean;
-  automationsActive?: boolean;
-  kanbanActive?: boolean;
-  fleetActive?: boolean;
-  mailActive?: boolean;
-  ideasActive?: boolean;
-  feedActive?: boolean;
-  /** Sessions waiting on the user, shown as the Fleet badge. */
-  fleetNeedsYou?: number;
-  inboxUnseen?: boolean;
-  /** Unread mail, marked beside the Mail button. */
-  mailUnreadCount?: number;
-}) {
-  const feedUnread = useFeedUnread();
-  const [inboxMenu, setInboxMenu] = useState<{ x: number; y: number } | null>(
-    null,
-  );
-  const inboxTrigger = useRef<HTMLElement | null>(null);
-  return (
-    <div
-      className="flex h-9 items-center gap-0.5 border-b border-stroke px-2"
-      data-tauri-drag-region="deep"
-    >
-      <SearchableProjectPickerWithMenu
-        cwd={cwd}
-        recents={recents}
-        busy={busy}
-        busyPaths={busyPaths}
-        className="flex-1"
-        onSelectProject={onSelectProject}
-        onOpenProject={onOpenProject}
-        onRemoveProject={onRemoveProject}
-        onOpenNotificationSettings={onOpenNotificationSettings}
-      />
-      <div className="ml-auto flex items-center">
-        {onNew ? (
-          <IconButton label={`New tab (${MOD}T)`} onClick={onNew}>
-            <Plus className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onSearch ? (
-          <IconButton
-            label={`Search (${MOD}K)`}
-            dockKind="search"
-            active={searchActive}
-            onClick={onSearch}
-          >
-            <Search className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onOpenInbox ? (
-          <IconButton
-            label={inboxUnseen ? "Inbox, new items" : "Inbox"}
-            dockKind="inbox"
-            active={inboxActive}
-            onClick={onOpenInbox}
-            onOpenContextMenu={(x, y) => {
-              inboxTrigger.current =
-                document.activeElement instanceof HTMLElement
-                  ? document.activeElement
-                  : null;
-              setInboxMenu({ x, y });
-            }}
-          >
-            <span className="relative">
-              <Inbox className="size-3.5" strokeWidth={1.75} />
-              {inboxUnseen ? (
-                <span
-                  aria-hidden
-                  className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-accent"
-                />
-              ) : null}
-            </span>
-          </IconButton>
-        ) : null}
-        {onOpenMail ? (
-          <IconButton
-            dockKind="mail"
-            label={mailUnreadCount > 0 ? `Mail (${mailUnreadCount} unread)` : "Mail"}
-            active={mailActive}
-            onClick={onOpenMail}
-          >
-            <span className="relative">
-              <Mail className="size-3.5" strokeWidth={1.75} />
-              {mailUnreadCount > 0 ? (
-                <span
-                  aria-hidden
-                  className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-accent"
-                />
-              ) : null}
-            </span>
-          </IconButton>
-        ) : null}
-        {onOpenIdeas ? (
-          <IconButton dockKind="ideas" label="Ideas" active={ideasActive} onClick={onOpenIdeas}>
-            <Idea className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onOpenFeed ? (
-          <IconButton
-            dockKind="feed"
-            label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}
-            active={feedActive}
-            onClick={onOpenFeed}
-          >
-            <span className="relative">
-              <Feed className="size-3.5" strokeWidth={1.75} />
-              {feedUnread > 0 ? (
-                <span
-                  aria-hidden
-                  className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-accent"
-                />
-              ) : null}
-            </span>
-          </IconButton>
-        ) : null}
-        {onOpenChat ? (
-          <IconButton
-            label={
-              chatShortcut
-                ? `${chatLabel(chatIndicator)} (${chatShortcut})`
-                : chatLabel(chatIndicator)
-            }
-            dockKind="chat"
-            active={chatActive}
-            onClick={onOpenChat}
-          >
-            <span className="relative">
-              <MessageSquare className="size-3.5" strokeWidth={1.75} />
-              <ChatCount
-                indicator={chatIndicator}
-                className="absolute -right-2 -top-1.5 h-3.5 min-w-3.5 px-0.5 text-[9px]"
-              />
-            </span>
-          </IconButton>
-        ) : null}
-        {onOpenNotes ? (
-          <IconButton dockKind="notes" label="Notes" active={notesActive} onClick={onOpenNotes}>
-            <StickyNote className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onOpenAutomations ? (
-          <IconButton
-            label="Automations"
-            dockKind="automations"
-            active={automationsActive}
-            onClick={onOpenAutomations}
-          >
-            <Zap className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onOpenKanban ? (
-          <IconButton dockKind="kanban" label="Board" active={kanbanActive} onClick={onOpenKanban}>
-            <Kanban className="size-3.5" strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-        {onOpenFleet ? (
-          <IconButton
-            label={fleetLabel(fleetNeedsYou)}
-            dockKind="fleet"
-            active={fleetActive}
-            onClick={onOpenFleet}
-          >
-            <span className="relative">
-              <Radar className="size-3.5" strokeWidth={1.75} />
-              <FleetNeedsYouCount
-                count={fleetNeedsYou}
-                className="absolute -right-2 -top-1.5 h-3.5 min-w-3.5 px-0.5 text-[9px]"
-              />
-            </span>
-          </IconButton>
-        ) : null}
-        {onOpenArtifacts ? (
-          <IconButton
-            label={artifactsMenuLabel(artifactCount)}
-            active={artifactsActive}
-            onClick={onOpenArtifacts}
-          >
-            <span className="relative">
-              <Artifacts className="size-3.5" strokeWidth={1.75} />
-              <ArtifactCount
-                count={artifactCount}
-                className="absolute -right-2 -top-1.5 h-3.5 min-w-3.5 px-0.5 text-[9px]"
-              />
-            </span>
-          </IconButton>
-        ) : null}
-      </div>
-      {inboxMenu ? (
-        <InboxNotificationMenu
-          {...inboxMenu}
-          projectPaths={[...collectRailProjects(recents, cwd).keys()]}
-          onOpenSettings={onOpenNotificationSettings}
-          onClose={() => {
-            setInboxMenu(null);
-            inboxTrigger.current?.focus();
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function CompactProjectRail({
-  cwd,
-  recents,
-  busy,
-  busyPaths,
-  tabs,
-  activeTab,
-  tabShown,
-  changesLabel,
-  hasChanges,
-  artifactsLabel,
-  artifactCount,
-  artifactsActive,
-  onOpenArtifacts,
-  inboxUnseen,
-  onSelectProject,
-  onOpenProject,
-  onRemoveProject,
-  onTabChange,
-  onSearch,
-  searchActive,
-  onOpenInbox,
-  inboxActive,
-  onOpenChat,
-  chatActive = false,
-  chatIndicator,
-  onOpenNotificationSettings,
-  onOpenNotes,
-  notesActive,
-  onOpenAutomations,
-  automationsActive,
-  onOpenKanban,
-  onOpenFleet,
-  onOpenMail,
-  onOpenIdeas,
-  onOpenFeed,
-  kanbanActive = false,
-  fleetActive = false,
-  mailActive = false,
-  mailUnreadCount = 0,
-  ideasActive = false,
-  feedActive = false,
-  fleetNeedsYou = 0,
-  onOpenSettings,
-  onTogglePanel,
-  onLeaveActive,
-  titleBarAbove,
-  irgats,
-  irgatViewActive = false,
-}: {
-  cwd: string;
-  recents: RecentProject[];
-  busy: boolean;
-  /** Projects with an agent at work, marked in the picker. */
-  busyPaths?: Iterable<string>;
-  tabs: SidebarTab[];
-  activeTab: SidebarTab;
-  tabShown: boolean;
-  changesLabel: string;
-  hasChanges: boolean;
-  artifactsLabel: string;
-  artifactCount: number;
-  artifactsActive: boolean;
-  onOpenArtifacts?: () => void;
-  inboxUnseen: boolean;
-  onSelectProject?: (path: string) => void;
-  onOpenProject?: () => void;
-  onRemoveProject?: Props["onRemoveProject"];
-  onTabChange: (tab: SidebarTab) => void;
-  onSearch?: () => void;
-  searchActive: boolean;
-  onOpenInbox?: () => void;
-  inboxActive: boolean;
-  onOpenChat?: () => void;
-  chatActive?: boolean;
-  chatIndicator?: ChatIndicator;
-  onOpenNotificationSettings?: (projectPath?: string) => void;
-  onOpenNotes?: () => void;
-  notesActive: boolean;
-  onOpenAutomations?: () => void;
-  automationsActive: boolean;
-  onOpenKanban?: () => void;
-  onOpenFleet?: () => void;
-  onOpenMail?: () => void;
-  onOpenIdeas?: () => void;
-  onOpenFeed?: () => void;
-  kanbanActive?: boolean;
-  fleetActive?: boolean;
-  mailActive?: boolean;
-  /** Unread mail, marked on the Mail button. */
-  mailUnreadCount?: number;
-  ideasActive?: boolean;
-  feedActive?: boolean;
-  /** Sessions waiting on the user, shown as the Fleet badge. */
-  fleetNeedsYou?: number;
-  onOpenSettings?: () => void;
-  onTogglePanel?: () => void;
-  onLeaveActive?: () => void;
-  titleBarAbove: boolean;
-  /** Irgats have no row here, so the project button lists them too. */
-  irgats?: IrgatRailProps;
-  /** A Irgat fills the main area: no workspace tab is the current one. */
-  irgatViewActive?: boolean;
-}) {
-  const feedUnread = useFeedUnread();
-  const roster = useSyncExternalStore(subscribeIrgats, irgatsView);
-  const [compactIrgatMenu, setCompactIrgatMenu] = useState<{
-    id: string;
-    anchor: { x: number; y: number };
-  }>();
-  const irgatsPinned = useRailIrgatsPinned();
-  const irgatItems = useMemo(() => {
-    if (!irgats) return [];
-    return roster.map((irgat) => ({
-      id: irgat.id,
-      ...irgatLook(irgat),
-      status: irgats.states.get(irgat.id)?.status ?? "idle",
-      // Chats waiting on you or unread, never reply totals.
-      unseen: railAlertTotal(irgats.alerts?.get(irgat.id)),
-    }));
-  }, [irgats, roster]);
-  const pickerIrgats = useMemo((): PickerIrgats | undefined => {
-    if (!irgats) return undefined;
-    return {
-      // Pinned Irgats have their own buttons; the picker keeps "New irgat".
-      items: irgatsPinned ? [] : irgatItems,
-      activeId: irgats.activeId,
-      onOpen: irgats.onOpen,
-      onCreate: irgats.onCreate,
-    };
-  }, [irgats, irgatItems, irgatsPinned]);
-  const [inboxMenu, setInboxMenu] = useState<{ x: number; y: number } | null>(
-    null,
-  );
-  const inboxTrigger = useRef<HTMLElement | null>(null);
-  const action = (active: boolean, open?: () => void) =>
-    active && onLeaveActive ? onLeaveActive : open;
-  const workspaceActive =
-    !searchActive &&
-    !inboxActive &&
-    !notesActive &&
-    !automationsActive &&
-    !kanbanActive &&
-    !fleetActive &&
-    !mailActive &&
-    !ideasActive &&
-    !feedActive &&
-    !chatActive &&
-    !irgatViewActive;
-  const openWorkspaceTab = (nextTab: SidebarTab) => {
-    if (!workspaceActive) onLeaveActive?.();
-    onTabChange(nextTab);
-  };
-
-  return (
-    <nav
-      aria-label="Project shortcuts"
-      data-compact-project-rail
-      className="sidebar-glass relative flex h-full w-12 shrink-0 flex-col items-center"
-    >
-      {titleBarAbove ? null : (
-        <div
-          className="h-10 w-full shrink-0 border-b border-stroke"
-          data-tauri-drag-region="deep"
-        />
-      )}
-      <span
-        aria-hidden
-        data-compact-rail-divider
-        className={`pointer-events-none absolute bottom-0 right-0 w-px bg-stroke ${
-          titleBarAbove ? "top-0" : "top-10"
-        }`}
-      />
-      <div
-        data-compact-rail-actions
-        className="flex w-full shrink-0 flex-col items-center gap-1.5 py-1.5"
-      >
-        <CompactRailAction
-          label="Expand projects"
-          icon={PanelLeft}
-          onClick={onTogglePanel}
-        />
-        {irgats && irgatsPinned && irgatItems.length ? (
-          <>
-            <div
-              role="group"
-              aria-label="Irgats"
-              data-compact-rail-irgats
-              className="flex flex-col items-center gap-1.5"
-            >
-              {irgatItems.map((irgat) => (
-                <CompactRailIrgat
-                  key={irgat.id}
-                  name={irgat.name}
-                  mascot={irgat.mascot}
-                  color={irgat.color}
-                  status={irgat.status}
-                  active={irgat.id === irgats.activeId}
-                  alert={irgats.alerts?.get(irgat.id)}
-                  onClick={() => irgats.onOpen(irgat.id)}
-                  onContextMenu={(anchor) =>
-                    setCompactIrgatMenu({ id: irgat.id, anchor })
-                  }
-                />
-              ))}
-              {compactIrgatMenu ? (
-                <IrgatContextMenu
-                  key={compactIrgatMenu.id}
-                  irgatId={compactIrgatMenu.id}
-                  anchor={compactIrgatMenu.anchor}
-                  onDelete={irgats.onDelete}
-                  onClose={() => setCompactIrgatMenu(undefined)}
-                />
-              ) : null}
-            </div>
-            <span
-              aria-hidden
-              data-compact-rail-irgats-divider
-              className="h-px w-6 shrink-0 bg-stroke"
-            />
-          </>
-        ) : null}
-        {onSelectProject ? (
-          <SearchableProjectPickerWithMenu
-            cwd={cwd}
-            recents={recents}
-            busy={busy}
-            busyPaths={busyPaths}
-            compact
-            className="w-full justify-center"
-            onSelectProject={onSelectProject}
-            onOpenProject={onOpenProject}
-            onRemoveProject={onRemoveProject}
-            onOpenNotificationSettings={onOpenNotificationSettings}
-            irgats={pickerIrgats}
-          />
-        ) : null}
-        <div
-          role="tablist"
-          aria-label="Workspace"
-          aria-orientation="vertical"
-          className="flex flex-col items-center gap-1.5"
-        >
-          {tabs.map((itemId) => (
-            <CompactRailAction
-              key={itemId}
-              tab
-              label={itemId === "changes" ? changesLabel : TAB_LABELS[itemId]}
-              icon={COMPACT_TAB_ICONS[itemId]}
-              active={workspaceActive && tabShown && activeTab === itemId}
-              dot={itemId === "changes" && hasChanges}
-              onClick={() => openWorkspaceTab(itemId)}
-            />
-          ))}
-        </div>
-        <CompactRailAction
-          label={`Search (${MOD}K)`}
-          dockKind="search"
-          icon={Search}
-          active={searchActive}
-          onClick={action(searchActive, onSearch)}
-        />
-        {onOpenInbox ? (
-          <CompactRailAction
-            label={inboxUnseen ? "Inbox, new items" : "Inbox"}
-            dockKind="inbox"
-            icon={Inbox}
-            active={inboxActive}
-            dot={inboxUnseen}
-            onClick={action(inboxActive, onOpenInbox)}
-            onOpenContextMenu={(x, y) => {
-              inboxTrigger.current =
-                document.activeElement instanceof HTMLElement
-                  ? document.activeElement
-                  : null;
-              setInboxMenu({ x, y });
-            }}
-          />
-        ) : null}
-        {onOpenMail ? (
-          <CompactRailAction
-            label={mailUnreadCount > 0 ? `Mail (${mailUnreadCount} unread)` : "Mail"}
-            dockKind="mail"
-            icon={Mail}
-            active={mailActive}
-            dot={mailUnreadCount > 0}
-            onClick={action(mailActive, onOpenMail)}
-          />
-        ) : null}
-        {onOpenIdeas ? (
-          <CompactRailAction
-            label="Ideas"
-            dockKind="ideas"
-            icon={Idea}
-            active={ideasActive}
-            onClick={action(ideasActive, onOpenIdeas)}
-          />
-        ) : null}
-        {onOpenFeed ? (
-          <CompactRailAction
-            label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}
-            dockKind="feed"
-            icon={Feed}
-            active={feedActive}
-            dot={feedUnread > 0}
-            onClick={action(feedActive, onOpenFeed)}
-          />
-        ) : null}
-        {onOpenChat ? (
-          <CompactRailAction
-            label={chatLabel(chatIndicator)}
-            dockKind="chat"
-            icon={MessageSquare}
-            active={chatActive}
-            onClick={action(chatActive, onOpenChat)}
-            badge={
-              <ChatCount
-                indicator={chatIndicator}
-                className="absolute -right-0.5 -top-0.5 h-3.5 min-w-3.5 px-0.5 text-[9px]"
-              />
-            }
-          />
-        ) : null}
-        {onOpenNotes ? (
-          <CompactRailAction
-            label="Notes"
-            dockKind="notes"
-            icon={StickyNote}
-            active={notesActive}
-            onClick={action(notesActive, onOpenNotes)}
-          />
-        ) : null}
-        <CompactRailAction
-          label="Automations"
-          dockKind="automations"
-          icon={Zap}
-          active={automationsActive}
-          onClick={action(automationsActive, onOpenAutomations)}
-        />
-        {onOpenKanban ? (
-          <CompactRailAction
-            label="Board"
-            dockKind="kanban"
-            icon={Kanban}
-            active={kanbanActive}
-            onClick={action(kanbanActive, onOpenKanban)}
-          />
-        ) : null}
-        {onOpenFleet ? (
-          <CompactRailAction
-            label={fleetLabel(fleetNeedsYou)}
-            dockKind="fleet"
-            icon={Radar}
-            active={fleetActive}
-            count={fleetNeedsYou}
-            onClick={action(fleetActive, onOpenFleet)}
-          />
-        ) : null}
-        <CompactRailAction
-          label={artifactsLabel}
-          icon={Artifacts}
-          active={artifactsActive}
-          onClick={onOpenArtifacts}
-          badge={
-            <ArtifactCount
-              count={artifactCount}
-              className="absolute -right-0.5 -top-0.5 h-3.5 min-w-3.5 px-0.5 text-[9px]"
-            />
-          }
-        />
-      </div>
-      <div className="min-h-2 flex-1" />
-      <div className="flex w-full flex-col items-center gap-1 py-1.5">
-        <CompactRailAction
-          label={`Settings (${MOD},)`}
-          icon={Settings}
-          onClick={onOpenSettings}
-        />
-      </div>
-      {inboxMenu ? (
-        <InboxNotificationMenu
-          {...inboxMenu}
-          projectPaths={[...collectRailProjects(recents, cwd).keys()]}
-          onOpenSettings={onOpenNotificationSettings}
-          onClose={() => {
-            setInboxMenu(null);
-            inboxTrigger.current?.focus();
-          }}
-        />
-      ) : null}
-    </nav>
-  );
-}
-
-function fleetLabel(needsYou: number): string {
-  if (!needsYou) return "Fleet";
-  return `Fleet, ${needsYou} ${needsYou === 1 ? "session needs" : "sessions need"} you`;
-}
-
-function railAlertTotal(alert: RailAlertCounts | undefined): number {
-  return alert ? alert.needsYou + alert.unread : 0;
-}
-
-function CompactRailIrgat({
-  name,
-  mascot,
-  color,
-  status,
-  active,
-  alert,
-  onClick,
-  onContextMenu,
-}: {
-  name: string;
-  mascot: string;
-  color: string;
-  status: IrgatStatus;
-  active: boolean;
-  /** Chats waiting on the user or holding an unread reply. */
-  alert?: RailAlertCounts;
-  onClick: () => void;
-  /** Opens the Irgat's menu, as a right-click does on the full rail. */
-  onContextMenu?: (anchor: { x: number; y: number }) => void;
-}) {
-  const label = `${name}, ${IRGAT_STATUS_LABEL[status]}`;
-  const alertLabel = railAlertLabel(alert);
-  const alerted = hasRailAlert(alert);
-  // Waiting on you outranks unread; the label still names both.
-  const badgeCount = alert
-    ? alert.needsYou > 0
-      ? alert.needsYou
-      : alert.unread
-    : 0;
-  return (
-    <button
-      type="button"
-      title={`${name}\n${IRGAT_STATUS_LABEL[status]}`}
-      aria-label={alertLabel ? `${label}, ${alertLabel}` : label}
-      aria-current={active ? "true" : undefined}
-      data-compact-rail-irgat
-      onClick={onClick}
-      onContextMenu={
-        onContextMenu
-          ? (event) => {
-              event.preventDefault();
-              onContextMenu({ x: event.clientX, y: event.clientY });
-            }
-          : undefined
-      }
-      className={`relative grid size-8 shrink-0 place-items-center rounded-md active:scale-[0.97] ${
-        active
-          ? "bg-selection"
-          : alerted
-            ? "hover:bg-content/10"
-            : "opacity-65 hover:bg-content/10 hover:opacity-100"
-      }`}
-    >
-      <IrgatRailMascot name={mascot} color={color} status={status} />
-      {alert && alerted ? (
-        <span
-          aria-hidden
-          data-irgat-unread={railAlertTotal(alert)}
-          className={`absolute -right-0.5 -top-0.5 grid h-3.5 min-w-3.5 place-items-center rounded-full px-0.5 text-[9px] font-semibold tabular-nums leading-none ${
-            alert.needsYou > 0
-              ? "bg-amber-500 text-black"
-              : "bg-accent text-on-accent"
-          }`}
-        >
-          {badgeCount > 99 ? "99+" : badgeCount}
-        </span>
-      ) : null}
-    </button>
-  );
-}
-
 function WorkspaceTitleActions({
   onSearch,
   onNew,
@@ -3377,242 +2544,6 @@ function SessionsHeaderButton({
     >
       {children}
     </button>
-  );
-}
-
-function sessionListDropFromPoint(
-  x: number,
-  y: number,
-  draggedId: string,
-): SessionListDropTarget | null {
-  const el = document.elementFromPoint(x, y);
-  if (!el) return null;
-  if (el.closest("[data-reminder-sessions]")) return null;
-  const card = el.closest("[data-session-card]") as HTMLElement | null;
-  const cardId = card?.dataset.sessionCard;
-  if (cardId === draggedId) return null;
-  const folder = el.closest("[data-session-folder]") as HTMLElement | null;
-  const folderId = folder?.dataset.sessionFolder;
-  if (folderId && cardId && card && folder.contains(card)) {
-    return { kind: "folder", id: folderId };
-  }
-  if (cardId) return { kind: "session", id: cardId };
-  if (folderId) return { kind: "folder", id: folderId };
-  return null;
-}
-
-function FolderColorSwatches({
-  colorIndex,
-  customColor,
-  onChange,
-  onCustomChange,
-}: {
-  colorIndex: number | undefined;
-  customColor: string | undefined;
-  onChange: (index: number | null) => void;
-  onCustomChange: (color: string) => void;
-}) {
-  const paletteColor =
-    colorIndex != null ? TAB_GROUP_COLORS[colorIndex] : TAB_GROUP_COLORS[0];
-  const pickerValue =
-    customColor ?? normalizeHex(paletteColor ?? TAB_GROUP_COLORS[0]);
-  return (
-    <div className="px-1 py-1">
-      <ColorSwatchRow
-        colors={TAB_GROUP_COLORS}
-        colorIndex={colorIndex}
-        customColor={customColor}
-        customPickerOpen
-        customHighlighted={customColor != null}
-        onPickIndex={(index) => onChange(index === 0 ? null : index)}
-      />
-      <ColorPickerPopover value={pickerValue} onChange={onCustomChange} />
-    </div>
-  );
-}
-
-function FolderRow({
-  folder,
-  sessions,
-  expanded,
-  dropTarget,
-  busy,
-  done,
-  needsApproval,
-  groupIcon,
-  onPointerDown,
-  onToggle,
-  onContextMenu,
-  onRename,
-}: {
-  folder: Pick<SessionFolder, "name" | "colorIndex" | "customColor">;
-  sessions: SessionSummary[];
-  expanded: boolean;
-  dropTarget: boolean;
-  busy: boolean;
-  done: boolean;
-  needsApproval: boolean;
-  groupIcon?: ReactNode;
-  onPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onToggle: () => void;
-  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onRename?: () => void;
-}) {
-  const count = sessions.length;
-  const accent = folderAccent(folder.colorIndex, folder.customColor);
-  return (
-    <button
-      type="button"
-      title={folder.name}
-      aria-expanded={expanded}
-      data-tauri-drag-region="false"
-      onPointerDown={onPointerDown}
-      onClick={onToggle}
-      onContextMenu={onContextMenu}
-      onKeyDown={(event) => {
-        if (event.key === "F2" && onRename) {
-          event.preventDefault();
-          onRename();
-        }
-      }}
-      className={`group relative flex w-full touch-none items-center gap-1.5 px-2 h-8 text-left ${
-        expanded ? "rounded-md" : ""
-      } ${
-        dropTarget
-          ? "text-content"
-          : expanded
-            ? "text-content hover:bg-content/10"
-            : "text-content/80 hover:bg-content/10 hover:text-content"
-      }`}
-    >
-      {dropTarget ? (
-        <div className="pointer-events-none absolute inset-0 rounded-md bg-accent/20" />
-      ) : null}
-      <span
-        className={`relative grid size-4 shrink-0 place-items-center ${
-          accent ? "" : "text-content/50"
-        }`}
-        style={accent ? { color: accent } : undefined}
-      >
-        {expanded ? (
-          groupIcon ? (
-            <>
-              <span className="group-hover:hidden group-focus-visible:hidden">
-                {groupIcon}
-              </span>
-              <ChevronDown
-                className="hidden size-3.5 text-content group-hover:block group-focus-visible:block"
-                strokeWidth={1.75}
-              />
-            </>
-          ) : (
-            <ChevronDown className="size-3.5 text-content" strokeWidth={1.75} />
-          )
-        ) : (
-          <>
-            <span className="group-hover:hidden group-focus-visible:hidden">
-              {groupIcon ?? (
-                <Folder className="size-3.5 text-content" strokeWidth={1.75} />
-              )}
-            </span>
-            <ChevronRight
-              className="hidden size-3.5 group-hover:block group-focus-visible:block text-content"
-              strokeWidth={1.75}
-            />
-          </>
-        )}
-      </span>
-      <span className="relative min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug text-content">
-        {folder.name}
-      </span>
-      <span className="relative flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-content/45">
-        {!expanded && needsApproval ? (
-          <CircleAlert className="size-3 text-amber-400" strokeWidth={1.75} />
-        ) : !expanded && busy ? (
-          <TerminalSpinner className="inline-block w-3 select-none text-center text-[11px] leading-none text-accent" />
-        ) : !expanded && done ? (
-          <Check className="size-3 text-emerald-400" strokeWidth={2.25} />
-        ) : null}
-        <span>{count}</span>
-      </span>
-    </button>
-  );
-}
-
-function FolderRenameRow({
-  folder,
-  memberCount,
-  dropTarget,
-  onCommit,
-  onCancel,
-}: {
-  folder: SessionFolder;
-  memberCount: number;
-  dropTarget: boolean;
-  onCommit: (name: string) => void;
-  onCancel: () => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const finished = useRef(false);
-  const [value, setValue] = useState(folder.name);
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
-  }, []);
-
-  const finish = (success: boolean) => {
-    if (finished.current) return;
-    if (success) {
-      const trimmed = value.trim();
-      if (!trimmed) {
-        onCancel();
-        return;
-      }
-      finished.current = true;
-      onCommit(trimmed);
-      return;
-    }
-    finished.current = true;
-    onCancel();
-  };
-
-  return (
-    <div
-      className={`relative flex w-full items-center gap-1.5 px-2 py-1.5 ${
-        dropTarget ? "" : "text-content"
-      }`}
-    >
-      {dropTarget ? (
-        <div className="pointer-events-none absolute inset-0 rounded-md bg-accent/20" />
-      ) : null}
-      <span className="relative grid size-4 shrink-0 place-items-center text-content/50">
-        <ChevronDown className="size-3.5" strokeWidth={1.75} />
-      </span>
-      <input
-        ref={inputRef}
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        onBlur={() => finish(true)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            finish(true);
-            return;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            finish(false);
-          }
-        }}
-        className="relative min-w-0 flex-1 rounded bg-content/10 px-2 py-0.5 text-[13px] font-semibold leading-snug text-content outline-none ring-1 ring-accent/40"
-      />
-      <span className="relative shrink-0 text-[11px] tabular-nums text-content/45">
-        {memberCount}
-      </span>
-    </div>
   );
 }
 
@@ -4367,202 +3298,3 @@ export const SessionCard = memo(function SessionCard({
     </div>
   );
 });
-
-export function SessionRenameRow({
-  session,
-  isActive,
-  needsApproval,
-  onCommit,
-  onCancel,
-}: {
-  session: SessionSummary;
-  isActive: boolean;
-  needsApproval: boolean;
-  onCommit: (title: string) => void;
-  onCancel: () => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const finished = useRef(false);
-  const [value, setValue] = useState(() =>
-    sessionDisplayTitle(session.title, session.harness),
-  );
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
-  }, []);
-
-  const finish = (success: boolean) => {
-    if (finished.current) return;
-    if (success) {
-      const trimmed = value.trim();
-      if (!trimmed) {
-        onCancel();
-        return;
-      }
-      finished.current = true;
-      onCommit(trimmed);
-      return;
-    }
-    finished.current = true;
-    onCancel();
-  };
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      finish(true);
-      return;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      finish(false);
-    }
-  };
-
-  return (
-    <div
-      className={`flex w-full flex-col rounded-md px-2.5 py-2 ${
-        needsApproval
-          ? "bg-amber-400/10 text-content"
-          : isActive
-            ? "bg-selection text-content"
-            : "text-content/80"
-      }`}
-    >
-      <input
-        ref={inputRef}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={() => finish(true)}
-        onKeyDown={onKeyDown}
-        className="w-full rounded bg-content/10 px-2 py-1 text-[13px] font-semibold leading-snug text-content outline-none ring-1 ring-accent/40"
-      />
-    </div>
-  );
-}
-
-function DiffStat({
-  additions,
-  deletions,
-}: {
-  additions: number;
-  deletions: number;
-}) {
-  const containerRef = useRef<HTMLSpanElement>(null);
-  const contentRef = useRef<HTMLSpanElement>(null);
-
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    const content = contentRef.current;
-    if (!container || !content) return;
-
-    const fit = () => {
-      const availableWidth = container.getBoundingClientRect().width;
-      if (availableWidth <= 0) return;
-
-      // Measure at the normal size so the text can grow again after resizing.
-      let maxFontSize = 11 + uiFontBump();
-      content.style.fontSize = `${maxFontSize}px`;
-      if (content.getBoundingClientRect().width <= availableWidth) return;
-
-      // Font metrics can change at small sizes, so check the rendered width.
-      let minFontSize = 0;
-      while (maxFontSize - minFontSize > 0.1) {
-        const fontSize = (minFontSize + maxFontSize) / 2;
-        content.style.fontSize = `${fontSize}px`;
-        if (content.getBoundingClientRect().width > availableWidth) {
-          maxFontSize = fontSize;
-        } else {
-          minFontSize = fontSize;
-        }
-      }
-      content.style.fontSize = `${minFontSize}px`;
-    };
-
-    fit();
-    // Sidebar dragging writes its width directly to the DOM, without a render.
-    const observer = new ResizeObserver(fit);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [additions, deletions]);
-
-  if (additions <= 0 && deletions <= 0) return null;
-
-  const label = [
-    additions > 0 ? `+${formatInteger(additions)}` : "",
-    deletions > 0 ? `-${formatInteger(deletions)}` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  return (
-    <span
-      ref={containerRef}
-      title={`${label} uncommitted`}
-      className="flex h-full w-full min-w-0 items-center justify-center overflow-hidden"
-    >
-      <span
-        ref={contentRef}
-        data-diff-stat
-        className="flex shrink-0 items-center gap-[0.55em] whitespace-nowrap font-sans text-[11px] font-semibold tabular-nums"
-      >
-        {additions > 0 ? (
-          <span className="text-diff-add-fg">
-            +<TightDiffNumber value={additions} />
-          </span>
-        ) : null}
-        {deletions > 0 ? (
-          <span className="text-diff-del-fg">
-            -<TightDiffNumber value={deletions} />
-          </span>
-        ) : null}
-      </span>
-    </span>
-  );
-}
-
-function TightDiffNumber({ value }: { value: number }) {
-  const [first, ...rest] = formatInteger(value).split(",");
-  return (
-    <>
-      {first}
-      {rest.map((part, index) => (
-        <span key={index}>
-          <span className="-mr-px">,</span>
-          {part}
-        </span>
-      ))}
-    </>
-  );
-}
-
-function formatGitLabel(repo?: string, branch?: string): string {
-  if (repo && branch) return `${repo}/${branch}`;
-  return branch || repo || "";
-}
-
-function formatRelative(value: number, now: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "";
-  const seconds = Math.max(0, Math.round((now - value) / 1000));
-  if (seconds < 60) return "now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    const rest = minutes % 60;
-    return rest ? `${hours}h ${rest}m` : `${hours}h`;
-  }
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: "short",
-      day: "numeric",
-    }).format(new Date(value));
-  } catch {
-    return "";
-  }
-}
