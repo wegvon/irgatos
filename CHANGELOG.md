@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Split the in-app browser backend (`browser.rs`) into focused submodules for certificate trust, cookies, Chrome profile import, favicons and page watching. No behavior change.
+- Split the iPhone link backend (`phone_link.rs`, 2,137 lines) into `projection`, `actions`, `backend`, `config` and `tests` submodules under `src-tauri/src/phone_link/`; no behavior change.
+- Split the self-update backend (`src-tauri/src/self_update.rs`, 2,114 lines) into submodules under `src-tauri/src/self_update/` (versions, GitHub releases, processes, source checkout, macOS install, tests); no behavior change.
+- Split the 4,380-line `src/styles/index.css` into layer and feature stylesheets (`tokens`, `base`, `shell`, `transcript`, `controls`, `markdown`, `panels`, `agent-chat`, `terminal`, `zen`, `overlays`) imported in the original order; the built CSS is byte-identical.
 
 ## [2.3.0] - 2026-12-10
 
