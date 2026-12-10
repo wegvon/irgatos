@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Split the worktree lifecycle backend (`worktree_lifecycle.rs`) into focused submodules (config, trust, ports, setup, worker, tests) with no behavior change.
 - Internal: split the 1,780-line `mac_tools.rs` into `catalog`, `access`, `approvals`, `run`, `process`, `servers` and `tests` submodules under `mac_tools/`; no behavior change.
+- **Internal: App.tsx slice 5.** About 1,000 lines of project actions, workspace tab closing, terminal panes, queued messages, composer session actions, plan actions, Changes views, tab layout actions and session workspace settings moved out of `App.tsx` into hooks under `src/app/hooks/`; the lazily loaded surfaces, the chat placement notices and the `pinnedTabWorkspace` helper now live in their own modules, with unit tests for the helper. No change in behavior.
 
 ## [2.6.0] - 2026-12-10
 

@@ -20,6 +20,15 @@ import {
   useWindowFocusSync,
 } from "./hooks/useWindowLifecycle";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
+import { useWorkspaceTerminals } from "./hooks/useWorkspaceTerminals";
+import { useWorkspaceTabClosing } from "./hooks/useWorkspaceTabClosing";
+import { useChangesViews } from "./hooks/useChangesViews";
+import { useTabLayoutActions } from "./hooks/useTabLayoutActions";
+import { useSessionWorkspaceSettings } from "./hooks/useSessionWorkspaceSettings";
+import { useProjectActions } from "./hooks/useProjectActions";
+import { useComposerSessionActions } from "./hooks/useComposerSessionActions";
+import { usePlanActions } from "./hooks/usePlanActions";
+import { useQueuedMessages } from "./hooks/useQueuedMessages";
 import { useBtwThreads } from "./hooks/useBtwThreads";
 import { useProjectTerminalDock } from "./hooks/useProjectTerminalDock";
 import { useSurfacePageNavigation } from "./hooks/useSurfacePageNavigation";
@@ -121,9 +130,6 @@ import {
   type WorktreeFocus,
   useWorktreeFocus,
 } from "../features/source-control/model/worktreeFocus";
-import {
-  type Worktree,
-} from "../features/source-control/model/worktrees";
 import { UsageFooter } from "./shell/UsageFooter";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
@@ -163,25 +169,15 @@ import {
 } from "../features/settings/model/uiScale";
 import {
   homeDir,
-  notifyGitChanged,
-  pickFolders,
-  type GitFileDiffKind,
-  type GitHistoryCommit,
 } from "../platform/tauri/fs";
-import {
-  invalidateProjectFiles,
-} from "../features/files/model/fileIndex";
 import {
   findSurfacePane,
   focusedFileTab,
   isolateTerminalPanes,
   isFilesystemTab,
   leafIds,
-  movePane,
   neighborLeafId,
   newTab,
-  openChangesTab,
-  openCommitTab,
   pinEditorFile,
   setSplitRatio,
   splitPane,
@@ -205,20 +201,15 @@ import {
 } from "../features/workspace/model/sidePanes";
 import { SidePaneRow } from "../features/workspace/ui/SidePaneRow";
 import { releaseNotesForVersion } from "./model/releaseNotes";
-import { mergeOrderedSubset, orderByIds } from "../shared/lib/reorder";
 import {
   applyDockGridStyle,
   canOpenDockTerminal,
   findProjectTerminal,
-  focusedDockTerminalId,
-  mapProjectTerminal,
   viewDock,
-  withDockOpen,
   type DockSide,
   type ProjectTerminalDock as ProjectTerminal,
 } from "../features/projects/model/projectTerminal";
 import {
-  applyGroupedReorder,
   insertTabBesideActive,
 } from "../features/workspace/model/tabGroups";
 import { type WindowTransferPayload } from "./model/windowTransfer";
@@ -251,7 +242,6 @@ import {
 } from "../features/sessions/model/editLastTurn";
 import {
   finishSessionTurn,
-  notifyReviewChanged,
 } from "../features/sessions/model/checkpoint";
 import {
   type EditorNavigationTarget,
@@ -259,14 +249,11 @@ import {
 import {
   mergeModelSettings,
   resolveModel,
-  saveLastModelSettings,
 } from "../features/sessions/model/models";
 
 import {
-  isEqualOrInside,
   pathKey,
   projectName,
-  rebasePath,
 } from "../shared/lib/paths";
 import {
   rememberProjectLocation,
@@ -283,14 +270,13 @@ import {
   sameProjectPath,
 } from "../features/projects/model/recents";
 import {
-  applyDetachPaneToTab,
   filterTabsForProject,
   findOpenSessionTab,
-  planWorkspaceTabClose,
   workspaceTabCwd,
-  workspaceTabWorktree,
 } from "../features/workspace/model/workspaceTabGroups";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
+import { pinnedTabWorkspace } from "./hooks/pinnedTabWorkspace";
+import { ChatInPanelNotice, DockedElsewhereNotice } from "./ui/ChatPlacementNotices";
 import { useGoalSync } from "../features/goals/model/useGoalSync";
 import { linkSessionToGoal } from "../features/goals/model/goalStore";
 import type { Goal } from "../features/goals/model/goals";
@@ -311,32 +297,20 @@ import {
   sessionNeedsInput,
   newDefaultSession,
   newSession,
-  removeSessionDraft,
   sessionDisplayTitle,
   sessionWorkCwd,
   type Attachment,
   type Block,
-  type HarnessId,
   type LinkedWorkItem,
   type ModelTarget,
-  type PlanBuildTarget,
-  type RuntimeMode,
   type Session,
-  type WorkspaceMode,
 } from "../features/sessions/model/session";
 
-import {
-  canSteerQueuedMessage,
-  dequeueQueuedMessage,
-  queuedMessageForSubmit,
-} from "../features/sessions/model/messageQueue";
 import { useUsageLimitSnapshot } from "../features/quotas/hooks/useUsageLimitHold";
 import {
-  discardDraftSessionRecord,
   deleteSession,
   getSession,
   persistFingerprint,
-  shouldPersistSession,
   upsertSession,
   type SessionSummary,
 } from "../features/sessions/data/sessionStore";
@@ -455,12 +429,6 @@ import {
 import { warmNativeSkills } from "../features/skills/model/skills";
 import { nativeSkillContextForSession } from "../features/sessions/model/sessionSkills";
 import {
-  loadSessionFolders,
-  placeSessionInFolder,
-  saveSessionFolders,
-  type SessionFolderTarget,
-} from "../features/sessions/model/sessionFolders";
-import {
   ADD_NOTE_TO_CHAT_EVENT,
   appendNoteReference,
   loadNotes,
@@ -521,7 +489,21 @@ import { SessionPane } from "../features/sessions/ui/SessionPane";
 import { SessionSurface } from "../features/sessions/ui/SessionSurface";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { DockHostSlot } from "../features/terminal/ui/DockHostSlot";
-import { lazySurface } from "../shared/ui/lazySurface";
+import {
+  SearchView,
+  SettingsView,
+  InboxView,
+  LinkedWorkItemPanel,
+  BrowserPanel,
+  NotesView,
+  AutomationsView,
+  KanbanView,
+  FleetView,
+  FeedView,
+  MailView,
+  IdeasView,
+  FreeChatView,
+} from "./lazySurfaces";
 import {
   SurfaceDockFrame,
 } from "../features/workspace/ui/SurfaceDocks";
@@ -557,10 +539,8 @@ import {
   OPEN_REMOTE_PROJECT_EVENT,
   REMOTE_HISTORY_UPDATED,
   remoteTabCwd,
-  remoteSessionFor,
 } from "../features/connections/model/connections";
 import {
-  buildRemotePlan,
   remoteSessionActions,
 } from "../features/connections/model/remoteSessionActions";
 import {
@@ -617,7 +597,6 @@ import {
   setOrchestratedCheck,
 } from "../features/sessions/model/keptTurns";
 import {
-  isBlankSession,
   reconcileProjectReturn,
   type ProjectReturnMemory,
 } from "../features/projects/model/projectReturn";
@@ -656,11 +635,7 @@ import {
   resetIrgatChat,
   askAboutInboxItem,
   stopSessionTurn,
-  saveSessionDraft,
-  resumeSessionQueue,
-  changeSessionModel,
   forkSessionAt,
-  dispatchQueuedMessages,
   selectHistorySession,
   repairSessionChecks,
 } from "./controllers/sessionController";
@@ -673,30 +648,14 @@ import {
   selectedChangeKind,
   selectedCommitSha,
   toTitleTab,
-  dropOpenFiles,
   useWorkspaceSnapshotSync,
-  closeWorkspaceTab,
-  closeWorkspaceTabs,
-  clearTabSession,
-  closeAllWorkspaceTabs,
-  closeWorkspacePane,
   placeSessionOnPane,
-  closeWorkspaceFile,
-  closeOtherWorkspaceFiles,
-  removeProject,
-  changeSessionWorktree,
-  changeSessionCwd,
-  openProjectsInWorkspace,
-  openDiffInWorkspace,
-  moveProjectLocation,
-  revealTerminalTab,
   type LinkedWorkItemPanelState,
   activateWorkspaceTab,
   focusWorkspacePane,
   openBesideInWorkspace,
   replaceBlankPane,
   placeTabOnPane,
-  openTerminalInWorkspace,
   railBack,
   useWorkspaceIsland,
 } from "./controllers/workspaceLayoutController";
@@ -705,101 +664,12 @@ import {
   useSurfaceBridge,
 } from "./controllers/surfaceBridgeController";
 import {
-  remoteSessionTab,
   withClearedRemoteShell,
   withRemoteSnapshot,
 } from "./controllers/remoteController";
 
-const SearchView = lazySurface(
-  async () => {
-    const module = await import("../features/search/ui/SearchView");
-    return { default: module.SearchView };
-  },
-  { suspense: false },
-);
-const SettingsView = lazySurface(
-  async () => {
-    const module = await import("../features/settings/ui/SettingsView");
-    return { default: module.SettingsView };
-  },
-  { suspense: false },
-);
-const InboxView = lazySurface(
-  async () => {
-    const module = await import("../features/inbox/ui/InboxView");
-    return { default: module.InboxView };
-  },
-  { suspense: false },
-);
-const LinkedWorkItemPanel = lazySurface(async () => {
-  const module = await import("../features/inbox/ui/InboxView");
-  return { default: module.LinkedWorkItemPanel };
-});
-const BrowserPanel = lazySurface(async () => {
-  const module = await import("../features/browser/ui/BrowserPanel");
-  return { default: module.BrowserPanel };
-});
-const NotesView = lazySurface(
-  async () => {
-    const module = await import("../features/notes/ui/NotesView");
-    return { default: module.NotesView };
-  },
-  { suspense: false },
-);
-const AutomationsView = lazySurface(
-  async () => {
-    const module = await import("../features/automations/ui/AutomationsView");
-    return { default: module.AutomationsView };
-  },
-  { suspense: false },
-);
-const KanbanView = lazySurface(
-  async () => {
-    const module = await import("../features/kanban/ui/KanbanView");
-    return { default: module.KanbanView };
-  },
-  { suspense: false },
-);
-const FleetView = lazySurface(
-  async () => {
-    const module = await import("../features/fleet/ui/FleetView");
-    return { default: module.FleetView };
-  },
-  { suspense: false },
-);
-const FeedView = lazySurface(
-  async () => {
-    const module = await import("../features/feed/ui/FeedView");
-    return { default: module.FeedView };
-  },
-  { suspense: false },
-);
-const MailView = lazySurface(
-  async () => {
-    const module = await import("../features/mail/ui/MailView");
-    return { default: module.MailView };
-  },
-  { suspense: false },
-);
-const IdeasView = lazySurface(
-  async () => {
-    const module = await import("../features/ideas/ui/IdeasView");
-    return { default: module.IdeasView };
-  },
-  { suspense: false },
-);
-
-const FreeChatView = lazySurface(
-  async () => {
-    const module = await import("../features/freechat/ui/FreeChatView");
-    return { default: module.FreeChatView };
-  },
-  { suspense: false },
-);
-
 const NEW_CHAT_SHORTCUT = `${MOD}${SHIFT}H`;
 
-/** The session's provider and account are waiting out a usage limit. */
 // Register capabilities before composer hooks choose their discovery strategy.
 registerBuiltinHarnesses();
 
@@ -810,24 +680,6 @@ type AppProps = {
   history?: SessionSummary[];
   historyCwd?: string | null;
 };
-
-
-
-/** What the usage meter needs from a session; stable while those fields are. */
-/** The workspace a tab is pinned to, or else the worktree its sessions use. */
-function pinnedTabWorkspace(
-  pins: ReadonlyMap<string, string>,
-  tab: WorkspaceTab,
-  list: readonly Session[],
-) {
-  const pinnedTab = pins.get(tab.id);
-  if (pinnedTab) return pinnedTab;
-  for (const id of leafIds(tab.layout)) {
-    const pinned = pins.get(id);
-    if (pinned) return pinned;
-  }
-  return workspaceTabWorktree(tab, list);
-}
 
 export default function App(props: AppProps) {
   return (
@@ -2272,321 +2124,77 @@ function Workspace({
     setTabs,
   });
 
-  const onOpenTerminal = useCallback(
-    (cwd: string, asWorkspaceTab = false, occupySessionId?: string) =>
-      openTerminalInWorkspace(
-        {
-          terminalCwd,
-          viewDockRef,
-          openProjectTerminal,
-          projectCwdRef,
-          activeTab,
-          sidebarCwd,
-          appendTab,
-          setActiveTabId,
-          setComposerFocused,
-          sessionsRef,
-          persistence,
-          setSessions,
-          setTabs,
-        },
-        cwd,
-        asWorkspaceTab,
-        occupySessionId,
-      ),
-    [terminalCwd, openProjectTerminal, activeTab, sidebarCwd, appendTab, setActiveTabId],
-  );
+  const {
+    onNewTerminal,
+    onNewTerminalInSession,
+    onNewTerminalTab,
+    onOpenTerminal,
+    onShowProjectTerminal,
+    onToggleRunningTerminal,
+    revealTerminal,
+  } = useWorkspaceTerminals({
+    activeTab,
+    activeTabIdRef,
+    appendTab,
+    focusProjectTerminal,
+    openProjectTerminal,
+    persistence,
+    projectCwd,
+    projectCwdRef,
+    projectTerminalsRef,
+    sessionsRef,
+    setActiveTabId,
+    setComposerFocused,
+    setProjectTerminalFocused,
+    setProjectTerminals,
+    setSessions,
+    setTabs,
+    sidebarCwd,
+    tabsRef,
+    terminalCwd,
+    viewDockRef,
+  });
 
-  const onNewTerminal = useCallback(() => {
-    // A Irgat or chat opens its shells in its own folder, in its own dock.
-    if (viewDockRef.current.kind !== "project") {
-      openProjectTerminal(viewDockRef.current.path);
-      return;
-    }
-    onOpenTerminal(terminalCwd);
-  }, [terminalCwd, onOpenTerminal, openProjectTerminal]);
-
-  const onShowProjectTerminal = useCallback(() => {
-    const path = viewDockRef.current.path;
-    const dock = findProjectTerminal(projectTerminalsRef.current, path);
-    if (dock && dock.pane.files.length > 0) {
-      if (!dock.open) {
-        setProjectTerminals((prev) =>
-          mapProjectTerminal(prev, path, (entry) => withDockOpen(entry, true)),
-        );
-      }
-      focusProjectTerminal();
-      return;
-    }
-    onNewTerminal();
-  }, [focusProjectTerminal, onNewTerminal]);
-
-  const onNewTerminalInSession = useCallback(
-    (sessionId: string) => {
-      const session = sessionsRef.current.find(
-        (entry) => entry.id === sessionId,
-      );
-      if (session?.worktreeRemoved) return;
-      onOpenTerminal(
-        session ? sessionWorkCwd(session) : projectCwd,
-        false,
-        sessionId,
-      );
-    },
-    [onOpenTerminal, projectCwd],
-  );
-
-  /** Bring a running terminal forward; with `toggle`, a showing one hides. */
-  const revealTerminal = useCallback(
-    (fileId: string, toggle: boolean) =>
-      revealTerminalTab(
-        {
-          projectTerminalsRef,
-          setProjectTerminals,
-          setProjectTerminalFocused,
-          focusProjectTerminal,
-          tabsRef,
-          activeTabIdRef,
-          setComposerFocused,
-          setActiveTabId,
-          setTabs,
-        },
-        fileId,
-        toggle,
-      ),
-    [focusProjectTerminal, setActiveTabId],
-  );
-
-  const onToggleRunningTerminal = useCallback(
-    (fileId: string) => revealTerminal(fileId, true),
-    [revealTerminal],
-  );
-
-  const onNewTerminalTab = useCallback(() => {
-    onOpenTerminal(terminalCwd, true);
-  }, [terminalCwd, onOpenTerminal]);
-
-  const onCloseTab = useCallback(
-    (id: string, opts?: { confirmedTerminalIds?: string[] }) =>
-      closeWorkspaceTab(
-        {
-          tabsRef,
-          sessionsRef,
-          tabCloseScope,
-          tabWorktreeOf,
-          dirtyFilesRef,
-          persistSession,
-          setDirtyFiles,
-          setTabs,
-          activeTabIdRef,
-          activateTab,
-          refreshHistory,
-          sidebarCwd,
-        },
-        id,
-        opts,
-      ),
-    [activateTab, persistSession, refreshHistory, sidebarCwd, tabWorktreeOf],
-  );
-
-  const onCloseTabs = useCallback(
-    (ids: string[], fallbackId: string, opts?: { confirmed?: boolean }) =>
-      closeWorkspaceTabs(
-        {
-          tabsRef,
-          dirtyFilesRef,
-          sessionsRef,
-          persistSession,
-          setDirtyFiles,
-          setTabs,
-          activeTabIdRef,
-          activateTab,
-          refreshHistory,
-          sidebarCwd,
-        },
-        ids,
-        fallbackId,
-        opts,
-      ),
-    [activateTab, persistSession, refreshHistory, sidebarCwd],
-  );
-
-  const onCloseOtherTabs = useCallback(() => {
-    const current = tabsRef.current;
-    const activeId = activeTabIdRef.current;
-    if (!current.some((tab) => tab.id === activeId)) return;
-    onCloseTabs(
-      current.filter((tab) => tab.id !== activeId).map((tab) => tab.id),
-      activeId,
-    );
-  }, [onCloseTabs]);
-
-  const onCloseFile = useCallback(
-    (paneId: string, fileId: string) =>
-      closeWorkspaceFile(
-        {
-          tabsRef,
-          dirtyFilesRef,
-          setDirtyFiles,
-          sessionsRef,
-          tabCloseScope,
-          tabWorktreeOf,
-          onCloseTab,
-          projectCwd,
-          setSessions,
-          setTabs,
-          setComposerFocused,
-          activeTabId,
-        },
-        paneId,
-        fileId,
-      ),
-    [activeTabId, onCloseTab, projectCwd, tabWorktreeOf],
-  );
-
-  const onCloseOtherFiles = useCallback((paneId: string, fileId: string) =>
-                                          closeOtherWorkspaceFiles(
-                                            {
-                                              tabsRef,
-                                              dirtyFilesRef,
-                                              setTabs,
-                                              setDirtyFiles,
-                                            },
-                                            paneId,
-                                            fileId,
-                                          ), []);
-
-  const onClearTabSession = useCallback(
-    (id: string) =>
-      clearTabSession(
-        {
-          tabs,
-          sessionsRef,
-          dirtyFilesRef,
-          persistSession,
-          tabWorkspace,
-          setSessions,
-          setDirtyFiles,
-          setTabs,
-          setComposerFocused,
-          refreshHistory,
-          sidebarCwd,
-        },
-        id,
-      ),
-    [tabs, persistSession, tabWorkspace, refreshHistory, sidebarCwd],
-  );
-
-  const onRemoteSessionDeleted = useCallback(
-    (remoteSessionId: string) => {
-      const tab = remoteSessionTab(tabsRef.current, remoteSessionId);
-      if (!tab) return;
-      const closePlan = planWorkspaceTabClose({
-        tabs: tabsRef.current,
-        sessions: sessionsRef.current,
-        closingTabId: tab.id,
-        scope: tabCloseScope,
-        worktreeOf: tabWorktreeOf,
-      });
-      if (closePlan.action === "keep") onClearTabSession(tab.id);
-      else onCloseTab(tab.id);
-    },
-    [onClearTabSession, onCloseTab, tabWorktreeOf],
-  );
-
-  const onCloseAllTabs = useCallback(() =>
-                                       closeAllWorkspaceTabs(
-                                         {
-                                           closeIrgatView,
-                                           tabsRef,
-                                           activeTabIdRef,
-                                           sessionsRef,
-                                           tabCloseScope,
-                                           tabWorktreeOf,
-                                           onCloseTab,
-                                           dirtyFilesRef,
-                                           projectCwd,
-                                           setSessions,
-                                           setTabs,
-                                           setDirtyFiles,
-                                           setComposerFocused,
-                                           onCloseTabs,
-                                           onClearTabSession,
-                                         },
-                                       ), [closeIrgatView, tabWorktreeOf, onCloseTab, projectCwd, onCloseTabs, onClearTabSession]);
-
-  const onClosePane = useCallback(
-    (sessionId?: string) =>
-      closeWorkspacePane(
-        {
-          irgatViewIdRef,
-          closeIrgatView,
-          setComposerFocused,
-          activeTab,
-          onCloseFile,
-          sessionsRef,
-          tabsRef,
-          tabCloseScope,
-          tabWorktreeOf,
-          onClearTabSession,
-          onCloseTab,
-          persistSession,
-          setTabs,
-          refreshHistory,
-          sidebarCwd,
-        },
-        sessionId,
-      ),
-    [closeIrgatView, activeTab, onCloseFile, tabWorktreeOf, onClearTabSession, onCloseTab, persistSession, refreshHistory, sidebarCwd],
-  );
-
-  /** The dock terminal that ⌘T / ⌘W act on while the keyboard is in the dock. */
-  const focusedDockTerminal = useCallback(() => {
-    // Require DOM focus as well as the dock flag: the flag outlives clicks on
-    // chrome that does not clear it, and the shortcuts must follow the keyboard.
-    const dockFocused =
-      projectTerminalFocusedRef.current &&
-      Boolean(document.activeElement?.closest("[data-project-terminal-dock]"));
-    return focusedDockTerminalId(
-      findProjectTerminal(
-        projectTerminalsRef.current,
-        viewDockRef.current.path,
-      ),
-      dockFocused,
-    );
-  }, []);
-
-  /** ⌘T / Ctrl+T: add a dock terminal while the dock has focus, else a tab. */
-  const onNewFocused = useCallback(() => {
-    if (focusedDockTerminal()) onNewTerminal();
-    else onNew();
-  }, [focusedDockTerminal, onNew, onNewTerminal]);
-
-  /** ⌘W / Ctrl+W: close the focused dock terminal, else the focused pane. */
-  const onCloseFocused = useCallback(() => {
-    const fileId = focusedDockTerminal();
-    if (fileId) onCloseProjectTerminal(fileId);
-    else onClosePane();
-  }, [focusedDockTerminal, onCloseProjectTerminal, onClosePane]);
-
-  const onCloseTitleTab = useCallback(
-    (id: string) => {
-      closeIrgatView();
-      const closePlan = planWorkspaceTabClose({
-        tabs: tabsRef.current,
-        sessions: sessionsRef.current,
-        closingTabId: id,
-        scope: tabCloseScope,
-        worktreeOf: tabWorktreeOf,
-      });
-      if (closePlan.action === "keep" && id === activeTabIdRef.current) {
-        onClosePane();
-        return;
-      }
-      onCloseTab(id);
-    },
-    [closeIrgatView, onClosePane, onCloseTab, tabWorktreeOf],
-  );
+  const {
+    onCloseAllTabs,
+    onCloseFile,
+    onCloseFocused,
+    onCloseOtherFiles,
+    onCloseOtherTabs,
+    onClosePane,
+    onCloseTab,
+    onCloseTabs,
+    onCloseTitleTab,
+    onNewFocused,
+    onRemoteSessionDeleted,
+  } = useWorkspaceTabClosing({
+    activateTab,
+    activeTab,
+    activeTabId,
+    activeTabIdRef,
+    closeIrgatView,
+    dirtyFilesRef,
+    irgatViewIdRef,
+    onCloseProjectTerminal,
+    onNew,
+    onNewTerminal,
+    persistSession,
+    projectCwd,
+    projectTerminalFocusedRef,
+    projectTerminalsRef,
+    refreshHistory,
+    sessionsRef,
+    setComposerFocused,
+    setDirtyFiles,
+    setSessions,
+    setTabs,
+    sidebarCwd,
+    tabs,
+    tabsRef,
+    tabWorkspace,
+    tabWorktreeOf,
+    viewDockRef,
+  });
 
   /** Open tabs per workspace in the sidebar's project, keyed by worktree
    * path, so the switcher can show what each worktree still has open. */
@@ -2723,183 +2331,42 @@ function Workspace({
     [closeIrgatView, cancelWorkspaceNavigation, inboxAskPortal, activeTabId],
   );
 
-  const onOpenDiff = useCallback(
-    (path?: string, session?: { sessionId: string; cwd: string }, changeKind?: GitFileDiffKind, pin = false, options?: { exact?: boolean }) =>
-      openDiffInWorkspace(
-        {
-          gitCwdRef,
-          sessionsRef,
-          sidebarCwdRef,
-          setTabs,
-          activeTabId,
-          setSidebarTab,
-          setComposerFocused,
-        },
-        path,
-        session,
-        changeKind,
-        pin,
-        options,
-      ),
-    [activeTabId, setSidebarTab],
-  );
+  const {
+    onCommitIrgatChanges,
+    onOpenAllChanges,
+    onOpenCommit,
+    onOpenDiff,
+    onOpenIrgatDiff,
+    onOpenWorkingTreeDiff,
+    onToggleChanges,
+  } = useChangesViews({
+    activeTabId,
+    gitCwdRef,
+    sessionsRef,
+    setComposerFocused,
+    setIrgatActivity,
+    setIrgatChangesRequest,
+    setIrgatOverviewDocument,
+    setIrgatOverviewOpen,
+    setIrgatOverviewTab,
+    setIrgatShownSession,
+    setSidebarTab,
+    setTabs,
+    sidebarCwdRef,
+  });
 
-  // A Irgat view covers the workspace, so its session changes open on the
-  // overview's Changes tab instead of in a project tab hidden behind it.
-  const openIrgatChanges = useCallback((request: IrgatChangesRequest) => {
-    setIrgatActivity(null);
-    setIrgatShownSession(null);
-    setIrgatOverviewDocument(null);
-    setIrgatChangesRequest(request);
-    setIrgatOverviewTab("changes");
-    setIrgatOverviewOpen(true);
-  }, []);
-  const onOpenIrgatDiff = useCallback(
-    (path?: string, session?: { sessionId: string; cwd: string }) => {
-      if (!session) {
-        onOpenDiff(path);
-        return;
-      }
-      openIrgatChanges({ path });
-    },
-    [onOpenDiff, openIrgatChanges],
-  );
-  const onCommitIrgatChanges = useCallback(
-    () => openIrgatChanges({}),
-    [openIrgatChanges],
-  );
-
-  const onOpenWorkingTreeDiff = useCallback(
-    (path: string, kind?: GitFileDiffKind, pin?: boolean) =>
-      onOpenDiff(path, undefined, kind, pin, { exact: true }),
-    [onOpenDiff],
-  );
-
-  /** Stack one section's working-tree changes in one review, whatever the diff-view setting. */
-  const onOpenAllChanges = useCallback(
-    (kind: GitFileDiffKind) => {
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.id === activeTabId
-            ? openChangesTab(
-                tab,
-                gitCwdRef.current,
-                undefined,
-                kind,
-                sidebarCwdRef.current,
-              )
-            : tab,
-        ),
-      );
-      setComposerFocused(false);
-    },
-    [activeTabId],
-  );
-
-  const onOpenCommit = useCallback(
-    (commit: GitHistoryCommit, pin?: boolean) => {
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.id === activeTabId
-            ? openCommitTab(
-                tab,
-                gitCwdRef.current,
-                {
-                  sha: commit.sha,
-                  shortSha: commit.shortSha,
-                  subject: commit.subject,
-                },
-                sidebarCwdRef.current,
-                pin,
-              )
-            : tab,
-        ),
-      );
-      setComposerFocused(false);
-    },
-    [activeTabId],
-  );
-
-  const onShowSourceControl = useCallback(() => {
-    setSidebarTab("changes");
-  }, [setSidebarTab]);
-
-  const onToggleChanges = useCallback(() => {
-    onShowSourceControl();
-  }, [onShowSourceControl]);
-
-  const onReorderTabs = useCallback(
-    (ids: string[], movedId?: string) => {
-      setTabs((prev) => {
-        const visibleIds = new Set(ids);
-        const visibleTabs = prev.filter((tab) => visibleIds.has(tab.id));
-        if (movedId) {
-          const reordered = applyGroupedReorder(
-            visibleTabs,
-            ids,
-            movedId,
-            projectOfTab,
-          );
-          return reordered ? mergeOrderedSubset(prev, reordered) : prev;
-        }
-        return mergeOrderedSubset(prev, orderByIds(visibleTabs, ids));
-      });
-    },
-    [projectOfTab],
-  );
-
-  const onReorderFiles = useCallback((paneId: string, ids: string[]) => {
-    setTabs((prev) =>
-      prev.map((tab) => {
-        const found = findSurfacePane(tab, paneId);
-        if (!found) return tab;
-        return withSurfacePanes(
-          tab,
-          found.kind,
-          surfacePanes(tab, found.kind).map((pane) =>
-            pane.id === paneId
-              ? { ...pane, files: orderByIds(pane.files, ids) }
-              : pane,
-          ),
-        );
-      }),
-    );
-  }, []);
-
-  const onMovePane = useCallback(
-    (fromId: string, toId: string, edge: PaneEdge) => {
-      setTabs((prev) =>
-        prev.map((tab) => {
-          return leafIds(tab.layout).includes(fromId)
-            ? {
-                ...tab,
-                layout: movePane(tab.layout, fromId, toId, edge),
-                focusedId: fromId,
-              }
-            : tab;
-        }),
-      );
-    },
-    [],
-  );
-
-  const onDetachPane = useCallback(
-    (paneId: string, targetTabId: string, position: "before" | "after") => {
-      const result = applyDetachPaneToTab({
-        tabs: tabsRef.current,
-        paneId,
-        targetTabId,
-        position,
-      });
-      if (!result) return;
-
-      tabsRef.current = result.tabs;
-      setTabs(result.tabs);
-      setProjectTerminalFocused(false);
-      activateTab(result.activeTabId, result.focusedId);
-    },
-    [activateTab],
-  );
+  const {
+    onDetachPane,
+    onMovePane,
+    onReorderFiles,
+    onReorderTabs,
+  } = useTabLayoutActions({
+    activateTab,
+    projectOfTab,
+    setProjectTerminalFocused,
+    setTabs,
+    tabsRef,
+  });
 
   const focusOpenSession = useCallback((sessionId: string) => {
     const tab = findOpenSessionTab(
@@ -3915,353 +3382,89 @@ function Workspace({
     [],
   );
 
-  const onCwdChange = useCallback(
-    (sessionId: string, cwd: string) =>
-      changeSessionCwd(
-        {
-          sessionsRef,
-          setProjectCwd,
-          setRecents,
-          setSessions,
-          appendTab,
-          setActiveTabId,
-          setComposerFocused,
-          setTabs,
-          projectOfTab,
-        },
-        sessionId,
-        cwd,
-      ),
-    [appendTab, projectOfTab, setActiveTabId],
-  );
+  const {
+    onBranchChange,
+    onComposerWorktreeChange,
+    onCwdChange,
+    onWorkspaceModeChange,
+    onWorktreeBaseChange,
+    onWorktreeChange,
+  } = useSessionWorkspaceSettings({
+    appendTab,
+    invalidateLoadedSession,
+    persistence,
+    persistSession,
+    projectOfTab,
+    refreshHistory,
+    removingSessionIds,
+    removingWorktreePaths,
+    sessionsRef,
+    setActiveTabId,
+    setComposerFocused,
+    setProjectCwd,
+    setRecents,
+    setSessions,
+    setTabs,
+    switchingWorktrees,
+    workspacePins,
+  });
 
-  const onBranchChange = useCallback(
-    (sessionId: string) => {
-      notifyGitChanged();
-      const current = sessionsRef.current.find((s) => s.id === sessionId);
-      if (!current) return;
-      void forgetHarnessSession(current.harness, sessionId);
-      const next = {
-        ...current,
-        branch: undefined,
-        providerSessionId: undefined,
-        context: undefined,
-      };
-      sessionsRef.current = sessionsRef.current.map((s) =>
-        s.id === sessionId ? next : s,
-      );
-      setSessions((prev) => prev.map((s) => (s.id === sessionId ? next : s)));
-      persistSession(next);
-      notifyReviewChanged(sessionId);
-    },
-    [persistSession],
-  );
-
-  const onWorkspaceModeChange = useCallback(
-    (sessionId: string, mode: WorkspaceMode, base?: string) => {
-      setSessions((prev) =>
-        prev.map((session) => {
-          if (
-            session.id !== sessionId ||
-            (!isBlankSession(session) &&
-              !(session.workspaceMode && !session.worktreeCwd && !session.busy))
-          ) {
-            return session;
-          }
-          return mode === "worktree"
-            ? base || session.worktreeBase
-              ? {
-                  ...session,
-                  workspaceMode: "worktree",
-                  worktreeBase: base || session.worktreeBase,
-                }
-              : session
-            : {
-                ...session,
-                workspaceMode: undefined,
-                worktreeBase: undefined,
-              };
-        }),
-      );
-    },
-    [],
-  );
-
-  const onWorktreeBaseChange = useCallback((sessionId: string, base: string) => {
-    setSessions((prev) =>
-      prev.map((session) =>
-        session.id === sessionId &&
-        (isBlankSession(session) ||
-          (!!session.workspaceMode && !session.worktreeCwd && !session.busy)) &&
-        session.workspaceMode === "worktree"
-          ? { ...session, worktreeBase: base }
-          : session,
-      ),
-    );
-  }, []);
-
-  const onWorktreeChange = useCallback(
-    (sessionId: string, tree: Worktree, fromComposer = false, isCurrent: () => boolean = () => true) =>
-      changeSessionWorktree(
-        {
-          sessionsRef,
-          removingSessionIds,
-          switchingWorktrees,
-          removingWorktreePaths,
-          persistence,
-          workspacePins,
-          setSessions,
-          appendTab,
-          setActiveTabId,
-          setComposerFocused,
-          invalidateLoadedSession,
-          refreshHistory,
-        },
-        sessionId,
-        tree,
-        fromComposer,
-        isCurrent,
-      ),
-    [appendTab, invalidateLoadedSession, refreshHistory, setActiveTabId],
-  );
-
-  const onComposerWorktreeChange = useCallback(
-    (sessionId: string, tree: Worktree) =>
-      onWorktreeChange(sessionId, tree, true),
-    [onWorktreeChange],
-  );
-
-  const onSelectWorkspace = useCallback(
-    (focus?: WorktreeFocus) => {
-      closeIrgatView();
-      setProjectCwd(sidebarCwdRef.current);
-      selectNavigationWorkspace(sidebarCwdRef.current, focus);
-    },
-    [selectNavigationWorkspace, closeIrgatView],
-  );
-
-  /**
-   * Open a run of folders from one snapshot, committed in a single transition.
-   *
-   * Planning per folder from refs would read state React has not rendered yet,
-   * so the whole run is planned first and applied here in selection order.
-   */
-  const openProjects = useCallback(
-    (paths: readonly string[]) =>
-      openProjectsInWorkspace(
-        {
-          readProjectReturnMemory,
-          tabsRef,
-          sessionsRef,
-          activeTabIdRef,
-          setSearchViewOpen,
-          setInboxViewOpen,
-          setNotesViewOpen,
-          setAutomationsViewOpen,
-          setKanbanViewOpen,
-          setFleetViewOpen,
-          onCwdChange,
-          setSessions,
-          setTabs,
-          insertBeside,
-          setProjectCwd,
-          setActiveTabId,
-          setComposerFocused,
-          activateTab,
-          setRecents,
-        },
-        paths,
-      ),
-    [activateTab, insertBeside, onCwdChange, readProjectReturnMemory, setActiveTabId, setFleetViewOpen],
-  );
-
-  const onSelectProject = useCallback(
-    (path: string) => {
-      closeIrgatView();
-      cancelWorkspaceNavigation();
-      openProjects([path]);
-      selectNavigationProject(path);
-    },
-    [
-      openProjects,
-      closeIrgatView,
-      cancelWorkspaceNavigation,
-      selectNavigationProject,
-    ],
-  );
-
-  const onShowTerminal = useCallback(
-    (fileId: string) => {
-      const dock = projectTerminalsRef.current.find((entry) =>
-        entry.pane.files.some((file) => file.id === fileId),
-      );
-      const onScreen =
-        !!dock && sameProjectPath(dock.projectPath, viewDockRef.current.path);
-      if (onScreen) {
-        // Already the dock on screen, the Irgat's or chat's included.
-      } else if (dock && isFreeChatCwd(dock.projectPath)) {
-        closeIrgatView();
-        setChatViewOpen(true);
-      } else if (dock && !looksLikeProject(dock.projectPath)) {
-        // A Irgat's dock in home is no project to switch to; the terminal
-        // shows once that Irgat is back on screen.
-      } else if (dock && dock.projectPath !== projectCwdRef.current) {
-        onSelectProject(dock.projectPath);
-      } else {
-        closeIrgatView();
-      }
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setKanbanViewOpen(false);
-      setSettingsOpen(false);
-      revealTerminal(fileId, false);
-    },
-    [onSelectProject, closeIrgatView, revealTerminal],
-  );
-
-  const pickProject = useCallback(async () => {
-    // Several folders can be taken at once; each opens as its own project, and
-    // the last one selected ends up focused.
-    openProjects(await pickFolders());
-  }, [openProjects]);
-
-  const onPlaceSessionInFolder = useCallback(
-    (sessionId: string, target: SessionFolderTarget) => {
-      const source = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (!source || !looksLikeProject(source.cwd)) return;
-      const folders = loadSessionFolders(source.cwd);
-      if (
-        target.kind === "existing" &&
-        !folders.some((folder) => folder.id === target.folderId)
-      ) {
-        return;
-      }
-      saveSessionFolders(
-        source.cwd,
-        placeSessionInFolder(
-          folders,
-          isRemoteProjectPath(source.cwd)
-            ? (remoteSessionFor(sessionId) ?? sessionId)
-            : sessionId,
-          target,
-        ),
-      );
-    },
-    [],
-  );
-
-  const onRemoveProject = useCallback(
-    (path: string, options: { purgeData: boolean }) =>
-      removeProject(
-        {
-          projectCwdRef,
-          setSidebarTabSelection,
-          setRecents,
-          tabsRef,
-          sessionsRef,
-          loadedSessionCache,
-          sessionLoads,
-          invalidateLoadedSession,
-          persistence,
-          turnGen,
-          persistSession,
-          activeTabIdRef,
-          setSessions,
-          setTabs,
-          activeTabId,
-          setActiveTabId,
-          setDirtyFiles,
-          setProjectTerminals,
-          onSelectProject,
-          setProjectCwd,
-          setComposerFocused,
-        },
-        path,
-        options,
-      ),
-    [activeTabId, invalidateLoadedSession, onSelectProject, persistSession, setActiveTabId],
-  );
-
-  const onRestoreProject = useCallback(
-    (path: string) => {
-      setRecents(rememberProject(path));
-      onSelectProject(path);
-    },
-    [onSelectProject],
-  );
-
-  const onFileMoved = useCallback((from: string, to: string) => {
-    invalidateProjectFiles();
-    setTabs((prev) =>
-      prev.map((tab) => {
-        return {
-          ...tab,
-          editorPanes: tab.editorPanes.map((pane) => ({
-            ...pane,
-            files: pane.files.map((file) =>
-              isFilesystemTab(file)
-                ? { ...file, path: rebasePath(file.path, from, to) }
-                : file,
-            ),
-          })),
-        };
-      }),
-    );
-  }, []);
-
-  const applyProjectLocationChange = useCallback(
-    (from: string, to: string) =>
-      moveProjectLocation(
-        {
-          sessionsRef,
-          setSessions,
-          loadedSessionCache,
-          persistence,
-          setHistory,
-          setStoredLinkedSessions,
-          setLoadedProjects,
-          projectCwdRef,
-          setProjectCwd,
-          projectTerminalsRef,
-          setProjectTerminals,
-          setSidebarTabSelection,
-          setRecents,
-          onFileMoved,
-        },
-        from,
-        to,
-      ),
-    [onFileMoved],
-  );
-
-  const onFileDeleted = useCallback((path: string) => {
-    invalidateProjectFiles();
-    const dropped = new Set<string>();
-    for (const tab of tabsRef.current) {
-      for (const pane of tab.editorPanes) {
-        for (const file of pane.files) {
-          if (isFilesystemTab(file) && isEqualOrInside(file.path, path)) {
-            dropped.add(file.id);
-          }
-        }
-      }
-    }
-    setTabs((prev) =>
-      prev.map((tab) =>
-        dropOpenFiles(tab, (filePath) => isEqualOrInside(filePath, path)),
-      ),
-    );
-    if (dropped.size === 0) return;
-    setDirtyFiles((prev) => {
-      const next = new Set(prev);
-      for (const id of dropped) next.delete(id);
-      return next;
-    });
-  }, []);
+  const {
+    applyProjectLocationChange,
+    onFileDeleted,
+    onFileMoved,
+    onPlaceSessionInFolder,
+    onRemoveProject,
+    onRestoreProject,
+    onSelectProject,
+    onSelectWorkspace,
+    onShowTerminal,
+    pickProject,
+  } = useProjectActions({
+    activateTab,
+    activeTabId,
+    activeTabIdRef,
+    cancelWorkspaceNavigation,
+    closeIrgatView,
+    insertBeside,
+    invalidateLoadedSession,
+    loadedSessionCache,
+    onCwdChange,
+    persistence,
+    persistSession,
+    projectCwdRef,
+    projectTerminalsRef,
+    readProjectReturnMemory,
+    revealTerminal,
+    selectNavigationProject,
+    selectNavigationWorkspace,
+    sessionLoads,
+    sessionsRef,
+    setActiveTabId,
+    setAutomationsViewOpen,
+    setChatViewOpen,
+    setComposerFocused,
+    setDirtyFiles,
+    setFleetViewOpen,
+    setHistory,
+    setInboxViewOpen,
+    setKanbanViewOpen,
+    setLoadedProjects,
+    setNotesViewOpen,
+    setProjectCwd,
+    setProjectTerminals,
+    setRecents,
+    setSearchViewOpen,
+    setSessions,
+    setSettingsOpen,
+    setSidebarTabSelection,
+    setStoredLinkedSessions,
+    setTabs,
+    sidebarCwdRef,
+    tabsRef,
+    turnGen,
+    viewDockRef,
+  });
 
   const { onOpenFile, onOpenPlan, openArtifact, artifactIrgatRef } =
     useFileOpening({
@@ -4341,88 +3544,20 @@ function Workspace({
     setComposerFocused(false);
   }, [closeIrgatView]);
 
-  const onModelChange = useCallback(
-    (sessionId: string, harness: HarnessId, model: string) =>
-      changeSessionModel(
-        {
-          sessionsRef,
-          setSessions,
-        },
-        sessionId,
-        harness,
-        model,
-      ),
-    [],
-  );
-
-  const onModelSettingsChange = useCallback(
-    (sessionId: string, modelSettings: Record<string, string>) => {
-      saveLastModelSettings(modelSettings);
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, modelSettings } : s)),
-      );
-    },
-    [],
-  );
-
-  const onRuntimeModeChange = useCallback(
-    (sessionId: string, runtimeMode: RuntimeMode) => {
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, runtimeMode } : s)),
-      );
-    },
-    [],
-  );
-
-  const onSaveDraft = useCallback(
-    (sessionId: string, text: string, attachments: Attachment[] = [], appRequestId?: string) =>
-      saveSessionDraft(
-        {
-          sessionsRef,
-          setSessions,
-        },
-        sessionId,
-        text,
-        attachments,
-        appRequestId,
-      ),
-    [],
-  );
-
-  const onRemoveDraft = useCallback(
-    (sessionId: string, draftBlockId: string) => {
-      const current = sessionsRef.current.find(
-        (session) => session.id === sessionId,
-      );
-      if (!current) return false;
-      const withoutDraft = removeSessionDraft(current, draftBlockId);
-      if (!withoutDraft) return false;
-
-      if (!shouldPersistSession(withoutDraft)) {
-        persistence.current.pending.delete(sessionId);
-        persistence.current.lastPersisted.delete(sessionId);
-        persistence.current.lastPersistedUserBlock.delete(sessionId);
-        invalidateLoadedSession(sessionId);
-        setHistory((history) =>
-          history.filter((session) => session.id !== sessionId),
-        );
-        setStoredLinkedSessions((history) =>
-          history.filter((session) => session.id !== sessionId),
-        );
-        void discardDraftSessionRecord(sessionId).catch(() => undefined);
-      }
-
-      setSessions((sessions) =>
-        sessions.map((session) =>
-          session.id === sessionId
-            ? (removeSessionDraft(session, draftBlockId) ?? session)
-            : session,
-        ),
-      );
-      return true;
-    },
-    [invalidateLoadedSession],
-  );
+  const {
+    onModelChange,
+    onModelSettingsChange,
+    onRemoveDraft,
+    onRuntimeModeChange,
+    onSaveDraft,
+  } = useComposerSessionActions({
+    invalidateLoadedSession,
+    persistence,
+    sessionsRef,
+    setHistory,
+    setSessions,
+    setStoredLinkedSessions,
+  });
 
   /**
    * Take over a Claude turn that kept running while the app restarted (see
@@ -4823,179 +3958,34 @@ function Workspace({
     [launchAutomation],
   );
 
-  const onUpdatePlan = useCallback(
-    (sessionId: string, blockId: string, text: string) => {
-      setSessions((prev) =>
-        prev.map((session) => {
-          if (remoteProjectFor(session.cwd)) return session;
-          if (session.id !== sessionId || session.busy) return session;
-          return {
-            ...session,
-            blocks: session.blocks.map((block) => {
-              if (
-                block.id !== blockId ||
-                block.role !== "plan" ||
-                block.plan?.status === "streaming" ||
-                block.plan?.status === "building" ||
-                block.plan?.status === "built"
-              ) {
-                return block;
-              }
-              const originalText = block.plan?.originalText ?? block.text;
-              return {
-                ...block,
-                text,
-                plan: {
-                  ...(block.plan ?? { status: "ready" as const }),
-                  status: "ready" as const,
-                  originalText,
-                  edited: text !== originalText,
-                },
-              };
-            }),
-          };
-        }),
-      );
-    },
-    [],
-  );
+  const {
+    onBuildPlan,
+    onUpdatePlan,
+  } = usePlanActions({
+    onSubmit,
+    sessionsRef,
+    setSessions,
+  });
 
-  const onBuildPlan = useCallback(
-    (sessionId: string, blockId: string, target?: PlanBuildTarget) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      if (session && remoteProjectFor(session.cwd)) {
-        buildRemotePlan(sessionId, blockId, target);
-        return;
-      }
-      const block = session?.blocks.find((entry) => entry.id === blockId);
-      if (
-        !session ||
-        session.busy ||
-        block?.role !== "plan" ||
-        !!block.orchestration ||
-        !block.text.trim() ||
-        block.plan?.status === "streaming" ||
-        block.plan?.status === "building" ||
-        block.plan?.status === "built"
-      ) {
-        return;
-      }
-      if (target && session.modelSettings) {
-        saveLastModelSettings(session.modelSettings, "fill");
-      }
-      onSubmit(sessionId, "Build approved plan", [], {
-        intent: "build",
-        planBlockId: blockId,
-        buildTarget: target,
-      });
-    },
-    [onSubmit],
-  );
-
-  useEffect(() =>
-              dispatchQueuedMessages(
-                {
-                  sessions,
-                  setSessions,
-                  queueDispatchingRef,
-                  sessionsRef,
-                  submitSession,
-                  setQueueDispatchVersion,
-                },
-              ), [submitSession, sessions, queueDispatchVersion, usageLimitSnapshot]);
-
-  const onDeleteQueuedMessage = useCallback(
-    (sessionId: string, messageId: string) => {
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId
-            ? dequeueQueuedMessage(session, messageId)
-            : session,
-        ),
-      );
-    },
-    [],
-  );
-
-  const onQueuedMessageEditingChange = useCallback(
-    (sessionId: string, messageId?: string) => {
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId
-            ? { ...session, editingQueuedMessageId: messageId }
-            : session,
-        ),
-      );
-    },
-    [],
-  );
-
-  const onEditQueuedMessage = useCallback(
-    (sessionId: string, messageId: string, text: string) => {
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === sessionId
-            ? {
-                ...session,
-                queuedMessages: session.queuedMessages?.map((message) =>
-                  message.id === messageId
-                    ? { ...message, text, error: undefined }
-                    : message,
-                ),
-                editingQueuedMessageId: undefined,
-              }
-            : session,
-        ),
-      );
-    },
-    [],
-  );
-
-  const onSteerQueuedMessage = useCallback(
-    (sessionId: string, messageId: string) => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-      const queued = session?.queuedMessages?.find(
-        (entry) => entry.id === messageId,
-      );
-      if (session?.busy && queued && !canSteerQueuedMessage(queued)) {
-        enqueueHarnessEvent(sessionId, {
-          type: "status",
-          text:
-            queued.intent === "orchestrate"
-              ? "Orchestration planning will start after the current turn finishes."
-              : "The plan will start after the current turn finishes.",
-        });
-        flushHarnessEvents();
-        return;
-      }
-      if (session?.sendingQueuedMessageId === messageId) return;
-      const message = session
-        ? queuedMessageForSubmit(session, messageId, "steer")
-        : undefined;
-      if (!session || !message) return;
-      onSubmit(sessionId, message.text, message.attachments, {
-        followUpBehavior: "steer",
-        queuedMessageId: message.id,
-        noteCard: message.noteCard,
-        handoffCard: message.handoffCard,
-        intent: message.intent,
-      });
-    },
-    [onSubmit, enqueueHarnessEvent, flushHarnessEvents],
-  );
-
-  const onResumeQueue = useCallback(
-    (sessionId: string) =>
-      resumeSessionQueue(
-        {
-          sessionsRef,
-          setSessions,
-          onSubmit,
-        },
-        sessionId,
-      ),
-    [onSubmit],
-  );
+  const {
+    onDeleteQueuedMessage,
+    onEditQueuedMessage,
+    onQueuedMessageEditingChange,
+    onResumeQueue,
+    onSteerQueuedMessage,
+  } = useQueuedMessages({
+    enqueueHarnessEvent,
+    flushHarnessEvents,
+    onSubmit,
+    queueDispatchingRef,
+    queueDispatchVersion,
+    sessions,
+    sessionsRef,
+    setQueueDispatchVersion,
+    setSessions,
+    submitSession,
+    usageLimitSnapshot,
+  });
 
   const {
     onUsageLimitDismiss,
@@ -8510,31 +7500,5 @@ function Workspace({
       </OrchestrationWorkers.Provider>
     </OrchestrationActions.Provider>
     </ArtifactHostContext.Provider>
-  );
-}
-/** Stands in for a chat that is already open in a panel of its own. */
-function ChatInPanelNotice({ onShow }: { onShow: () => void }) {
-  return (
-    <div className="grid min-h-0 flex-1 place-items-center p-6 text-center text-[13px] text-content/55">
-      <div className="flex flex-col items-center gap-2">
-        <span>This chat is open in its own panel.</span>
-        <button
-          type="button"
-          onClick={onShow}
-          className="rounded-md px-2 py-1 text-content hover:bg-content/10"
-        >
-          Show panel
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** Stands in for a chat already in front in the main area. */
-function DockedElsewhereNotice() {
-  return (
-    <div className="grid min-h-0 flex-1 place-items-center p-6 text-center text-[12px] text-content/50">
-      Open in the main area right now.
-    </div>
   );
 }
