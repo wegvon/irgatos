@@ -164,6 +164,7 @@ import {
   irgatKnownProjects,
   irgatMailAccess,
   irgatShowsStartedSessions,
+  updateIrgat,
 } from "../../features/irgats/model/irgat";
 import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
@@ -173,7 +174,9 @@ import {
   readAgentFile,
   writeAgentFile,
 } from "../../features/irgats/model/irgatFiles";
+import { irgatActivity } from "../../features/irgats/model/irgatThreads";
 import {
+  habitRunIrgat,
   hiddenRunIrgat,
   isHabitRun,
   isHiddenRun,
@@ -182,7 +185,10 @@ import {
   updateHabits,
 } from "../../features/irgats/model/irgatHabits";
 import { isGroupSeat } from "../../features/irgats/model/irgatGroupSeats";
-import { ensureIrgatSession } from "../../features/irgats/model/irgatWorkspace";
+import {
+  createIrgatChildSession,
+  ensureIrgatSession,
+} from "../../features/irgats/model/irgatWorkspace";
 import { NOTES_CHANGED_EVENT, upsertNote } from "../../features/notes";
 import {
   getArtifact,
@@ -1127,11 +1133,16 @@ export async function handleControlRequest(
         listIrgats().map((irgat) => ({
           id: irgat.id,
           name: irgatLook(irgat).name,
-          busy: !!sessionsRef.current.find(
-            (session) => session.id === irgat.sessionId,
-          )?.busy,
+          // Busy in any of its chats or runs, with what its chats hold.
+          ...irgatActivity(irgat, sessionsRef.current, habitRunIrgat),
         })),
-      messageIrgat: async (irgatId, message, requestId, notifyIrgatId) => {
+      messageIrgat: async (
+        irgatId,
+        message,
+        requestId,
+        notifyIrgatId,
+        thread = {},
+      ) => {
         const irgat = findIrgat(irgatId);
         if (!irgat || !sourceIrgat)
           throw new Error("That Irgat is no longer available");
@@ -1147,19 +1158,57 @@ export async function handleControlRequest(
           },
         });
         if (!target) throw new Error("That Irgat is no longer available");
-        const current =
+        const main =
           sessionsRef.current.find((session) => session.id === target.id) ??
           target;
-        const previous = current.blocks.find(
-          (block) => block.appRequestId === requestId,
-        );
-        if (previous) {
+        // A retry may have landed in its main chat or a delegated thread.
+        const own = new Set(allIrgatSessionIds(findIrgat(irgatId) ?? irgat));
+        for (const session of sessionsRef.current) {
+          if (!own.has(session.id)) continue;
+          const previous = session.blocks.find(
+            (block) => block.appRequestId === requestId,
+          );
+          if (!previous) continue;
           if (previous.text !== message)
             throw new Error("Request ID was already used with another message");
-          return { alreadySubmitted: true };
+          return { alreadySubmitted: true, sessionId: session.id };
         }
-        if (current.busy || current.queuedMessages?.length)
-          throw new Error(`${name} is busy; try again when it finishes`);
+        const senderName = irgatLook(sourceIrgat).name;
+        // Its main chat keeps its habit reports: a new topic, or a message
+        // while it is busy there, gets a thread of its own instead.
+        const topic = thread.topic?.replace(/\s+/g, " ").trim().slice(0, 80);
+        const ownThread =
+          !!thread.newThread ||
+          !!topic ||
+          !!main.busy ||
+          !!main.queuedMessages?.length;
+        let current = main;
+        if (ownThread) {
+          const child = createIrgatChildSession(
+            irgatId,
+            main,
+            (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+            { title: topic || `From ${senderName}` },
+          );
+          sessionsRef.current = [...sessionsRef.current, child];
+          setSessions(sessionsRef.current);
+          try {
+            await upsertSession(child);
+          } catch (error) {
+            updateIrgat(irgatId, (entry) => ({
+              ...entry,
+              childSessionIds: entry.childSessionIds?.filter(
+                (id) => id !== child.id,
+              ),
+            }));
+            sessionsRef.current = sessionsRef.current.filter(
+              (session) => session.id !== child.id,
+            );
+            setSessions(sessionsRef.current);
+            throw error;
+          }
+          current = child;
+        }
         const onSettled = monitorCompletion(
           notifyIrgatId,
           current.id,
@@ -1175,7 +1224,7 @@ export async function handleControlRequest(
               onSettled,
               fromIrgat: {
                 id: sourceIrgat.id,
-                name: irgatLook(sourceIrgat).name,
+                name: senderName,
                 color: sourceIrgat.color,
               },
             }),
@@ -1187,7 +1236,11 @@ export async function handleControlRequest(
           throw new Error(`${name} could not take the message`);
         }
         onSettled.accept();
-        return { alreadySubmitted: false };
+        return {
+          alreadySubmitted: false,
+          sessionId: current.id,
+          ...(ownThread ? { thread: current.title } : {}),
+        };
       },
       externalClaudeSessions: () =>
         invoke<ExternalClaudeSession[]>("external_claude_sessions"),

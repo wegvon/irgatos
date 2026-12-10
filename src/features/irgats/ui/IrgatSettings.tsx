@@ -25,10 +25,12 @@ import {
   findIrgat,
   normalizeAbilities,
   saveIrgatAbilities,
+  saveIrgatDefaultChoice,
   saveIrgatMascot,
   saveIrgatName,
   subscribeIrgats,
   updateIrgat,
+  type IrgatChoice,
   type IrgatLook,
   irgatShowsStartedSessions,
 } from "../model/irgat";
@@ -177,6 +179,12 @@ export function IrgatSettings({
         </SettingRow>
       </SettingGroup>
 
+      <DefaultModelGroup
+        irgatId={irgatId}
+        cwd={cwd}
+        fallback={{ harness, model, modelSettings, runtimeMode }}
+      />
+
       <RulesGroup irgatId={irgatId} fullAccess={runtimeMode === "full-access"} />
 
       <GroupHeading
@@ -307,6 +315,98 @@ export function IrgatSettings({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The model its new chats, habits, task check-ins and group seats start with.
+ * Until one is set they follow the chat they start from.
+ */
+function DefaultModelGroup({
+  irgatId,
+  cwd,
+  fallback,
+}: {
+  irgatId: string;
+  cwd: string;
+  /** Its main chat's model, which a new default starts from. */
+  fallback: {
+    harness: HarnessId;
+    model: string;
+    modelSettings: Record<string, string>;
+    runtimeMode: RuntimeMode;
+  };
+}) {
+  const stored = useSyncExternalStore(subscribeIrgats, () =>
+    JSON.stringify(findIrgat(irgatId)?.defaultChoice ?? null),
+  );
+  const choice = JSON.parse(stored) as IrgatChoice | null;
+  return (
+    <>
+      <GroupHeading
+        title="Default for new chats"
+        description="New chats, habits, task check-ins and group chats use this."
+      />
+      <SettingGroup>
+        <SwitchRow
+          label="Follow its chat"
+          description="Use the model of the chat it starts from."
+          on={!choice}
+          onChange={(on) =>
+            saveIrgatDefaultChoice(
+              irgatId,
+              on
+                ? undefined
+                : {
+                    harness: fallback.harness,
+                    model: fallback.model,
+                    modelSettings: fallback.modelSettings,
+                  },
+            )
+          }
+        />
+        {choice ? (
+          <>
+            <SettingRow label="Default model">
+              <ModelPicker
+                harness={choice.harness}
+                model={choice.model}
+                values={choice.modelSettings ?? {}}
+                project={cwd}
+                hideSettings
+                side="bottom"
+                variant="plain"
+                onChange={(harness, model) =>
+                  saveIrgatDefaultChoice(irgatId, {
+                    harness,
+                    model,
+                    // Effort belongs to one model; a new one starts fresh.
+                    ...(harness === choice.harness && model === choice.model
+                      ? { modelSettings: choice.modelSettings }
+                      : {}),
+                  })
+                }
+                onSettingsChange={(modelSettings) =>
+                  saveIrgatDefaultChoice(irgatId, { ...choice, modelSettings })
+                }
+              />
+            </SettingRow>
+            <ModelSettingRows
+              harness={choice.harness}
+              model={choice.model}
+              values={choice.modelSettings ?? {}}
+              side="bottom"
+              onSettingsChange={(modelSettings) =>
+                saveIrgatDefaultChoice(irgatId, { ...choice, modelSettings })
+              }
+              row={({ label, control }) => (
+                <SettingRow label={label}>{control}</SettingRow>
+              )}
+            />
+          </>
+        ) : null}
+      </SettingGroup>
+    </>
   );
 }
 

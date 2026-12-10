@@ -4,6 +4,7 @@ import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
 import { listIrgats, irgatLook, irgatState, type IrgatStatus } from "./irgat";
 import { pixelLayers } from "../../projects/model/pixelMascots";
+import { pressingIrgatSessionId } from "./irgatThreads";
 
 export const FLOATING_IRGAT_CHANGED = "irgat_chat_changed";
 export const FLOATING_IRGAT_REQUEST = "irgat_chat_request";
@@ -51,11 +52,13 @@ export function floatingIrgatRoster(
 ): FloatingIrgatEntry[] {
   return enabled
     ? listIrgats().map((irgat) => {
-        const session = sessions.find((s) => s.id === irgat.sessionId);
+        // The chat that needs it most, not always its main one.
+        const sessionId = pressingIrgatSessionId(irgat, sessions);
+        const session = sessions.find((s) => s.id === sessionId);
         return {
           id: irgat.id,
           ...irgatLook(irgat),
-          sessionId: irgat.sessionId ?? null,
+          sessionId: sessionId ?? null,
           status: session ? irgatState(session).status : "idle",
         };
       })

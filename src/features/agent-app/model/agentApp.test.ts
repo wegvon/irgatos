@@ -990,6 +990,35 @@ describe("agent app commands", () => {
     );
   });
 
+  it("hands a job to another Irgat in a thread of its own, and shows what each handles", async () => {
+    const { source, host } = fixture();
+    const messageIrgat = vi.fn(async () => ({
+      alreadySubmitted: false, sessionId: "thread-1", thread: "Fix DNS",
+    }));
+    host.irgats = () => [
+      { id: "chief", name: "Asistan", busy: false },
+      { id: "ops", name: "Ops", busy: true, mainBusy: false, threads: ["Coolify (working)"] },
+    ];
+    host.messageIrgat = messageIrgat;
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "chief", projects: [] });
+    expect(await handleAgentApp(source, "list", "irgats.list", {}, host)).toEqual({
+      irgats: [{ id: "ops", name: "Ops", busy: true, threads: ["Coolify (working)"] }],
+    });
+    const result = await handleAgentApp(source, "job", "irgats.send", {
+      irgat: "Ops", message: "Point the domain at the new server", topic: "  Fix DNS ", newThread: true,
+    }, host);
+    expect(messageIrgat).toHaveBeenCalledWith(
+      "ops", "Point the domain at the new server", `app-${source.id}-job`, source.id,
+      { topic: "Fix DNS", newThread: true },
+    );
+    expect(result).toMatchObject({ submitted: true, sessionId: "thread-1", thread: "Fix DNS" });
+    expect((result as { note: string }).note).toContain("“Fix DNS”");
+    await expect(handleAgentApp(source, "bad", "irgats.send", {
+      irgat: "Ops", message: "Hi", newThread: "yes",
+    }, host)).rejects.toThrow("newThread");
+  });
+
   it("lists each Irgat's abilities and projects, and lets a Irgat set its own", async () => {
     const { source, host } = fixture();
     const me = createIrgat();

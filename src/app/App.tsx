@@ -502,6 +502,8 @@ import {
   type TabVisitHistory,
 } from "../features/workspace/model/tabVisitHistory";
 import {
+  archiveIrgatChildSession,
+  unarchiveIrgatChildSession,
   createIrgat,
   findIrgat,
   updateIrgat,
@@ -10251,7 +10253,11 @@ function Workspace({
   const onDeleteIrgatChat = useCallback(
     async (irgatId: string, sessionId: string) => {
       const irgat = findIrgat(irgatId);
-      if (!irgat?.childSessionIds?.includes(sessionId)) return;
+      if (
+        !irgat?.childSessionIds?.includes(sessionId) &&
+        !irgat?.archivedChildSessionIds?.includes(sessionId)
+      )
+        return;
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
@@ -10268,13 +10274,50 @@ function Workspace({
     },
     [onRemoveHistorySession, onOpenIrgat],
   );
+  /**
+   * Archives a finished child chat (off its rail list, still the Irgat's) or
+   * brings it back. The main chat is never archived.
+   */
+  const onArchiveIrgatChat = useCallback(
+    async (irgatId: string, sessionId: string, archived: boolean) => {
+      if (!(await onArchiveHistorySession(sessionId, archived))) return;
+      if (!archived) {
+        unarchiveIrgatChildSession(irgatId, sessionId);
+        return;
+      }
+      archiveIrgatChildSession(irgatId, sessionId);
+      if (irgatViewIdRef.current === sessionId) await onOpenIrgat(irgatId);
+    },
+    [onArchiveHistorySession, onOpenIrgat],
+  );
   // What a Fleet row offers on right-click, as the sidebar's card does.
-  // An Irgat's chats are deleted through the Irgat, so it drops them too.
+  // An Irgat's chats are deleted through the Irgat; its main chat is only
+  // cleared here, so the Irgat itself is never deleted by accident.
   const onDeleteFleetSession = useCallback(
     (sessionId: string) => {
       const irgat = irgatForSession(sessionId);
       if (!irgat) return void onDeleteHistorySession(sessionId);
-      if (irgat.sessionId === sessionId) return void onDeleteIrgat(irgat.id);
+      if (irgat.sessionId === sessionId) {
+        void (async () => {
+          const name = irgatLook(irgat).name;
+          const confirmed = await ask(
+            `Clear ${name}’s main chat? Only its messages go. ${name}, its soul, memory, habits, tasks and other chats stay. This can’t be undone.`,
+            {
+              title: "Clear main chat",
+              kind: "warning",
+              okLabel: "Clear chat",
+            },
+          );
+          if (!confirmed || !(await ensureOpenSession(sessionId))) return;
+          await onResetIrgat(sessionId);
+        })().catch((error) =>
+          message(String(error), {
+            title: "Could not clear the chat",
+            kind: "error",
+          }),
+        );
+        return;
+      }
       void onDeleteIrgatChat(irgat.id, sessionId).catch((error) =>
         message(String(error), {
           title: "Could not delete chat",
@@ -10282,7 +10325,7 @@ function Workspace({
         }),
       );
     },
-    [onDeleteHistorySession, onDeleteIrgat, onDeleteIrgatChat],
+    [onDeleteHistorySession, onDeleteIrgatChat, ensureOpenSession, onResetIrgat],
   );
   const fleetActions = useMemo(
     () => ({
@@ -10293,11 +10336,15 @@ function Workspace({
           ? onOpenFleetSession(sessionId)
           : onStop(sessionId),
       onArchive: (sessionId: string) => {
-        if (!remoteRunningTarget(sessionId))
-          void onArchiveHistorySession(sessionId, true);
+        if (remoteRunningTarget(sessionId)) return;
+        const irgat = irgatForSession(sessionId);
+        if (irgat) void onArchiveIrgatChat(irgat.id, sessionId, true);
+        else void onArchiveHistorySession(sessionId, true);
       },
+      // An Irgat's child chats archive; its main chat never does.
       canArchive: (sessionId: string) =>
-        !irgatForSession(sessionId) && !remoteRunningTarget(sessionId),
+        irgatForSession(sessionId)?.sessionId !== sessionId &&
+        !remoteRunningTarget(sessionId),
       onDelete: (sessionId: string) => {
         if (!remoteRunningTarget(sessionId)) onDeleteFleetSession(sessionId);
       },
@@ -10310,6 +10357,7 @@ function Workspace({
       onOpenFleetSession,
       onStop,
       onArchiveHistorySession,
+      onArchiveIrgatChat,
       onDeleteFleetSession,
       onSessionBoard,
       kanbanSessions.linkedIds,
@@ -10373,6 +10421,11 @@ function Workspace({
                   kind: "error",
                 }),
               ),
+            onArchiveChat: (
+              irgatId: string,
+              sessionId: string,
+              archived: boolean,
+            ) => void onArchiveIrgatChat(irgatId, sessionId, archived),
             chatTitles: new Map(
               sessions.map((session) => [
                 session.id,
@@ -10412,6 +10465,7 @@ function Workspace({
       onOpenBeside,
       onCreateIrgatChat,
       onDeleteIrgatChat,
+      onArchiveIrgatChat,
       onRenameHistorySession,
       unseenFinishedIds,
       irgatReplies.counts,

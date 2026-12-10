@@ -475,7 +475,8 @@ Actions:
                   Returns pending immediately; end your turn and wait. Do not
                   access the project or substitute provider-native subagents.
                   Approval saves access and resumes the request automatically.
-  irgats.list   {} Irgat only. The other Irgats: id, name, whether busy, their
+  irgats.list   {} Irgat only. The other Irgats: id, name, whether busy in any
+                  chat, the child chats they are handling (threads), their
                   projects and their abilities (what each says it can do).
                   Pick who gets a job by its abilities first.
   irgats.abilities {"abilities":["summarize mail","deploy the website"]}
@@ -505,12 +506,14 @@ Actions:
                   items [{label,value,status ok|warn}] (list), text, or
                   points + labels (line, bars).
   widgets.remove {"id":"..."}  Remove one of your widgets and its habit.
-  irgats.send   {"irgat":"<name or id>","message":"..."}
+  irgats.send   {"irgat":"<name or id>","message":"...","topic":"Fix DNS"}
                   Irgat only. Ask another Irgat something; no project access
                   needed. The message shows in its own chat, labeled as yours;
                   it answers with its own memory and projects. Its reply comes
                   back to your chat once you are idle, so end your turn after
-                  sending. A busy Irgat is rejected. Reuse --request-id on retries.
+                  sending. Give a short "topic" (or "newThread":true) to hand
+                  over a job in a new chat of its own; a message to a busy
+                  Irgat gets one too. Reuse --request-id on retries.
   claude.list   {} Irgat only. Claude Code sessions running on this Mac outside
                   Irgatos (a terminal, an editor): id, name, folder, busy and
                   whether it takes messages.

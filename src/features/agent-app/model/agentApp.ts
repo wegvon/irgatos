@@ -254,15 +254,18 @@ export type AgentAppHost = {
   /** Every Irgat, for irgats.list and to resolve irgats.send. */
   irgats?(): IrgatContact[];
   /**
-   * Puts a message from the calling Irgat in another Irgat's main chat. Its
-   * reply comes back to `notifyIrgatId` as a completion report.
+   * Puts a message from the calling Irgat in another Irgat's main chat, or in
+   * a thread of its own under it (asked for, given a topic, or while the main
+   * chat is busy). Its reply comes back to `notifyIrgatId` as a completion
+   * report either way.
    */
   messageIrgat?(
     irgatId: string,
     message: string,
     requestId: string,
     notifyIrgatId: string,
-  ): Promise<{ alreadySubmitted: boolean }>;
+    thread?: { topic?: string; newThread?: boolean },
+  ): Promise<{ alreadySubmitted: boolean; sessionId?: string; thread?: string }>;
   /**
    * Asks the user, in the calling Irgat's chat, to set up the proposed Irgat.
    * The answer comes back to that chat as an internal message.
@@ -345,7 +348,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["projects.list", []],
   ["projects.requestAccess", ["project"]],
   ["irgats.list", []],
-  ["irgats.send", ["irgat", "message"]],
+  ["irgats.send", ["irgat", "message", "topic", "newThread"]],
   ["irgats.abilities", ["abilities"]],
   ["irgats.propose", ["name", "abilities", "instructions", "projects"]],
   ["irgats.suggest", ["irgat", "rule"]],
@@ -1637,12 +1640,13 @@ export async function handleAgentApp(
       return {
         irgats: contacts
           .filter((contact) => contact.id !== self.id)
-          .map((contact) => {
+          .map(({ mainBusy: _, threads, ...contact }) => {
             const irgat = findIrgat(contact.id);
-            if (!irgat) return contact;
+            const shown = threads?.length ? { ...contact, threads } : contact;
+            if (!irgat) return shown;
             const look = irgatLook(irgat);
             return {
-              ...contact,
+              ...shown,
               abilities: look.abilities ?? [],
               projects: look.projects.map((project) => project.name),
             };
@@ -1660,11 +1664,21 @@ export async function handleAgentApp(
       throw new Error("Invalid request ID");
     assertAgentExchangeAllowed(source, exchangeLimit(self.id));
     assertRecipientAllowed(source, target, contacts, recipientLimit(self.id));
+    if (input.topic !== undefined && typeof input.topic !== "string")
+      throw new Error("topic must be a short title");
+    if (input.newThread !== undefined && typeof input.newThread !== "boolean")
+      throw new Error("newThread must be true or false");
+    const topic = typeof input.topic === "string" ? input.topic.trim().slice(0, 80) : "";
+    const thread = {
+      ...(topic ? { topic } : {}),
+      ...(input.newThread === true ? { newThread: true } : {}),
+    };
     const result = await host.messageIrgat(
       target.id,
       message,
       `app-${source.id}-${requestId}`,
       reportTarget(source, host),
+      ...(Object.keys(thread).length ? [thread] : []),
     );
     return {
       irgatId: target.id,
@@ -1674,7 +1688,7 @@ export async function handleAgentApp(
       notifyOnComplete: true,
       note: host.isGroupSeat?.(source.id)
         ? `${target.name} answers in its own chat, and its reply reaches your own Irgat chat, not this room: tell the user you asked ${target.name} and where the answer will be.`
-        : `${target.name} answers in its own chat. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
+        : `${target.name} answers in ${result.thread ? `its own chat “${result.thread}”` : "its own chat"}. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
     };
   }
   if (action === "irgats.abilities") {

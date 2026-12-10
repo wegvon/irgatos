@@ -283,3 +283,34 @@ it("relays wake-up approvals and posts reports to sourceSessionId, never the Irg
     expect.objectContaining({ sessionId: "task:t1" }),
   );
 });
+
+it("wakes a task while an unrelated chat of the Irgat is busy", async () => {
+  const other = { id: "chat-2", cwd: "/code/app", harness: "claude", model: "claude:x", blocks: [], busy: true } as unknown as Session;
+  stored = [task({})];
+  const withChild = IRGAT as typeof IRGAT & { childSessionIds?: string[] };
+  withChild.childSessionIds = ["chat-2"];
+  try {
+    const host = makeHost("Checked: all good.", [other]);
+    mount(host);
+    await vi.waitFor(() => expect(host.run).toHaveBeenCalled());
+  } finally {
+    delete withChild.childSessionIds;
+  }
+});
+
+it("holds a wake-up only for its own chat or another run of the Irgat", async () => {
+  const { taskWakeBlocked } = await import("./useIrgatTasks");
+  const { markHabitRun, clearHabitRun } = await import("../../features/irgats/model/irgatHabits");
+  const irgat = { id: "irgat-1", sessionId: "main" };
+  const busy = (id: string) => ({ id, busy: true }) as unknown as Session;
+  expect(taskWakeBlocked(irgat, {}, [busy("child")])).toBe(false);
+  expect(taskWakeBlocked(irgat, {}, [busy("main")])).toBe(true);
+  expect(taskWakeBlocked(irgat, { sourceSessionId: "child" }, [busy("main")])).toBe(false);
+  expect(taskWakeBlocked(irgat, { sourceSessionId: "child" }, [busy("child")])).toBe(true);
+  markHabitRun("run-1", "irgat-1");
+  try {
+    expect(taskWakeBlocked(irgat, { sourceSessionId: "child" }, [busy("run-1")])).toBe(true);
+  } finally {
+    clearHabitRun("run-1");
+  }
+});

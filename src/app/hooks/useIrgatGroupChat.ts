@@ -5,7 +5,10 @@ import {
   type Attachment,
   type Session,
 } from "../../features/sessions/model/session";
-import { findIrgat } from "../../features/irgats/model/irgat";
+import {
+  findIrgat,
+  resolveIrgatChoice,
+} from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
 import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
 import {
@@ -50,22 +53,26 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
   return {
     openSeat: async (irgatId, title, room) => {
       const own = await host.memberSession(irgatId);
-      if (!own || !findIrgat(irgatId)) return undefined;
+      const irgat = findIrgat(irgatId);
+      if (!own || !irgat) return undefined;
       // The seat starts in the Irgat's own folder, never the home folder.
       const cwd = await irgatWorkspaceCwd(irgatId, own.cwd);
-      if (!findIrgat(irgatId)) return undefined;
+      const latest = findIrgat(irgatId);
+      if (!latest) return undefined;
+      // Its own default model, else its main chat's.
+      const choice = resolveIrgatChoice(latest, own);
       const seat: Session = {
         ...newSession(
-          own.harness,
+          choice.harness,
           cwd,
-          own.model,
-          own.runtimeMode,
-          own.modelSettings,
+          choice.model,
+          choice.runtimeMode,
+          choice.modelSettings,
         ),
         title,
         ephemeral: true,
-        ...(own.providerAccountId
-          ? { providerAccountId: own.providerAccountId }
+        ...(choice.providerAccountId
+          ? { providerAccountId: choice.providerAccountId }
           : {}),
       };
       markGroupSeat(seat.id, { ...room, irgatId });

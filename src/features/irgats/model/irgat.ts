@@ -13,7 +13,11 @@ import {
 } from "../../workspace/model/tabGroups";
 import {
   hasPendingApproval,
+  HARNESSES,
+  RUNTIME_MODES,
   type Block,
+  type HarnessId,
+  type RuntimeMode,
   type Session,
 } from "../../sessions/model/session";
 import {
@@ -42,6 +46,10 @@ export type Irgat = {
   sessionId?: string;
   /** Independent conversations sharing this Irgat’s soul, memory and habits. */
   childSessionIds?: string[];
+  /** Finished child chats, kept off its rail list but still its own. */
+  archivedChildSessionIds?: string[];
+  /** Model its new chats, habits, task wake-ups and group seats use. */
+  defaultChoice?: IrgatChoice;
   chatsCollapsed?: boolean;
   /** Replaces the mascot's own name. */
   name?: string;
@@ -272,23 +280,18 @@ function parseIrgat(value: unknown): Irgat | undefined {
   const name = text("name");
   const instructions = text("instructions");
   const legacyProject = text("legacyProject");
+  const children = sessionIdList(entry.childSessionIds, [sessionId]);
+  const archived = sessionIdList(entry.archivedChildSessionIds, [
+    sessionId,
+    ...(children ?? []),
+  ]);
+  const defaultChoice = parseIrgatChoice(entry.defaultChoice);
   return {
     id: entry.id,
     ...(sessionId ? { sessionId } : {}),
-    ...(Array.isArray(entry.childSessionIds)
-      ? {
-          childSessionIds: [
-            ...new Set(
-              entry.childSessionIds.filter(
-                (id): id is string =>
-                  typeof id === "string" &&
-                  /^[A-Za-z0-9_-]{1,512}$/.test(id) &&
-                  id !== sessionId,
-              ),
-            ),
-          ],
-        }
-      : {}),
+    ...(children ? { childSessionIds: children } : {}),
+    ...(archived?.length ? { archivedChildSessionIds: archived } : {}),
+    ...(defaultChoice ? { defaultChoice } : {}),
     ...(name ? { name } : {}),
     ...withAbilities(entry.abilities),
     ...(typeof entry.chatsCollapsed === "boolean"
@@ -367,7 +370,18 @@ export function irgatForSession(sessionId: string): Irgat | undefined {
   );
 }
 
+/** Every chat of the Irgat, archived ones included. */
 export function irgatSessionIds(
+  irgat: Pick<Irgat, "sessionId" | "childSessionIds" | "archivedChildSessionIds">,
+): string[] {
+  return [
+    ...irgatActiveSessionIds(irgat),
+    ...(irgat.archivedChildSessionIds ?? []),
+  ];
+}
+
+/** Its main chat and the child chats still on its rail list. */
+export function irgatActiveSessionIds(
   irgat: Pick<Irgat, "sessionId" | "childSessionIds">,
 ): string[] {
   return [
@@ -795,4 +809,143 @@ function latest(
 /** It has said hello, or the user spoke first: no introduction is due. */
 export function markIrgatIntroduced(id: string): void {
   updateIrgat(id, ({ introduce: _, ...irgat }) => irgat);
+}
+
+// --- Per-Irgat default model and archived child chats -----------------------
+
+/** The provider, model and effort an Irgat's new chats and runs start with. */
+export type IrgatChoice = {
+  harness: HarnessId;
+  model: string;
+  modelSettings?: Record<string, string>;
+  runtimeMode?: RuntimeMode;
+  providerAccountId?: string;
+};
+
+function sessionIdList(
+  value: unknown,
+  exclude: readonly (string | undefined)[],
+): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return [
+    ...new Set(
+      value.filter(
+        (id): id is string =>
+          typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,512}$/.test(id) &&
+          !exclude.includes(id),
+      ),
+    ),
+  ];
+}
+
+export function parseIrgatChoice(value: unknown): IrgatChoice | undefined {
+  const entry = record(value);
+  const harness = entry.harness;
+  const model = typeof entry.model === "string" ? entry.model.trim() : "";
+  if (!HARNESSES.includes(harness as HarnessId) || !model) return undefined;
+  const settings = Object.entries(record(entry.modelSettings)).filter(
+    (pair): pair is [string, string] => typeof pair[1] === "string",
+  );
+  const account =
+    typeof entry.providerAccountId === "string"
+      ? entry.providerAccountId.trim()
+      : "";
+  return {
+    harness: harness as HarnessId,
+    model,
+    ...(settings.length ? { modelSettings: Object.fromEntries(settings) } : {}),
+    ...(RUNTIME_MODES.includes(entry.runtimeMode as RuntimeMode)
+      ? { runtimeMode: entry.runtimeMode as RuntimeMode }
+      : {}),
+    ...(account ? { providerAccountId: account } : {}),
+  };
+}
+
+/** Sets the Irgat's default model; undefined goes back to following its chat. */
+export function saveIrgatDefaultChoice(
+  irgatId: string,
+  choice: IrgatChoice | undefined,
+): Irgat | undefined {
+  const parsed = parseIrgatChoice(choice);
+  return updateIrgat(irgatId, ({ defaultChoice: _, ...irgat }) =>
+    parsed ? { ...irgat, defaultChoice: parsed } : irgat,
+  );
+}
+
+/**
+ * What a new chat or run of this Irgat starts with: its default model when it
+ * has one, else the chat it starts from. Effort and account carry over from
+ * that chat only when it runs the same provider and model.
+ */
+export function resolveIrgatChoice(
+  irgat: Pick<Irgat, "defaultChoice"> | undefined,
+  fallback: Pick<
+    Session,
+    "harness" | "model" | "modelSettings" | "runtimeMode" | "providerAccountId"
+  >,
+): Required<Pick<IrgatChoice, "harness" | "model" | "runtimeMode">> &
+  Pick<IrgatChoice, "modelSettings" | "providerAccountId"> {
+  const choice = irgat?.defaultChoice;
+  if (!choice)
+    return {
+      harness: fallback.harness,
+      model: fallback.model,
+      modelSettings: fallback.modelSettings,
+      runtimeMode: fallback.runtimeMode,
+      ...(fallback.providerAccountId
+        ? { providerAccountId: fallback.providerAccountId }
+        : {}),
+    };
+  const sameHarness = choice.harness === fallback.harness;
+  const sameModel = sameHarness && choice.model === fallback.model;
+  const account =
+    choice.providerAccountId ??
+    (sameHarness ? fallback.providerAccountId : undefined);
+  return {
+    harness: choice.harness,
+    model: choice.model,
+    modelSettings:
+      choice.modelSettings ?? (sameModel ? fallback.modelSettings : undefined),
+    runtimeMode: choice.runtimeMode ?? fallback.runtimeMode,
+    ...(account ? { providerAccountId: account } : {}),
+  };
+}
+
+/** Moves a finished child chat off the rail list; it stays the Irgat's. */
+export function archiveIrgatChildSession(
+  irgatId: string,
+  sessionId: string,
+): Irgat | undefined {
+  if (!findIrgat(irgatId)?.childSessionIds?.includes(sessionId))
+    return undefined;
+  return updateIrgat(irgatId, (irgat) => ({
+    ...irgat,
+    childSessionIds: (irgat.childSessionIds ?? []).filter(
+      (id) => id !== sessionId,
+    ),
+    archivedChildSessionIds: [
+      ...(irgat.archivedChildSessionIds ?? []).filter((id) => id !== sessionId),
+      sessionId,
+    ],
+  }));
+}
+
+/** Puts an archived child chat back on the rail list. */
+export function unarchiveIrgatChildSession(
+  irgatId: string,
+  sessionId: string,
+): Irgat | undefined {
+  if (!findIrgat(irgatId)?.archivedChildSessionIds?.includes(sessionId))
+    return undefined;
+  return updateIrgat(irgatId, ({ archivedChildSessionIds, ...irgat }) => {
+    const archived = (archivedChildSessionIds ?? []).filter(
+      (id) => id !== sessionId,
+    );
+    return {
+      ...irgat,
+      childSessionIds: [...(irgat.childSessionIds ?? []), sessionId],
+      ...(archived.length ? { archivedChildSessionIds: archived } : {}),
+    };
+  });
 }

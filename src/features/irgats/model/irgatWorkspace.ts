@@ -11,6 +11,7 @@ import {
   findIrgat,
   isIrgatSession,
   irgatForSession,
+  resolveIrgatChoice,
   saveIrgatSessionId,
   updateIrgat,
 } from "./irgat";
@@ -94,18 +95,46 @@ async function loadIrgatSession(
   }
   const cwd = await irgatWorkspaceCwd(irgatId, await host.home());
   // Removed while its folder was looked up.
-  if (!findIrgat(irgatId)) return undefined;
-  const session: Session = { ...host.create(cwd), runtimeMode: "auto" };
+  const latest = findIrgat(irgatId);
+  if (!latest) return undefined;
+  const created: Session = { ...host.create(cwd), runtimeMode: "auto" };
+  const session = latest.defaultChoice
+    ? sessionWithChoice(created, resolveIrgatChoice(latest, created))
+    : created;
   saveIrgatSessionId(irgatId, session.id);
   host.add(session);
   return session;
 }
 
-/** A fresh conversation inherits configuration, never another chat’s history. */
+/** A new session with this provider, model, effort, access and account. */
+function sessionWithChoice(
+  base: Pick<Session, "cwd">,
+  choice: ReturnType<typeof resolveIrgatChoice>,
+): Session {
+  return {
+    ...newSession(
+      choice.harness,
+      base.cwd,
+      choice.model,
+      choice.runtimeMode,
+      choice.modelSettings,
+    ),
+    ...(choice.providerAccountId
+      ? { providerAccountId: choice.providerAccountId }
+      : {}),
+  };
+}
+
+/**
+ * A fresh conversation inherits configuration, never another chat’s history.
+ * It starts with the Irgat's default model, unless `keepParentModel` (an
+ * account switch must stay on the parent's provider).
+ */
 export function createIrgatChildSession(
   irgatId: string,
   parent: Session,
   titleOf: (sessionId: string) => string | undefined = () => undefined,
+  options: { title?: string; keepParentModel?: boolean } = {},
 ): Session {
   const irgat = findIrgat(irgatId);
   if (!irgat || irgatForSession(parent.id)?.id !== irgatId)
@@ -115,15 +144,11 @@ export function createIrgatChildSession(
   let number = (irgat.childSessionIds?.length ?? 0) + 1;
   while (taken.has(`Chat ${number}`)) number += 1;
   const child = {
-    ...newSession(
-      parent.harness,
-      parent.cwd,
-      parent.model,
-      parent.runtimeMode,
-      parent.modelSettings,
+    ...sessionWithChoice(
+      parent,
+      resolveIrgatChoice(options.keepParentModel ? undefined : irgat, parent),
     ),
-    title: `Chat ${number}`,
-    providerAccountId: parent.providerAccountId,
+    title: options.title?.trim() || `Chat ${number}`,
   };
   updateIrgat(irgatId, (current) => ({
     ...current,
@@ -139,12 +164,21 @@ export async function deleteIrgatChildSession(
   sessionId: string,
   remove: () => Promise<boolean>,
 ): Promise<boolean> {
-  if (!findIrgat(irgatId)?.childSessionIds?.includes(sessionId)) return false;
+  const irgat = findIrgat(irgatId);
+  if (
+    !irgat?.childSessionIds?.includes(sessionId) &&
+    !irgat?.archivedChildSessionIds?.includes(sessionId)
+  )
+    return false;
   if (!(await remove())) return false;
-  updateIrgat(irgatId, (irgat) => ({
-    ...irgat,
-    childSessionIds: irgat.childSessionIds?.filter((id) => id !== sessionId),
-  }));
+  updateIrgat(irgatId, ({ archivedChildSessionIds, ...current }) => {
+    const archived = archivedChildSessionIds?.filter((id) => id !== sessionId);
+    return {
+      ...current,
+      childSessionIds: current.childSessionIds?.filter((id) => id !== sessionId),
+      ...(archived?.length ? { archivedChildSessionIds: archived } : {}),
+    };
+  });
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
   return true;
