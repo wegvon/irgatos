@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Self-signed certificates in the Browser panel.** Admin panels on your own servers (Proxmox, iDRAC, local dashboards) no longer open as a blank page. The panel says the server's certificate is self-signed or can't be verified, and **Trust & Continue** trusts only that `host:port`, kept across restarts. The amber shield in the address bar removes the trust. Nothing is trusted without your click.
+
 - **Ponytail mode.** Turn on [Ponytail](https://github.com/DietrichGebert/ponytail) (`lite`, `full`, or `ultra`) in **Settings › ADHD mode**, from the status bar switch beside **ADHD**, or per chat with `/ponytail [lite|full|ultra|off]` and `"stop ponytail"`. Project sessions and sessions started by an Irgat get the ruleset once per conversation and end each reply with what was skipped and any risk.
 
 - **Semantic code search for agents.** Point **Settings › Providers › Semantic search** at an EmbeddingGemma server, save its key and index a project. Indexing runs in the background and only re-embeds changed files. Agents then run `app code.search` to find code by meaning and by name: results from the index are merged with `git grep` on the query's identifiers. It is read-only, works in any agent turn without `/operator`, and falls back to grep alone while a project is unindexed or still indexing.

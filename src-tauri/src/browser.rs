@@ -311,17 +311,21 @@ fn with_trusted_certs<T>(
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join(TRUSTED_CERTS_FILE);
-        let (saved, _) = crate::state_file::read_json_or_recover::<Vec<String>>(&path)?;
-        // Keys are re-checked so a hand-edited file can't widen trust.
-        let set = saved
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|key| cert_trust_key(key).ok())
-            .collect();
+        let set = load_trusted_certs(&path)?;
         *guard = Some((path, set));
     }
     let (path, set) = guard.as_mut().ok_or("Trusted certificates unavailable")?;
     task(set, path)
+}
+
+fn load_trusted_certs(path: &Path) -> Result<BTreeSet<String>, String> {
+    let (saved, _) = crate::state_file::read_json_or_recover::<Vec<String>>(path)?;
+    // Keys are re-checked so a hand-edited file can't widen trust.
+    Ok(saved
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| cert_trust_key(key).ok())
+        .collect())
 }
 
 fn save_trusted_certs(set: &BTreeSet<String>, path: &Path) -> Result<(), String> {
@@ -483,7 +487,7 @@ mod watch {
         runtime::{AnyObject, Bool, Sel},
         AllocAnyThread, DefinedClass,
     };
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL};
     use objc2_web_kit::WKWebView;
     use tauri::{Manager, WebviewWindow};
 
@@ -600,7 +604,7 @@ mod watch {
             #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
             fn challenge(
                 &self,
-                view: &AnyObject,
+                view: *mut AnyObject,
                 challenge: &AnyObject,
                 handler: &ChallengeHandler,
             ) {
@@ -648,18 +652,20 @@ mod watch {
             /// A top-level load the system refused for its certificate becomes
             /// `cert-error`, so the panel can offer to trust that server.
             #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-            fn failed(&self, view: &AnyObject, navigation: *mut AnyObject, error: &AnyObject) {
+            fn failed(
+                &self,
+                view: Option<&AnyObject>,
+                navigation: *mut AnyObject,
+                error: &AnyObject,
+            ) {
                 let DelegateIvars { on_cert_error, original, .. } = self.ivars();
                 let code: isize = unsafe { msg_send![error, code] };
                 let domain: Option<Retained<NSString>> = unsafe { msg_send![error, domain] };
                 if CERT_ERRORS.contains(&code)
                     && domain.is_some_and(|d| d.to_string() == "NSURLErrorDomain")
                 {
-                    let info: Option<Retained<AnyObject>> = unsafe { msg_send![error, userInfo] };
-                    let key = NSString::from_str("NSErrorFailingURLStringKey");
-                    let url: Option<Retained<NSString>> =
-                        info.and_then(|info| unsafe { msg_send![&*info, objectForKey: &*key] });
-                    if let Some(key) = url.and_then(|url| super::cert_trust_key(&url.to_string()).ok())
+                    if let Some(key) = failing_url(error, view)
+                        .and_then(|url| super::cert_trust_key(&url).ok())
                     {
                         on_cert_error(key);
                     }
@@ -679,6 +685,32 @@ mod watch {
             }
         }
     );
+
+    /// The address a failed load was for: the error's failing URL (string or
+    /// NSURL form), else the view's own address.
+    fn failing_url(error: &AnyObject, view: Option<&AnyObject>) -> Option<String> {
+        let info: Option<Retained<NSDictionary>> = unsafe { msg_send![error, userInfo] };
+        let lookup = |key: &str| {
+            let key = NSString::from_str(key);
+            info.as_ref().and_then(|info| info.objectForKey(&key))
+        };
+        let from_string = lookup("NSErrorFailingURLStringKey")
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string());
+        let as_url = |value: Retained<AnyObject>| {
+            value
+                .downcast::<NSURL>()
+                .ok()
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+        };
+        from_string
+            .or_else(|| lookup("NSErrorFailingURLKey").and_then(as_url))
+            .or_else(|| {
+                let url: Option<Retained<AnyObject>> = unsafe { msg_send![view?, URL] };
+                url.and_then(as_url)
+            })
+    }
 
     impl NavDelegate {
         fn new(
@@ -922,28 +954,57 @@ mod watch {
             );
         }
 
-        fn fail_with(code: isize, url: &str) -> Vec<String> {
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[name = "IrgatTestWebView"]
+            struct FakeView;
+
+            impl FakeView {
+                #[unsafe(method_id(URL))]
+                fn url(&self) -> Retained<NSURL> {
+                    NSURL::URLWithString(&NSString::from_str("https://pve.lan:8006/")).unwrap()
+                }
+            }
+        );
+
+        fn info(key: &str, value: &AnyObject) -> Retained<AnyObject> {
+            let key = NSString::from_str(key);
+            unsafe { msg_send![class!(NSDictionary), dictionaryWithObject: value, forKey: &*key] }
+        }
+
+        fn fail(
+            code: isize,
+            info: Option<Retained<AnyObject>>,
+            view: Option<&AnyObject>,
+        ) -> Vec<String> {
             let (delegate, errors) = delegate(&[]);
             let domain = NSString::from_str("NSURLErrorDomain");
-            let key = NSString::from_str("NSErrorFailingURLStringKey");
-            let value = NSString::from_str(url);
-            let info: Retained<AnyObject> = unsafe {
-                msg_send![class!(NSDictionary), dictionaryWithObject: &*value, forKey: &*key]
-            };
+            let info = info
+                .as_deref()
+                .map_or(std::ptr::null(), |info| info as *const AnyObject);
             let error: Retained<AnyObject> = unsafe {
-                msg_send![class!(NSError), errorWithDomain: &*domain, code: code, userInfo: &*info]
+                msg_send![class!(NSError), errorWithDomain: &*domain, code: code, userInfo: info]
             };
             let null = std::ptr::null_mut::<AnyObject>();
+            let view = view.map_or(null, |view| view as *const AnyObject as *mut AnyObject);
             let _: () = unsafe {
                 msg_send![
                     &*delegate,
-                    webView: null,
+                    webView: view,
                     didFailProvisionalNavigation: null,
                     withError: &*error
                 ]
             };
             let errors = errors.borrow().clone();
             errors
+        }
+
+        fn fail_with(code: isize, url: &str) -> Vec<String> {
+            fail(
+                code,
+                Some(info("NSErrorFailingURLStringKey", &NSString::from_str(url))),
+                None,
+            )
         }
 
         #[test]
@@ -956,6 +1017,19 @@ mod watch {
             assert!(fail_with(-1001, pbs).is_empty());
             assert!(fail_with(-1009, pbs).is_empty());
             assert!(fail_with(-1205, pbs).is_empty());
+        }
+
+        #[test]
+        fn finds_the_failing_server_without_the_string_key() {
+            let url = NSURL::URLWithString(&NSString::from_str("https://idrac.lan:443/x")).unwrap();
+            assert_eq!(
+                fail(-1202, Some(info("NSErrorFailingURLKey", &url)), None),
+                ["idrac.lan:443"]
+            );
+            let view: Retained<FakeView> =
+                unsafe { msg_send![<FakeView as objc2::ClassType>::class(), new] };
+            assert_eq!(fail(-1202, None, Some(&view)), ["pve.lan:8006"]);
+            assert!(fail(-1202, None, None).is_empty());
         }
     }
 }
@@ -2026,6 +2100,25 @@ mod tests {
         ] {
             assert!(cert_trust_key(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    #[test]
+    fn trusted_certs_round_trip_and_drop_edited_wildcards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TRUSTED_CERTS_FILE);
+        assert!(load_trusted_certs(&path).unwrap().is_empty());
+        std::fs::write(
+            &path,
+            r#"["PVE.lan:8006", "*.evil.test:443", "185.98.60.9:8007"]"#,
+        )
+        .unwrap();
+        let set = load_trusted_certs(&path).unwrap();
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["185.98.60.9:8007", "pve.lan:8006"]
+        );
+        save_trusted_certs(&set, &path).unwrap();
+        assert_eq!(load_trusted_certs(&path).unwrap(), set);
     }
 
     #[test]

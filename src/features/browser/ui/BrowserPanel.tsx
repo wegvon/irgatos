@@ -587,18 +587,16 @@ export function BrowserPanel({
       const id = event.id;
       if (!tabsRef.current.some((tab) => tab.id === id)) return;
       const isActive = id === activeIdRef.current;
-      // The system refused the page's certificate (url is its
-      // host:port): the panel asks the user instead of showing a blank page.
-      if ((event.kind as string) === "cert-error") {
-        clearLoadingTimer(id);
-        updateTab(id, {
-          loading: false,
-          loadFailed: true,
-          certErrorHost: event.url,
-        });
-        return;
-      }
       switch (event.kind) {
+        // The panel asks the user instead of showing a blank page.
+        case "cert-error":
+          clearLoadingTimer(id);
+          updateTab(id, {
+            loading: false,
+            loadFailed: true,
+            certErrorHost: event.url,
+          });
+          break;
         case "loading":
           updateTab(id, { loading: true, loadFailed: false });
           clearLoadingTimer(id);
@@ -771,9 +769,9 @@ export function BrowserPanel({
     try {
       await untrustCert(key);
       setTrusted((current) => current.filter((entry) => entry !== key));
-      setNotice(
-        `${key} is no longer trusted. Restart Irgatos if its page still loads.`,
-      );
+      // WebKit accepted the page at load time, so reload it without trust.
+      if (started) await browserAction(active.id, "reload");
+      setNotice(`${key} is no longer trusted. The page was reloaded.`);
     } catch (reason) {
       setError(message(reason));
     }
