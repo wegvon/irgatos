@@ -1,7 +1,4 @@
-import {
-  respondSessionApproval,
-  steerSessionTurn,
-} from "../../features/local-engine/model/localEngineRouting";
+import { steerSessionTurn } from "../../features/local-engine/model/localEngineRouting";
 import {
   type LocalEngineHarness,
   localEngineTransport,
@@ -15,13 +12,7 @@ import {
   confirmDiscardUnsaved,
 } from "./workspaceLayoutController";
 import { message } from "@tauri-apps/plugin-dialog";
-import {
-  useEffect,
-  useRef,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
+import type { Dispatch, RefObject, SetStateAction } from "react";
 import {
   type WorkspaceTab,
   isFilesystemTab,
@@ -49,7 +40,6 @@ import {
   withOrchestrationProposal,
 } from "../../features/orchestration/model/orchestrationPlan";
 import { homeDir, notifyGitChanged } from "../../platform/tauri/fs";
-import { invalidateProjectFiles } from "../../features/files/model/fileIndex";
 import {
   type HarnessEvent,
   appendUser,
@@ -68,8 +58,6 @@ import {
   stopHarnessSession,
   stopStreaming,
   pickTextHarness,
-  runHarnessTextPrompt,
-  type ApprovalDecision,
   bindHarnessSession,
   applyHarnessEvent,
   canCompactHarnessContext,
@@ -80,7 +68,6 @@ import {
 } from "../../integrations/harness";
 import {
   planComposerSwitch,
-  type HandoffComposerCard,
   appendPreparingHandoff,
   chooseHandoffBrief,
   completeHandoff,
@@ -95,52 +82,33 @@ import {
   sessionChildHarnesses,
   buildDeterministicHandoff,
 } from "../../features/sessions/model/handoff";
-import { isEditTool } from "../../integrations/harness/core/preview";
 import {
-  captureSessionCheckpoint,
   notifyReviewChanged,
-  prepareSessionCheckpoint,
   beginSessionTurn,
   finishSessionTurn,
   flushSessionCheckpoint,
 } from "../../features/sessions/model/checkpoint";
-import { notifyDirsChanged } from "../../features/files/model/fileTree";
+import { nudgeWatchedFiles } from "../../features/files/model/fileWatch";
 import {
-  invalidateWatchedFiles,
-  nudgeWatchedFiles,
-} from "../../features/files/model/fileWatch";
-import {
-  mergeModelSettings,
   resolveModel,
   saveRecentModelChoice,
-  nativeModelId,
   preferredModelSettings,
   saveLastModelSettings,
 } from "../../features/sessions/model/models";
-import {
-  resolveWorkspacePath,
-  isEqualOrInside,
-  pathKey,
-  projectName,
-} from "../../shared/lib/paths";
+import { isEqualOrInside, pathKey } from "../../shared/lib/paths";
 import {
   HARNESS_LABEL,
   formatSessionTitle,
   sessionDisplayTitle,
   type Attachment,
   type Block,
-  type ComposerTurnOptions,
   type HarnessId,
-  type PlanBuildTarget,
-  type PlanStatus,
-  type SecondOpinionMeta,
   type Session,
   canReplaceSessionTitle,
   sessionWorkCwd,
   titleFromPrompt,
   type QueuedMessage,
   HARNESS_TITLE,
-  type BtwThread,
   newSession,
   type LinkedWorkItem,
   newDefaultSession,
@@ -150,27 +118,10 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
+import { automationHoldId } from "../../features/quotas/model/usageLimitRegistry";
+import { composeNoteMessage } from "../../features/notes";
+import { loadFollowUpBehavior } from "../../features/settings/model/settings";
 import {
-  queueHold,
-  automationHoldId,
-} from "../../features/quotas/model/usageLimitRegistry";
-import { dropContextWindow } from "../../features/sessions/model/contextUsage";
-import {
-  noteCardMeta,
-  type NoteComposerCard,
-  composeNoteMessage,
-} from "../../features/notes";
-import {
-  type FollowUpBehavior,
-  loadFollowUpBehavior,
-} from "../../features/settings/model/settings";
-import {
-  activeTurnSnapshotDue,
-  persistDelay,
-} from "../../features/sessions/model/persistSchedule";
-import {
-  persistFingerprint,
-  replaceInFlightSessions,
   shouldPersistSession,
   upsertSession,
   type SessionSummary,
@@ -179,12 +130,7 @@ import {
   wholeSessionBlocks,
   setSessionLinkedWorkItem,
 } from "../../features/sessions/data/sessionStore";
-import {
-  inFlightRefs,
-  inFlightSnapshotKey,
-  shouldWriteInFlightSnapshot,
-  CONTINUE_PROMPT,
-} from "../../features/sessions/model/inFlight";
+import { CONTINUE_PROMPT } from "../../features/sessions/model/inFlight";
 import { VOICE_MODE_CONTEXT } from "../../features/voice/model/spokenReply";
 import { followThroughNudge } from "../../features/irgats/model/irgatFollowThrough";
 import {
@@ -345,7 +291,6 @@ import {
   irgatContext,
   irgatTurn,
   recordAgentContext,
-  editIrgatFile,
 } from "../../features/irgats/model/irgatFiles";
 import {
   ingestIrgatTurn,
@@ -367,7 +312,6 @@ import {
   hiddenRunIrgat,
   isHiddenRun,
   unseenHabitPosts,
-  takeRelayedApproval,
 } from "../../features/irgats/model/irgatHabits";
 import {
   liveTurnsContext,
@@ -381,10 +325,7 @@ import {
   saveIrgatRotation,
 } from "../../features/irgats/model/irgatRotation";
 import { isNativeCommandPrompt } from "../../features/skills/model/skills";
-import {
-  SECOND_OPINION_TITLE,
-  harnessForTurn,
-} from "../../features/sessions/model/secondOpinion";
+import { SECOND_OPINION_TITLE } from "../../features/sessions/model/secondOpinion";
 import {
   remoteSessionActions,
   submitWhenRemoteReady,
@@ -401,7 +342,10 @@ import {
   setSessionMailAccess,
 } from "../../features/mail/model/mail";
 import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
-import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
+import {
+  mainIrgatId,
+  irgatToolsAccess,
+} from "../../features/irgats/model/mainIrgat";
 import {
   resolveLinkedWorkItem,
   linkedWorkItemFromAutomationEvent,
@@ -418,13 +362,6 @@ import {
   summaryFromSession,
 } from "../../features/sessions/data/sessionHistory";
 import { forgetConversations } from "../../features/projects/model/lastConversation";
-import {
-  applyBtwHarnessEvent,
-  buildBtwPrompt,
-  sealBtwResponseBlocks,
-  supportsBtwHarness,
-  btwTurnHarness,
-} from "../../features/sessions/model/btw";
 import { submitWithSettlement } from "../model/managedSubmission";
 import type { SidebarTabId } from "../../features/settings/model/appearance";
 import {
@@ -439,18 +376,6 @@ import {
   type AutomationRun,
 } from "../../features/automations/model/automations";
 import { previousConversation } from "../../features/automations/model/automationReuse";
-import {
-  type RemoteRunning,
-  answerRemoteRunning,
-  remoteRunningTarget,
-} from "../../features/connections/model/remoteRunningSessions";
-import { memoryDate } from "../../features/irgats/model/irgatMemory";
-import { approveProjectAccess } from "../../features/irgats/model/irgatProjectAccess";
-import {
-  approveIrgatProposal,
-  irgatProposalOutcome,
-  withLearnedRule,
-} from "../../features/irgats/model/irgatProposal";
 import { bindResumedSessions } from "../model/appLifecycle";
 import { acceptQuickLaunch } from "../model/quickLaunchSession";
 import type { AppSessionPlacement } from "../../features/agent-app/model/agentApp";
@@ -467,7 +392,6 @@ import {
   irgatContextScope,
   owningIrgatId,
 } from "../../features/irgats/model/irgatContextScope";
-import { irgatToolsAccess } from "../../features/irgats/model/mainIrgat";
 import {
   githubWorkItemThread,
   type InboxItem,
@@ -497,431 +421,58 @@ import {
   planFork,
 } from "../../features/sessions/model/forkSession";
 import { trackCiRepair } from "../../features/inbox/model/ciRepairTracking";
+import {
+  type SubmitOptions,
+  type Submit,
+  providerOnHold,
+  withPlanStatus,
+  lastAssistantTextInTurn,
+  userTurnCards,
+  withHarnessChoice,
+  withPlanBuildTarget,
+  trackSessionEdits,
+  nudgeWorkspace,
+  nudgeOpenEditors,
+} from "./session/sessionHelpers";
+import { SessionPersistence } from "./session/sessionPersistence";
 
-export type SubmitOptions = ComposerTurnOptions & {
-  ciRepair?: CiRepairRequest;
-  /** Saved alongside the user turn; does not replace the submitted prompt. */
-  ciContext?: string;
-  secondOpinion?: SecondOpinionMeta;
-  followUpBehavior?: FollowUpBehavior;
-  noteCard?: NoteComposerCard;
-  handoffCard?: HandoffComposerCard;
-  queuedMessageId?: string;
-  planBlockId?: string;
-  buildTarget?: PlanBuildTarget;
-  managed?: boolean;
-  orchestrationRetry?: OrchestrationProposal;
-  appRequestId?: string;
-  /** App-written continuation after a user approves project access. */
-  internal?: boolean;
-  irgatSessionCompletion?: Block["irgatSessionCompletion"];
-  /** Another Irgat sent this message with app irgats.send. */
-  fromIrgat?: Block["fromIrgat"];
-  /** An automatic retry after the Completion Gate's validator failed. */
-  completionGateBounce?: boolean;
-  /** An automatic patch turn requested by per-chat Auto Review. */
-  autoReviewBounce?: boolean;
-  onSettled?: (outcome: ControlOutcome) => void;
-  /** Generate a fresh title even when this is not the session's first turn. */
-  refreshTitle?: boolean;
-  /** Transcript recap for an interrupted chat whose thread is gone. */
-  resumeContext?: string;
-  /** Internal guard for the retry after resolving a renamed project. */
-  projectLocationReady?: boolean;
-};
-
-export type Submit = (
-  sessionId: string,
-  text: string,
-  attachments?: Attachment[],
-  options?: SubmitOptions,
-) => SubmissionAcceptance;
-
-export function sessionProviderHold(session: Session) {
-  return usageLimitRegistry.get(
-    session.harness,
-    holdAccountId(session.harness, session.providerAccountId, session.cwd),
-  );
-}
-
-/** Its queued prompts wait for the reset, unless the user ran them anyway. */
-export function providerOnHold(session: Session): boolean {
-  return !!queueHold(sessionProviderHold(session), session.queueHoldOverride);
-}
-
-export function withPlanStatus(
-  session: Session,
-  blockId: string,
-  status: PlanStatus,
-): Session {
-  return {
-    ...session,
-    blocks: session.blocks.map((block) =>
-      block.id === blockId && block.role === "plan"
-        ? {
-            ...block,
-            plan: { ...(block.plan ?? { status: "ready" }), status },
-          }
-        : block,
-    ),
-  };
-}
-
-export function lastAssistantTextInTurn(session: Session): string {
-  for (let index = session.blocks.length - 1; index >= 0; index -= 1) {
-    const block = session.blocks[index];
-    if (session.queuedMessages?.some((message) => message.blockId === block.id))
-      continue;
-    if (block.role === "user") return "";
-    if (block.role === "assistant" && block.text.trim()) return block.text;
-  }
-  return "";
-}
-
-export function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
-  if (a.size !== b.size) return false;
-  for (const value of a) {
-    if (!b.has(value)) return false;
-  }
-  return true;
-}
-
-export function userTurnCards(
-  noteCard: NoteComposerCard | undefined,
-  secondOpinion?: SecondOpinionMeta,
-) {
-  if (!noteCard && !secondOpinion) return undefined;
-  return {
-    ...(secondOpinion ? { secondOpinion } : {}),
-    ...(noteCard ? { noteCard: noteCardMeta(noteCard) } : {}),
-  };
-}
-
-export function withHarnessChoice(
-  session: Session,
-  harness: HarnessId,
-  model: string,
-  modelSettings: Record<string, string>,
-): Session {
-  return {
-    ...session,
-    harness,
-    model,
-    modelSettings,
-    title:
-      session.blocks.length === 0
-        ? HARNESS_LABEL[harness]
-        : formatSessionTitle(
-            harness,
-            sessionDisplayTitle(session.title, session.harness),
-          ),
-    ...(session.model === model
-      ? {}
-      : { context: dropContextWindow(session.context) }),
-    ...(session.harness === harness
-      ? {}
-      : { providerSessionId: undefined, providerAccountId: undefined }),
-  };
-}
-
-export function withPlanBuildTarget(
-  session: Session,
-  target: PlanBuildTarget,
-): Session {
-  const resolved = resolveModel(target.harness, target.model);
-  const modelSettings = mergeModelSettings(resolved, target.modelSettings);
-  const plan = planComposerSwitch(session, target.harness);
-  const next = withHarnessChoice(
-    session,
-    target.harness,
-    resolved.id,
-    modelSettings,
-  );
-
-  if (plan.kind === "arm") {
-    return { ...next, pendingSwitch: plan.pending };
-  }
-  if (plan.kind === "revert") {
-    return {
-      ...next,
-      pendingSwitch: undefined,
-      ...(plan.restoreProviderSessionId
-        ? { providerSessionId: plan.restoreProviderSessionId }
-        : { providerSessionId: undefined }),
-      ...(plan.restoreProviderAccountId
-        ? { providerAccountId: plan.restoreProviderAccountId }
-        : { providerAccountId: undefined }),
-    };
-  }
-  if (plan.kind === "empty") {
-    return { ...next, pendingSwitch: undefined };
-  }
-  return next;
-}
-
-export function lastUserBlockId(session: Session): string | undefined {
-  for (let i = session.blocks.length - 1; i >= 0; i--) {
-    if (session.blocks[i]?.role === "user") return session.blocks[i]?.id;
-  }
-  return undefined;
-}
-
-export function providerSignInRequestKey(session: Session): string {
-  const lastBlockId = session.blocks[session.blocks.length - 1]?.id;
-  return `${session.id}:${lastUserBlockId(session) ?? lastBlockId ?? "auth"}`;
-}
-
-export function trackSessionEdits(
-  sessionId: string,
-  cwd: string,
-  event: HarnessEvent,
-) {
-  if (event.type !== "tool.started" && event.type !== "tool.updated") return;
-  if (!isEditTool(event.kind, event.title, event.preview)) return;
-  const paths = [
-    ...(event.paths ?? []),
-    ...(event.preview?.path ? [event.preview.path] : []),
-  ].filter((path, index, all) => all.indexOf(path) === index);
-  if (paths.length === 0 || cwd === "~") return;
-  const completed =
-    event.type === "tool.updated" &&
-    (event.status === "completed" || event.status === "success");
-  if (!completed) {
-    void prepareSessionCheckpoint(sessionId, cwd, paths).catch(() => undefined);
-    return;
-  }
-  void captureSessionCheckpoint(sessionId, cwd, paths)
-    .catch(() => undefined)
-    .then(() => notifyReviewChanged(sessionId));
-}
-
-export function nudgeWorkspace(cwd?: string) {
-  invalidateProjectFiles(cwd);
-  notifyDirsChanged();
-}
-
-export function nudgeOpenEditors(event: HarnessEvent, cwd: string) {
-  if (event.type !== "tool.updated") return;
-  const completed = event.status === "completed" || event.status === "success";
-
-  const kind = event.kind?.trim().toLowerCase();
-  if (kind === "execute" || event.preview?.kind === "shell") {
-    if (!completed) return;
-    nudgeWatchedFiles();
-    window.setTimeout(() => nudgeWatchedFiles(), 150);
-    notifyGitChanged(cwd);
-    nudgeWorkspace(cwd);
-    window.setTimeout(() => nudgeWorkspace(cwd), 150);
-    return;
-  }
-
-  if (!isEditTool(event.kind, event.title, event.preview)) return;
-  const resolved = [
-    ...(event.paths ?? []),
-    ...(event.preview?.path ? [event.preview.path] : []),
-  ]
-    .map((path) => resolveWorkspacePath(path, cwd) ?? path)
-    .filter((path, index, paths) => paths.indexOf(path) === index);
-  if (completed) {
-    // A successful edit is authoritative. Reload it even if a startup race or
-    // coarse filesystem timestamp makes the mtime appear unchanged.
-    invalidateWatchedFiles(resolved.length > 0 ? resolved : undefined);
-  } else if (resolved.length > 0) {
-    nudgeWatchedFiles(resolved);
-  }
-  if (completed) {
-    window.setTimeout(
-      () => nudgeWatchedFiles(resolved.length > 0 ? resolved : undefined),
-      150,
-    );
-    notifyGitChanged(cwd);
-    nudgeWorkspace(cwd);
-  }
-}
-
-export function sameSettings(
-  a: Record<string, string> | undefined,
-  b: Record<string, string> | undefined,
-): boolean {
-  const left = a ?? {};
-  const right = b ?? {};
-  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  for (const key of keys) {
-    if (left[key] !== right[key]) return false;
-  }
-  return true;
-}
-
-/**
- * What has been saved of each open session, and what is waiting to be.
- * Edits are batched: a session is written once it settles, is parked out of
- * view, binds its provider thread or gets a new user turn; a running turn is
- * snapshotted every few seconds so a crash keeps what had streamed in.
- */
-export class SessionPersistence {
-  /** Fingerprint of the copy last written, per session. */
-  readonly lastPersisted = new Map<string, string>();
-  readonly lastBoundProvider = new Map<string, string>();
-  readonly lastPersistedUserBlock = new Map<string, string>();
-  readonly observed = new Map<string, Session>();
-  readonly pending = new Map<string, Session>();
-  pendingSince: number | undefined;
-  readonly activeTurnSnapshots = new Map<string, number>();
-
-  /** Sessions restored from disk or handed over by another window. */
-  seed(imported: readonly Session[]) {
-    for (const session of imported) {
-      this.observed.set(session.id, session);
-      this.lastPersisted.set(session.id, persistFingerprint(session));
-      const userId = lastUserBlockId(session);
-      if (userId) this.lastPersistedUserBlock.set(session.id, userId);
-      if (session.providerSessionId) {
-        this.lastBoundProvider.set(session.id, session.providerSessionId);
-      }
-    }
-  }
-
-  /** Writes the session unless this exact copy is already on disk. */
-  async save(
-    session: Session,
-    onSaved: (summary: SessionSummary) => void,
-  ): Promise<void> {
-    const fingerprint = persistFingerprint(session);
-    // Leaving a session flushes it. An unchanged one would still rewrite and
-    // re-diff its whole transcript under the store lock, stalling the next load.
-    if (this.lastPersisted.get(session.id) === fingerprint) return;
-    const summary = await upsertSession(session).catch(() => null);
-    if (!summary) return;
-    this.lastPersisted.set(session.id, fingerprint);
-    onSaved(summary);
-  }
-
-  /**
-   * Notes what changed since the last render: writes what must go out now
-   * through `persist`, queues the rest, and returns how long to wait before
-   * flushing the queue, or undefined when nothing is queued.
-   */
-  observe(
-    sessions: readonly Session[],
-    {
-      visibleIds,
-      now,
-      skip,
-      persist,
-      removed,
-    }: {
-      visibleIds: ReadonlySet<string>;
-      now: number;
-      skip: (sessionId: string) => boolean;
-      persist: (session: Session) => void;
-      /** A session that left the list, as it was last seen. */
-      removed?: (session: Session) => void;
-    },
-  ): number | undefined {
-    const liveIds = new Set(sessions.map((session) => session.id));
-    for (const session of sessions) {
-      if (skip(session.id)) continue;
-      const previouslyObserved = this.observed.get(session.id);
-      if (previouslyObserved === session) continue;
-      this.observed.set(session.id, session);
-      const queueChanged =
-        previouslyObserved?.queuedMessages !== session.queuedMessages ||
-        previouslyObserved?.queueStatus !== session.queueStatus;
-      const parked = !visibleIds.has(session.id);
-      const newlyBound =
-        !!session.providerSessionId &&
-        this.lastBoundProvider.get(session.id) !== session.providerSessionId;
-      const lastUserId = lastUserBlockId(session);
-      const newUserTurn =
-        !!lastUserId &&
-        this.lastPersistedUserBlock.get(session.id) !== lastUserId;
-      if (newlyBound && session.providerSessionId) {
-        this.lastBoundProvider.set(session.id, session.providerSessionId);
-      }
-      if (newUserTurn && lastUserId) {
-        this.lastPersistedUserBlock.set(session.id, lastUserId);
-      }
-      if (
-        (newlyBound || newUserTurn || queueChanged) &&
-        shouldPersistSession(session)
-      ) {
-        persist(session);
-      }
-      if (
-        shouldPersistSession(session) &&
-        (!session.busy ||
-          parked ||
-          newlyBound ||
-          newUserTurn ||
-          !this.lastPersisted.has(session.id))
-      ) {
-        this.pending.set(session.id, session);
-      } else if (shouldPersistSession(session)) {
-        // A running turn is saved every few seconds, so a crash mid-reply
-        // keeps what had streamed in.
-        const pending = this.pending.has(session.id);
-        const due = activeTurnSnapshotDue(
-          this.activeTurnSnapshots.get(session.id),
-          now,
-        );
-        if (due && !pending) this.activeTurnSnapshots.set(session.id, now);
-        if (due || pending) this.pending.set(session.id, session);
-      }
-      if (!session.busy) this.activeTurnSnapshots.delete(session.id);
-    }
-    for (const [sessionId, last] of this.observed) {
-      if (liveIds.has(sessionId)) continue;
-      this.observed.delete(sessionId);
-      this.pending.delete(sessionId);
-      this.activeTurnSnapshots.delete(sessionId);
-      // Reopening seeds these again; an unknown one costs one extra write.
-      this.lastPersisted.delete(sessionId);
-      this.lastBoundProvider.delete(sessionId);
-      this.lastPersistedUserBlock.delete(sessionId);
-      removed?.(last);
-    }
-    if (this.pending.size === 0) {
-      this.pendingSince = undefined;
-      return undefined;
-    }
-    this.pendingSince ??= now;
-    return persistDelay(this.pendingSince, now);
-  }
-
-  /** Empties the queue, returning what was in it. */
-  takePending(): Session[] {
-    const dirty = [...this.pending.values()];
-    this.pending.clear();
-    this.pendingSince = undefined;
-    return dirty;
-  }
-}
-
-/** Keeps the store's list of sessions with a turn in flight up to date. */
-export function useInFlightSessionSync(
-  sessions: Session[],
-  tabs: WorkspaceTab[],
-): void {
-  const inFlightSyncKey = useRef<string | null>(null);
-  const sawInFlight = useRef(false);
-  useEffect(() => {
-    const refs = inFlightRefs(sessions, tabs);
-    if (refs.length > 0) sawInFlight.current = true;
-    const key = inFlightSnapshotKey(refs);
-    if (
-      !shouldWriteInFlightSnapshot(
-        key,
-        refs,
-        inFlightSyncKey.current,
-        sawInFlight.current,
-      )
-    ) {
-      return;
-    }
-    inFlightSyncKey.current = key;
-    void replaceInFlightSessions(refs).catch(() => undefined);
-  }, [sessions, tabs]);
-}
+export {
+  sessionProviderHold,
+  providerOnHold,
+  withPlanStatus,
+  lastAssistantTextInTurn,
+  setsEqual,
+  userTurnCards,
+  withHarnessChoice,
+  withPlanBuildTarget,
+  lastUserBlockId,
+  providerSignInRequestKey,
+  trackSessionEdits,
+  nudgeWorkspace,
+  nudgeOpenEditors,
+  sameSettings,
+} from "./session/sessionHelpers";
+export type { SubmitOptions, Submit } from "./session/sessionHelpers";
+export {
+  SessionPersistence,
+  useInFlightSessionSync,
+} from "./session/sessionPersistence";
+export { runSideQuestion } from "./session/runSideQuestion";
+export type { RunSideQuestionContext } from "./session/runSideQuestion";
+export { answerApproval } from "./session/answerApproval";
+export type { AnswerApprovalContext } from "./session/answerApproval";
+export {
+  submitSideQuestion,
+  retrySideQuestion,
+  stopSideQuestion,
+  changeSideQuestionModel,
+} from "./session/sideQuestions";
+export type {
+  SubmitSideQuestionContext,
+  RetrySideQuestionContext,
+  StopSideQuestionContext,
+  ChangeSideQuestionModelContext,
+} from "./session/sideQuestions";
 
 /** What a turn reads and changes while it starts, streams and settles. */
 export type SessionTurnContext = {
@@ -3358,234 +2909,6 @@ export async function removeHistorySession(
   }
 }
 
-export type RunSideQuestionContext = {
-  updateBtwThread: (
-    sessionId: string,
-    userBlockId: string,
-    threadId: string,
-    update: (thread: BtwThread | undefined) => BtwThread | undefined,
-  ) => Session | undefined;
-  btwRequestsRef: RefObject<
-    Map<string, { sessionId: string; controller: AbortController }>
-  >;
-};
-
-export function runSideQuestion(
-  ctx: RunSideQuestionContext,
-  input: {
-    sessionId: string;
-    userBlockId: string;
-    source: Session;
-    thread: BtwThread;
-    harness: HarnessId;
-  },
-) {
-  const { updateBtwThread, btwRequestsRef } = ctx;
-  const harness = input.harness;
-  if (!supportsBtwHarness(harness)) return;
-  const cwd = sessionWorkCwd(input.source);
-  const model = nativeModelId(input.thread.model ?? input.source.model).trim();
-  if (!cwd || cwd === "~") {
-    updateBtwThread(
-      input.sessionId,
-      input.userBlockId,
-      input.thread.id,
-      (thread) =>
-        thread
-          ? {
-              ...thread,
-              status: "error",
-              updatedAt: Date.now(),
-              error:
-                "A project working directory is required for this question.",
-            }
-          : undefined,
-    );
-    return;
-  }
-  if (!model && harness === "codex") {
-    updateBtwThread(
-      input.sessionId,
-      input.userBlockId,
-      input.thread.id,
-      (thread) =>
-        thread
-          ? {
-              ...thread,
-              status: "error",
-              updatedAt: Date.now(),
-              error: "The selected Codex model is unavailable.",
-            }
-          : undefined,
-    );
-    return;
-  }
-
-  let prompt: string;
-  try {
-    prompt = buildBtwPrompt({
-      blocks: input.source.blocks,
-      thread: input.thread,
-      cwd,
-    });
-  } catch (error) {
-    updateBtwThread(
-      input.sessionId,
-      input.userBlockId,
-      input.thread.id,
-      (thread) =>
-        thread
-          ? {
-              ...thread,
-              status: "error",
-              updatedAt: Date.now(),
-              error:
-                error instanceof Error
-                  ? error.message
-                  : "The completed turn is no longer available.",
-            }
-          : undefined,
-    );
-    return;
-  }
-
-  const key = `${input.sessionId}:${input.thread.id}`;
-  btwRequestsRef.current.get(key)?.controller.abort();
-  const controller = new AbortController();
-  btwRequestsRef.current.set(key, {
-    sessionId: input.sessionId,
-    controller,
-  });
-
-  const userMessageId =
-    input.thread.messages[input.thread.messages.length - 1]?.id ??
-    input.thread.id;
-  const responseModel = model || input.source.model;
-
-  void runHarnessTextPrompt({
-    harness,
-    cwd,
-    providerAccountId: input.source.providerAccountId,
-    model: model || undefined,
-    modelSettings: input.thread.modelSettings ?? input.source.modelSettings,
-    ephemeral: false,
-    codexStore: isIrgatSession(input.source.id) ? "irgat" : undefined,
-    threadId: input.thread.providerThreadId,
-    onThreadId: (providerThreadId) => {
-      if (controller.signal.aborted) return;
-      updateBtwThread(
-        input.sessionId,
-        input.userBlockId,
-        input.thread.id,
-        (thread) =>
-          thread && thread.providerThreadId !== providerThreadId
-            ? {
-                ...thread,
-                providerThreadId,
-                updatedAt: Date.now(),
-              }
-            : thread,
-      );
-    },
-    onEvent: (event) => {
-      if (controller.signal.aborted) return;
-      updateBtwThread(
-        input.sessionId,
-        input.userBlockId,
-        input.thread.id,
-        (thread) =>
-          thread?.status === "running"
-            ? {
-                ...thread,
-                updatedAt: Date.now(),
-                pendingBlocks: applyBtwHarnessEvent(
-                  thread.pendingBlocks ?? [],
-                  event,
-                  harness,
-                  responseModel,
-                  userMessageId,
-                ),
-              }
-            : undefined,
-      );
-    },
-    intent: "plan",
-    prompt,
-    signal: controller.signal,
-  })
-    .then((output) => {
-      if (controller.signal.aborted) return;
-      const text = output.trim();
-      if (!text) {
-        throw new Error(
-          `${HARNESS_TITLE[harness]} returned an empty side answer.`,
-        );
-      }
-      updateBtwThread(
-        input.sessionId,
-        input.userBlockId,
-        input.thread.id,
-        (thread) => {
-          if (!thread) return undefined;
-          const pendingBlocks = thread.pendingBlocks ?? [];
-          const blocks =
-            pendingBlocks.length > 0
-              ? sealBtwResponseBlocks(
-                  pendingBlocks,
-                  harness,
-                  responseModel,
-                  userMessageId,
-                )
-              : undefined;
-          return {
-            ...thread,
-            status: "ready",
-            updatedAt: Date.now(),
-            pendingBlocks: undefined,
-            messages: [
-              ...thread.messages,
-              {
-                id: crypto.randomUUID(),
-                role: "assistant",
-                text,
-                createdAt: Date.now(),
-                ...(blocks?.length ? { blocks } : {}),
-              },
-            ],
-            error: undefined,
-          };
-        },
-      );
-    })
-    .catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      const message =
-        error instanceof Error
-          ? error.message
-          : `${HARNESS_TITLE[harness]} could not answer this side question.`;
-      updateBtwThread(
-        input.sessionId,
-        input.userBlockId,
-        input.thread.id,
-        (thread) =>
-          thread
-            ? {
-                ...thread,
-                status: "error",
-                updatedAt: Date.now(),
-                pendingBlocks: undefined,
-                error: message,
-              }
-            : undefined,
-      );
-    })
-    .finally(() => {
-      if (btwRequestsRef.current.get(key)?.controller === controller) {
-        btwRequestsRef.current.delete(key);
-      }
-    });
-}
-
 export type LaunchAutomationRunContext = {
   heldAutomationRuns: RefObject<
     Map<
@@ -3840,227 +3163,6 @@ export async function launchAutomationRun(
   }
 }
 
-export type AnswerApprovalContext = {
-  remoteRunningRef: RefObject<RemoteRunning>;
-  sessionsRef: RefObject<Session[]>;
-  decideIrgatBlockRef: RefObject<
-    (
-      irgatId: string,
-      blockId: string,
-      decided: "allow" | "deny" | "cancelled",
-    ) => void
-  >;
-  appendLiveRef: RefObject<
-    (
-      irgatId: string,
-      block: Block,
-      then?: (irgat: Session) => void,
-      attempt?: number,
-    ) => void
-  >;
-  submitSessionRef: RefObject<
-    (
-      sessionId: string,
-      text: string,
-      attachments?: Attachment[],
-      options?: SubmitOptions,
-    ) => SubmissionAcceptance
-  >;
-};
-
-export function answerApproval(
-  ctx: AnswerApprovalContext,
-  sessionId: string,
-  requestId: number,
-  decision: ApprovalDecision,
-) {
-  const {
-    remoteRunningRef,
-    sessionsRef,
-    decideIrgatBlockRef,
-    appendLiveRef,
-    submitSessionRef,
-  } = ctx;
-  // A request on another machine with no tab here is answered there.
-  if (remoteRunningTarget(sessionId)) {
-    void answerRemoteRunning(remoteRunningRef.current, sessionId, {
-      type: "approve",
-      requestId,
-      decision,
-    }).catch(() => {});
-    return;
-  }
-  const session = sessionsRef.current.find((s) => s.id === sessionId);
-  if (!session || session.worktreeRemoved) return;
-  const projectRequest = session.blocks.find(
-    (block) =>
-      block.irgatProjectAccess && block.approval?.requestId === requestId,
-  );
-  if (projectRequest) {
-    if (projectRequest.approval?.decided) return;
-    const granted =
-      decision === "allow" && approveProjectAccess(session, projectRequest);
-    decideIrgatBlockRef.current(
-      sessionId,
-      projectRequest.id,
-      granted ? "allow" : decision === "deny" ? "deny" : "cancelled",
-    );
-    if (granted) {
-      const project = projectRequest.irgatProjectAccess!.project;
-      appendLiveRef.current(
-        sessionId,
-        {
-          id: crypto.randomUUID(),
-          role: "system",
-          text: `${projectName(project)} projesine erişim onaylandı.`,
-        },
-        (latest) => {
-          // A newer user request supersedes the work this approval was for.
-          if (
-            latest.blocks
-              .slice()
-              .reverse()
-              .find((block) => block.role === "user")?.id !==
-            projectRequest.irgatProjectAccess?.userTurnId
-          )
-            return;
-          void submitSessionRef.current(
-            sessionId,
-            `Irgatos: The user approved your access to ${JSON.stringify(project)}. It is now assigned to you. Continue the user's pending request using app sessions.start for requested project agents; do not substitute provider-native subagents.`,
-            [],
-            { internal: true },
-          );
-        },
-      );
-    }
-    return;
-  }
-  const proposalRequest = session.blocks.find(
-    (block) => block.irgatProposal && block.approval?.requestId === requestId,
-  );
-  if (proposalRequest) {
-    if (proposalRequest.approval?.decided) return;
-    const request = proposalRequest.irgatProposal!;
-    // A rule for another Irgat's standing instructions, not a new Irgat.
-    if (request.ruleFor) {
-      const target = request.ruleFor;
-      decideIrgatBlockRef.current(
-        sessionId,
-        proposalRequest.id,
-        decision === "allow"
-          ? "allow"
-          : decision === "deny"
-            ? "deny"
-            : "cancelled",
-      );
-      const finish = (added: boolean, note: string) =>
-        appendLiveRef.current(
-          sessionId,
-          { id: crypto.randomUUID(), role: "system", text: note },
-          (latest) => {
-            if (
-              latest.blocks
-                .slice()
-                .reverse()
-                .find((block) => block.role === "user")?.id !==
-              request.userTurnId
-            )
-              return;
-            void submitSessionRef.current(
-              sessionId,
-              irgatProposalOutcome(request, added),
-              [],
-              { internal: true },
-            );
-          },
-        );
-      if (decision !== "allow" || !findIrgat(target)) {
-        finish(false, `${request.name} için kural eklenmedi.`);
-        return;
-      }
-      void editIrgatFile(target, "soul", (soul) =>
-        withLearnedRule(soul, request.instructions, memoryDate()),
-      ).then(
-        () => finish(true, `Kural ${request.name}'ın talimatlarına eklendi.`),
-        () =>
-          finish(
-            false,
-            `${request.name}'ın talimatları kaydedilemedi; kural eklenmedi.`,
-          ),
-      );
-      return;
-    }
-    const created =
-      decision === "allow"
-        ? approveIrgatProposal(session, proposalRequest)
-        : undefined;
-    decideIrgatBlockRef.current(
-      sessionId,
-      proposalRequest.id,
-      created ? "allow" : decision === "deny" ? "deny" : "cancelled",
-    );
-    appendLiveRef.current(
-      sessionId,
-      {
-        id: crypto.randomUUID(),
-        role: "system",
-        text: created
-          ? `${request.name} kuruldu; Irgat listesinde.`
-          : decision === "allow"
-            ? `${request.name} kurulamadı: bu adda bir Irgat zaten var ya da istek geçersiz.`
-            : `${request.name} kurulmadı.`,
-      },
-      (latest) => {
-        // A newer user request supersedes the work this proposal was for.
-        if (
-          latest.blocks
-            .slice()
-            .reverse()
-            .find((block) => block.role === "user")?.id !== request.userTurnId
-        )
-          return;
-        void submitSessionRef.current(
-          sessionId,
-          irgatProposalOutcome(request, !!created),
-          [],
-          { internal: true },
-        );
-      },
-    );
-    return;
-  }
-  // An approval a habit's hidden run asked for, put to the user in the
-  // Irgat's chat: answer the run, and settle the question in the chat.
-  if (isIrgatSession(sessionId)) {
-    // The one still waiting; an older one the chat keeps may share its id.
-    const asked = session.blocks.find(
-      (block) =>
-        block.irgatHabit &&
-        block.approval?.requestId === requestId &&
-        !block.approval.decided,
-    );
-    if (asked) {
-      const relay = takeRelayedApproval(sessionId, requestId);
-      const run = relay
-        ? sessionsRef.current.find((s) => s.id === relay.runId)
-        : undefined;
-      if (relay && run)
-        respondSessionApproval(run.harness, run.id, relay.requestId, decision);
-      decideIrgatBlockRef.current(
-        sessionId,
-        relay?.blockId ?? asked.id,
-        relay && run ? (decision === "deny" ? "deny" : "allow") : "cancelled",
-      );
-      return;
-    }
-  }
-  if (remoteProjectFor(session.cwd)) {
-    remoteSessionActions(sessionId)?.approve(requestId, decision);
-    return;
-  }
-  respondSessionApproval(session.harness, sessionId, requestId, decision);
-}
-
 export type RemoveSessionWorktreeContext = {
   removingWorktreePaths: RefObject<Set<string>>;
   switchingWorktrees: RefObject<Map<string, string>>;
@@ -4224,128 +3326,6 @@ export async function removeSessionWorktree(
     removingWorktreePaths.current.delete(path);
     for (const id of lockedIds) removingSessionIds.current.delete(id);
   }
-}
-
-export type SubmitSideQuestionContext = {
-  sessionsRef: RefObject<Session[]>;
-  updateBtwThread: (
-    sessionId: string,
-    userBlockId: string,
-    threadId: string,
-    update: (thread: BtwThread | undefined) => BtwThread | undefined,
-  ) => Session | undefined;
-  runBtwRequest: (input: {
-    sessionId: string;
-    userBlockId: string;
-    source: Session;
-    thread: BtwThread;
-    harness: HarnessId;
-  }) => void;
-};
-
-export function submitSideQuestion(
-  ctx: SubmitSideQuestionContext,
-  sessionId: string,
-  turn: Block[],
-  threadId: string,
-  messageId: string,
-  text: string,
-  model?: string,
-  modelSettings?: Record<string, string>,
-) {
-  const { sessionsRef, updateBtwThread, runBtwRequest } = ctx;
-  const source = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  const sourceUserId = turn.find((block) => block.role === "user")?.id;
-  const sourceEndBlockId = turn[turn.length - 1]?.id;
-  const turnHarness = source
-    ? harnessForTurn(source.blocks, turn, source.harness)
-    : undefined;
-  const turnModel = turn.find((block) => block.role === "user")?.turnModel?.id;
-  const sourceBlockEarly = source?.blocks.find(
-    (block) => block.id === sourceUserId && block.role === "user",
-  );
-  const existingEarly = sourceBlockEarly?.btwThreads?.find(
-    (thread) => thread.id === threadId,
-  );
-  const requestHarness = source
-    ? supportsBtwHarness(turnHarness)
-      ? turnHarness
-      : (existingEarly?.harness ??
-        btwTurnHarness(source.blocks, turn, source.harness))
-    : undefined;
-  if (
-    !source ||
-    !supportsBtwHarness(requestHarness) ||
-    source.worktreeRemoved ||
-    !sourceUserId ||
-    !sourceEndBlockId
-  ) {
-    return false;
-  }
-  const sourceBlock = sourceBlockEarly;
-  if (!sourceBlock) return false;
-  const existing = existingEarly;
-  const selectedModel =
-    model?.trim() ||
-    existing?.model ||
-    turnModel ||
-    nativeModelId(source.model).trim();
-  const selectedModelSettings =
-    modelSettings ??
-    existing?.modelSettings ??
-    preferredModelSettings(
-      resolveModel(requestHarness!, selectedModel || source.model),
-      source.modelSettings,
-    );
-  if (existing?.status === "running") return false;
-  if (existing && existing.sourceEndBlockId !== sourceEndBlockId) {
-    return false;
-  }
-  const now = Date.now();
-  const thread: BtwThread = existing
-    ? {
-        ...existing,
-        harness: existing.harness ?? turnHarness,
-        model: selectedModel || undefined,
-        modelSettings: selectedModelSettings,
-        status: "running",
-        updatedAt: now,
-        error: undefined,
-        pendingBlocks: [],
-        messages: [
-          ...existing.messages,
-          { id: messageId, role: "user", text, createdAt: now },
-        ],
-      }
-    : {
-        id: threadId,
-        sourceEndBlockId,
-        createdAt: now,
-        updatedAt: now,
-        status: "running",
-        pendingBlocks: [],
-        harness: requestHarness,
-        ...(selectedModel ? { model: selectedModel } : {}),
-        modelSettings: selectedModelSettings,
-        messages: [{ id: messageId, role: "user", text, createdAt: now }],
-      };
-  const updated = updateBtwThread(
-    sessionId,
-    sourceUserId,
-    threadId,
-    () => thread,
-  );
-  if (!updated) return false;
-  runBtwRequest({
-    sessionId,
-    userBlockId: sourceUserId,
-    source,
-    thread,
-    harness: thread.harness ?? requestHarness!,
-  });
-  return true;
 }
 
 export type CompactSessionContextContext = {
@@ -5260,80 +4240,6 @@ export function saveSessionDraft(
   return true;
 }
 
-export type RetrySideQuestionContext = {
-  sessionsRef: RefObject<Session[]>;
-  updateBtwThread: (
-    sessionId: string,
-    userBlockId: string,
-    threadId: string,
-    update: (thread: BtwThread | undefined) => BtwThread | undefined,
-  ) => Session | undefined;
-  runBtwRequest: (input: {
-    sessionId: string;
-    userBlockId: string;
-    source: Session;
-    thread: BtwThread;
-    harness: HarnessId;
-  }) => void;
-};
-
-export function retrySideQuestion(
-  ctx: RetrySideQuestionContext,
-  sessionId: string,
-  turn: Block[],
-  threadId: string,
-) {
-  const { sessionsRef, updateBtwThread, runBtwRequest } = ctx;
-  const source = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  const sourceUserId = turn.find((block) => block.role === "user")?.id;
-  const turnHarness = source
-    ? harnessForTurn(source.blocks, turn, source.harness)
-    : undefined;
-  const sourceBlock = source?.blocks.find(
-    (block) => block.id === sourceUserId && block.role === "user",
-  );
-  const existing = sourceBlock?.btwThreads?.find(
-    (thread) => thread.id === threadId,
-  );
-  const threadHarness = source
-    ? (existing?.harness ??
-      btwTurnHarness(source.blocks, turn, source.harness) ??
-      turnHarness)
-    : undefined;
-  if (
-    !source ||
-    !supportsBtwHarness(threadHarness) ||
-    source.worktreeRemoved ||
-    !sourceUserId
-  ) {
-    return;
-  }
-  if (!sourceBlock || !existing || existing.status !== "error") return;
-  const thread: BtwThread = {
-    ...existing,
-    status: "running",
-    updatedAt: Date.now(),
-    error: undefined,
-    pendingBlocks: [],
-  };
-  const updated = updateBtwThread(
-    sessionId,
-    sourceUserId,
-    threadId,
-    () => thread,
-  );
-  if (!updated) return;
-  runBtwRequest({
-    sessionId,
-    userBlockId: sourceUserId,
-    source: updated,
-    thread,
-    harness: thread.harness ?? threadHarness!,
-  });
-}
-
 export type ResumeSessionQueueContext = {
   sessionsRef: RefObject<Session[]>;
   setSessions: Dispatch<SetStateAction<Session[]>>;
@@ -5864,130 +4770,6 @@ export function dispatchQueuedMessages(ctx: DispatchQueuedMessagesContext) {
     for (const timer of timers) window.clearTimeout(timer);
     for (const id of scheduled) queueDispatchingRef.current.delete(id);
   };
-}
-
-export type StopSideQuestionContext = {
-  btwRequestsRef: RefObject<
-    Map<string, { sessionId: string; controller: AbortController }>
-  >;
-  updateBtwThread: (
-    sessionId: string,
-    userBlockId: string,
-    threadId: string,
-    update: (thread: BtwThread | undefined) => BtwThread | undefined,
-  ) => Session | undefined;
-};
-
-export function stopSideQuestion(
-  ctx: StopSideQuestionContext,
-  sessionId: string,
-  turn: Block[],
-  threadId: string,
-) {
-  const { btwRequestsRef, updateBtwThread } = ctx;
-  const sourceUserId = turn.find((block) => block.role === "user")?.id;
-  if (!sourceUserId) return;
-  const key = `${sessionId}:${threadId}`;
-  btwRequestsRef.current.get(key)?.controller.abort();
-  btwRequestsRef.current.delete(key);
-  updateBtwThread(sessionId, sourceUserId, threadId, (thread) => {
-    if (!thread || thread.status !== "running") return thread;
-    const harness = thread.harness;
-    const userMessageId =
-      thread.messages[thread.messages.length - 1]?.id ?? thread.id;
-    const pending = thread.pendingBlocks ?? [];
-    const blocks =
-      pending.length > 0 && harness
-        ? sealBtwResponseBlocks(
-            pending,
-            harness,
-            thread.model ?? "",
-            userMessageId,
-          )
-        : [];
-    const text = blocks
-      .filter((block) => block.role === "assistant")
-      .map((block) => block.text)
-      .join("\n\n")
-      .trim();
-    const now = Date.now();
-    return {
-      ...thread,
-      status: "ready",
-      updatedAt: now,
-      pendingBlocks: undefined,
-      error: undefined,
-      messages: blocks.length
-        ? [
-            ...thread.messages,
-            {
-              id: crypto.randomUUID(),
-              role: "assistant",
-              text,
-              createdAt: now,
-              blocks,
-            },
-          ]
-        : thread.messages,
-    };
-  });
-}
-
-export type ChangeSideQuestionModelContext = {
-  sessionsRef: RefObject<Session[]>;
-  updateBtwThread: (
-    sessionId: string,
-    userBlockId: string,
-    threadId: string,
-    update: (thread: BtwThread | undefined) => BtwThread | undefined,
-  ) => Session | undefined;
-};
-
-export function changeSideQuestionModel(
-  ctx: ChangeSideQuestionModelContext,
-  sessionId: string,
-  turn: Block[],
-  threadId: string,
-  model: string,
-  modelSettings: Record<string, string>,
-) {
-  const { sessionsRef, updateBtwThread } = ctx;
-  const source = sessionsRef.current.find(
-    (session) => session.id === sessionId,
-  );
-  const sourceUserId = turn.find((block) => block.role === "user")?.id;
-  const turnHarness = source
-    ? harnessForTurn(source.blocks, turn, source.harness)
-    : undefined;
-  const nextModel = model.trim();
-  const sourceBlock = source?.blocks.find(
-    (block) => block.id === sourceUserId && block.role === "user",
-  );
-  const threadHarness = source
-    ? (sourceBlock?.btwThreads?.find((thread) => thread.id === threadId)
-        ?.harness ??
-      btwTurnHarness(source.blocks, turn, source.harness) ??
-      turnHarness)
-    : undefined;
-  if (
-    !source ||
-    !supportsBtwHarness(threadHarness) ||
-    source.worktreeRemoved ||
-    !sourceUserId ||
-    !nextModel
-  ) {
-    return;
-  }
-  updateBtwThread(sessionId, sourceUserId, threadId, (thread) =>
-    thread
-      ? {
-          ...thread,
-          model: nextModel,
-          modelSettings,
-          updatedAt: Date.now(),
-        }
-      : undefined,
-  );
 }
 
 export type SelectHistorySessionContext = {
