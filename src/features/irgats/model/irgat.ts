@@ -73,6 +73,13 @@ export type Irgat = {
    * specialists do not (see `irgatToolsAccess`).
    */
   toolsAccess?: IrgatToolsAccess;
+  /**
+   * May use the server and account tools (tools.*, servers.*). Unset: on for
+   * an Irgat with no projects (ops), off for a project specialist.
+   */
+  allowTools?: boolean;
+  /** May read and add to the Feed (feed.*) without being its collector. */
+  allowFeed?: boolean;
   /** Says hello in its chat once it is first open; cleared once it has. */
   introduce?: boolean;
   /** Superseded by SOUL.md; only read once, to seed it. */
@@ -302,6 +309,8 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...withRules(parseIrgatRules(entry.rules)),
     ...withMailAccess(parseMailAccess(entry.mailAccess)),
     ...parseToolsAccess(entry.toolsAccess),
+    ...(typeof entry.allowTools === "boolean" ? { allowTools: entry.allowTools } : {}),
+    ...(typeof entry.allowFeed === "boolean" ? { allowFeed: entry.allowFeed } : {}),
     ...(entry.introduce === true ? { introduce: true } : {}),
     ...(instructions ? { instructions } : {}),
     ...(legacyProject ? { legacyProject } : {}),
@@ -595,7 +604,11 @@ export function saveIrgatToolsAccess(
   irgatId: string,
   toolsAccess: IrgatToolsAccess,
 ): void {
-  updateIrgat(irgatId, (irgat) => ({ ...irgat, toolsAccess }));
+  updateIrgat(irgatId, (irgat) => ({
+    ...irgat,
+    toolsAccess,
+    allowTools: toolsAccess === "all",
+  }));
 }
 
 export function addIrgatProject(irgatId: string, path: string): void {

@@ -105,9 +105,12 @@ export function mainIrgatId(): string | undefined {
  * no project are, project specialists are not.
  */
 export function irgatToolsAccess(
-  irgat: Pick<Irgat, "id" | "projects" | "toolsAccess">,
+  irgat: Pick<Irgat, "id" | "projects" | "toolsAccess" | "allowTools">,
   mainId: string | undefined = mainIrgatId(),
 ): IrgatToolsAccess {
+  if (typeof irgat.allowTools === "boolean") {
+    return irgat.allowTools ? "all" : "none";
+  }
   if (irgat.toolsAccess) return irgat.toolsAccess;
   return irgat.id === mainId || irgat.projects.length === 0 ? "all" : "none";
 }

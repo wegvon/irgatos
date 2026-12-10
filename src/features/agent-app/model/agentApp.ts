@@ -2035,6 +2035,11 @@ export async function handleAgentApp(
           ? await host.start(launch, requestedId, undefined, notifyIrgatId)
           : await host.start(launch, requestedId);
       const id = typeof started === "string" && started ? started : requestedId;
+      // A remote host names its session itself: scope that id here too.
+      // shortcut: the remote machine's own app keeps no scope for it; scope
+      // it there once hosts sync Irgat scopes.
+      if (id !== requestedId && starter && host.bindStartedSession)
+        await host.bindStartedSession(id, starter.id);
       const folder = host.irgatOf?.(source.id)?.folder;
       if (folder && !launch.sidebarHidden)
         fileInIrgatFolder(launch.cwd, id, folder);

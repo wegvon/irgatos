@@ -1908,5 +1908,10 @@ describe("agent app commands", () => {
     }, host);
     expect(host.bindStartedSession).toHaveBeenCalledWith("app-lead-ok", "web");
     expect(host.start).toHaveBeenCalledTimes(1);
+    // A remote host names the session: that id is scoped too.
+    host.start = vi.fn(async () => "remote-7");
+    await handleAgentApp(source, "far", "sessions.start", { prompt: "Go" }, host);
+    expect(host.bindStartedSession).toHaveBeenCalledWith("app-lead-far", "web");
+    expect(host.bindStartedSession).toHaveBeenCalledWith("remote-7", "web");
   });
 });

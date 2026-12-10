@@ -27,7 +27,6 @@ import {
   saveIrgatAbilities,
   saveIrgatMascot,
   saveIrgatName,
-  saveIrgatToolsAccess,
   subscribeIrgats,
   updateIrgat,
   type IrgatLook,
@@ -44,8 +43,8 @@ import {
   type IrgatRules,
 } from "../model/irgatRules";
 import { memoryLines } from "../model/irgatMemory";
+import { irgatToolsAllowed } from "../model/irgatScope";
 import { ConfirmConversationReset } from "./ConfirmReset";
-import { irgatToolsAccess } from "../model/mainIrgat";
 import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
@@ -107,6 +106,14 @@ export function IrgatSettings({
   const folders = useSyncExternalStore(
     subscribeIrgats,
     () => findIrgat(irgatId)?.useSidebarFolders === true,
+  );
+  const tools = useSyncExternalStore(subscribeIrgats, () => {
+    const irgat = findIrgat(irgatId);
+    return !!irgat && irgatToolsAllowed(irgat);
+  });
+  const feed = useSyncExternalStore(
+    subscribeIrgats,
+    () => findIrgat(irgatId)?.allowFeed === true,
   );
   return (
     <div
@@ -219,9 +226,33 @@ export function IrgatSettings({
         <IrgatMailAccess irgatId={irgatId} />
       </SettingGroup>
 
-      <GroupHeading title="Tools & Servers" />
+      <GroupHeading
+        title="App access"
+        description="What it may reach beyond its projects. Asistan always has both."
+      />
       <SettingGroup>
-        <IrgatToolsAccessRow irgatId={irgatId} />
+        <SwitchRow
+          label="Server and account tools"
+          description="Coolify, Cloudflare, Stripe, server checks and the whole Vault list. On by default only for an Irgat with no projects."
+          on={tools}
+          onChange={(on) =>
+            updateIrgat(irgatId, (irgat) => ({
+              ...irgat,
+              allowTools: on,
+              toolsAccess: on ? "all" : "none",
+            }))
+          }
+        />
+        <SwitchRow
+          label="Feed"
+          description="Read your interests and add posts. The Feed's collector has this anyway."
+          on={feed}
+          onChange={(on) =>
+            updateIrgat(irgatId, ({ allowFeed: _, ...irgat }) =>
+              on ? { ...irgat, allowFeed: true } : irgat,
+            )
+          }
+        />
       </SettingGroup>
 
       <GroupHeading title="Sessions it starts" />
@@ -471,22 +502,6 @@ function SettingRow({
         {children}
       </div>
     </div>
-  );
-}
-
-/** One switch: whether it is told about servers, sites, deploys and payments. */
-function IrgatToolsAccessRow({ irgatId }: { irgatId: string }) {
-  const on = useSyncExternalStore(subscribeIrgats, () => {
-    const irgat = findIrgat(irgatId);
-    return !!irgat && irgatToolsAccess(irgat) === "all";
-  });
-  return (
-    <SwitchRow
-      label="Tools & Servers access"
-      description="It hears about your servers, sites, deployments and Stripe payments, and may read them. Off by default for Irgats that work on their own projects."
-      on={on}
-      onChange={(next) => saveIrgatToolsAccess(irgatId, next ? "all" : "none")}
-    />
   );
 }
 
