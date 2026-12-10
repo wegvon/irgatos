@@ -110,6 +110,8 @@ import { IrgatUsageLimitNotice } from "../../irgats/ui/IrgatUsageLimitNotice";
 import { SessionProviderHold } from "../../quotas/ui/ProviderHoldBanner";
 import { sessionInterruption } from "../model/sessionInterruption";
 import { InterruptedSessionBanner } from "./InterruptedSessionBanner";
+import { HighContextNudge } from "./HighContextNudge";
+import { buildDeterministicHandoff } from "../model/handoff";
 import { AgentRunCard } from "./AgentRunCard";
 import { GoalLine } from "../../goals/ui/GoalLine";
 import { RecoveryDetails } from "../../goals/ui/RecoveryDetails";
@@ -1048,6 +1050,13 @@ const LocalSessionPane = memo(function LocalSessionPane({
       onEditingLastTurnChange={setEditingLastTurn}
     >
       {interruptionBanner("composer")}
+      <HighContextNudge
+        key={session.id}
+        sessionId={session.id}
+        usage={session.context}
+        busy={!!session.busy}
+        buildRecap={() => buildDeterministicHandoff(session)}
+      />
       {reviewTray}
     </Composer>
   );

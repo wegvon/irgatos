@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Settings › Diagnostics has a Token usage card: total tokens across your 40 newest chats (sent, reused from memory, saved to memory, written), the 5 biggest chats and a per-project ranking. Chats without token data say so instead of showing zero, and chats that could not be read are counted apart. Token usage only: plan-window quota shares are not part of this card yet.
 - Auto Review "Patch-round effort" setting (Low / Medium / Same as chat, default Medium): review-fix turns step a high, xhigh, max, ultracode or ultrathink chat down to the chosen effort to save quota, and never raise a chat already on low.
+- A calm notice above the composer when an idle chat passes ~100K tokens (or 60% of the model's context window), with "Start fresh with summary" (copies a short recap to paste into a new chat) and a per-chat Dismiss that lasts until the app restarts.
 
 ## [2.4.0] - 2026-12-10
 
