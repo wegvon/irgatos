@@ -794,8 +794,15 @@ export function Composer({
     );
   const rankedFiles = useMemo(() => {
     if (!mentionOpen || sessionMentionQuery != null) return [];
-    // `@app/` asks for windows only; files would push the window list down.
-    if (sessionId && !remote && mention?.query.startsWith("app/")) return [];
+    // `@app/` naming an open window lists windows only; a project's own
+    // `app/` folder still ranks when no window matches.
+    if (
+      sessionId &&
+      !remote &&
+      mention?.query.startsWith("app/") &&
+      appOptions.length
+    )
+      return [];
     const fileHits = looksLikeProject(executionCwd)
       ? rankMentionFiles(
           files,
@@ -824,6 +831,7 @@ export function Composer({
     notesEnabled,
     sessionCandidates,
     remote,
+    appOptions.length,
     sessionId,
     sessionMentionQuery,
   ]);
@@ -1993,7 +2001,7 @@ export function Composer({
         const app = appOptions[mentionActive - rankedFiles.length];
         if (app) {
           e.preventDefault();
-          void pickAppWindow(app);
+          void pickAppWindow(app, e.metaKey || e.ctrlKey);
           return;
         }
         setMention(null);

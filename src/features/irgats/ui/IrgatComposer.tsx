@@ -480,7 +480,11 @@ export function IrgatComposer({
         return true;
       }
       if (index < mentionOptions.length) pickMention(mentionOptions[index]);
-      else void pickApp(appOptions[index - mentionOptions.length]);
+      else
+        void pickApp(
+          appOptions[index - mentionOptions.length],
+          event.key === "Enter" && (event.metaKey || event.ctrlKey),
+        );
     } else if (event.key === "Escape") {
       setMentionToken(null);
     } else return false;

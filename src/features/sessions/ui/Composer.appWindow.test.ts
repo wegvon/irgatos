@@ -236,3 +236,76 @@ it.each(["irgat", "session"])(
     ).toBe("control");
   },
 );
+
+function sessionComposer(executionCwd = "~") {
+  return createElement(Composer, {
+    sessionId: "app-test",
+    harness: "codex",
+    model: "",
+    runtimeMode: "supervised",
+    executionCwd,
+    initialDraft: "",
+    hideTopBar: true,
+    onFocus: vi.fn(),
+    onCwdChange: vi.fn(),
+    onModelChange: vi.fn(),
+    onRuntimeModeChange: vi.fn(),
+    onSubmit: vi.fn(),
+  });
+}
+
+async function typeMention(text: string) {
+  const field = container.querySelector<HTMLTextAreaElement>(
+    'textarea:not([aria-hidden="true"])',
+  )!;
+  await act(async () => {
+    field.focus();
+    field.setRangeText(text, 0, field.value.length, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return field;
+}
+
+it("shares with control from the keyboard with Cmd+Enter", async () => {
+  await act(async () => root.render(sessionComposer()));
+  const field = await typeMention("@app/Text");
+  await act(async () =>
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(invoke).toHaveBeenCalledWith("computer_use_select", {
+    sessionId: "app-test",
+    window,
+    allowControl: true,
+  });
+});
+
+it("still ranks files in a project's app/ folder when no window matches", async () => {
+  const project = "/tmp/irgatos-app-folder-project";
+  invoke.mockImplementation(async (command) => {
+    if (command === "computer_use_selected") return null;
+    if (command === "computer_use_windows") return [window];
+    if (command === "list_project_files")
+      return [
+        {
+          name: "page.tsx",
+          path: `${project}/app/page.tsx`,
+          relative: "app/page.tsx",
+        },
+      ];
+    if (command === "claude_mcp_list") return "";
+    return [];
+  });
+  await act(async () => root.render(sessionComposer(project)));
+  await typeMention("@app/page");
+  await act(async () => {});
+  expect(
+    container.querySelector("[data-mention-picker]")?.textContent,
+  ).toContain("page.tsx");
+});

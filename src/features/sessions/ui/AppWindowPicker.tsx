@@ -12,7 +12,7 @@ export function AppWindowPicker({
   windows: AppWindow[];
   active: number;
   onActive: (index: number) => void;
-  /** Read only unless the user clicked the row's own control button. */
+  /** Read only unless the user chose control: the row button or ⌘Enter. */
   onPick: (window: AppWindow, allowControl: boolean) => void;
   loading: boolean;
   error: string;
@@ -23,7 +23,8 @@ export function AppWindowPicker({
       className="overflow-hidden rounded-lg border border-content/10 bg-background-base/95 backdrop-blur-xl"
     >
       <p className="px-3 py-1.5 text-[11px] text-content/50">
-        Open applications · share one window
+        Open applications · Enter shares view only, ⌘Enter shares with
+        control
       </p>
       {loading ? (
         <p role="status" className="px-3 py-2 text-xs text-content/50">
@@ -46,6 +47,7 @@ export function AppWindowPicker({
         {windows.map((window, index) => (
           <div
             key={`${window.pid}:${window.window_id}`}
+            role="presentation"
             onMouseEnter={() => onActive(index)}
             className={`flex items-center gap-1 rounded-md pr-1 ${active === index ? "bg-selection" : ""}`}
           >
@@ -69,6 +71,7 @@ export function AppWindowPicker({
             </button>
             <button
               type="button"
+              tabIndex={-1}
               aria-label={`Share and allow control of ${window.app_name}`}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onPick(window, true)}

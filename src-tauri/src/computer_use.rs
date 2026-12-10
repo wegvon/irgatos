@@ -243,20 +243,34 @@ fn driver_session_label() -> String {
     format!("irgatos-{prefix}-{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
-/// Revokes a grant and ends its driver session in the background, so its
-/// snapshots and cursor overlay go away at once.
+/// Stops a grant and ends its driver session in the background, so its
+/// snapshots and cursor overlay go away at once. `cua-driver revoke` only
+/// drops an authorization scope and leaves the session active.
 fn retire(grant: &WindowGrant) {
     grant.revoked.store(true, Ordering::SeqCst);
-    let label = grant.driver_session.clone();
-    std::thread::spawn(move || {
-        if let Some(binary) = resolve_binary() {
+    #[cfg(not(test))]
+    {
+        static BINARY: OnceLock<PathBuf> = OnceLock::new();
+        let label = grant.driver_session.clone();
+        std::thread::spawn(move || {
+            let binary = match BINARY.get() {
+                Some(binary) => binary.clone(),
+                None => match resolve_binary() {
+                    Some(found) => BINARY.get_or_init(|| found).clone(),
+                    None => return,
+                },
+            };
             let _ = run(
                 &binary,
-                &["revoke", "--session", &label],
+                &[
+                    "call",
+                    "end_session",
+                    &json!({ "session": label }).to_string(),
+                ],
                 Duration::from_secs(10),
             );
-        }
-    });
+        });
+    }
 }
 
 fn same_window(a: &AppWindow, b: &AppWindow) -> bool {
@@ -398,10 +412,8 @@ pub async fn computer_use_select(
     if session_id.is_empty() {
         return Err("Choose a chat first".into());
     }
-    let grant = match reserve_grant(&session_id, window, allow_control)? {
-        Reserved::Updated(selection) => return Ok(selection),
-        Reserved::New(grant) => grant,
-    };
+    let grant = reserve_grant(&session_id, window, allow_control)?;
+    // A control toggle is checked too, so a closed window is not reported as shared.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = live_window(&grant.window) {
             let mut selections = selections().lock().map_err(|e| e.to_string())?;
@@ -410,6 +422,7 @@ pub async fn computer_use_select(
                 .is_some_and(|current| Arc::ptr_eq(current, &grant))
             {
                 selections.remove(&session_id);
+                retire(&grant);
             }
             return Err(error);
         }
@@ -423,11 +436,6 @@ pub async fn computer_use_select(
     .map_err(|e| e.to_string())?
 }
 
-enum Reserved {
-    Updated(WindowSelection),
-    New(Arc<WindowGrant>),
-}
-
 /// Toggling control on the shared window keeps its grant, so the driver
 /// session, snapshots and screenshots stay; another window replaces it.
 /// Reserving before the driver check lets Stop revoke an in-flight selection.
@@ -435,7 +443,7 @@ fn reserve_grant(
     session_id: &str,
     window: AppWindow,
     allow_control: bool,
-) -> Result<Reserved, String> {
+) -> Result<Arc<WindowGrant>, String> {
     let mut selections = selections().lock().map_err(|e| e.to_string())?;
     if let Some(current) = selections.get(session_id).filter(|grant| {
         grant.ready.load(Ordering::SeqCst)
@@ -443,13 +451,13 @@ fn reserve_grant(
             && same_window(&grant.window, &window)
     }) {
         current.allow_control.store(allow_control, Ordering::SeqCst);
-        return Ok(Reserved::Updated(current.selection()));
+        return Ok(current.clone());
     }
     let grant = Arc::new(WindowGrant::new(window, allow_control)?);
     if let Some(old) = selections.insert(session_id.to_owned(), grant.clone()) {
         retire(&old);
     }
-    Ok(Reserved::New(grant))
+    Ok(grant)
 }
 
 #[tauri::command]
@@ -1203,16 +1211,12 @@ mod tests {
     #[test]
     fn toggling_control_keeps_the_grant_and_another_window_replaces_it() {
         let session = "toggle-test";
-        let Reserved::New(first) = reserve_grant(session, text_edit(19), false).unwrap() else {
-            panic!("first selection makes a grant");
-        };
+        let first = reserve_grant(session, text_edit(19), false).unwrap();
         first.ready.store(true, Ordering::SeqCst);
         let screenshots = first.images.path().to_path_buf();
-        let Reserved::Updated(selection) = reserve_grant(session, text_edit(19), true).unwrap()
-        else {
-            panic!("same window updates in place");
-        };
-        assert!(selection.allow_control);
+        let toggled = reserve_grant(session, text_edit(19), true).unwrap();
+        assert!(Arc::ptr_eq(&toggled, &first));
+        assert!(toggled.selection().allow_control);
         assert!(first.allow_control.load(Ordering::SeqCst));
         assert!(!first.revoked.load(Ordering::SeqCst));
         assert!(screenshots.is_dir());
@@ -1226,9 +1230,8 @@ mod tests {
         assert!(scoped_args(&first, "set_value", json!({"value":"x"}))
             .unwrap_err()
             .contains("read only"));
-        let Reserved::New(second) = reserve_grant(session, text_edit(20), false).unwrap() else {
-            panic!("another window makes a new grant");
-        };
+        let second = reserve_grant(session, text_edit(20), false).unwrap();
+        assert!(!Arc::ptr_eq(&second, &first));
         assert!(first.revoked.load(Ordering::SeqCst));
         assert_ne!(second.driver_session, first.driver_session);
         revoke_selection(session).unwrap();
