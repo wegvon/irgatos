@@ -89,6 +89,30 @@ it("resends memory when it changed, and everything for a new session", () => {
   });
 });
 
+it("tells a sibling chat about topic notes another chat added or removed", () => {
+  const withTopics = (topics: string[]) => ({ ...files(), topics });
+  recordAgentContext("chat", "native-1", withTopics(["releases"]));
+  // Another chat added a topic note without touching MEMORY.md.
+  expect(planAgentContext("chat", "native-1", withTopics(["releases", "deploy"]))).toEqual({
+    soul: false,
+    memory: true,
+    state: false,
+  });
+  recordAgentContext("chat", "native-1", withTopics(["releases", "deploy"]));
+  expect(
+    planAgentContext("chat", "native-1", withTopics([" deploy", "releases"])).memory,
+  ).toBe(false);
+  expect(planAgentContext("chat", "native-1", withTopics([])).memory).toBe(true);
+  recordAgentContext("chat", "native-1", withTopics([]));
+  expect(planAgentContext("chat", "native-1", withTopics([])).memory).toBe(false);
+});
+
+it("keeps a receipt recorded before topics counted valid while there are none", () => {
+  const { topics: _ignored, ...legacy } = files();
+  recordAgentContext("chat", "native-1", legacy);
+  expect(planAgentContext("chat", "native-1", { ...legacy, topics: [] }).memory).toBe(false);
+});
+
 it("refreshes standing rules in an existing conversation after a context upgrade", () => {
   localStorage.setItem(
     HANDED_KEY,

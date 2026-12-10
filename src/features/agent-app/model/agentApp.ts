@@ -504,6 +504,10 @@ function completionRecipient(
     );
   if (input.draft === true)
     throw new Error("An unsent draft cannot send a completion notification");
+  // Only the user can open the main chat, so a report the seat did not ask
+  // for is skipped rather than failing the start.
+  if (requested === undefined && host.isGroupSeat?.(source.id))
+    return seatMainChat(source, host);
   return reportTarget(source, host);
 }
 
@@ -2282,7 +2286,23 @@ function speaksAsIrgat(source: Session, host: AgentAppHost): boolean {
 }
 
 /** Where a report for this session lands: a group seat's in its Irgat's own chat. */
+const NO_MAIN_CHAT =
+  "Open this Irgat's main chat once before starting background work that reports back from a group room";
+
+/**
+ * A group seat's Irgat main chat, where its reports land (the seat is deleted
+ * when its turn ends). Never a child chat, never the seat itself.
+ */
+function seatMainChat(source: Session, host: AgentAppHost): string | undefined {
+  const owner = host.irgatOf?.(source.id);
+  const record = owner ? findIrgat(owner.id) : undefined;
+  if (record) return record.sessionId || undefined;
+  return owner?.sessionIds?.find((id) => id && id !== source.id);
+}
+
 function reportTarget(source: Session, host: AgentAppHost): string {
   if (!host.isGroupSeat?.(source.id)) return source.id;
-  return host.irgatOf?.(source.id)?.sessionIds?.[0] ?? source.id;
+  const target = seatMainChat(source, host);
+  if (!target) throw new Error(NO_MAIN_CHAT);
+  return target;
 }
