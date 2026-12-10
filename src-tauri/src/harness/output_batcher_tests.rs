@@ -5,7 +5,9 @@ type Batches = Arc<Mutex<Vec<Vec<String>>>>;
 fn collect() -> (mpsc::Sender<String>, mpsc::Receiver<()>, Batches) {
     let batches = Arc::new(Mutex::new(Vec::new()));
     let sink = batches.clone();
-    let (tx, drained) = spawn_output_batcher(move |batch| sink.lock().unwrap().push(batch));
+    let (tx, drained) = spawn_output_batcher(OUTPUT_COALESCE, move |batch| {
+        sink.lock().unwrap().push(batch)
+    });
     (tx, drained, batches)
 }
 
@@ -51,6 +53,33 @@ fn a_large_line_closes_its_batch() {
     let batches = batches.lock().unwrap();
     assert_eq!(batches.len(), 2);
     assert_eq!(batches[1], vec!["after".to_string()]);
+}
+
+#[test]
+fn a_requested_window_is_clamped_and_defaults_to_one_frame() {
+    assert_eq!(output_coalesce(None), OUTPUT_COALESCE);
+    assert_eq!(output_coalesce(Some(200)), Duration::from_millis(200));
+    assert_eq!(output_coalesce(Some(0)), Duration::from_millis(16));
+    assert_eq!(output_coalesce(Some(60_000)), Duration::from_millis(500));
+}
+
+#[test]
+fn a_wider_window_folds_a_slow_trickle_into_fewer_events() {
+    let batches: Batches = Arc::new(Mutex::new(Vec::new()));
+    let sink = batches.clone();
+    let (tx, drained) = spawn_output_batcher(output_coalesce(Some(200)), move |batch| {
+        sink.lock().unwrap().push(batch)
+    });
+    // One line every 20ms for ~300ms: a 16ms window would emit each one.
+    for i in 0..15 {
+        tx.send(format!("token {i}")).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(tx);
+    drained.recv_timeout(Duration::from_secs(5)).unwrap();
+    let batches = batches.lock().unwrap();
+    assert!(batches.len() <= 4, "{} batches", batches.len());
+    assert_eq!(batches.iter().flatten().count(), 15);
 }
 
 #[test]

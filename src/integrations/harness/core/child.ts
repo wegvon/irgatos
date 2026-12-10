@@ -337,6 +337,15 @@ export function unwatchSse(sessionId: string) {
   ownedSse.delete(sessionId);
 }
 
+/** Per-session stdout batching window (ms) for background, headless runs. */
+const outputCoalesce = new Map<string, number>();
+
+/** Slower output batching for a session no one watches; `undefined` restores the default. */
+export function setChildOutputCoalesce(sessionId: string, ms: number | undefined) {
+  if (ms === undefined) outputCoalesce.delete(sessionId);
+  else outputCoalesce.set(sessionId, ms);
+}
+
 export async function spawnChild(
   sessionId: string,
   command: string,
@@ -367,6 +376,9 @@ export async function spawnChild(
     ...(codexStore ? { codexStore } : {}),
     ...(devinAskEdits ? { devinAskEdits } : {}),
     ...(keep ? { keep } : {}),
+    ...(outputCoalesce.has(sessionId)
+      ? { outputCoalesceMs: outputCoalesce.get(sessionId) }
+      : {}),
   });
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);

@@ -8,6 +8,8 @@ export type ScheduledFlush = { kind: "raf" | "timeout"; id: number };
  * Just under two 60Hz frames, so frame jitter can't halve the rate.
  */
 export const FOREGROUND_FLUSH_MS = 30;
+/** Off-screen streams only feed sidebar status, so a calmer cadence is enough. */
+export const BACKGROUND_FLUSH_MS = 500;
 
 export function cancelScheduledFlush(handle: ScheduledFlush | null) {
   if (!handle) return;
@@ -21,7 +23,7 @@ export function scheduleHarnessFlush(
   foreground: boolean,
 ): ScheduledFlush {
   if (document.hidden || !foreground) {
-    return { kind: "timeout", id: window.setTimeout(run, 100) };
+    return { kind: "timeout", id: window.setTimeout(run, BACKGROUND_FLUSH_MS) };
   }
   return { kind: "raf", id: requestAnimationFrame(run) };
 }
@@ -39,6 +41,11 @@ export class HarnessEventQueue {
     private readonly apply: (
       batches: ReadonlyMap<string, HarnessEvent[]>,
     ) => void,
+    /**
+     * Off-screen sessions whose output waits for a lifecycle `flush()` (or for
+     * coming on screen) instead of re-rendering the app on a timer.
+     */
+    private readonly hold: (sessionId: string) => boolean = () => false,
   ) {}
 
   enqueue = (sessionId: string, event: HarnessEvent) => {
@@ -59,7 +66,9 @@ export class HarnessEventQueue {
       this.flushMatching((id) => id === sessionId);
       return;
     }
-    this.schedule(this.visible(sessionId));
+    const visible = this.visible(sessionId);
+    if (!visible && this.hold(sessionId)) return;
+    this.schedule(visible);
   };
 
   /** Lifecycle boundaries still need every session's latest output. */
@@ -95,7 +104,7 @@ export class HarnessEventQueue {
     let background = false;
     for (const id of this.queued.keys()) {
       if (this.visible(id)) foreground = true;
-      else background = true;
+      else if (!this.hold(id)) background = true;
       if (foreground && background) break;
     }
     if (!foreground) {
@@ -124,7 +133,7 @@ export class HarnessEventQueue {
     } else if (!this.backgroundFlush) {
       this.backgroundFlush = scheduleHarnessFlush(() => {
         this.backgroundFlush = null;
-        this.flushMatching((id) => !this.visible(id));
+        this.flushMatching((id) => !this.visible(id) && !this.hold(id));
       }, false);
     }
   }

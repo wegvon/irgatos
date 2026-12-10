@@ -80,6 +80,8 @@ export type PipelineAgentHost = {
   add: (session: Session) => void;
   run: (sessionId: string, prompt: string) => Promise<ControlOutcome>;
   remove?: (sessionId: string) => Promise<void>;
+  /** Stop the session's agent, save it once as archived, drop it from the live list. */
+  archive?: (sessionId: string) => Promise<void>;
 };
 
 export type PipelineOps = {

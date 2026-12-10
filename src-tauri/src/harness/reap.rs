@@ -15,7 +15,7 @@ pub(super) fn follow_kept(
 ) {
     let stdout_app = app.clone();
     let stdout_id = session_id.clone();
-    let (stdout_tx, stdout_drained) = spawn_output_batcher(move |lines| {
+    let (stdout_tx, stdout_drained) = spawn_output_batcher(OUTPUT_COALESCE, move |lines| {
         let _ = stdout_app.emit(
             STDOUT_EVENT,
             HarnessLines {

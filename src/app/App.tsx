@@ -470,6 +470,10 @@ import {
   createAutoReviewController,
   registerAutoReviewController,
 } from "../features/code-pipeline/model/autoReview";
+import {
+  idleAutoReviewIds,
+  isSilentAutoReview,
+} from "../features/code-pipeline/model/silentAutoReview";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
 import {
@@ -1846,6 +1850,8 @@ function Workspace({
           );
           if (next !== previous) syncDockBadge(next);
         },
+        // A headless Auto Review re-renders the app once, when its turn ends.
+        isSilentAutoReview,
       ),
   );
   // Cap warm agent CLIs, sparing the conversations on screen.
@@ -2659,7 +2665,27 @@ function Workspace({
     const key = normalizeProjectPath(cwd);
     setHistoryErrorCwd((prev) => (prev === key ? null : prev));
     try {
-      const rows = await listSessionsByProject(cwd);
+      let rows = await listSessionsByProject(cwd);
+      // Reviewer chats older builds left in the sidebar move to Archived.
+      const staleReviews = new Set(
+        idleAutoReviewIds(rows, (id) =>
+          sessionsRef.current.some((session) => session.id === id),
+        ),
+      );
+      if (staleReviews.size > 0) {
+        const archived = new Set<string>();
+        await Promise.all(
+          [...staleReviews].map((id) =>
+            setSessionArchived(id, true).then(
+              () => archived.add(id),
+              () => undefined,
+            ),
+          ),
+        );
+        rows = rows.map((row) =>
+          archived.has(row.id) ? { ...row, archived: true } : row,
+        );
+      }
       if (cwd !== sidebarCwdRef.current) return;
       setHistory((current) => replaceProjectHistory(current, cwd, rows));
       setLoadedProjects((prev) =>
@@ -2700,6 +2726,7 @@ function Workspace({
     if (
       !session ||
       !shouldPersistSession(session) ||
+      isSilentAutoReview(session.id) ||
       removingSessionIds.current.has(session.id) ||
       switchingWorktrees.current.has(session.id)
     )
@@ -2712,7 +2739,9 @@ function Workspace({
   }, []);
 
   useEffect(() => {
+    // A running Auto Review is saved once, when it is archived.
     const skip = (sessionId: string) =>
+      isSilentAutoReview(sessionId) ||
       removingSessionIds.current.has(sessionId) ||
       switchingWorktrees.current.has(sessionId);
     const delay = persistence.current.observe(sessions, {
@@ -6153,7 +6182,25 @@ function Workspace({
     () => recents.map((item) => item.path).filter(Boolean),
     [recents],
   );
-  useCodePipelineWatcher(irgatRunHost, pipelineProjectPaths);
+  useCodePipelineWatcher(
+    {
+      ...irgatRunHost,
+      archive: async (id) => {
+        // Apply the reviewer's held output before it is saved.
+        flushHarnessEvents();
+        const open = sessionsRef.current.find((session) => session.id === id);
+        if (open)
+          await Promise.all(
+            sessionChildHarnesses(open).map(async (harness) => {
+              await stopHarnessSession(harness, id).catch(() => undefined);
+              await forgetHarnessSession(harness, id).catch(() => undefined);
+            }),
+          );
+        await onRemoveHistorySession(id, "archive", true, "cli");
+      },
+    },
+    pipelineProjectPaths,
+  );
   useSemanticIndexScheduler(sidebarCwd, recents);
 
   const automationSessionReservations = useRef(new Set<string>());

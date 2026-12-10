@@ -7,6 +7,7 @@ import {
 import { sendsMessage } from "../../sessions/model/outboundSend";
 import type { Block } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
+import { isSilentAutoReview } from "../../code-pipeline/model/silentAutoReview";
 import { groupSeatOf } from "./irgatGroupSeats";
 import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 import {
@@ -1338,7 +1339,12 @@ export function clearHabitRun(sessionId: string): void {
  * room. It stays off the sidebar, is never kept and never announces itself.
  */
 export function isHiddenRun(sessionId: string): boolean {
-  return runs.has(sessionId) || !!groupSeatOf(sessionId);
+  return (
+    runs.has(sessionId) ||
+    !!groupSeatOf(sessionId) ||
+    // A running Auto Review reviewer; it is archived when it finishes.
+    isSilentAutoReview(sessionId)
+  );
 }
 
 /** The Irgat a hidden run works for. */
