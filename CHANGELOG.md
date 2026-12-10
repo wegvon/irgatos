@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Split the session controller: pure session helpers, session persistence, side-question (btw) actions and approval answering now live in `src/app/controllers/session/`, cutting `sessionController.ts` by about 1,200 lines with no behavior change.
+
 ## [2.0.0] - 2026-12-10
 
 ### Added
