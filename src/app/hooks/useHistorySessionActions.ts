@@ -15,6 +15,7 @@ import {
   irgatForSession,
   unarchiveIrgatChildSession,
 } from "../../features/irgats/model/irgat";
+import { rememberIrgatStoredTitle } from "../../features/irgats/model/irgatStoredTitles";
 import { rememberLoadedSession } from "../../features/sessions/data/sessionCache";
 import {
   mergeProjectHistorySummary,
@@ -119,6 +120,9 @@ export function useHistorySessionActions(options: Options) {
             persistFingerprint(updated),
           );
         }
+      }
+      if (irgatForSession(sessionId)) {
+        rememberIrgatStoredTitle(sessionId, trimmed, Date.now());
       }
       void refreshHistory(sidebarCwd);
     },

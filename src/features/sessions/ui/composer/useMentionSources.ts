@@ -53,9 +53,11 @@ export function useMentionSources({
   useEffect(() => {
     if (!mentionOpen || !notesEnabled) return;
     let cancelled = false;
-    void loadNotes().then((next) => {
-      if (!cancelled) setNotes(next);
-    });
+    void loadNotes()
+      .then((next) => {
+        if (!cancelled) setNotes(next);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };

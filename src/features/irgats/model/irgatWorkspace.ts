@@ -18,8 +18,11 @@ import {
   updateIrgat,
   type Irgat,
 } from "./irgat";
+import { removeSessionMailAccess } from "../../mail/model/mail";
 import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
+import { removeIrgatSessionScope } from "./irgatScope";
+import { forgetIrgatStoredSession } from "./irgatStoredTitles";
 import { setSessionArchived } from "../../sessions/data/sessionStore";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
@@ -232,6 +235,9 @@ export function syncIrgatChildRemoval(
   updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
+  forgetIrgatStoredSession(sessionId);
+  void removeIrgatSessionScope(sessionId).catch(() => undefined);
+  void removeSessionMailAccess(sessionId).catch(() => undefined);
 }
 
 /**
@@ -274,6 +280,9 @@ export async function resetIrgatSession(
   await host.remove(stopped);
   forgetAgentContext(current.id);
   forgetIrgatRotation(current.id);
+  forgetIrgatStoredSession(current.id);
+  void removeIrgatSessionScope(current.id).catch(() => undefined);
+  void removeSessionMailAccess(current.id).catch(() => undefined);
   if (irgatId)
     updateIrgat(irgatId, (irgat) =>
       irgat.sessionId === current.id
