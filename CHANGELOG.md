@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-10
+
 ### Fixed
 
-- Irgat chats not opened yet on the Mac now show their real titles on the phone, keep their names when a new "Chat N" is numbered (no more duplicate "Chat 2" after a fork, an account switch or a new chat from the phone), and stay visible to the Irgat's other chats and to `irgats.list` after a restart.
+- **Archived Irgat child chats return to the rail when they need you.** Task wake-up reports and escalations, relayed tool approvals, spawned-session completion batches, and project-access or new-Irgat proposal cards that land in an archived child chat now bring it back onto the rail so no reply or approval sits unseen.
+- **Spawned worker chats follow live mailbox and project limits at any depth.** Nested `app-app-…` worker chains resolve to their nearest matching parent chat (longest ID wins at each hop) in both the window and Rust, tightening an Irgat's mailbox access immediately restricts every chat it started, and each turn refreshes the spawning Irgat's current scope and mail policy.
+- **Project specialists can use their own workspace folder.** An Irgat assigned to specific projects is no longer flagged as out of scope when reading or writing inside its own `<app data>/irgats/<id>/workspace` folder during chats, auto-approve checks, or habit and task runs.
+- **Unloaded Irgat child chats keep their real titles everywhere.** Chats not opened yet on the Mac now show their saved titles on the phone, skip taken names when numbering a new "Chat N" (across forks, provider-account switches, and phone launches), refresh when renamed, and remain visible to sibling threads and `irgats.list` after a restart.
+- **Topic notes refresh across sibling chats, and busy-fallback `From …` threads tidy themselves up.** Creating, renaming, or removing a `memory/<topic>.md` note now refreshes the memory block in sibling child chats on their next turn even when `MEMORY.md` itself did not change, and one-off `From <Irgat>` child threads created automatically while an Irgat's main chat was busy archive themselves once their turn finishes quietly without user interaction.
+- **Group-room delegations report to the Irgat's main chat, and reset or deleted chats clean up their grants.** Work delegated from a group room (`sessions.start`, `sessions.send`, `irgats.send`) now targets only the Irgat's persistent main chat rather than a child chat or the temporary group seat, resetting or deleting an Irgat chat releases its stored scope, mail-access, and title entries, and deleting an Irgat fails its remaining session grants closed.
 
 ## [2.10.0] - 2026-12-10
 
