@@ -556,14 +556,36 @@ export function updateIrgat(
 /** Forgets the Irgat and its background. Its folder of files stays on disk. */
 export function removeIrgat(id: string): void {
   const target = findIrgat(id);
-  // Its chats lose the scope and mailboxes Rust held for them.
-  for (const sessionId of target ? irgatSessionIds(target) : []) {
+  const sessionIds = target ? irgatSessionIds(target) : [];
+  // Its chats, and the ones they started, fail closed in Rust: no project,
+  // tool or mailbox. Deleting their entries would let them run as plain
+  // chats with every mailbox.
+  if (sessionIds.length) {
     void Promise.resolve()
-      .then(() => invoke("irgat_scope_remove_session", { sessionId }))
+      .then(() =>
+        invoke("mail_sync_access", {
+          entries: Object.fromEntries(
+            sessionIds.map((sessionId) => [sessionId, { mode: "none", accounts: [] }]),
+          ),
+        }),
+      )
       .catch(() => {});
-    void Promise.resolve()
-      .then(() => invoke("mail_remove_session_access", { sessionId }))
-      .catch(() => {});
+    for (const sessionId of sessionIds)
+      void Promise.resolve()
+        .then(() =>
+          invoke("irgat_scope_set_session", {
+            sessionId,
+            scope: {
+              irgatId: id,
+              isChief: false,
+              projects: [],
+              allowTools: false,
+              allowFeed: false,
+              updatedAtMs: 0,
+            },
+          }),
+        )
+        .catch(() => {});
   }
   removeIrgatBackground(id);
   // Its MemoryBear end user leaves the backend's cache; memories stay on the server.

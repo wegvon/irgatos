@@ -47,10 +47,12 @@ pub(super) fn access_of(
     let access = load_access(dir)?;
     let id = session_id.trim();
     let id = id.split_once('#').map_or(id, |(session, _)| session);
-    // A started chat never gets more than its parent: the parent's current
-    // policy beats the snapshot taken when the chat started.
-    let own = ancestor_access(&access, id)
-        .or_else(|| access.get(id))
+    // Its own entry, else its nearest parent's, as `irgat_scope` resolves.
+    // `record_access` hands a parent's new policy down to the chats it
+    // started, so an own entry is never staler than its parent's.
+    let own = access
+        .get(id)
+        .or_else(|| parent_key(&access, id).and_then(|parent| access.get(parent)))
         .cloned();
     let policy = own.unwrap_or_else(|| {
         if irgat_session {
@@ -62,32 +64,9 @@ pub(super) fn access_of(
     Ok(MailAccessPolicy { at: 0, ..policy })
 }
 
-/// The policy of the root-most chat that started `id` (`app-<parent>-<req>`,
-/// nested up to 8 deep), the longest matching parent at each hop.
-fn ancestor_access<'a>(
-    access: &'a HashMap<String, MailAccessPolicy>,
-    id: &str,
-) -> Option<&'a MailAccessPolicy> {
-    let mut found = None;
-    let mut cursor = id;
-    for _ in 0..8 {
-        let Some(rest) = cursor.strip_prefix("app-") else {
-            break;
-        };
-        if let Some((_, policy)) = access
-            .iter()
-            .filter(|(parent, _)| {
-                rest.len() > parent.len()
-                    && rest.starts_with(parent.as_str())
-                    && rest[parent.len()..].starts_with('-')
-            })
-            .max_by_key(|(parent, _)| parent.len())
-        {
-            found = Some(policy);
-        }
-        cursor = rest;
-    }
-    found
+/// The entry of the chat that started `id`, as `irgat_scope` resolves it.
+fn parent_key<'a>(access: &'a HashMap<String, MailAccessPolicy>, id: &str) -> Option<&'a str> {
+    crate::irgat_scope::started_by(id, || access.keys().map(String::as_str))
 }
 
 /// The policy a `mail.*` action runs under, refused outright when the Irgat
@@ -113,6 +92,7 @@ pub(super) fn record_access(
     let _guard = ACCESS.lock().map_err(|error| error.to_string())?;
     let mut access = load_access(dir)?;
     let now = now_millis();
+    let mut changed = HashSet::new();
     for (session_id, policy) in entries {
         let session_id = session_id.trim();
         if session_id.is_empty() || session_id.len() > 512 {
@@ -123,6 +103,27 @@ pub(super) fn record_access(
             ..policy.normalized()
         };
         access.insert(session_id.to_string(), policy);
+        changed.insert(session_id.to_string());
+    }
+    // The chats those started (`app-<parent>-<req>`, any depth) take the new
+    // policy too, parents first, so tightening reaches them at once. A chat
+    // recorded in this same call keeps its own.
+    let explicit = changed.clone();
+    let mut started: Vec<String> = access
+        .keys()
+        .filter(|id| id.starts_with("app-") && !explicit.contains(*id))
+        .cloned()
+        .collect();
+    started.sort_by_key(|id| id.len());
+    for id in started {
+        let Some(parent) = parent_key(&access, &id).map(str::to_string) else {
+            continue;
+        };
+        if changed.contains(&parent) {
+            let policy = access[&parent].clone();
+            access.insert(id.clone(), policy);
+            changed.insert(id);
+        }
     }
     // Past the cap the entries recorded longest ago go (the roster is
     // re-recorded on every sync, so a live Irgat's never does), oldest id

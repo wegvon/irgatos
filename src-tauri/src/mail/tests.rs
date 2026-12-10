@@ -893,13 +893,45 @@ fn tightening_a_parent_restricts_its_started_chats_at_once() {
     record_session_access(dir.path(), "irgat-1", policy("selected", &["a@b"])).unwrap();
     let nested = access_of(dir.path(), "app-app-irgat-1-req1-req2", false).unwrap();
     assert_eq!(nested.mode(), "selected");
-    // With no parent on file, the started chat keeps its own entry.
+    // With no parent on file, the started chat keeps the last one handed down.
     remove_session_access(dir.path(), "irgat-1").unwrap();
     assert_eq!(
         access_of(dir.path(), "app-irgat-1-req1", false)
             .unwrap()
             .mode(),
-        "all"
+        "selected"
+    );
+}
+
+#[test]
+fn a_nested_chat_follows_its_nearest_parent_like_the_scope_store() {
+    let dir = tempfile::tempdir().unwrap();
+    record_access(
+        dir.path(),
+        [
+            ("p".to_string(), policy("none", &[])),
+            ("app-p-r1".to_string(), policy("selected", &["a@b"])),
+        ],
+    )
+    .unwrap();
+    // Recorded in the same call, the middle chat keeps its own policy and
+    // the chat it started follows it, not the root.
+    assert_eq!(
+        access_of(dir.path(), "app-p-r1", false).unwrap().mode(),
+        "selected"
+    );
+    assert_eq!(
+        access_of(dir.path(), "app-app-p-r1-r2", false)
+            .unwrap()
+            .mode(),
+        "selected"
+    );
+    // Its middle generation never recorded: the root's.
+    assert_eq!(
+        access_of(dir.path(), "app-app-p-r9-r2", false)
+            .unwrap()
+            .mode(),
+        "none"
     );
 }
 

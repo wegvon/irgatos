@@ -17,6 +17,8 @@ export type IrgatScope = {
   allowTools: boolean;
   /** feed.*; the Feed's collector is allowed by Rust on its own. */
   allowFeed: boolean;
+  /** Its own workspace folder, once known: inside its scope too. */
+  ownWorkspace?: string;
 };
 
 /**
@@ -28,12 +30,14 @@ export function irgatScopeOf(
   chiefId: string | undefined,
 ): IrgatScope {
   const isChief = !!chiefId && irgat.id === chiefId;
+  const ownWorkspace = cachedIrgatWorkspaceDir(irgat.id);
   return {
     irgatId: irgat.id,
     isChief,
     projects: [...irgat.projects],
     allowTools: isChief || irgatToolsAllowed(irgat),
     allowFeed: isChief || irgat.allowFeed === true,
+    ...(ownWorkspace ? { ownWorkspace } : {}),
   };
 }
 
@@ -67,13 +71,20 @@ export function clearCachedIrgatWorkspaceDirsForTest(): void {
   workspaceDirs.clear();
 }
 
+const comparable = (path: string | undefined) =>
+  path?.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+
 /**
  * `cwd` when it is this Irgat's own workspace folder, never a fallback such
- * as the home folder.
+ * as the home folder: the folder Rust named once known, else a path shaped
+ * like one.
  */
 export function irgatWorkspacePath(irgatId: string, cwd: string | undefined): string | undefined {
-  const path = cwd?.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return path?.endsWith(`/irgats/${irgatId}/workspace`) ? cwd?.trim() : undefined;
+  const path = comparable(cwd);
+  if (!path) return undefined;
+  const known = comparable(cachedIrgatWorkspaceDir(irgatId));
+  const own = known ? path === known : path.endsWith(`/irgats/${irgatId}/workspace`);
+  return own ? cwd?.trim() : undefined;
 }
 
 /**
@@ -91,12 +102,16 @@ export async function syncIrgatScopes(
   if (!inTauri()) return;
   const live = new Set(irgats.map((irgat) => irgat.id));
   for (const id of workspaceDirs.keys()) if (!live.has(id)) workspaceDirs.delete(id);
-  for (const irgat of irgats) {
-    if (workspaceDirs.has(irgat.id)) continue;
-    void invoke<string>("irgat_workspace_dir", { irgatId: irgat.id })
-      .then((dir) => rememberIrgatWorkspaceDir(irgat.id, dir))
-      .catch(() => undefined);
-  }
+  // Known before the entries go out, so Rust scopes each workspace too.
+  await Promise.all(
+    irgats
+      .filter((irgat) => !workspaceDirs.has(irgat.id))
+      .map((irgat) =>
+        invoke<string>("irgat_workspace_dir", { irgatId: irgat.id })
+          .then((dir) => rememberIrgatWorkspaceDir(irgat.id, dir))
+          .catch(() => undefined),
+      ),
+  );
   const entries = irgats.map((irgat) => ({
     ...irgatScopeOf(irgat, chiefId),
     sessionIds: irgatSessionIds(irgat),

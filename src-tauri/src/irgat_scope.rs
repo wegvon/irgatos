@@ -40,6 +40,8 @@ pub struct SessionIrgatScope {
     pub allow_tools: bool,
     /// Whether this Irgat may call feed.* actions (chief or configured feed collector).
     pub allow_feed: bool,
+    /// Its own `<app data>/irgats/<id>/workspace`, normalized; empty if unknown.
+    pub own_workspace: String,
     pub updated_at_ms: u64,
 }
 
@@ -51,6 +53,7 @@ pub struct IrgatScopePolicy {
     pub projects: Vec<String>,
     pub allow_tools: bool,
     pub allow_feed: bool,
+    pub own_workspace: String,
     /// The chats it owns as of the last sync. Resolved from here too, so a
     /// session entry that was evicted or never written still fails closed.
     pub session_ids: Vec<String>,
@@ -65,6 +68,7 @@ pub struct IrgatScopeEntry {
     pub projects: Vec<String>,
     pub allow_tools: bool,
     pub allow_feed: bool,
+    pub own_workspace: String,
     pub session_ids: Vec<String>,
 }
 
@@ -79,13 +83,15 @@ struct Store {
 static STATE: Mutex<Option<(PathBuf, Store)>> = Mutex::new(None);
 
 impl SessionIrgatScope {
-    /// Whether `path` is one of its projects or inside one.
+    /// Whether `path` is one of its projects or inside one, or inside its
+    /// own workspace folder.
     pub fn allows_path(&self, path: &str) -> bool {
         let Some(path) = normalize_project(path) else {
             return false;
         };
         self.projects
             .iter()
+            .chain((!self.own_workspace.is_empty()).then_some(&self.own_workspace))
             .any(|project| path_within(&path, project))
     }
 
@@ -103,12 +109,16 @@ impl SessionIrgatScope {
         self.projects = policy.projects.clone();
         self.allow_tools = policy.allow_tools;
         self.allow_feed = policy.allow_feed;
+        if !policy.own_workspace.is_empty() {
+            self.own_workspace = policy.own_workspace.clone();
+        }
         self
     }
 
     fn normalized(mut self) -> Self {
         self.irgat_id = self.irgat_id.trim().chars().take(MAX_ID_CHARS).collect();
         self.projects = normalize_projects(&self.projects);
+        self.own_workspace = normalize_project(&self.own_workspace).unwrap_or_default();
         self
     }
 }
@@ -116,6 +126,7 @@ impl SessionIrgatScope {
 impl IrgatScopePolicy {
     fn normalized(mut self) -> Self {
         self.projects = normalize_projects(&self.projects);
+        self.own_workspace = normalize_project(&self.own_workspace).unwrap_or_default();
         self
     }
 }
@@ -181,6 +192,33 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// The chat that started `id` (`app-<parent>-<request>`, nested up to 8 deep
+/// as `app-app-...`): the nearest generation that has a match, and there the
+/// longest parent, so a parent id that contains dashes is never cut short and
+/// an evicted middle generation still reaches the chat above it. Mail access
+/// and the page (`irgatThatStarted`) resolve the same way.
+pub(crate) fn started_by<'a, I: Iterator<Item = &'a str>>(
+    id: &str,
+    parents: impl Fn() -> I,
+) -> Option<&'a str> {
+    let mut cursor = id;
+    for _ in 0..8 {
+        let rest = cursor.strip_prefix("app-")?;
+        let parent = parents()
+            .filter(|parent| {
+                rest.len() > parent.len()
+                    && rest.starts_with(parent)
+                    && rest[parent.len()..].starts_with('-')
+            })
+            .max_by_key(|parent| parent.len());
+        if parent.is_some() {
+            return parent;
+        }
+        cursor = rest;
+    }
+    None
+}
+
 /// The thread a provider child (`<session>#<n>`) belongs to.
 fn owning_session(session_id: &str) -> &str {
     session_id
@@ -199,36 +237,17 @@ impl Store {
         if let Some(scope) = self.owned_by_roster(id) {
             return Some(scope);
         }
-        // `app-<parent>-<request>`, nested up to 8 deep (`app-app-...`): at
-        // each hop the longest parent that matches, so a parent id that
-        // contains dashes is never cut short, and an evicted middle
-        // generation still reaches the chat at the root.
-        let mut cursor = id;
-        for _ in 0..8 {
-            let Some(rest) = cursor.strip_prefix("app-") else {
-                break;
-            };
-            let parents = self.sessions.keys().chain(
+        let parent = started_by(id, || {
+            self.sessions.keys().map(String::as_str).chain(
                 self.irgats
                     .values()
-                    .flat_map(|policy| policy.session_ids.iter()),
-            );
-            let parent = parents
-                .filter(|parent| {
-                    rest.len() > parent.len()
-                        && rest.starts_with(parent.as_str())
-                        && rest[parent.len()..].starts_with('-')
-                })
-                .max_by_key(|parent| parent.len());
-            if let Some(parent) = parent {
-                return match self.sessions.get(parent.as_str()) {
-                    Some(scope) => Some(self.current(scope.clone())),
-                    None => self.owned_by_roster(parent),
-                };
-            }
-            cursor = rest;
+                    .flat_map(|policy| policy.session_ids.iter().map(String::as_str)),
+            )
+        })?;
+        match self.sessions.get(parent) {
+            Some(scope) => Some(self.current(scope.clone())),
+            None => self.owned_by_roster(parent),
         }
-        None
     }
 
     /// A stored scope with its Irgat's current policy on top.
@@ -293,6 +312,7 @@ impl Store {
                 projects: entry.projects,
                 allow_tools: entry.allow_tools,
                 allow_feed: entry.allow_feed,
+                own_workspace: entry.own_workspace,
                 session_ids: session_ids.clone(),
             }
             .normalized();
@@ -603,6 +623,19 @@ mod tests {
         // A chat the roster owns stays scoped through its Irgat.
         assert!(store.remove_session("s1"));
         assert!(store.resolve("s1").is_some());
+    }
+
+    #[test]
+    fn an_irgats_own_workspace_is_inside_its_scope() {
+        let mut store = Store::default();
+        let mut a = entry("a", &["/code/a"], &["s1"]);
+        a.own_workspace = "/data/irgats/a/workspace/".into();
+        store.sync(vec![a], 1);
+        let scope = store.resolve("app-s1-r1").unwrap();
+        assert!(scope.allows_path("/data/irgats/a/workspace/notes.md"));
+        assert!(scope.allows_path("/code/a/src"));
+        assert!(!scope.allows_path("/data/irgats/b/workspace"));
+        assert!(!SessionIrgatScope::default().allows_path("/data/irgats/a/workspace"));
     }
 
     #[test]

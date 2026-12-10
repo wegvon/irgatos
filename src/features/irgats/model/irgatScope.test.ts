@@ -1,4 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 import type { Block } from "../../sessions/model/session";
 import { habitStepDecision, readOnlyStepDecision } from "./irgatHabits";
 import { ruleDecision } from "./irgatRules";
@@ -9,8 +12,10 @@ import {
   irgatWorkspacePath,
   outsideAssignedProjects,
   rememberIrgatWorkspaceDir,
+  syncIrgatScopes,
   withinProjects,
 } from "./irgatScope";
+import type { Irgat } from "./irgat";
 
 const step = (kind: string, paths: string[]): Block => ({
   id: "b",
@@ -128,4 +133,35 @@ it("takes only the Irgat's own workspace folder as its workspace", () => {
   expect(irgatWorkspacePath("a", "/Users/me")).toBeUndefined();
   expect(irgatWorkspacePath("a", "/data/irgats/b/workspace")).toBeUndefined();
   expect(irgatWorkspacePath("a", undefined)).toBeUndefined();
+});
+
+it("compares against the workspace folder Rust named once it is known", () => {
+  clearCachedIrgatWorkspaceDirsForTest();
+  rememberIrgatWorkspaceDir("a", "/data/irgats/a/workspace");
+  expect(irgatWorkspacePath("a", "/data/irgats/a/workspace/")).toBeTruthy();
+  expect(irgatWorkspacePath("a", "/tmp/irgats/a/workspace")).toBeUndefined();
+  clearCachedIrgatWorkspaceDirsForTest();
+});
+
+it("syncing fills the workspace cache, sends it to Rust and prunes removed Irgats", async () => {
+  clearCachedIrgatWorkspaceDirsForTest();
+  rememberIrgatWorkspaceDir("gone", "/data/irgats/gone/workspace");
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  invoke.mockReset();
+  invoke.mockImplementation(async (command: string, args: { irgatId?: string }) =>
+    command === "irgat_workspace_dir" ? `/data/irgats/${args.irgatId}/workspace` : undefined,
+  );
+  const irgat = { id: "a", sessionId: "s1", projects: ["/code/a"] } as unknown as Irgat;
+  await syncIrgatScopes([irgat], undefined, []);
+  expect(cachedIrgatWorkspaceDir("a")).toBe("/data/irgats/a/workspace");
+  expect(cachedIrgatWorkspaceDir("gone")).toBeUndefined();
+  expect(invoke).toHaveBeenCalledWith("irgat_scope_sync", {
+    entries: [expect.objectContaining({ irgatId: "a", ownWorkspace: "/data/irgats/a/workspace" })],
+  });
+  // Known now: not asked again.
+  invoke.mockClear();
+  await syncIrgatScopes([irgat], undefined, []);
+  expect(invoke).not.toHaveBeenCalledWith("irgat_workspace_dir", expect.anything());
+  vi.unstubAllGlobals();
+  clearCachedIrgatWorkspaceDirsForTest();
 });
