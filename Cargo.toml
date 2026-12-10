@@ -4,7 +4,7 @@ members = ["src-tauri", "vendor/codync/phone-link"]
 exclude = ["vendor/portable-pty"]
 
 [workspace.package]
-version = "2.6.0"
+version = "2.7.0"
 edition = "2021"
 license = "MIT"
 

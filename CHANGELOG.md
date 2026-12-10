@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-10
+
 ### Changed
 
 - Split the worktree lifecycle backend (`worktree_lifecycle.rs`) into focused submodules (config, trust, ports, setup, worker, tests) with no behavior change.
