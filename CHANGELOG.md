@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Internal: Composer slice 1. About 1,000 lines moved out of `Composer.tsx` (3,254 → 2,249 lines) into `src/features/sessions/ui/composer/`: the `+` menu and mode pills, the project/branch top bar, the highlight overlay, the send button, the paste handler, the `/` command list, and hooks for MCP tags, mention sources, the runner, inserted session text, the new-chat worktree and autofocus. No change in behavior.
+
 ## [2.9.0] - 2026-12-10
 
 ### Changed
