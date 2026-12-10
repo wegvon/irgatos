@@ -11,7 +11,7 @@ import {
   sessionWorkCwd,
   type Session,
 } from "../../sessions/model/session";
-import { knownNotificationProject } from "./notificationProjects";
+import { shortBranch } from "./plainText";
 
 /**
  * Where a decision comes from, named the way Fleet names it: the project
@@ -29,12 +29,11 @@ export function decisionPlace(session: Session): DecisionPlace {
   const irgat = irgatForSession(session.id);
   if (irgat) return { project: irgatLook(irgat).name, task };
   if (isFreeChatCwd(session.cwd)) return { project: "Chat", task };
-  const fallback =
-    knownNotificationProject(session.cwd)?.name ?? projectName(session.cwd);
+  // The folder name, never an Inbox "owner/repo" (often an upstream fork's).
   const project = resolveTabGroupLabel(
     projectKey(session.cwd),
     loadTabGroupLabels(),
-    fallback,
+    projectName(session.cwd),
   );
   const workCwd = sessionWorkCwd(session);
   const workspace =
@@ -44,14 +43,14 @@ export function decisionPlace(session: Session): DecisionPlace {
   return { project, task, ...(workspace ? { workspace } : {}) };
 }
 
-/** "irgatos (feature-x) › Fix login", for one-line surfaces such as banners. */
+/** "irgatos (login) › Fix login", for one-line surfaces such as banners. */
 export function decisionPlaceLine(
   place: DecisionPlace,
   withWorkspace = !!place.workspace,
 ): string {
   const project =
     withWorkspace && place.workspace
-      ? `${place.project} (${place.workspace})`
+      ? `${place.project} (${shortBranch(place.workspace)})`
       : place.project;
   return `${project} › ${place.task}`;
 }

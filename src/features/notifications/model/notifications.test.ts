@@ -110,6 +110,22 @@ describe("sessionNotificationProject", () => {
   it("keeps project sessions on their project", () => {
     expect(sessionNotificationProject(chat())?.id).toBe("local:/tmp/a");
   });
+
+  it("names the folder, not an Inbox owner/repo, in a banner title", () => {
+    localStorage.setItem(
+      "irgat.notificationProjects.v2",
+      JSON.stringify([
+        {
+          id: "local:/tmp/a",
+          name: "hardbeat920/monocode",
+          detail: "/tmp/a",
+          kind: "repository",
+          paths: ["/tmp/a"],
+        },
+      ]),
+    );
+    expect(notificationText(chat(), "finished").title).toBe("a");
+  });
 });
 
 describe("shouldNotify", () => {
@@ -212,7 +228,7 @@ describe("notificationText", () => {
       blocks: [{ id: "a1", role: "assistant", text: "x".repeat(400) }],
     });
     const body = notificationText(session, "finished").body;
-    expect(body.length).toBe(240);
+    expect(body.length).toBe(200);
     expect(body.endsWith("…")).toBe(true);
   });
 
@@ -245,7 +261,35 @@ describe("notificationText", () => {
     });
     expect(
       notificationText(session, { kind: "approval", requestId: 1 }).title,
-    ).toBe("a (fix/login) › Fix the sidebar");
+    ).toBe("a (login) › Fix the sidebar");
+  });
+
+  it("keeps a finished turn's title to the project and its body to plain words", () => {
+    const session = chat({
+      worktreeCwd: "/tmp/a-worktrees/scope",
+      branch: "irgat/irgat-isolation-scope-faz2",
+      blocks: [
+        {
+          id: "a1",
+          role: "assistant",
+          text: "<criteria_check>\n- [met] x\n</criteria_check>\n\n## Summary\n\nCommitted `b30cc884` on **`irgat/scope`**, see [PR](https://x.y/2).",
+        },
+      ],
+    });
+    expect(notificationText(session, "finished")).toEqual({
+      title: "a",
+      subtitle: "Fix the sidebar",
+      body: "Summary",
+    });
+  });
+
+  it("says the turn finished when the reply is only code", () => {
+    const session = chat({
+      blocks: [{ id: "a1", role: "assistant", text: "```\nnpm test\n```" }],
+    });
+    expect(notificationText(session, "finished").body).toBe(
+      "Finished — open to view details",
+    );
   });
 
   it("marks a timed question optional and gives its deadline", () => {

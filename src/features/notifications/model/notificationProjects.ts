@@ -90,6 +90,13 @@ export function loadNotificationProjects(): NotificationProject[] {
         ["repository", "local", "linear", "jira"].includes(value.kind) &&
         Array.isArray(value.paths) &&
         value.paths.every((path: unknown) => typeof path === "string"),
+    ).map((project) =>
+      // Heal entries saved when Inbox named local folders "owner/repo".
+      project.id.startsWith("local:") &&
+      project.name.includes("/") &&
+      project.paths[0]
+        ? { ...project, name: projectName(project.paths[0]) }
+        : project,
     );
     return catalog;
   } catch {
@@ -181,7 +188,8 @@ export function inboxNotificationProject(
   if (item.projectPath && looksLikeProject(item.projectPath)) {
     return {
       ...localNotificationProject(item.projectPath),
-      name: item.repo || projectName(item.projectPath),
+      // The repo can be an upstream fork's; the folder is what the user knows.
+      detail: item.repo || item.projectPath,
       kind: "repository",
     };
   }

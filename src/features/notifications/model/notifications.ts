@@ -30,6 +30,7 @@ import {
   decisionUrgency,
   urgencyLine,
 } from "./decisionNotice";
+import { clipWords, plainParagraph } from "./plainText";
 
 const KEY = "irgat.notifications";
 
@@ -209,7 +210,7 @@ export type NotificationText = {
   body: string;
 };
 
-const BODY_MAX = 240;
+const BODY_MAX = 200;
 
 export function notificationText(
   session: Session,
@@ -225,11 +226,13 @@ export function notificationText(
         session.pendingQuestion?.requestId === event.requestId
           ? session.pendingQuestion
           : undefined;
-      const prompt = question?.title || question?.questions[0]?.prompt;
+      const prompt = clip(
+        question?.title || question?.questions[0]?.prompt || "",
+      );
       return {
         title,
         subtitle: urgencyLine(decisionUrgency("question", question), now),
-        body: clip(prompt || `${harness} has a question for you`),
+        body: prompt || `${harness} has a question for you`,
       };
     }
     const pending = session.blocks.find(
@@ -237,7 +240,7 @@ export function notificationText(
         block.approval?.requestId === event.requestId &&
         !block.approval.decided,
     );
-    const what = pending?.tool?.title || pending?.text;
+    const what = clip(pending?.tool?.title || pending?.text || "");
     return {
       title,
       subtitle: urgencyLine(decisionUrgency("approval"), now),
@@ -248,24 +251,18 @@ export function notificationText(
     .reverse()
     .find((block) => block.role === "assistant" && block.text.trim());
   return {
-    title: place.workspace
-      ? `${place.project} (${place.workspace})`
-      : place.project,
+    // The branch is noise here; the chat title below says what the work was.
+    title: place.project,
     subtitle: place.task,
-    body: clip((reply && irgatReplyText(reply.text)) || `${harness} finished`),
+    body: reply
+      ? clip(irgatReplyText(reply.text)) || "Finished — open to view details"
+      : `${harness} finished`,
   };
 }
 
-/** First paragraph, whitespace collapsed; macOS wraps and truncates the rest. */
+/** First readable paragraph as plain text; macOS wraps and truncates the rest. */
 function clip(text: string): string {
-  const paragraph =
-    text
-      .split(/\n\s*\n/)
-      .map((part) => part.replace(/\s+/g, " ").trim())
-      .find((part) => part.length > 0) ?? "";
-  return paragraph.length > BODY_MAX
-    ? `${paragraph.slice(0, BODY_MAX - 1)}…`
-    : paragraph;
+  return clipWords(plainParagraph(text), BODY_MAX);
 }
 
 /**

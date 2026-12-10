@@ -68,7 +68,7 @@ async function pollUpdated(...indices: number[]) {
 function projectRow(name: string) {
   return container
     .querySelector(
-      `button[aria-label="Notification categories for acme/${name}"]`,
+      `button[aria-label="Notification categories for ${name}"]`,
     )!
     .closest("fieldset")!;
 }
@@ -129,11 +129,11 @@ it("honors category choices before and after a project mute while another projec
     url: "https://github.com/acme/one/issues/2",
   });
   await mount();
-  click(projectRow("one"), "Notification categories for acme/one");
+  click(projectRow("one"), "Notification categories for one");
   act(() =>
     projectRow("one")
       .querySelector<HTMLInputElement>(
-        '[aria-label="Issues and Linear tasks for acme/one"]',
+        '[aria-label="Issues and Linear tasks for one"]',
       )!
       .click(),
   );
