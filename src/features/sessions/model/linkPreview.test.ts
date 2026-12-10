@@ -85,6 +85,13 @@ describe("parseUserMessageLink", () => {
     expect(result?.link.url).toBe("https://example.com/docs");
   });
 
+  it("still finds a URL at the start of a long message", () => {
+    expect(
+      parseUserMessageLink(`https://example.com ${"x".repeat(10_000)}`)?.link
+        .host,
+    ).toBe("example.com");
+  });
+
   it("returns null when there is no valid web URL", () => {
     expect(parseUserMessageLink("Nothing to preview here")).toBeNull();
   });

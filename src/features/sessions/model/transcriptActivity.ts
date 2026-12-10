@@ -197,8 +197,14 @@ export function isAsideProse(block: Block): boolean {
 }
 
 /** First paragraph of a folded prose block, stripped to one plain line. */
+/**
+ * How much of a block the one-line summary reads. Only the first paragraph is
+ * shown, truncated, so scanning a 20 KB thought on every render is wasted.
+ */
+const PROSE_SUMMARY_SCAN_CHARS = 4_000;
+
 export function proseSummary(text: string): string {
-  const body = text.replace(/```[\s\S]*?(?:```|$)/g, " ");
+  const body = text.slice(0, PROSE_SUMMARY_SCAN_CHARS).replace(/```[\s\S]*?(?:```|$)/g, " ");
   const paragraph =
     body
       .split(/\n\s*\n/)

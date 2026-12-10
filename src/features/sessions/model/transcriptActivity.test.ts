@@ -1955,6 +1955,12 @@ describe("proseSummary", () => {
       proseSummary("```ts\nconst a = 1;\n```\n\n- Ran [checks](x.md)"),
     ).toBe("Ran checks");
   });
+
+  it("reads only the head of a huge block", () => {
+    const summary = proseSummary(`Checking the diff.\n\n${"word ".repeat(20_000)}`);
+    expect(summary).toBe("Checking the diff.");
+    expect(proseSummary("a".repeat(50_000)).length).toBeLessThanOrEqual(4_000);
+  });
 });
 
 describe("subagent model labels", () => {

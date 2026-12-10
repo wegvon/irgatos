@@ -106,6 +106,27 @@ it("regroups only the changing live turn, including after a tab revisit", async 
   expect(activity.groupTurnItems).not.toHaveBeenCalled();
 });
 
+it("keeps a huge prompt that mentions a URL as clamped text, not a link chip", () => {
+  const diff = `See https://semver.org/spec/v2.0.0\n${"+ line\n".repeat(5_000)}`;
+  const blocks: Block[] = [{ id: "u", role: "user", text: diff }];
+  act(() => root.render(createElement(AgentTranscript, { blocks })));
+  expect(host.querySelector("[data-user-link-preview]")).toBeNull();
+  expect(host.querySelector(".user-message-with-link")).toBeNull();
+  expect(
+    host.querySelector(".user-message-bubble pre")?.className,
+  ).toContain("line-clamp-4");
+});
+
+it("clamps a short message with a link until it is expanded", () => {
+  const blocks: Block[] = [
+    { id: "u", role: "user", text: "Look at https://example.com please" },
+  ];
+  act(() => root.render(createElement(AgentTranscript, { blocks })));
+  expect(
+    host.querySelector(".user-message-with-link")?.className,
+  ).toContain("line-clamp-4");
+});
+
 it("leaves offscreen messages unmeasured until the browser reveals their turn", () => {
   let skipped = true;
   vi.spyOn(Element.prototype, "checkVisibility").mockImplementation(

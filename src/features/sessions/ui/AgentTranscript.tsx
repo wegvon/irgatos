@@ -183,6 +183,8 @@ import {
 } from "../model/transcriptHighlights";
 
 const NEAR_BOTTOM_PX = 16;
+/** Longer user messages never become link chips; they stay clamped text. */
+const MAX_LINK_PREVIEW_MESSAGE_CHARS = 2_000;
 const WHEEL_HOLD_MS = 150;
 /*
  * Tool calls often land in a burst. Each arrival waits for the one before it
@@ -2606,7 +2608,12 @@ function UserMessageBlock({
     card && card.kind !== "handoff"
       ? ""
       : visibleUserPrompt(irgat ? operatorUserPrompt(block) : block.text);
-  const messageLink = text ? parseUserMessageLink(text) : null;
+  // A link chip belongs to a short message. A pasted diff or generated prompt
+  // that merely mentions a URL must stay plain, clamped text.
+  const messageLink =
+    text && text.length <= MAX_LINK_PREVIEW_MESSAGE_CHARS
+      ? parseUserMessageLink(text)
+      : null;
   const displayText = messageLink
     ? `${messageLink.beforeText}${messageLink.afterText}`
     : text;
@@ -2868,7 +2875,7 @@ function UserMessageBlock({
                   ref={(element) => {
                     textRef.current = element;
                   }}
-                  className="user-message-with-link min-w-0 whitespace-pre-wrap break-words font-sans text-sm"
+                  className={`user-message-with-link min-w-0 whitespace-pre-wrap break-words font-sans text-sm ${expanded ? "" : "line-clamp-4"}`}
                   data-selectable-agent-response={block.id}
                 >
                   {messageLink.beforeText}
@@ -3408,7 +3415,9 @@ function useLivePhaseScroll(
       wasEnabled.current = true;
     }
     pin();
-  }, [el, enabled, pin, steps]);
+    // A new step re-pins here; growth inside a streaming step is followed by
+    // the ResizeObserver below, so a token must not force a layout read.
+  }, [el, enabled, pin, steps.length]);
 
   useEffect(() => {
     if (!el || !enabled) return;
@@ -4311,7 +4320,9 @@ function ActivityPhaseIcon({
  * a paragraph. In a phase the rail draws the bullet, so the row drops its own
  * leading icon and leans on the rail instead.
  */
-function ActivityRow({
+// Memoized: in a long live group every token used to re-render each earlier
+// step, re-running its summary over thousands of characters of reasoning.
+const ActivityRow = memo(function ActivityRow({
   block,
   cwd,
   live = false,
@@ -4379,7 +4390,7 @@ function ActivityRow({
       onOpenDiff={onOpenDiff}
     />
   );
-}
+});
 
 /** A status row folded into the trail: one muted line, nothing to open. */
 function ActivityStatusRow({ block }: { block: Block }) {
