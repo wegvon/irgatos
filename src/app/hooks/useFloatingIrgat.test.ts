@@ -33,6 +33,10 @@ vi.mock("../../features/irgats/model/irgat", () => ({
   irgatState: (session: Session) => ({
     status: session.busy ? "working" : "idle",
   }),
+  irgatActiveSessionIds: (irgat: { sessionId?: string; childSessionIds?: string[] }) => [
+    ...(irgat.sessionId ? [irgat.sessionId] : []),
+    ...(irgat.childSessionIds ?? []),
+  ],
 }));
 
 let container: HTMLDivElement;

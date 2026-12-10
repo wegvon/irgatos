@@ -247,6 +247,20 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     expect(mock.sent.some((m) => m.method === "session/resume")).toBe(false);
   });
 
+  it("drops a forgotten thread's epochs and lifecycle chain", async () => {
+    mock.autoPrompt = true;
+    await provider.send(input);
+    await provider.cancel("thread");
+    expect(agy.__antigravityThreadTracked("thread")).toBe(true);
+    await provider.forget("thread");
+    await vi.waitFor(() =>
+      expect(agy.__antigravityThreadTracked("thread")).toBe(false),
+    );
+    mock.sent.length = 0;
+    await provider.send(input);
+    expect(mock.sent.some((m) => m.method === "session/new")).toBe(true);
+  });
+
   it("adds actionable authentication help and cleans up failed setup", async () => {
     mock.fail.add("session/new");
     await expect(provider.send(input)).rejects.toThrow(provider.auth);

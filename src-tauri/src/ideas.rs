@@ -1694,6 +1694,7 @@ pub(crate) fn agent_action(
     let store = app
         .try_state::<SessionStore>()
         .ok_or_else(|| "The ideas database is not open".to_string())?;
+    let scope = crate::irgat_scope::restricted_scope(app, session_id);
     if action == "ideas.search" {
         let input: AgentSearchInput = agent_input(&scrubbed, action)?;
         let limit = input.limit.unwrap_or(20).clamp(1, 100);
@@ -1704,6 +1705,9 @@ pub(crate) fn agent_action(
             .iter()
             .filter_map(|hit| {
                 let (board, list, card) = locate(&state, &hit.card_id)?;
+                if !idea_allowed(scope.as_ref(), card) {
+                    return None;
+                }
                 let mut row = card_row(board, list, card);
                 row["score"] = json!(hit.score);
                 row["semanticOnly"] = json!(hit.semantic_only);
@@ -1716,6 +1720,7 @@ pub(crate) fn agent_action(
         let mut conn = store.lock_conn()?;
         agent_dispatch(
             &mut conn,
+            scope.as_ref(),
             session_id,
             request_id,
             action,
@@ -1729,16 +1734,57 @@ pub(crate) fn agent_action(
     Ok(value)
 }
 
+/// Whether a scoped Irgat may see an idea: one with no project, one for its
+/// projects, or one assigned to it. Everyone else sees every idea.
+fn idea_allowed(scope: Option<&crate::irgat_scope::SessionIrgatScope>, card: &IdeaCard) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    card.assigned_irgat_id.as_deref() == Some(scope.irgat_id.as_str())
+        || project_allowed(Some(scope), card.project.as_deref())
+}
+
+fn project_allowed(
+    scope: Option<&crate::irgat_scope::SessionIrgatScope>,
+    project: Option<&str>,
+) -> bool {
+    match (scope, project.map(str::trim).filter(|p| !p.is_empty())) {
+        (Some(scope), Some(project)) => scope.allows_path(project),
+        _ => true,
+    }
+}
+
 /// Every action but search, on a connection: the answer and whether ideas
 /// changed.
 fn agent_dispatch(
     conn: &mut Connection,
+    scope: Option<&crate::irgat_scope::SessionIrgatScope>,
     session_id: &str,
     request_id: &str,
     action: &str,
     input: &Value,
     now: i64,
 ) -> Result<(Value, bool), String> {
+    if scope.is_some() {
+        let id = input
+            .get("id")
+            .or_else(|| input.get("cardId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let (Some(id), "ideas.read" | "ideas.update" | "ideas.move" | "ideas.archive") =
+            (id, action)
+        {
+            if !idea_allowed(scope, &get_card(conn, id)?) {
+                return Err(crate::irgat_scope::NO_PROJECT_ACCESS.into());
+            }
+        }
+        if matches!(action, "ideas.add" | "ideas.update")
+            && !project_allowed(scope, input.get("project").and_then(Value::as_str))
+        {
+            return Err(crate::irgat_scope::NO_PROJECT_ACCESS.into());
+        }
+    }
     match action {
         "ideas.boards" => {
             let _: AgentListInput = agent_input(&json!({}), action)?;
@@ -1748,7 +1794,7 @@ fn agent_dispatch(
         }
         "ideas.list" => {
             let input: AgentListInput = agent_input(input, action)?;
-            Ok((list_cards(&load_state(conn)?, &input)?, false))
+            Ok((list_cards(&load_state(conn)?, &input, scope)?, false))
         }
         "ideas.read" => {
             let input: AgentReadInput = agent_input(input, action)?;
@@ -2098,7 +2144,11 @@ fn read_value(conn: &mut Connection, id: &str) -> Result<Value, String> {
     Ok(row)
 }
 
-fn list_cards(state: &IdeasState, input: &AgentListInput) -> Result<Value, String> {
+fn list_cards(
+    state: &IdeasState,
+    input: &AgentListInput,
+    scope: Option<&crate::irgat_scope::SessionIrgatScope>,
+) -> Result<Value, String> {
     let boards: Vec<&IdeaBoard> = match input.board.as_deref() {
         Some(name) => vec![find_board(state, Some(name))?],
         None => state.boards.iter().collect(),
@@ -2120,7 +2170,7 @@ fn list_cards(state: &IdeasState, input: &AgentListInput) -> Result<Value, Strin
         };
         for list in lists {
             for card in &list.cards {
-                if card.archived != archived {
+                if card.archived != archived || !idea_allowed(scope, card) {
                     continue;
                 }
                 if let Some(label) = wanted(&input.label) {
@@ -2628,7 +2678,7 @@ mod tests {
     }
 
     fn agent(conn: &mut Connection, action: &str, input: Value) -> (Value, bool) {
-        agent_dispatch(conn, "sess-1", "req-1", action, &input, 10).unwrap()
+        agent_dispatch(conn, None, "sess-1", "req-1", action, &input, 10).unwrap()
     }
 
     #[test]
@@ -2683,7 +2733,16 @@ mod tests {
 
         let (moved, _) = agent(&mut conn, "ideas.move", json!({"id": id, "list": "Parked"}));
         assert_eq!(moved["list"]["title"], "Parked");
-        assert!(agent_dispatch(&mut conn, "s", "r", "ideas.move", &json!({"id": id}), 11).is_err());
+        assert!(agent_dispatch(
+            &mut conn,
+            None,
+            "s",
+            "r",
+            "ideas.move",
+            &json!({"id": id}),
+            11
+        )
+        .is_err());
 
         let (archived, _) = agent(&mut conn, "ideas.archive", json!({"id": id}));
         assert_eq!(archived["archived"], true);
@@ -2702,6 +2761,7 @@ mod tests {
         assert_eq!(read["sourceUrl"], "https://news.example/item");
         assert!(agent_dispatch(
             &mut conn,
+            None,
             "s",
             "r",
             "ideas.add",
@@ -2711,6 +2771,7 @@ mod tests {
         .is_err());
         assert!(agent_dispatch(
             &mut conn,
+            None,
             "s",
             "r",
             "ideas.add",
@@ -2718,5 +2779,70 @@ mod tests {
             12
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_scoped_irgat_sees_only_ideas_it_may_reach() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        let add = |conn: &mut Connection, request: &str, input: Value| {
+            agent_dispatch(conn, None, "user", request, "ideas.add", &input, 10)
+                .unwrap()
+                .0
+        };
+        let mine = add(
+            &mut conn,
+            "r1",
+            json!({"title": "Mine", "project": "/work/app"}),
+        );
+        let secret = add(
+            &mut conn,
+            "r2",
+            json!({"title": "Secret", "project": "/work/secret"}),
+        );
+        let assigned = add(
+            &mut conn,
+            "r3",
+            json!({"title": "Assigned", "project": "/work/secret", "assignedIrgatId": "irgat-a"}),
+        );
+        let loose = add(&mut conn, "r4", json!({"title": "Loose"}));
+        let scope = crate::irgat_scope::SessionIrgatScope {
+            irgat_id: "irgat-a".into(),
+            projects: vec!["/work/app".into()],
+            ..Default::default()
+        };
+        let mut scoped = |action: &str, input: Value| {
+            agent_dispatch(&mut conn, Some(&scope), "s", "q", action, &input, 11)
+        };
+        let listed = scoped("ideas.list", json!({})).unwrap().0.to_string();
+        assert!(listed.contains("Mine") && listed.contains("Assigned") && listed.contains("Loose"));
+        assert!(!listed.contains("Secret"));
+        let id = |card: &Value| card["id"].as_str().unwrap().to_string();
+        let refused = crate::irgat_scope::NO_PROJECT_ACCESS;
+        for action in ["ideas.read", "ideas.archive"] {
+            assert_eq!(
+                scoped(action, json!({"id": id(&secret)})).unwrap_err(),
+                refused
+            );
+        }
+        assert!(scoped("ideas.read", json!({"id": id(&mine)})).is_ok());
+        assert!(scoped("ideas.read", json!({"id": id(&assigned)})).is_ok());
+        assert!(scoped("ideas.read", json!({"id": id(&loose)})).is_ok());
+        assert_eq!(
+            scoped(
+                "ideas.update",
+                json!({"id": id(&mine), "project": "/work/secret"})
+            )
+            .unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped(
+                "ideas.add",
+                json!({"title": "X", "project": "/work/secret"})
+            )
+            .unwrap_err(),
+            refused
+        );
     }
 }

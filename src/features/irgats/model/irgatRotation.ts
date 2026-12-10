@@ -23,13 +23,18 @@ const VERBATIM_REPLY_CHARS = 3_000;
 const LINE_CHARS = 280;
 const EARLIER_CHARS = 5_000;
 
-export type RotationReason = "context";
+/**
+ * `context`: the window filled up. `restart`: the provider session was
+ * dropped (a moved folder, a conversation Claude no longer has), so a fresh
+ * one starts with the chat's history instead of none.
+ */
+export type RotationReason = "context" | "restart";
 
 /** What the latest rotation started the provider session with. */
 export type IrgatRotation = {
   at: number;
   /** Preserve saved briefs from older rotation policies. */
-  reason: RotationReason | "idle" | "restart";
+  reason: RotationReason | "idle";
   /** The last block the replaced session saw; the fresh one takes it from here. */
   afterBlockId?: string;
   /** One line per exchange before the verbatim ones, oldest first. */
@@ -163,7 +168,13 @@ export function planRotation(
   previous: IrgatRotation | undefined,
   reason: RotationReason,
   now: number,
-): { rotation: IrgatRotation; brief: (sessionId: string) => string } {
+): {
+  rotation: IrgatRotation;
+  /** Whether there is any earlier conversation to brief the session on. */
+  carries: boolean;
+  /** Without a session id, the brief leaves out how to read the chat. */
+  brief: (sessionId?: string) => string;
+} {
   const segment = exchanges(blocks, previous?.afterBlockId);
   const verbatim = segment.slice(-VERBATIM_EXCHANGES);
   const lines = segment
@@ -183,9 +194,17 @@ export function planRotation(
     // The next rotation sees these turns as earlier ones.
     earlier: newestWithin(carried, EARLIER_CHARS),
   };
-  const brief = (sessionId: string) => {
+  const brief = (sessionId?: string) => {
+    const why =
+      reason === "restart"
+        ? "It continues in a fresh session because the earlier one could not be resumed; the conversation itself was not lost."
+        : "It continues in a fresh session so your context stays small; nothing was lost.";
     const parts = [
-      `This is the same long-lived conversation with the user. It continues in a fresh session so your context stays small; nothing was lost. Pick up where it left off and do not mention the switch unless asked. For anything older or more detailed than this, read the chat itself with \`app sessions.read {"sessionId":"${sessionId}"}\` (pass nextBefore for older pages), and check memory with \`app memory.search\`.`,
+      `This is the same long-lived conversation with the user. ${why} Pick up where it left off and do not mention the switch unless asked.${
+        sessionId
+          ? ` For anything older or more detailed than this, read the chat itself with \`app sessions.read {"sessionId":"${sessionId}"}\` (pass nextBefore for older pages), and check memory with \`app memory.search\`.`
+          : ""
+      }`,
     ];
     if (earlier.length)
       parts.push(`Earlier, oldest first:\n${earlier.join("\n")}`);
@@ -207,7 +226,22 @@ export function planRotation(
       );
     return `<previous_conversation>\n${parts.join("\n\n")}\n</previous_conversation>`;
   };
-  return { rotation, brief };
+  return { rotation, carries: carried.length > 0, brief };
+}
+
+/**
+ * A chat whose provider session was dropped (its folder moved, a reset, a
+ * conversation the provider no longer has) starts a fresh one; with any
+ * history it is briefed like a rotation instead of starting blank.
+ */
+export function restartRotation(
+  session: Pick<Session, "providerSessionId" | "blocks">,
+  previous: IrgatRotation | undefined,
+  now: number,
+): ReturnType<typeof planRotation> | undefined {
+  if (session.providerSessionId) return undefined;
+  const planned = planRotation(session.blocks, previous, "restart", now);
+  return planned.carries ? planned : undefined;
 }
 
 const ROTATIONS_KEY = "irgat:irgat-rotations";
@@ -221,7 +255,9 @@ function readRotations(): Record<string, IrgatRotation> {
   }
 }
 
-export function loadIrgatRotation(sessionId: string): IrgatRotation | undefined {
+export function loadIrgatRotation(
+  sessionId: string,
+): IrgatRotation | undefined {
   return readRotations()[sessionId];
 }
 

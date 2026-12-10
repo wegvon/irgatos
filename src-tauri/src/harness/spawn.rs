@@ -238,6 +238,7 @@ pub fn harness_spawn(
     codex_store: Option<String>,
     devin_ask_edits: Option<bool>,
     keep: Option<bool>,
+    output_coalesce_ms: Option<u64>,
 ) -> Result<u32, String> {
     let workdir = expand_home(&cwd);
     if !workdir.is_dir() {
@@ -429,15 +430,16 @@ pub fn harness_spawn(
 
     let stdout_app = app.clone();
     let stdout_id = session_id.clone();
-    let (stdout_tx, stdout_drained) = spawn_output_batcher(move |lines| {
-        let _ = stdout_app.emit(
-            STDOUT_EVENT,
-            HarnessLines {
-                session_id: stdout_id.clone(),
-                lines,
-            },
-        );
-    });
+    let (stdout_tx, stdout_drained) =
+        spawn_output_batcher(output_coalesce(output_coalesce_ms), move |lines| {
+            let _ = stdout_app.emit(
+                STDOUT_EVENT,
+                HarnessLines {
+                    session_id: stdout_id.clone(),
+                    lines,
+                },
+            );
+        });
     let wait_store = codex_store.clone();
     let stdout_store = codex_store;
     thread::spawn(move || {

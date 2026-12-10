@@ -471,15 +471,21 @@ Actions:
                   Smart Search is on.
   feed.mark     {"ids":["<post id>"],"mark":"read|unread|saved|unsaved|hidden"}
                   Mark posts for the user, for example read after a summary.
-  computer.read {} Read the window explicitly shared with this chat, with an
-                  accessibility tree and screenshot_file_path. Optional query
-                  filters the tree. Read before and after every action.
-  computer.act  {"tool":"click|type_text|scroll|press_key|hotkey","args":{...}}
-                  Act only on the shared window when Allow control is enabled.
-                  Target ids are supplied by Irgatos. Prefer element_token from
-                  computer.read; pixels are local to its screenshot. type_text
-                  takes text; scroll takes direction/amount/by; press_key takes
-                  key; hotkey takes keys. Desktop targets and arbitrary paths
+  computer.read {} Read the window explicitly shared with this chat: a
+                  tree_markdown whose row [N] is element_token
+                  "<snapshot_id>:N", and a screenshot_file_path. Optional
+                  query filters the tree; since:"latest" returns only what
+                  changed; tree_format markdown|elements|both;
+                  include_screenshot false skips the image; timeout_ms.
+  computer.act  {"tool":"click|type_text|set_value|scroll|press_key|hotkey",
+                  "args":{...}} Act only on the shared window when Allow
+                  control is enabled. Target ids are supplied by Irgatos.
+                  Prefer element_token from computer.read; pixels are local
+                  to its screenshot (pass its capture_id). type_text takes
+                  text; set_value takes element_token and value (menus,
+                  selects, native fields); scroll takes direction/amount/by;
+                  press_key takes key; hotkey takes keys. ui_tree_revision
+                  refuses a stale plan. Desktop targets and arbitrary paths
                   are rejected. Only the user can share or enable control.
                   Undelivered input is retried once in the foreground by
                   Irgatos; follow any irgatos.note in the result and never
@@ -490,7 +496,8 @@ Actions:
                   Returns pending immediately; end your turn and wait. Do not
                   access the project or substitute provider-native subagents.
                   Approval saves access and resumes the request automatically.
-  irgats.list   {} Irgat only. The other Irgats: id, name, whether busy, their
+  irgats.list   {} Irgat only. The other Irgats: id, name, whether busy in any
+                  chat, the child chats they are handling (threads), their
                   projects and their abilities (what each says it can do).
                   Pick who gets a job by its abilities first.
   irgats.abilities {"abilities":["summarize mail","deploy the website"]}
@@ -520,12 +527,14 @@ Actions:
                   items [{label,value,status ok|warn}] (list), text, or
                   points + labels (line, bars).
   widgets.remove {"id":"..."}  Remove one of your widgets and its habit.
-  irgats.send   {"irgat":"<name or id>","message":"..."}
+  irgats.send   {"irgat":"<name or id>","message":"...","topic":"Fix DNS"}
                   Irgat only. Ask another Irgat something; no project access
                   needed. The message shows in its own chat, labeled as yours;
                   it answers with its own memory and projects. Its reply comes
                   back to your chat once you are idle, so end your turn after
-                  sending. A busy Irgat is rejected. Reuse --request-id on retries.
+                  sending. Give a short "topic" (or "newThread":true) to hand
+                  over a job in a new chat of its own; a message to a busy
+                  Irgat gets one too. Reuse --request-id on retries.
   claude.list   {} Irgat only. Claude Code sessions running on this Mac outside
                   Irgatos (a terminal, an editor): id, name, folder, busy and
                   whether it takes messages.

@@ -7,7 +7,9 @@ import {
 import { sendsMessage } from "../../sessions/model/outboundSend";
 import type { Block } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
+import { isSilentAutoReview } from "../../code-pipeline/model/silentAutoReview";
 import { groupSeatOf } from "./irgatGroupSeats";
+import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 import {
   IrgatFileConflict,
   irgatContext,
@@ -971,7 +973,10 @@ const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
 export function readOnlyStepDecision(
   block: Block,
   allowed: ReadonlySet<string> = READ_ONLY_APP_ACTIONS,
+  scope?: IrgatPathScope,
 ): "allow" | "deny" {
+  // A project specialist reads only its own projects.
+  if (stepOutsideScope(block, scope)) return "deny";
   const kind = block.tool?.kind;
   if (kind === "read" || kind === "search" || kind === "tasks" || kind === "fetch")
     return "allow";
@@ -1145,7 +1150,12 @@ function soleAppCliAction(command: string): string | undefined {
  * unattended; any mutating or interactive SSH still asks. A message to other
  * people always asks: nobody can take a send back.
  */
-export function habitStepDecision(block: Block): "allow" | "ask" {
+export function habitStepDecision(
+  block: Block,
+  scope?: IrgatPathScope,
+): "allow" | "ask" {
+  // Files outside a project specialist's projects are the user's call.
+  if (stepOutsideScope(block, scope)) return "ask";
   const command = stepCommand(block);
   // One app CLI call carries its JSON as data: words in it (a post that
   // says "curl", "ssh" or "smtplib") are not what the shell runs.
@@ -1329,7 +1339,12 @@ export function clearHabitRun(sessionId: string): void {
  * room. It stays off the sidebar, is never kept and never announces itself.
  */
 export function isHiddenRun(sessionId: string): boolean {
-  return runs.has(sessionId) || !!groupSeatOf(sessionId);
+  return (
+    runs.has(sessionId) ||
+    !!groupSeatOf(sessionId) ||
+    // A running Auto Review reviewer; it is archived when it finishes.
+    isSilentAutoReview(sessionId)
+  );
 }
 
 /** The Irgat a hidden run works for. */

@@ -358,6 +358,18 @@ pub async fn feed_set_threshold(app: AppHandle, threshold: f32) -> Result<(), St
     Ok(())
 }
 
+/// The Irgat the page made the Feed's collector, which may use `feed.*`
+/// whatever its other access.
+fn collector_irgat(app: &AppHandle) -> Option<String> {
+    let _guard = DB.lock().unwrap_or_else(|e| e.into_inner());
+    let raw = open(app).ok()?.meta("collector").ok()??;
+    let collector: Value = serde_json::from_str(&raw).ok()?;
+    collector
+        .get("irgatId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// `collector`: {"irgatId":"...","habitId":"..."}, or null to forget it.
 #[tauri::command]
 pub async fn feed_save_collector(app: AppHandle, collector: Value) -> Result<(), String> {
@@ -1005,6 +1017,11 @@ pub(crate) fn agent_action(
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    if let Some(scope) = crate::irgat_scope::restricted_scope(app, session_id) {
+        if !scope.allow_feed && collector_irgat(app).as_deref() != Some(scope.irgat_id.as_str()) {
+            return Err(crate::irgat_scope::NO_FEED_ACCESS.into());
+        }
+    }
     match action {
         "feed.interests" => {
             if input.as_object().is_some_and(|o| !o.is_empty()) {

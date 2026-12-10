@@ -100,12 +100,35 @@ impl Inner {
         ids.dedup();
         ids
     }
+    /// Everything held for a session that is gone (deleted, or an ephemeral
+    /// run that ended), so no map grows with every chat ever run.
+    fn release_session(&mut self, session: &str) {
+        self.grants.remove(session);
+        self.app_grants.remove(session);
+        self.active.remove(session);
+        self.workers.remove(session);
+        self.workers.retain(|_, lead| lead != session);
+        let workers = &self.workers;
+        self.scratch.retain(|id, path| {
+            let keep = workers.contains_key(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
+    }
     fn close_window(&mut self, label: &str) -> Vec<String> {
         let ids = self.window_sessions(label);
         self.grants.retain(|id, _| !ids.contains(id));
         self.app_grants.retain(|id, _| !ids.contains(id));
         self.workers.retain(|id, _| !ids.contains(id));
-        self.scratch.retain(|id, _| !ids.contains(id));
+        self.scratch.retain(|id, path| {
+            let keep = !ids.contains(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
         self.active.retain(|id, _| !ids.contains(id));
         self.pending.retain(|_, pending| {
             if pending.window != label {
@@ -598,7 +621,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 turn_scope(&host, &request.token, request.session_id.as_deref(), action)?
             };
             let result = if action == "code.search" {
-                crate::semantic_index::agent_search(app, Path::new(&cwd), &request.input)?
+                crate::semantic_index::agent_search(app, &session, Path::new(&cwd), &request.input)?
             } else if action.starts_with("browser.") {
                 crate::browser_agent::agent_action(app, &session, &window, action, &request.input)?
             } else if action.starts_with("secrets.") {
@@ -775,7 +798,13 @@ pub fn control_disable(
         inner.grants.remove(&session_id);
         inner.workers.retain(|_, parent| parent != &session_id);
         let workers = inner.workers.clone();
-        inner.scratch.retain(|id, _| workers.contains_key(id));
+        inner.scratch.retain(|id, path| {
+            let keep = workers.contains_key(id);
+            if !keep {
+                remove_worker_scratch(path);
+            }
+            keep
+        });
     }
     Ok(())
 }
@@ -806,6 +835,17 @@ pub fn control_attach_worker(
     inner.app_grants.remove(&session_id);
     inner.scratch.insert(session_id, scratch.clone());
     Ok(scratch.to_string_lossy().into_owned())
+}
+
+/// Only folders this app made for a worker, so a bad entry never deletes more.
+fn remove_worker_scratch(path: &Path) {
+    let ours = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("irgat-worker-"));
+    if ours {
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 fn create_worker_scratch() -> Result<PathBuf, String> {
@@ -883,6 +923,17 @@ pub fn control_authorize_turn(
 pub fn control_turn_finished(host: State<'_, ControlHost>, session_id: String) {
     if let Ok(mut inner) = host.inner.lock() {
         inner.active.remove(&session_id);
+    }
+}
+
+/// Called when a session is deleted or an ephemeral run is closed.
+#[tauri::command]
+pub fn control_release_session(host: State<'_, ControlHost>, session_id: String) {
+    if session_id == LOCAL_ENGINE_SESSION {
+        return;
+    }
+    if let Ok(mut inner) = host.inner.lock() {
+        inner.release_session(&session_id);
     }
 }
 
@@ -1151,6 +1202,45 @@ mod tests {
         assert!(request_grant(&inner, "app", "app-token", None).is_err());
         inner.active.remove("ordinary");
         assert!(request_grant(&inner, "app", "app-token", None).is_err());
+    }
+    #[test]
+    fn releasing_a_session_drops_its_grants_turn_and_workers() {
+        let mut inner = Inner::default();
+        assert!(inner.prepare_app_grant("gone", "main", "/a"));
+        assert!(inner.prepare_app_grant("kept", "main", "/b"));
+        inner.active.insert(
+            "gone".into(),
+            ActiveTurn {
+                window: "main".into(),
+                cwd: "/a".into(),
+                app_allowed: false,
+            },
+        );
+        inner.workers.insert("worker".into(), "gone".into());
+        inner
+            .scratch
+            .insert("worker".into(), PathBuf::from("/tmp/x"));
+        inner.release_session("gone");
+        assert!(!inner.app_grants.contains_key("gone"));
+        assert!(inner.app_grants.contains_key("kept"));
+        assert!(inner.active.is_empty());
+        assert!(inner.workers.is_empty());
+        assert!(inner.scratch.is_empty());
+    }
+    #[test]
+    fn releasing_a_lead_removes_its_workers_scratch_folders_only() {
+        let scratch = create_worker_scratch().unwrap();
+        let foreign = std::env::temp_dir().join(format!("keep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&foreign).unwrap();
+        let mut inner = Inner::default();
+        inner.workers.insert("w1".into(), "lead".into());
+        inner.workers.insert("w2".into(), "lead".into());
+        inner.scratch.insert("w1".into(), scratch.clone());
+        inner.scratch.insert("w2".into(), foreign.clone());
+        inner.release_session("lead");
+        assert!(!scratch.exists());
+        assert!(foreign.exists());
+        std::fs::remove_dir_all(foreign).unwrap();
     }
     #[test]
     fn local_engine_tokens_are_scoped_to_the_named_active_session() {

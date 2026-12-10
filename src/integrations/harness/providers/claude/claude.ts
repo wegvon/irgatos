@@ -75,6 +75,7 @@ import {
   toolStartFromEvent,
   toolTitle,
   tryParseJsonRecord,
+  isMissingConversationError,
   turnStatusFromResult,
   usageLimitFromRateLimitEvent,
   type ClaudeAgentTaskNotification,
@@ -193,6 +194,16 @@ type Live = {
   compactionConfirmed: boolean;
   /** `total_cost_usd` adds up over the process; the last one seen, to report each turn's share. */
   reportedCostUsd: number;
+  /** Launched with `--resume`. */
+  resumed: boolean;
+  /** The resumed conversation is gone; the turn runs again in a fresh one. */
+  staleResume: boolean;
+  /** This turn has said something the user can read (not thinking). */
+  turnHasVisibleText: boolean;
+  /** This turn ran a tool other than AskUserQuestion. */
+  turnUsedTools: boolean;
+  /** A question asked with nothing visible was sent back once this turn. */
+  silentQuestionRejected: boolean;
 };
 
 type Resume = {
@@ -202,6 +213,8 @@ type Resume = {
 };
 
 const INIT_TIMEOUT_MS = 8_000;
+/** stderr and the exit arrive on separate channels; how long the line may trail. */
+const STDERR_GRACE_MS = 500;
 /**
  * How long a finished background task may take to wake Claude before the turn
  * is let go anyway. The follow-up turn normally starts within a second or two.
@@ -234,6 +247,20 @@ export function setClaudeBinaryResolver(
 }
 
 export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
+  const live = await queueTurn(input);
+  if (!live?.staleResume || live.cancelled) return;
+  // The saved conversation is gone (deleted, or begun in another folder).
+  // Start a fresh one once; it resumes nothing, so it cannot end up here again.
+  resumeByThread.delete(input.sessionId);
+  tasksByThread.delete(input.sessionId);
+  await stopClaudeSession(input.sessionId);
+  await queueTurn({
+    ...input,
+    text: input.freshSessionText?.() ?? input.text,
+  });
+}
+
+async function queueTurn(input: SendTurnInput): Promise<Live | undefined> {
   let live: Live;
   try {
     live = await ensureLive(input);
@@ -241,7 +268,7 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (cancelledThreads.delete(input.sessionId)) return undefined;
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
@@ -258,6 +285,7 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
       }
     });
   await live.turns;
+  return live;
 }
 
 /**
@@ -525,7 +553,9 @@ async function ensureLive(
   }
 
   const resume = resumeByThread.get(input.sessionId);
+  // An ephemeral run keeps no transcript on disk, so there is none to resume.
   const canResume =
+    input.ephemeral !== true &&
     resume != null &&
     resume.cwd === input.cwd &&
     sameProviderAccountId(resume.providerAccountId, input.providerAccountId);
@@ -594,6 +624,11 @@ async function ensureLive(
     manualCompaction: false,
     reportedCostUsd: 0,
     compactionConfirmed: false,
+    resumed: canResume && !attach,
+    staleResume: false,
+    turnHasVisibleText: false,
+    turnUsedTools: false,
+    silentQuestionRejected: false,
   };
   liveRef.current = live;
 
@@ -616,7 +651,11 @@ async function ensureLive(
     }
     exited(code);
   };
-  watchChild(input.sessionId, onLine, onExit);
+  const onStderr = (line: string) => {
+    const current = liveRef.current;
+    if (current && !held) holdStaleResume(current, line);
+  };
+  watchChild(input.sessionId, onLine, onExit, onStderr);
   if (attach) {
     try {
       const { inputs } = await reattachChild(input.sessionId);
@@ -646,7 +685,7 @@ async function ensureLive(
   function exited(code: number | null) {
     liveByThread.delete(input.sessionId);
     const current = liveRef.current;
-    if (!current?.muteUpdates) {
+    if (!current?.muteUpdates && !current?.staleResume) {
       (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
     }
     current?.turnFailed?.(new Error("Claude Code exited"));
@@ -688,6 +727,7 @@ async function ensureLive(
       buildControlRequest(nextControlId(live), { subtype: "initialize" }),
     );
     await waitForInit(live, INIT_TIMEOUT_MS);
+    if (live.staleResume) return live;
     live.onEvent({
       type: "session.providerBound",
       providerSessionId: live.claudeSessionId,
@@ -709,6 +749,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   });
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
+  if (live.staleResume) return;
 
   resetTurnState(live);
 
@@ -725,7 +766,10 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     settlePendingTurn(live);
     await turnPromise;
   } catch (error) {
-    if (live.cancelled) return;
+    if (live.resumed && !live.staleResume && !producedOutput(live)) {
+      await new Promise((resolve) => setTimeout(resolve, STDERR_GRACE_MS));
+    }
+    if (live.cancelled || live.staleResume) return;
     live.onEvent({
       type: "session.error",
       message: error instanceof Error ? error.message : String(error),
@@ -735,6 +779,29 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     live.turnDone = null;
     live.turnFailed = null;
   }
+}
+
+function producedOutput(live: Live): boolean {
+  return (
+    live.emittedAssistant !== "" ||
+    live.emittedReasoning !== "" ||
+    live.toolsById.size > 0
+  );
+}
+
+/**
+ * Claude cannot find the conversation it was told to resume. Before the turn
+ * said or did anything this is held back, and `sendClaudeTurn` runs the turn
+ * again in a fresh conversation. True when held.
+ */
+function holdStaleResume(live: Live, text: string | undefined): boolean {
+  if (!text || !isMissingConversationError(text)) return false;
+  if (live.staleResume) return true;
+  if (!live.resumed || live.cancelled || producedOutput(live)) return false;
+  live.staleResume = true;
+  markInitialized(live);
+  if (live.turnDone) finishActiveTurn(live);
+  return true;
 }
 
 function resetTurnState(live: Live): void {
@@ -750,6 +817,9 @@ function resetTurnState(live: Live): void {
   live.backgroundKey = "";
   live.taskNotes = [];
   live.turnResultSeen = false;
+  live.turnHasVisibleText = false;
+  live.turnUsedTools = false;
+  live.silentQuestionRejected = false;
 }
 
 function handleLine(sessionId: string, live: Live, line: string): void {
@@ -882,6 +952,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
     if (delta.kind === "assistant") {
       closePendingAssistantMessage(live);
       live.emittedAssistant = joinStreamText(live.emittedAssistant, delta.text);
+      if (delta.text.trim()) live.turnHasVisibleText = true;
       live.onEvent({ type: "message.delta", text: delta.text });
     } else {
       live.emittedReasoning = joinStreamText(live.emittedReasoning, delta.text);
@@ -905,6 +976,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
     };
     if (started.index >= 0) live.toolsByIndex.set(started.index, tool);
     live.toolsById.set(started.id, tool);
+    noteToolUsed(live, started.name);
     live.onEvent({
       type: "tool.started",
       callId: tool.id,
@@ -966,6 +1038,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
   const extra = snapshotRemainder(live.emittedAssistant, snapshot);
   if (extra) {
     live.emittedAssistant = joinStreamText(live.emittedAssistant, extra);
+    if (extra.trim()) live.turnHasVisibleText = true;
     live.onEvent({ type: "message.delta", text: extra });
   }
 
@@ -1006,6 +1079,7 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
       title: toolTitle(use.name, use.input),
     };
     live.toolsById.set(use.id, tool);
+    noteToolUsed(live, use.name);
     live.onEvent({
       type: "tool.started",
       callId: tool.id,
@@ -1031,6 +1105,14 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
   live.emittedAssistant = "";
   live.emittedReasoning = "";
 }
+
+function noteToolUsed(live: Live, name: string): void {
+  if (name !== "AskUserQuestion") live.turnUsedTools = true;
+}
+
+/** Sent back once when a question would hide findings the user never saw. */
+export const SILENT_QUESTION_MESSAGE =
+  "You have not written any visible text to the user in this turn yet. The user cannot see your internal thinking or tool outputs while AskUserQuestion waits. Write a clear visible message presenting your findings/report in the chat FIRST, and then call AskUserQuestion.";
 
 function closePendingAssistantMessage(live: Live): void {
   if (!live.pendingAssistantBoundary) return;
@@ -1108,6 +1190,8 @@ function settleInlineAgentTask(live: Live, toolUseId: string): void {
 
 function handleResult(live: Live, rec: Record<string, unknown>): void {
   if (isSubagentMessage(rec)) return;
+  const status = turnStatusFromResult(rec);
+  if (status.status === "failed" && holdStaleResume(live, status.error)) return;
   // A /compact result reports the summarizer call's usage, not the rebuilt
   // conversation level. The next real turn will provide the fresh reading.
   if (!live.manualCompaction) {
@@ -1135,7 +1219,7 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
       ...(costUsd != null ? { costUsd } : {}),
     });
 
-  const result = turnStatusFromResult(rec);
+  const result = status;
   if (result.status === "failed" && result.error && !live.cancelled) {
     live.onEvent({ type: "session.error", message: result.error });
   }
@@ -1178,6 +1262,37 @@ async function handleControlRequest(
   }
 
   if (toolName === "AskUserQuestion") {
+    // Work done, nothing said: the user would face a bare question with the
+    // findings hidden in thinking. Send it back once; never loop on it. Only
+    // this conversation's own call (a subagent's has no row here) counts.
+    const row = control.toolUseId
+      ? live.toolsById.get(control.toolUseId)
+      : undefined;
+    if (
+      row &&
+      live.turnUsedTools &&
+      !live.turnHasVisibleText &&
+      !live.silentQuestionRejected
+    ) {
+      live.silentQuestionRejected = true;
+      // Its row ends quietly rather than as a failed call.
+      live.toolsById.delete(row.id);
+      live.onEvent({
+        type: "tool.updated",
+        callId: row.id,
+        title: row.title,
+        kind: toolKindFromName(row.name),
+        status: "completed",
+      });
+      await writeJson(
+        sessionId,
+        buildControlResponse(control.requestId, {
+          behavior: "deny",
+          message: SILENT_QUESTION_MESSAGE,
+        }),
+      );
+      return;
+    }
     const questions = questionsFromUnknown(input);
     const uiId = live.nextApprovalUiId++;
     const pending = waitQuestion(live, uiId, control.requestId, {
@@ -1942,6 +2057,7 @@ function launchOptions(
   resume?: string;
   sessionId?: string;
   settings?: ClaudeCliSettings;
+  noSessionPersistence?: boolean;
 } {
   const native = nativeModelId(input.model);
   const effortRaw = input.modelSettings?.effort;
@@ -1975,6 +2091,9 @@ function launchOptions(
     resume,
     sessionId: resume ? undefined : sessionId,
     settings: Object.keys(settings).length > 0 ? settings : undefined,
+    // Habit runs, task wake-ups and group seats leave no transcript in
+    // ~/.claude/projects, where it would pile up and show as an outside chat.
+    ...(input.ephemeral === true ? { noSessionPersistence: true } : {}),
   };
 }
 

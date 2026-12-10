@@ -94,7 +94,7 @@ pub fn harness_sse_open(
                 let reader = BufReader::new(response.into_reader());
                 let events_app = app.clone();
                 let events_id = session_id.clone();
-                let (tx, drained) = spawn_output_batcher(move |events| {
+                let (tx, drained) = spawn_output_batcher(OUTPUT_COALESCE, move |events| {
                     let _ = events_app.emit(
                         SSE_EVENT,
                         HarnessSseBatch {

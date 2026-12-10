@@ -15,9 +15,13 @@ import {
   findIrgat,
   listIrgats,
   irgatLook,
+  resolveIrgatChoice,
   subscribeIrgats,
 } from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import {
   artifactCards,
   type ArtifactCard,
@@ -34,6 +38,7 @@ import {
   runsWhilePaused,
   HABIT_STOPPED_REASON,
   habitStopRequested,
+  hiddenRunIrgat,
   readOnlyStepDecision,
   habitAppActions,
   habitStepDecision,
@@ -156,6 +161,12 @@ export async function watchRun(
   let working = 0;
   let waiting = 0;
   const answered = new Set<number>();
+  // Tasks pass the chat to report to here; the run knows its Irgat.
+  const owner = findIrgat(hiddenRunIrgat(runId) ?? irgatId);
+  const scope = owner && {
+    assignedProjects: owner.projects,
+    isChief: owner.id === mainIrgatId(),
+  };
   while (!settled) {
     await Promise.race([turn, new Promise((r) => setTimeout(r, POLL_MS))]);
     if (settled) break;
@@ -173,8 +184,12 @@ export async function watchRun(
       if (habit.readOnly) {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
-        host.respond(runId, requestId, readOnlyStepDecision(block, habitAppActions(habit)));
-      } else if (!habit.freeHand && habitStepDecision(block) === "allow") {
+        host.respond(
+          runId,
+          requestId,
+          readOnlyStepDecision(block, habitAppActions(habit), scope),
+        );
+      } else if (!habit.freeHand && habitStepDecision(block, scope) === "allow") {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
         host.respond(runId, requestId, "allow");
@@ -343,8 +358,11 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
     ) => {
       const host = hostRef.current;
       const irgat = await host.open(irgatSessionId);
-      if (!irgat || stopped || !findIrgat(irgatId)) return;
-      const unsupported = readOnlyUnsupported(irgat.harness);
+      const owner = findIrgat(irgatId);
+      if (!irgat || stopped || !owner) return;
+      // Its own default model, else its main chat's.
+      const choice = resolveIrgatChoice(owner, irgat);
+      const unsupported = readOnlyUnsupported(choice.harness);
       if (unsupported) {
         const planned = (await loadHabits(irgatId)).find((entry) => entry.id === habitId);
         if (planned?.readOnly) {
@@ -356,10 +374,12 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       }
       if (!(await passGuards(irgatId, habitId, irgat.cwd)) || stopped) return;
       const files = await loadIrgatFiles(irgatId);
+      // The run starts in the Irgat's own folder, never the home folder.
+      const runCwd = await irgatWorkspaceCwd(irgatId, irgat.cwd);
       if (stopped || !findIrgat(irgatId)) return;
       // Out of quota: wait for the reset instead of failing the run.
-      const accountId = holdAccountId(irgat.harness, undefined, irgat.cwd);
-      const quotaHold = usageLimitRegistry.get(irgat.harness, accountId);
+      const accountId = holdAccountId(choice.harness, undefined, irgat.cwd);
+      const quotaHold = usageLimitRegistry.get(choice.harness, accountId);
       if (quotaHold) {
         const latest = (await loadHabits(irgatId)).find(
           (entry) => entry.id === habitId,
@@ -371,8 +391,8 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       }
       // Nearly out: leave the rest of the window for the user's own chats.
       const reserveUntil = nearLimitResetAt(
-        rateLimitProvider(irgat.harness)
-          ? getCachedRateLimits(irgat.harness, accountId)
+        rateLimitProvider(choice.harness)
+          ? getCachedRateLimits(choice.harness, accountId)
           : undefined,
       );
       if (reserveUntil != null) {
@@ -384,7 +404,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
             habits: habits.map((entry) =>
               entry.id === habitId
                 ? holdHabitForQuota(entry, {
-                    harness: irgat.harness,
+                    harness: choice.harness,
                     accountId,
                     until: reserveUntil,
                     reserve: true,
@@ -407,20 +427,23 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         // Nobody is watching a habit's run, so it cannot stop to ask before
         // each step. Anything the harness still asks goes to the user below.
         ...newSession(
-          irgat.harness,
-          irgat.cwd,
-          irgat.model,
+          choice.harness,
+          runCwd,
+          choice.model,
           // A look-only run asks before each step so the app can refuse
           // what is not reading. Others edit freely and ask before commands,
           // which go ahead unless costly (see habitStepDecision); a habit
           // given a free hand, or an agent that answers itself, has full access.
           habit.readOnly
             ? "supervised"
-            : habit.freeHand || readOnlyUnsupported(irgat.harness)
+            : habit.freeHand || readOnlyUnsupported(choice.harness)
               ? "full-access"
               : "auto-accept-edits",
-          irgat.modelSettings,
+          choice.modelSettings,
         ),
+        ...(choice.providerAccountId
+          ? { providerAccountId: choice.providerAccountId }
+          : {}),
         title: `${look.name} · ${habit.name}`,
         ephemeral: true,
       };
@@ -449,6 +472,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         outcome.status !== "completed" ? ranSession?.usageLimit : undefined;
       host.endApprovals(run.id);
       await host.remove(run.id).catch(() => undefined);
+      void removeIrgatSessionScope(run.id).catch(() => undefined);
       clearHabitRun(run.id);
       setHabitRunning(habit.id);
 
@@ -456,11 +480,11 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       if (hitLimit) {
         const hold =
           usageLimitRegistry.hold({
-            harness: irgat.harness,
+            harness: choice.harness,
             accountId,
             resetAt: hitLimit.resetsAt,
             source: "session",
-          }) ?? usageLimitRegistry.get(irgat.harness, accountId);
+          }) ?? usageLimitRegistry.get(choice.harness, accountId);
         if (hold) {
           await parkHabit(irgatId, habit.id, hold);
           return;
@@ -474,7 +498,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
         void ingestHabitReport({
           irgatId,
           irgatName: look.name,
-          sessionId: irgatSessionId,
+          habitId: habit.id,
           habitName: habit.name,
           report,
         });

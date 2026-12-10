@@ -23,7 +23,9 @@ export type BrowserEventKind =
   // A download: url is the file's path once it starts and when it ends.
   | "download"
   | "downloaded"
-  | "download-failed";
+  | "download-failed"
+  // The system refused the page's certificate; url is the server's host:port.
+  | "cert-error";
 
 export type BrowserEvent = { id: string; kind: BrowserEventKind; url: string };
 
@@ -122,6 +124,20 @@ export function setBrowserBounds(id: string, bounds: BrowserBounds | null) {
 
 export function browserAction(id: string, action: BrowserAction) {
   return invoke<void>("browser_action", { id, action });
+}
+
+/** Trusts one server's self-signed certificate; returns its host:port key. */
+export function trustCert(originOrUrl: string) {
+  return invoke<string>("browser_trust_cert", { originOrUrl });
+}
+
+export function untrustCert(originOrUrl: string) {
+  return invoke<void>("browser_untrust_cert", { originOrUrl });
+}
+
+/** The trusted host:port keys, sorted. */
+export function trustedCerts() {
+  return invoke<string[]>("browser_trusted_certs");
 }
 
 export function closeBrowser(id: string) {

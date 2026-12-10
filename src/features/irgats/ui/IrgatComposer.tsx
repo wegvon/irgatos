@@ -447,11 +447,11 @@ export function IrgatComposer({
     writeDraft(next, mentionToken.start + handle.length + 2);
     field.current?.focus();
   };
-  const pickApp = async (window: AppWindow) => {
+  const pickApp = async (window: AppWindow, allowControl = false) => {
     const token = mentionToken;
     const draft = textRef.current;
     if (!token) return;
-    const selection = await appWindows.select(window);
+    const selection = await appWindows.select(window, allowControl);
     if (!selection || textRef.current !== draft) return;
     const label = appWindowToken(window).slice(1);
     const next = replaceMentionToken(draft, token, label);
@@ -480,7 +480,11 @@ export function IrgatComposer({
         return true;
       }
       if (index < mentionOptions.length) pickMention(mentionOptions[index]);
-      else void pickApp(appOptions[index - mentionOptions.length]);
+      else
+        void pickApp(
+          appOptions[index - mentionOptions.length],
+          event.key === "Enter" && (event.metaKey || event.ctrlKey),
+        );
     } else if (event.key === "Escape") {
       setMentionToken(null);
     } else return false;
@@ -704,7 +708,7 @@ export function IrgatComposer({
                 onActive={(index) =>
                   setMentionActive(index + mentionOptions.length)
                 }
-                onPick={(window) => void pickApp(window)}
+                onPick={(window, control) => void pickApp(window, control)}
                 loading={appWindows.loading}
                 error={appWindows.listError}
               />

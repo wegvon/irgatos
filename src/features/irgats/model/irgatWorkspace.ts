@@ -8,21 +8,82 @@ import {
 import { workspaceTabCwd } from "../../workspace/model/workspaceTabGroups";
 import { sameProjectPath } from "../../projects/model/recents";
 import {
+  archiveIrgatChildSession,
   findIrgat,
   isIrgatSession,
   irgatForSession,
+  resolveIrgatChoice,
   saveIrgatSessionId,
   updateIrgat,
+  type Irgat,
 } from "./irgat";
-import { forgetAgentContext } from "./irgatFiles";
+import { forgetAgentContext, irgatWorkspaceDir } from "./irgatFiles";
 import { forgetIrgatRotation } from "./irgatRotation";
 
 const openingIrgats = new Map<string, Promise<Session | undefined>>();
 
 /**
+ * The Irgat's own empty folder, where its chats, habit runs, task wake-ups
+ * and group seats start. In `$HOME` every Irgat shared one Claude memory and
+ * saw every project as its own. `fallback` only outside the app (tests).
+ */
+export async function irgatWorkspaceCwd(
+  irgatId: string,
+  fallback: string,
+): Promise<string> {
+  try {
+    return (await irgatWorkspaceDir(irgatId)) || fallback;
+  } catch (error) {
+    // Running in the fallback (normally $HOME) undoes the isolation: say so.
+    if (!warnedWorkspace.has(irgatId)) {
+      warnedWorkspace.add(irgatId);
+      console.warn(
+        `Irgat ${irgatId}: its own workspace folder is unavailable, using ${fallback}`,
+        error,
+      );
+    }
+    return fallback;
+  }
+}
+
+const warnedWorkspace = new Set<string>();
+
+/**
+ * Where an Irgat chat that still starts in the home folder (made before
+ * Irgats had their own) moves to; undefined when it needs no move.
+ */
+export async function migratedIrgatCwd(
+  irgatId: string,
+  cwd: string,
+  home: string,
+): Promise<string | undefined> {
+  if (!home || !sameProjectPath(cwd, home)) return undefined;
+  const moved = await irgatWorkspaceCwd(irgatId, cwd);
+  return sameProjectPath(moved, cwd) ? undefined : moved;
+}
+
+/**
+ * The chat as it is after moving to `cwd`, with `note` said once. Its provider
+ * conversation stays behind: Claude resumes only in the folder it began in, so
+ * keeping the id would fail with "No conversation found" on every turn.
+ */
+export function movedIrgatSession(
+  session: Session,
+  cwd: string,
+  note: Session["blocks"][number],
+): Session {
+  return {
+    ...session,
+    cwd,
+    providerSessionId: undefined,
+    blocks: [...session.blocks, note],
+  };
+}
+
+/**
  * Load the Irgat's conversation without opening or replacing a workspace tab.
- * A new one starts with Auto permissions in the home folder: no single
- * project is its own.
+ * A new one starts with Auto permissions in the Irgat's own workspace
+ * folder: no single project is its own.
  */
 export function ensureIrgatSession(
   irgatId: string,
@@ -52,38 +113,67 @@ async function loadIrgatSession(
     const existing = await host.load(irgat.sessionId);
     if (existing) return existing;
   }
-  const home = await host.home();
-  // Removed while the home folder was looked up.
-  if (!findIrgat(irgatId)) return undefined;
-  const session: Session = { ...host.create(home), runtimeMode: "auto" };
+  const cwd = await irgatWorkspaceCwd(irgatId, await host.home());
+  // Removed while its folder was looked up.
+  const latest = findIrgat(irgatId);
+  if (!latest) return undefined;
+  const created: Session = { ...host.create(cwd), runtimeMode: "auto" };
+  const session = latest.defaultChoice
+    ? sessionWithChoice(created, resolveIrgatChoice(latest, created))
+    : created;
   saveIrgatSessionId(irgatId, session.id);
   host.add(session);
   return session;
 }
 
-/** A fresh conversation inherits configuration, never another chat’s history. */
+/** A new session with this provider, model, effort, access and account. */
+function sessionWithChoice(
+  base: Pick<Session, "cwd">,
+  choice: ReturnType<typeof resolveIrgatChoice>,
+): Session {
+  return {
+    ...newSession(
+      choice.harness,
+      base.cwd,
+      choice.model,
+      choice.runtimeMode,
+      choice.modelSettings,
+    ),
+    ...(choice.providerAccountId
+      ? { providerAccountId: choice.providerAccountId }
+      : {}),
+  };
+}
+
+/**
+ * A fresh conversation inherits configuration, never another chat’s history.
+ * It starts with the Irgat's default model, unless `keepParentModel` (an
+ * account switch must stay on the parent's provider).
+ */
 export function createIrgatChildSession(
   irgatId: string,
   parent: Session,
   titleOf: (sessionId: string) => string | undefined = () => undefined,
+  options: { title?: string; keepParentModel?: boolean } = {},
 ): Session {
   const irgat = findIrgat(irgatId);
   if (!irgat || irgatForSession(parent.id)?.id !== irgatId)
     throw new Error("Irgat is no longer available");
-  // A deleted chat frees its number, so skip names still in use.
-  const taken = new Set((irgat.childSessionIds ?? []).map(titleOf));
-  let number = (irgat.childSessionIds?.length ?? 0) + 1;
+  // A deleted chat frees its number, so skip names still in use, archived
+  // ones included.
+  const children = [
+    ...(irgat.childSessionIds ?? []),
+    ...(irgat.archivedChildSessionIds ?? []),
+  ];
+  const taken = new Set(children.map(titleOf));
+  let number = children.length + 1;
   while (taken.has(`Chat ${number}`)) number += 1;
   const child = {
-    ...newSession(
-      parent.harness,
-      parent.cwd,
-      parent.model,
-      parent.runtimeMode,
-      parent.modelSettings,
+    ...sessionWithChoice(
+      parent,
+      resolveIrgatChoice(options.keepParentModel ? undefined : irgat, parent),
     ),
-    title: `Chat ${number}`,
-    providerAccountId: parent.providerAccountId,
+    title: options.title?.trim() || `Chat ${number}`,
   };
   updateIrgat(irgatId, (current) => ({
     ...current,
@@ -93,21 +183,53 @@ export function createIrgatChildSession(
   return child;
 }
 
+/** Drops a child chat from both of the Irgat's lists. */
+function dropChild(sessionId: string) {
+  return ({ archivedChildSessionIds, ...irgat }: Irgat): Irgat => {
+    const archived = archivedChildSessionIds?.filter((id) => id !== sessionId);
+    return {
+      ...irgat,
+      childSessionIds: irgat.childSessionIds?.filter((id) => id !== sessionId),
+      ...(archived?.length ? { archivedChildSessionIds: archived } : {}),
+    };
+  };
+}
+
 /** Remove only this child after storage succeeds; shared Irgat files stay. */
 export async function deleteIrgatChildSession(
   irgatId: string,
   sessionId: string,
   remove: () => Promise<boolean>,
 ): Promise<boolean> {
-  if (!findIrgat(irgatId)?.childSessionIds?.includes(sessionId)) return false;
+  const irgat = findIrgat(irgatId);
+  if (
+    !irgat?.childSessionIds?.includes(sessionId) &&
+    !irgat?.archivedChildSessionIds?.includes(sessionId)
+  )
+    return false;
   if (!(await remove())) return false;
-  updateIrgat(irgatId, (irgat) => ({
-    ...irgat,
-    childSessionIds: irgat.childSessionIds?.filter((id) => id !== sessionId),
-  }));
+  syncIrgatChildRemoval(sessionId, "delete");
+  return true;
+}
+
+/**
+ * Keeps the roster in step when a child chat is archived or deleted from
+ * anywhere (a tab, Fleet, history, the CLI). The main chat is left alone:
+ * it is reset or goes with its Irgat.
+ */
+export function syncIrgatChildRemoval(
+  sessionId: string,
+  mode: "archive" | "delete",
+): void {
+  const irgat = irgatForSession(sessionId);
+  if (!irgat || irgat.sessionId === sessionId) return;
+  if (mode === "archive") {
+    archiveIrgatChildSession(irgat.id, sessionId);
+    return;
+  }
+  updateIrgat(irgat.id, dropChild(sessionId));
   forgetAgentContext(sessionId);
   forgetIrgatRotation(sessionId);
-  return true;
 }
 
 /** Reset only the Irgat's chat, keeping its identity, habits and memory. */
@@ -121,9 +243,13 @@ export async function resetIrgatSession(
 ): Promise<Session> {
   const irgatId = irgatForSession(current.id)?.id;
   const stopped = (await host.stop(current.id)) ?? current;
+  // A reset also moves a chat still in the home folder to the Irgat's own.
+  const cwd = irgatId
+    ? await irgatWorkspaceCwd(irgatId, stopped.cwd)
+    : stopped.cwd;
   const fresh = newSession(
     stopped.harness,
-    stopped.cwd,
+    cwd,
     stopped.model,
     stopped.runtimeMode,
     stopped.modelSettings,
@@ -141,6 +267,14 @@ export async function resetIrgatSession(
             childSessionIds: irgat.childSessionIds?.map((id) =>
               id === current.id ? fresh.id : id,
             ),
+            // A chat reset after it was opened from the archive stays there.
+            ...(irgat.archivedChildSessionIds
+              ? {
+                  archivedChildSessionIds: irgat.archivedChildSessionIds.map(
+                    (id) => (id === current.id ? fresh.id : id),
+                  ),
+                }
+              : {}),
           },
     );
   host.replace(fresh);

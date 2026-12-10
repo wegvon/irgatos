@@ -77,3 +77,18 @@ it("adds its habit on a later start when the first try failed", async () => {
   expect(listIrgats()).toHaveLength(1);
   expect(files.get(id!)).toHaveLength(1);
 });
+
+it("gives tool access to the main assistant and project-less Irgats unless the user chose", async () => {
+  const { irgatToolsAccess } = await import("./mainIrgat");
+  const { saveIrgatToolsAccess } = await import("./irgat");
+  const specialist = createIrgat(["/p/penduses"]);
+  const general = createIrgat([]);
+  expect(irgatToolsAccess(findIrgat(specialist.id)!, "main")).toBe("none");
+  expect(irgatToolsAccess(findIrgat(general.id)!, "main")).toBe("all");
+  expect(irgatToolsAccess(findIrgat(specialist.id)!, specialist.id)).toBe("all");
+  saveIrgatToolsAccess(specialist.id, "all");
+  expect(irgatToolsAccess(findIrgat(specialist.id)!, "main")).toBe("all");
+  saveIrgatToolsAccess(general.id, "none");
+  expect(irgatToolsAccess(findIrgat(general.id)!, "main")).toBe("none");
+  expect(findIrgat(general.id)!.toolsAccess).toBe("none");
+});

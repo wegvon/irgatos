@@ -134,6 +134,12 @@ describe("agent app commands", () => {
     expect(host.computer).toHaveBeenCalledWith(source.id, "get_window_state", {});
     await handleAgentApp(source, "act-1", "computer.act", { tool: "type_text", args: { text: "Hello" } }, host);
     expect(host.computer).toHaveBeenCalledWith(source.id, "type_text", { text: "Hello" });
+    await handleAgentApp(source, "act-2", "computer.act", { tool: "set_value", args: { element_token: "s0000000b:4", value: "Two" } }, host);
+    expect(host.computer).toHaveBeenCalledWith(source.id, "set_value", { element_token: "s0000000b:4", value: "Two" });
+    await handleAgentApp(source, "read-2", "computer.read", { query: "Save", since: "latest", tree_format: "both", include_screenshot: false, timeout_ms: 5000 }, host);
+    expect(host.computer).toHaveBeenCalledWith(source.id, "get_window_state", { query: "Save", since: "latest", tree_format: "both", include_screenshot: false, timeout_ms: 5000 });
+    await expect(handleAgentApp(source, "bad-3", "computer.read", { tree_format: "xml" }, host)).rejects.toThrow("tree_format");
+    await expect(handleAgentApp(source, "bad-4", "computer.read", { include_screenshot: "no" }, host)).rejects.toThrow("include_screenshot");
     await expect(handleAgentApp(source, "bad-1", "computer.act", { tool: "kill_app", args: {} }, host)).rejects.toThrow("Unsupported");
     await expect(handleAgentApp(source, "bad-2", "computer.read", { sessionId: "other" }, host)).rejects.toThrow();
     host.isHabitRun = () => true;
@@ -990,6 +996,35 @@ describe("agent app commands", () => {
     );
   });
 
+  it("hands a job to another Irgat in a thread of its own, and shows what each handles", async () => {
+    const { source, host } = fixture();
+    const messageIrgat = vi.fn(async () => ({
+      alreadySubmitted: false, sessionId: "thread-1", thread: "Fix DNS",
+    }));
+    host.irgats = () => [
+      { id: "chief", name: "Asistan", busy: false },
+      { id: "ops", name: "Ops", busy: true, mainBusy: false, threads: ["Coolify (working)"] },
+    ];
+    host.messageIrgat = messageIrgat;
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "chief", projects: [] });
+    expect(await handleAgentApp(source, "list", "irgats.list", {}, host)).toEqual({
+      irgats: [{ id: "ops", name: "Ops", busy: true, threads: ["Coolify (working)"] }],
+    });
+    const result = await handleAgentApp(source, "job", "irgats.send", {
+      irgat: "Ops", message: "Point the domain at the new server", topic: "  Fix DNS ", newThread: true,
+    }, host);
+    expect(messageIrgat).toHaveBeenCalledWith(
+      "ops", "Point the domain at the new server", `app-${source.id}-job`, source.id,
+      { topic: "Fix DNS", newThread: true },
+    );
+    expect(result).toMatchObject({ submitted: true, sessionId: "thread-1", thread: "Fix DNS" });
+    expect((result as { note: string }).note).toContain("“Fix DNS”");
+    await expect(handleAgentApp(source, "bad", "irgats.send", {
+      irgat: "Ops", message: "Hi", newThread: "yes",
+    }, host)).rejects.toThrow("newThread");
+  });
+
   it("lists each Irgat's abilities and projects, and lets a Irgat set its own", async () => {
     const { source, host } = fixture();
     const me = createIrgat();
@@ -1843,5 +1878,75 @@ describe("agent app commands", () => {
         host,
       ),
     ).rejects.toThrow("body is required");
+  });
+
+  it("keeps a project Irgat to its own projects' artifacts, Claude sessions and widgets", async () => {
+    const { source, host } = fixture();
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "web", projects: ["/w/web"], sessionIds: [source.id, "web-2"] });
+    const art = (id: string, extra: Partial<Artifact>): Artifact => ({ ...artifact, id, ...extra });
+    const all = [
+      art("a-web", { sourceCwd: "/w/web" }),
+      art("a-own", { sourceSessionId: "web-2" }),
+      art("a-other", { sourceCwd: "/w/secret", sourceSessionId: "secret-chat" }),
+    ];
+    host.artifacts = vi.fn(async () => all);
+    host.artifact = vi.fn(async (id) => all.find((entry) => entry.id === id) ?? null);
+    host.saveArtifact = vi.fn(async (input) => ({ ...artifact, ...input }));
+    host.postArtifact = vi.fn();
+    const listed = (await handleAgentApp(source, "l", "artifacts.list", {}, host)) as {
+      artifacts: { id: string }[];
+    };
+    expect(listed.artifacts.map((entry) => entry.id)).toEqual(["a-web", "a-own"]);
+    await expect(handleAgentApp(source, "r", "artifacts.read", { id: "a-other" }, host))
+      .rejects.toThrow("not found");
+    await expect(handleAgentApp(source, "w", "artifacts.write", {
+      id: "a-other", kind: "document", body: "mine now",
+    }, host)).rejects.toThrow("not found");
+    expect(host.saveArtifact).not.toHaveBeenCalled();
+
+    host.externalClaudeSessions = async () => [
+      { sessionId: "s-web", pid: 1, cwd: "/w/web/api", name: "api", status: "idle", canMessage: true },
+      { sessionId: "s-secret", pid: 2, cwd: "/w/secret", name: "secret", status: "idle", canMessage: true },
+    ];
+    host.messageExternalClaude = vi.fn(async () => {});
+    expect(await handleAgentApp(source, "cl", "claude.list", {}, host)).toEqual({
+      sessions: [{ id: "s-web", name: "api", folder: "/w/web/api", busy: false, canMessage: true }],
+    });
+    await expect(handleAgentApp(source, "cs", "claude.send", { session: "secret", message: "Hi" }, host))
+      .rejects.toThrow("do not have access");
+
+    // The chief keeps seeing everything.
+    host.irgatOf = () => ({ id: "boss", chief: true, projects: [] });
+    const boss = (await handleAgentApp(source, "l2", "artifacts.list", {}, host)) as { total: number };
+    expect(boss.total).toBe(3);
+  });
+
+  it("binds a started chat to its Irgat and keeps its split beside its own projects", async () => {
+    const { source, host } = fixture();
+    host.isIrgat = (id) => id === source.id;
+    host.irgatOf = () => ({ id: "web", projects: [source.cwd], sessionIds: [source.id] });
+    host.bindStartedSession = vi.fn(async () => {});
+    host.session = vi.fn(async (id) =>
+      id === "other"
+        ? { ...newSession("codex", "/w/secret"), id }
+        : id === "mine"
+          ? { ...newSession("codex", source.cwd), id }
+          : null,
+    );
+    await expect(handleAgentApp(source, "beside", "sessions.start", {
+      prompt: "Go", placement: "right", besideSessionId: "other",
+    }, host)).rejects.toThrow("do not have access");
+    expect(host.start).not.toHaveBeenCalled();
+    await handleAgentApp(source, "ok", "sessions.start", {
+      prompt: "Go", placement: "right", besideSessionId: "mine",
+    }, host);
+    expect(host.bindStartedSession).toHaveBeenCalledWith("app-lead-ok", "web");
+    expect(host.start).toHaveBeenCalledTimes(1);
+    // A remote host names the session: that id is scoped too.
+    host.start = vi.fn(async () => "remote-7");
+    await handleAgentApp(source, "far", "sessions.start", { prompt: "Go" }, host);
+    expect(host.bindStartedSession).toHaveBeenCalledWith("app-lead-far", "web");
+    expect(host.bindStartedSession).toHaveBeenCalledWith("remote-7", "web");
   });
 });

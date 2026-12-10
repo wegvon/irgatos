@@ -115,7 +115,11 @@ import {
   supersedeMemoryEntry,
   topicName,
 } from "../../irgats/model/irgatMemory";
-import { loadTeamMemory, saveTeamMemory } from "../../irgats/model/teamMemory";
+import {
+  TEAM_MEMORY_MAX_LINES,
+  loadTeamMemory,
+  saveTeamMemory,
+} from "../../irgats/model/teamMemory";
 import {
   addTask,
   applyTaskPatch,
@@ -152,6 +156,28 @@ import {
   resolveExternalClaude,
   type ExternalClaudeSession,
 } from "../../irgats/model/externalClaude";
+import { withinProjects } from "../../irgats/model/irgatScope";
+
+const NO_PROJECT_ACCESS =
+  "You do not have access to that project. Use app projects.list and projects.requestAccess.";
+
+/** The Irgat a session works for, when it keeps to its own projects. */
+function scopedIrgat(source: Session, host: AgentAppHost) {
+  const irgat = host.irgatOf?.(source.id);
+  return irgat && !irgat.chief ? irgat : undefined;
+}
+
+/** An artifact from one of the Irgat's projects or its own chats. */
+function artifactInScope(
+  artifact: Pick<Artifact, "sourceCwd" | "sourceSessionId">,
+  source: Session,
+  irgat: { projects: readonly string[]; sessionIds?: readonly string[] } | undefined,
+): boolean {
+  if (!irgat) return true;
+  if (artifact.sourceCwd && withinProjects(artifact.sourceCwd, irgat.projects)) return true;
+  const from = artifact.sourceSessionId;
+  return !!from && (from === source.id || (irgat.sessionIds ?? []).includes(from));
+}
 
 export type AppSessionListing = {
   id: string;
@@ -216,6 +242,8 @@ export type AgentAppHost = {
    */
   irgatOf?(sessionId: string): {
     id: string;
+    /** Asistan, which reaches every project; others keep to their own. */
+    chief?: boolean;
     projects: readonly string[];
     /** Main and child chats belonging to this Irgat, independent of projects. */
     sessionIds?: readonly string[];
@@ -226,15 +254,18 @@ export type AgentAppHost = {
   /** Every Irgat, for irgats.list and to resolve irgats.send. */
   irgats?(): IrgatContact[];
   /**
-   * Puts a message from the calling Irgat in another Irgat's main chat. Its
-   * reply comes back to `notifyIrgatId` as a completion report.
+   * Puts a message from the calling Irgat in another Irgat's main chat, or in
+   * a thread of its own under it (asked for, given a topic, or while the main
+   * chat is busy). Its reply comes back to `notifyIrgatId` as a completion
+   * report either way.
    */
   messageIrgat?(
     irgatId: string,
     message: string,
     requestId: string,
     notifyIrgatId: string,
-  ): Promise<{ alreadySubmitted: boolean }>;
+    thread?: { topic?: string; newThread?: boolean },
+  ): Promise<{ alreadySubmitted: boolean; sessionId?: string; thread?: string }>;
   /**
    * Asks the user, in the calling Irgat's chat, to set up the proposed Irgat.
    * The answer comes back to that chat as an internal message.
@@ -252,6 +283,11 @@ export type AgentAppHost = {
     requestId: string,
     notifyIrgatId: string,
   ): Promise<void>;
+  /**
+   * Gives a session an Irgat starts that Irgat's mailboxes and project
+   * scope, before its first turn, so a child never reaches more than it.
+   */
+  bindStartedSession?(sessionId: string, irgatId: string): Promise<void>;
   /** A hidden run of one of a Irgat's habits: it may remember, not schedule. */
   isHabitRun?(sessionId: string): boolean;
   /** A look-only habit's run, which may only read. */
@@ -280,11 +316,15 @@ export type AgentAppHost = {
     irgatId: string,
     query: string,
     deep: boolean,
+    /** Search the shared team memory instead of the Irgat's own. */
+    team?: boolean,
   ): Promise<
     | { answer: string | null; teamAnswer: string | null; items: unknown[] }
     | { error: string }
     | null
   >;
+  /** Mirrors a team memory fact into MemoryBear's shared memory; never throws. */
+  rememberTeamFact?(irgatId: string, fact: string): Promise<void>;
   readAgentFile(
     irgatId: string,
     path: AgentFilePath,
@@ -303,12 +343,12 @@ export type AgentAppHost = {
 };
 
 const FIELDS = new Map<string, readonly string[]>([
-  ["computer.read", ["query"]],
+  ["computer.read", ["query", "since", "tree_format", "include_screenshot", "timeout_ms"]],
   ["computer.act", ["tool", "args"]],
   ["projects.list", []],
   ["projects.requestAccess", ["project"]],
   ["irgats.list", []],
-  ["irgats.send", ["irgat", "message"]],
+  ["irgats.send", ["irgat", "message", "topic", "newThread"]],
   ["irgats.abilities", ["abilities"]],
   ["irgats.propose", ["name", "abilities", "instructions", "projects"]],
   ["irgats.suggest", ["irgat", "rule"]],
@@ -841,7 +881,8 @@ async function handleMemory(
         : {}),
     };
   };
-  if (input.team === true) return teamMemoryAction(action, input, irgatId, date, until);
+  if (input.team === true)
+    return teamMemoryAction(action, input, irgatId, date, until, host);
   switch (action) {
     case "memory.search": {
       const query =
@@ -871,12 +912,8 @@ async function handleMemory(
       // MemoryBear runs alongside the local search and never fails it. It
       // cannot filter by date, so a dated search stays local.
       const bear =
-        query.trim() && !since && host.memoryBear
-          ? host
-              .memoryBear(irgatId, query, input.deep === true)
-              .catch((error: unknown) => ({
-                error: error instanceof Error ? error.message : String(error),
-              }))
+        query.trim() && !since
+          ? searchBear(host, irgatId, query, input.deep === true, false)
           : Promise.resolve(null);
       const texts = await Promise.all(
         paths.map(async (file) => ({
@@ -887,28 +924,7 @@ async function handleMemory(
         })),
       );
       const hits = searchMemory(texts, query, { since });
-      const memoryBear = await bear;
-      const recalled =
-        !!memoryBear &&
-        !("error" in memoryBear) &&
-        !!(memoryBear.answer || memoryBear.teamAnswer || memoryBear.items.length);
-      return {
-        hits,
-        ...(memoryBear
-          ? {
-              memoryBear:
-                "error" in memoryBear
-                  ? {
-                      error: memoryBear.error,
-                      note: "MemoryBear could not be reached; these are local results only.",
-                    }
-                  : memoryBear,
-            }
-          : {}),
-        ...(hits.length || recalled
-          ? {}
-          : { note: "Nothing in memory matches. It may never have been saved." }),
-      };
+      return withBear(hits, await bear);
     }
     case "memory.read": {
       if (path !== "MEMORY.md") {
@@ -1028,43 +1044,118 @@ async function handleLiveFile(
   throw new Error(`Unknown app action: ${action}`);
 }
 
-/** The same memory actions on the team memory every Irgat reads. */
-function teamMemoryAction(
+type BearResult = Awaited<ReturnType<NonNullable<AgentAppHost["memoryBear"]>>>;
+
+/** MemoryBear's part of memory.search; an unreachable server is an error, not a throw. */
+function searchBear(
+  host: AgentAppHost,
+  irgatId: string,
+  query: string,
+  deep: boolean,
+  team: boolean,
+): Promise<BearResult> {
+  if (!host.memoryBear) return Promise.resolve(null);
+  return host
+    .memoryBear(irgatId, query, deep, team)
+    .catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+}
+
+function withBear<T>(hits: T[], memoryBear: BearResult) {
+  const recalled =
+    !!memoryBear &&
+    !("error" in memoryBear) &&
+    !!(memoryBear.answer || memoryBear.teamAnswer || memoryBear.items.length);
+  return {
+    hits,
+    ...(memoryBear
+      ? {
+          memoryBear:
+            "error" in memoryBear
+              ? {
+                  error: memoryBear.error,
+                  note: "MemoryBear could not be reached; these are local results only.",
+                }
+              : memoryBear,
+        }
+      : {}),
+    ...(hits.length || recalled
+      ? {}
+      : { note: "Nothing in memory matches. It may never have been saved." }),
+  };
+}
+
+/**
+ * The same memory actions on the team memory every Irgat reads. Search also
+ * asks MemoryBear's shared memory, and a new fact is mirrored there.
+ */
+async function teamMemoryAction(
   action: string,
   input: Record<string, unknown>,
   irgatId: string,
   date: string,
   until: string | undefined,
+  host: AgentAppHost,
 ) {
   const by = findIrgat(irgatId);
   const saver = by ? irgatLook(by).name : "an Irgat";
-  const entry = () =>
-    `${memoryEntry(requiredString(input.fact, "fact"), date, until)} · saved by ${saver}`;
+  const fact = () => requiredString(input.fact, "fact");
+  // Attribution before `until`, so the expiry stays at the end where it is read.
+  const entry = () => memoryEntry(`${fact()} · saved by ${saver}`, date, until);
   const text = loadTeamMemory();
+  // Kept to what loads, struck and expired entries going first, like MEMORY.md.
+  const save = (next: string, keep: string | undefined) => {
+    const fitted = fitMemoryBudget(next, keep, date, TEAM_MEMORY_MAX_LINES);
+    saveTeamMemory(fitted.text);
+    return fitted.moved.length ? { droppedOld: fitted.moved.length } : {};
+  };
+  // MemoryBear's shared memory follows every change, in the background.
+  const mirror = (message: string) =>
+    void host.rememberTeamFact?.(irgatId, redactSecrets(message));
   switch (action) {
     case "memory.read":
       return { file: "team memory", text };
     case "memory.search": {
-      const query = input.query === undefined ? "" : requiredString(input.query, "query", 500);
-      return { hits: searchMemory([{ file: "team memory", text }], query, {}) };
+      const query =
+        input.query === undefined
+          ? ""
+          : requiredString(input.query, "query", 500);
+      const bear = query.trim()
+        ? searchBear(host, irgatId, query, input.deep === true, true)
+        : Promise.resolve(null);
+      const hits = searchMemory([{ file: "team memory", text }], query, {});
+      return withBear(hits, await bear);
     }
     case "memory.add": {
       const line = entry();
       const next = addMemoryEntry(text, line);
       if (!next.added) return { file: "team memory", alreadyRemembered: true };
-      saveTeamMemory(next.text);
-      return { file: "team memory", added: line, note: "Every Irgat reads this from its next turn." };
+      const dropped = save(next.text, line);
+      mirror(`Team rule: ${fact()}`);
+      return {
+        file: "team memory",
+        added: line,
+        ...dropped,
+        note: "Every Irgat reads this from its next turn.",
+      };
     }
     case "memory.replace": {
       const find = requiredString(input.find, "find", 2000);
       const line = entry();
-      saveTeamMemory(supersedeMemoryEntry(text, find, line, date));
-      return { file: "team memory", superseded: find, added: line };
+      const dropped = save(supersedeMemoryEntry(text, find, line, date), line);
+      mirror(
+        `Team rule changed: "${fact()}" now replaces the earlier rule about "${find}", which no longer applies.`,
+      );
+      return { file: "team memory", superseded: find, added: line, ...dropped };
     }
     case "memory.remove": {
       const find = requiredString(input.find, "find", 2000);
       const next = removeMemoryEntry(text, find);
-      saveTeamMemory(next.text);
+      save(next.text, undefined);
+      mirror(
+        `Team rule withdrawn, it no longer applies: ${next.removed.replace(/^- \d{4}-\d{2}-\d{2} · /, "")}`,
+      );
       return { file: "team memory", removed: next.removed };
     }
   }
@@ -1380,6 +1471,7 @@ async function handleArtifacts(
   if (!(speaksAsIrgat(source, host) || host.isHabitRun?.(source.id)))
     throw new Error("Only a Irgat can create or read artifacts");
   if (!host.artifact) throw new Error("Artifacts are unavailable");
+  const irgat = scopedIrgat(source, host);
   if (action === "artifacts.list") {
     if (!host.artifacts) throw new Error("Artifacts are unavailable");
     const kind =
@@ -1395,7 +1487,9 @@ async function handleArtifacts(
     if (!Number.isInteger(offset) || (offset as number) < 0)
       throw new Error("offset must be a non-negative integer");
     const artifacts = (await host.artifacts()).filter(
-      (artifact) => kind === undefined || artifact.kind === kind,
+      (artifact) =>
+        (kind === undefined || artifact.kind === kind) &&
+        artifactInScope(artifact, source, irgat),
     );
     return {
       total: artifacts.length,
@@ -1412,7 +1506,8 @@ async function handleArtifacts(
   }
   if (action === "artifacts.read") {
     const artifact = await host.artifact(requiredString(input.id, "id", 256));
-    if (!artifact) throw new Error("Artifact was not found");
+    if (!artifact || !artifactInScope(artifact, source, irgat))
+      throw new Error("Artifact was not found");
     return artifact;
   }
   if (!host.saveArtifact || !host.postArtifact)
@@ -1435,7 +1530,9 @@ async function handleArtifacts(
     if (title === undefined && body === undefined)
       throw new Error("Supply title or body to update an artifact");
     const current = await host.artifact(id);
-    if (!current) throw new Error("Artifact was not found");
+    // Never another Irgat's or another project's artifact.
+    if (!current || !artifactInScope(current, source, irgat))
+      throw new Error("Artifact was not found");
     if (current.kind !== kind)
       throw new Error("An artifact's kind cannot be changed");
     artifact = await host.saveArtifact({
@@ -1498,10 +1595,23 @@ export async function handleAgentApp(
     if (!host.computer) throw new Error("Application control is unavailable");
     if (action === "computer.read") {
       const query = input.query == null ? undefined : requiredString(input.query, "query", 1000);
-      return host.computer(source.id, "get_window_state", query ? { query } : {});
+      const since = optionalString(input.since, "since", 64);
+      const format = input.tree_format;
+      if (format !== undefined && !["markdown", "elements", "both"].includes(format as string))
+        throw new Error("tree_format must be markdown, elements or both");
+      if (input.include_screenshot !== undefined && typeof input.include_screenshot !== "boolean")
+        throw new Error("include_screenshot must be a boolean");
+      if (input.timeout_ms !== undefined && !Number.isInteger(input.timeout_ms))
+        throw new Error("timeout_ms must be a whole number");
+      const read = { query, since, tree_format: format, include_screenshot: input.include_screenshot, timeout_ms: input.timeout_ms };
+      return host.computer(
+        source.id,
+        "get_window_state",
+        Object.fromEntries(Object.entries(read).filter(([, value]) => value !== undefined)),
+      );
     }
     const tool = requiredString(input.tool, "tool", 40);
-    if (!["click", "type_text", "scroll", "press_key", "hotkey"].includes(tool))
+    if (!["click", "type_text", "set_value", "scroll", "press_key", "hotkey"].includes(tool))
       throw new Error("Unsupported window action");
     if (!input.args || typeof input.args !== "object" || Array.isArray(input.args))
       throw new Error("args must be an object");
@@ -1543,12 +1653,13 @@ export async function handleAgentApp(
       return {
         irgats: contacts
           .filter((contact) => contact.id !== self.id)
-          .map((contact) => {
+          .map(({ mainBusy: _, threads, ...contact }) => {
             const irgat = findIrgat(contact.id);
-            if (!irgat) return contact;
+            const shown = threads?.length ? { ...contact, threads } : contact;
+            if (!irgat) return shown;
             const look = irgatLook(irgat);
             return {
-              ...contact,
+              ...shown,
               abilities: look.abilities ?? [],
               projects: look.projects.map((project) => project.name),
             };
@@ -1566,11 +1677,21 @@ export async function handleAgentApp(
       throw new Error("Invalid request ID");
     assertAgentExchangeAllowed(source, exchangeLimit(self.id));
     assertRecipientAllowed(source, target, contacts, recipientLimit(self.id));
+    if (input.topic !== undefined && typeof input.topic !== "string")
+      throw new Error("topic must be a short title");
+    if (input.newThread !== undefined && typeof input.newThread !== "boolean")
+      throw new Error("newThread must be true or false");
+    const topic = typeof input.topic === "string" ? input.topic.trim().slice(0, 80) : "";
+    const thread = {
+      ...(topic ? { topic } : {}),
+      ...(input.newThread === true ? { newThread: true } : {}),
+    };
     const result = await host.messageIrgat(
       target.id,
       message,
       `app-${source.id}-${requestId}`,
       reportTarget(source, host),
+      ...(Object.keys(thread).length ? [thread] : []),
     );
     return {
       irgatId: target.id,
@@ -1580,7 +1701,7 @@ export async function handleAgentApp(
       notifyOnComplete: true,
       note: host.isGroupSeat?.(source.id)
         ? `${target.name} answers in its own chat, and its reply reaches your own Irgat chat, not this room: tell the user you asked ${target.name} and where the answer will be.`
-        : `${target.name} answers in its own chat. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
+        : `${target.name} answers in ${result.thread ? `its own chat “${result.thread}”` : "its own chat"}. Its reply comes back to you as a notification once you are idle: tell the user you asked ${target.name}, end your turn, and pass the answer on when it arrives.`,
     };
   }
   if (action === "irgats.abilities") {
@@ -1600,7 +1721,10 @@ export async function handleAgentApp(
     if (!self) throw new Error("Widgets belong to an Irgat's chat or its habits");
     if (action === "widgets.list")
       return {
-        widgets: listWidgets().map((widget) => ({
+        // A project specialist sees its own widgets; Asistan sees the board.
+        widgets: listWidgets()
+          .filter((widget) => self.chief || widget.irgatId === self.id)
+          .map((widget) => ({
           id: widget.id,
           title: widget.title,
           kind: widget.kind,
@@ -1670,12 +1794,16 @@ export async function handleAgentApp(
     if (!host.isIrgat(source.id) || !host.externalClaudeSessions || !host.messageExternalClaude)
       throw new Error("Only a Irgat's chat can message Claude Code sessions outside Irgatos");
     const sessions = await host.externalClaudeSessions();
+    const irgat = scopedIrgat(source, host);
+    const inScope = (session: ExternalClaudeSession) =>
+      !irgat || withinProjects(session.cwd, irgat.projects);
     if (action === "claude.list")
-      return { sessions: sessions.map(externalClaudeContact) };
+      return { sessions: sessions.filter(inScope).map(externalClaudeContact) };
     const target = resolveExternalClaude(
       sessions,
       requiredString(input.session, "session", 4096),
     );
+    if (!inScope(target)) throw new Error(NO_PROJECT_ACCESS);
     const message = requiredString(input.message, "message", 240_000);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
       throw new Error("Invalid request ID");
@@ -1906,7 +2034,21 @@ export async function handleAgentApp(
           ? undefined
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
             (speaksAsIrgat(source, host) ? undefined : source.id));
+      const scoped = scopedIrgat(source, host);
+      if (scoped && input.besideSessionId !== undefined && besideSessionId) {
+        const own =
+          besideSessionId === source.id ||
+          (scoped.sessionIds ?? []).includes(besideSessionId);
+        const beside = own ? null : await host.session(besideSessionId);
+        if (!own && !(beside && withinProjects(beside.cwd, scoped.projects)))
+          throw new Error(NO_PROJECT_ACCESS);
+      }
       const requestedId = `app-${source.id}-${requestId}`;
+      // An Irgat's child gets its mailboxes and projects before it starts,
+      // so starting a chat never reaches more than the Irgat itself.
+      const starter = host.irgatOf?.(source.id);
+      if (starter && host.bindStartedSession)
+        await host.bindStartedSession(requestedId, starter.id);
       // The machine that runs a remote session names it, so the ID it
       // returns is the one to read, follow up and report on.
       const started = besideSessionId
@@ -1920,6 +2062,11 @@ export async function handleAgentApp(
           ? await host.start(launch, requestedId, undefined, notifyIrgatId)
           : await host.start(launch, requestedId);
       const id = typeof started === "string" && started ? started : requestedId;
+      // A remote host names its session itself: scope that id here too.
+      // shortcut: the remote machine's own app keeps no scope for it; scope
+      // it there once hosts sync Irgat scopes.
+      if (id !== requestedId && starter && host.bindStartedSession)
+        await host.bindStartedSession(id, starter.id);
       const folder = host.irgatOf?.(source.id)?.folder;
       if (folder && !launch.sidebarHidden)
         fileInIrgatFolder(launch.cwd, id, folder);

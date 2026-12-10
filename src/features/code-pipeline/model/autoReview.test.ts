@@ -3,6 +3,8 @@ import {
   autoReviewStatus,
   createAutoReviewController,
   isPipelineManagedSession,
+  isSilentAutoReview,
+  MAX_CONCURRENT_REVIEWS,
   loadProjectAutoReview,
   loadSessionAutoReview,
   markPipelineManagedSession,
@@ -16,6 +18,71 @@ import {
   resetCodePipelineSettingsCache,
 } from "./pipelineSettings";
 import type { PipelineAgentHost } from "./pipelineRunner";
+import type { ControlOutcome } from "../../orchestration/model/orchestration";
+import {
+  autoReviewSweepDone,
+  idleAutoReviewIds,
+  markAutoReviewSweepDone,
+} from "./silentAutoReview";
+
+const changedDiff = async () => ({
+  base: "main",
+  head: "feat",
+  summary: "src/a.ts | 1 +",
+  patch: "+const x = 1;",
+  changedFiles: ["src/a.ts"],
+  truncated: false,
+});
+
+const review = (verdict: string) => {
+  const findings =
+    verdict === "APPROVE"
+      ? "[]"
+      : '[{"severity":"high","file":"a.ts","line":1,"issue":"x"}]';
+  return {
+    status: "completed" as const,
+    text: `\`\`\`irgat-review\n{"verdict":"${verdict}","summary":"s","findings":${findings}}\n\`\`\``,
+  };
+};
+
+const turn = (sessionId: string) => ({
+  sessionId,
+  turn: 1,
+  projectCwd: "/work/app",
+  workCwd: "/work/app",
+  title: "Work",
+  bounce: false,
+});
+
+/** A host whose reviewer turns finish only when the test says so. */
+function manualHost() {
+  const added: string[] = [];
+  const archived: string[] = [];
+  const pending = new Map<string, (outcome: ControlOutcome) => void>();
+  const silentDuringRun: boolean[] = [];
+  const host: PipelineAgentHost = {
+    add: (s) => {
+      added.push(s.id);
+    },
+    run: (id) =>
+      new Promise((resolve) => {
+        silentDuringRun.push(isSilentAutoReview(id));
+        pending.set(id, resolve);
+      }),
+    archive: vi.fn(async (id: string) => {
+      archived.push(id);
+    }),
+  };
+  const finish = (id: string, outcome: ControlOutcome) => {
+    pending.get(id)!(outcome);
+    pending.delete(id);
+  };
+  return { host, added, archived, pending, finish, silentDuringRun };
+}
+
+const flushAsync = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
 
 describe("per-chat & per-project Auto Review", () => {
   beforeEach(() => {
@@ -148,5 +215,186 @@ describe("per-chat & per-project Auto Review", () => {
     // Guard check: manually marked session is skipped
     markPipelineManagedSession("pipe-99");
     expect(isPipelineManagedSession("pipe-99")).toBe(true);
+  });
+
+  it.each<[string, ControlOutcome | "throw", string]>([
+    ["APPROVE", review("APPROVE"), "approved"],
+    ["CHANGES_REQUESTED", review("CHANGES_REQUESTED"), "patching"],
+    ["needs_attention", review("CHANGES_REQUESTED"), "needs_attention"],
+    ["error", { status: "failed", text: "", error: "boom" }, "error"],
+    ["throw", "throw", "error"],
+  ])(
+    "runs the reviewer silently and archives it after %s",
+    async (label, outcome, state) => {
+      saveSessionAutoReview("chat", "on");
+      const archive = vi.fn(async () => undefined);
+      let silentWhileRunning = false;
+      const added: string[] = [];
+      const host: PipelineAgentHost = {
+        add: (s) => {
+          added.push(s.id);
+        },
+        run: vi.fn(async (id: string) => {
+          silentWhileRunning = isSilentAutoReview(id);
+          if (outcome === "throw") throw new Error("crashed");
+          return outcome;
+        }),
+        archive,
+      };
+      const ctrl = createAutoReviewController({
+        submitPatch: vi.fn(),
+        getHost: () => host,
+        getSettings: () => ({
+          ...defaultCodePipelineSettings(),
+          maxPatchRounds: label === "needs_attention" ? 0 : 2,
+        }),
+        getReviewDiff: changedDiff,
+      });
+      await ctrl.afterTurn(turn("chat"));
+      expect(silentWhileRunning).toBe(true);
+      expect(archive).toHaveBeenCalledExactlyOnceWith(added[0]);
+      expect(isSilentAutoReview(added[0])).toBe(false);
+      expect(isPipelineManagedSession(added[0])).toBe(true);
+      expect(autoReviewStatus("chat")).toMatchObject({ state });
+      if (state !== "error")
+        expect(autoReviewStatus("chat")).toMatchObject({
+          reviewerSessionId: added[0],
+        });
+    },
+  );
+
+  it("archives a reviewer whose chat was stopped mid-review", async () => {
+    saveSessionAutoReview("chat", "on");
+    const h = manualHost();
+    const ctrl = createAutoReviewController({
+      submitPatch: vi.fn(),
+      getHost: () => h.host,
+      getSettings: defaultCodePipelineSettings,
+      getReviewDiff: changedDiff,
+    });
+    const done = ctrl.afterTurn(turn("chat"));
+    await flushAsync();
+    ctrl.stop("chat");
+    h.finish(h.added[0], review("APPROVE"));
+    await done;
+    expect(h.archived).toEqual([h.added[0]]);
+    expect(autoReviewStatus("chat")).toBeUndefined();
+  });
+
+  it(`runs at most ${MAX_CONCURRENT_REVIEWS} reviewers at once, in order`, async () => {
+    for (const id of ["a", "b", "c"]) saveSessionAutoReview(id, "on");
+    const h = manualHost();
+    const ctrl = createAutoReviewController({
+      submitPatch: vi.fn(),
+      getHost: () => h.host,
+      getSettings: defaultCodePipelineSettings,
+      getReviewDiff: changedDiff,
+    });
+    const runs = ["a", "b", "c"].map((id) => ctrl.afterTurn(turn(id)));
+    await flushAsync();
+    expect(h.added).toHaveLength(2);
+    expect(h.pending.size).toBe(2);
+    expect(autoReviewStatus("c")).toMatchObject({ state: "reviewing", queued: true });
+    expect(autoReviewStatus("a")).not.toHaveProperty("queued");
+
+    h.finish(h.added[0], review("APPROVE"));
+    await flushAsync();
+    expect(h.archived).toEqual([h.added[0]]);
+    expect(h.added).toHaveLength(3);
+    expect(h.pending.size).toBe(2);
+
+    h.finish(h.added[1], review("APPROVE"));
+    h.finish(h.added[2], review("APPROVE"));
+    await Promise.all(runs);
+    expect(h.silentDuringRun).toEqual([true, true, true]);
+    expect(h.archived).toHaveLength(3);
+    expect(autoReviewStatus("c")).toMatchObject({ state: "approved" });
+  });
+
+  it("skips a queued review that is stopped or superseded before its slot", async () => {
+    for (const id of ["a", "b", "c", "d"]) saveSessionAutoReview(id, "on");
+    const h = manualHost();
+    const ctrl = createAutoReviewController({
+      submitPatch: vi.fn(),
+      getHost: () => h.host,
+      getSettings: defaultCodePipelineSettings,
+      getReviewDiff: changedDiff,
+    });
+    const first = [ctrl.afterTurn(turn("a")), ctrl.afterTurn(turn("b"))];
+    const queuedC = ctrl.afterTurn(turn("c"));
+    const queuedD = ctrl.afterTurn(turn("d"));
+    await flushAsync();
+    expect(h.added).toHaveLength(2);
+
+    // Stopped while waiting: settles at once, never spawns.
+    ctrl.stop("c");
+    await queuedC;
+    expect(autoReviewStatus("c")).toBeUndefined();
+    // Superseded by a new user turn while waiting.
+    ctrl.noteUserTurn("d");
+    await queuedD;
+
+    h.finish(h.added[0], review("APPROVE"));
+    h.finish(h.added[1], review("APPROVE"));
+    await Promise.all(first);
+    expect(h.added).toHaveLength(2);
+    expect(h.archived).toHaveLength(2);
+
+    // Both slots were returned: a later review still starts.
+    saveSessionAutoReview("e", "on");
+    const later = ctrl.afterTurn(turn("e"));
+    await flushAsync();
+    expect(h.added).toHaveLength(3);
+    h.finish(h.added[2], review("APPROVE"));
+    await later;
+  });
+});
+
+describe("cleanup of reviewer chats left by older builds", () => {
+  it("picks only idle, unarchived Auto Review rows", () => {
+    const rows = [
+      { id: "r1", title: "Auto Review #1: Fix login" },
+      { id: "r2", title: "Auto Review #12: Parser" },
+      { id: "r3", title: "Auto Review #2: Old", archived: true },
+      { id: "busy", title: "Auto Review #1: Running" },
+      { id: "chat", title: "Fix the Auto Review #1: bar" },
+      { id: "plain", title: "Auto Review notes" },
+    ];
+    expect(idleAutoReviewIds(rows, (id) => id === "busy")).toEqual(["r1", "r2"]);
+  });
+
+  it("unhides a reviewer whose archive failed, so it is kept as a chat", async () => {
+    saveSessionAutoReview("chat", "on");
+    const added: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host: PipelineAgentHost = {
+      add: (s) => {
+        added.push(s.id);
+      },
+      run: async () => review("APPROVE"),
+      archive: async () => {
+        throw new Error("disk full");
+      },
+    };
+    const ctrl = createAutoReviewController({
+      submitPatch: vi.fn(),
+      getHost: () => host,
+      getSettings: defaultCodePipelineSettings,
+      getReviewDiff: changedDiff,
+    });
+    await ctrl.afterTurn(turn("chat"));
+    expect(isSilentAutoReview(added[0])).toBe(false);
+    expect(autoReviewStatus("chat")).toMatchObject({ state: "approved" });
+    warn.mockRestore();
+  });
+});
+
+describe("one-time sweep record", () => {
+  it("is set only when marked done, per project", () => {
+    localStorage.clear();
+    expect(autoReviewSweepDone("/work/app")).toBe(false);
+    markAutoReviewSweepDone("/work/app");
+    expect(autoReviewSweepDone("/work/app")).toBe(true);
+    expect(autoReviewSweepDone("/work/other")).toBe(false);
   });
 });

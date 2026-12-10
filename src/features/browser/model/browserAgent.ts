@@ -5,6 +5,7 @@ import {
   subscribeBrowserTabs,
   type BrowserTab,
 } from "./browserTabs";
+import { certErrorNote } from "./trustedCerts";
 
 /**
  * The UI half of the agents' `browser.*` app actions, and what a chat hears
@@ -120,6 +121,9 @@ export async function handleBrowserAgentRequest(
       else host.openUrl(address.url);
       const outcome = await loaded;
       if (outcome === "loaded") return browserState();
+      const certErrorHost = activeTab()?.certErrorHost;
+      if (outcome === "failed" && certErrorHost)
+        return { ...browserState(), note: certErrorNote(certErrorHost) };
       if (outcome === "failed")
         return {
           ...browserState(),
@@ -173,6 +177,12 @@ export function claimBrowserPage(sessionId: string): BrowserPage | null {
   if (heard.get(sessionId) === key) return null;
   heard.set(sessionId, key);
   return { url, title: tab.title };
+}
+
+/** Forget what a deleted or finished chat heard about the Browser. */
+export function forgetBrowserSession(sessionId: string): void {
+  heard.delete(sessionId);
+  toldTools.delete(sessionId);
 }
 
 /** True the first time a session takes a turn during this app run. */

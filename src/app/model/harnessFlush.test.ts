@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessEvent } from "../../integrations/harness/core/types";
 import {
+  BACKGROUND_FLUSH_MS,
   cancelScheduledFlush,
   HarnessEventQueue,
   scheduleHarnessFlush,
@@ -21,7 +22,7 @@ it("batches background-only work while allowing it to progress", () => {
   const flush = vi.fn();
   const handle = scheduleHarnessFlush(flush, false);
   expect(handle.kind).toBe("timeout");
-  vi.advanceTimersByTime(99);
+  vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - 1);
   expect(flush).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(flush).toHaveBeenCalledTimes(1);
@@ -44,11 +45,14 @@ it("does not depend on animation frames while the window is hidden", () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   const flush = vi.fn();
   expect(scheduleHarnessFlush(flush, true).kind).toBe("timeout");
-  vi.advanceTimersByTime(100);
+  vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
   expect(flush).toHaveBeenCalledTimes(1);
 });
 
-function controlledQueue(foreground: Set<string>) {
+function controlledQueue(
+  foreground: Set<string>,
+  hold?: (sessionId: string) => boolean,
+) {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -57,7 +61,11 @@ function controlledQueue(foreground: Set<string>) {
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
   const apply = vi.fn<(batches: ReadonlyMap<string, HarnessEvent[]>) => void>();
-  const queue = new HarnessEventQueue((id) => foreground.has(id), apply);
+  const queue = new HarnessEventQueue(
+    (id) => foreground.has(id),
+    apply,
+    hold,
+  );
   const paint = () => {
     const pending = [...frames.values()];
     frames.clear();
@@ -80,14 +88,15 @@ describe("harness event queue", () => {
     expect(
       apply.mock.calls.filter(([batch]) => batch.has("front")),
     ).toHaveLength(10);
+    // 320ms of output fits inside one background window.
     expect(
       apply.mock.calls.filter(([batch]) => batch.has("back1")),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
     for (const [batch] of apply.mock.calls) {
       if (batch.has("front")) expect([...batch.keys()]).toEqual(["front"]);
       else expect([...batch.keys()]).toEqual(["back1", "back2"]);
     }
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
     paint();
     for (const id of ["front", "back1", "back2"]) {
       const events = apply.mock.calls.flatMap(([batch]) => batch.get(id) ?? []);
@@ -131,7 +140,7 @@ describe("harness event queue", () => {
     queue.flushForeground();
     expect(apply).toHaveBeenCalledOnce();
     expect([...apply.mock.calls[0][0].keys()]).toEqual(["back1"]);
-    vi.advanceTimersByTime(59);
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - 41);
     expect(apply).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(1);
     expect([...apply.mock.calls[1][0].keys()]).toEqual(["back2"]);
@@ -148,7 +157,7 @@ describe("harness event queue", () => {
     expect(frames.size).toBe(0);
     paint();
     expect(apply).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
     expect(apply.mock.calls[0][0].get("front")).toEqual([
       { type: "message.delta", text: "Still queued" },
     ]);
@@ -178,7 +187,7 @@ describe("harness event queue", () => {
       queue.enqueue("prompt", event);
       expect(apply).toHaveBeenCalledOnce();
       expect([...apply.mock.calls[0][0]]).toEqual([["prompt", [delta, event]]]);
-      vi.advanceTimersByTime(100);
+      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
       expect([...apply.mock.calls[1][0].keys()]).toEqual(["other"]);
     },
   );
@@ -203,7 +212,7 @@ describe("harness event queue", () => {
     queue.flush(); // The visibilitychange handler flushes before WebKit suspends.
     queue.enqueue("front", { type: "message.delta", text: "Now hidden" });
     expect(frames.size).toBe(0);
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
     expect(apply.mock.calls[1][0].get("front")).toEqual([
       { type: "message.delta", text: "Now hidden" },
     ]);
@@ -231,5 +240,42 @@ describe("harness event queue", () => {
     expect(apply).not.toHaveBeenCalled();
     queue.flush();
     expect([...apply.mock.calls[0][0].keys()]).toEqual(["front", "back"]);
+  });
+
+  it("holds a silent off-screen session until a lifecycle flush", () => {
+    const foreground = new Set<string>();
+    const silent = new Set(["review"]);
+    const { queue, apply } = controlledQueue(foreground, (id) => silent.has(id));
+    for (let i = 0; i < 50; i++)
+      queue.enqueue("review", { type: "message.delta", text: `r${i}` });
+    queue.enqueue("back", { type: "message.delta", text: "Normal" });
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS * 10);
+    // Only the ordinary background chat re-rendered; no timer left spinning.
+    expect(apply).toHaveBeenCalledOnce();
+    expect([...apply.mock.calls[0][0].keys()]).toEqual(["back"]);
+    expect(vi.getTimerCount()).toBe(0);
+    queue.flush();
+    expect(apply.mock.calls[1][0].get("review")).toHaveLength(50);
+  });
+
+  it("streams a silent session normally once it is opened on screen", () => {
+    const foreground = new Set<string>();
+    const { queue, apply, paint } = controlledQueue(foreground, () => true);
+    queue.enqueue("review", { type: "message.delta", text: "Held" });
+    foreground.add("review");
+    queue.flushForeground();
+    expect(apply.mock.calls[0][0].get("review")).toHaveLength(1);
+    queue.enqueue("review", { type: "message.delta", text: "Live" });
+    paint();
+    expect(apply.mock.calls[1][0].get("review")).toEqual([
+      { type: "message.delta", text: "Live" },
+    ]);
+  });
+
+  it("still delivers a silent session's approval at once", () => {
+    const { queue, apply } = controlledQueue(new Set(), () => true);
+    queue.enqueue("review", { type: "message.delta", text: "Before" });
+    queue.enqueue("review", { type: "question.asked", requestId: 1, questions: [] });
+    expect(apply.mock.calls[0][0].get("review")).toHaveLength(2);
   });
 });

@@ -79,6 +79,12 @@ function badgeForStatus(status: AutoReviewStatus): {
 } {
   switch (status.state) {
     case "reviewing":
+      if (status.queued)
+        return {
+          label: "Review sırada…",
+          tone: "busy",
+          title: "Başka review'ler bitince başlayacak",
+        };
       return {
         label:
           status.round > 1

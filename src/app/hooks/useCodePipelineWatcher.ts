@@ -142,6 +142,8 @@ export function useCodePipelineWatcher(
       run: (sessionId, prompt) => hostRef.current.run(sessionId, prompt),
       remove: (sessionId) =>
         hostRef.current.remove ? hostRef.current.remove(sessionId) : Promise.resolve(),
+      archive: (sessionId) =>
+        hostRef.current.archive ? hostRef.current.archive(sessionId) : Promise.resolve(),
     };
     registerPipelineHost(proxyHost);
     return () => {

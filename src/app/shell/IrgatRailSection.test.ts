@@ -308,3 +308,55 @@ it("starts a new chat under the Irgat beside the open one", () => {
   expect(onCreateChatBeside).toHaveBeenCalledTimes(2);
   expect(onCreateChat).not.toHaveBeenCalled();
 });
+
+it("archives a child chat from its menu and restores it from a quiet archived list", () => {
+  const irgat = createIrgat();
+  updateIrgat(irgat.id, (entry) => ({
+    ...entry,
+    childSessionIds: ["child"],
+    archivedChildSessionIds: ["done-1", "done-2"],
+    chatsCollapsed: false,
+  }));
+  const onArchiveChat = vi.fn();
+  const onOpenChat = vi.fn();
+  render({
+    onCreateChat: vi.fn(),
+    onArchiveChat,
+    onOpenChat,
+    chatTitles: new Map([
+      ["child", "Research"],
+      ["done-1", "Mail reply"],
+    ]),
+  });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Research options"]')!
+      .click(),
+  );
+  const archive = [
+    ...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+  ].find((item) => item.textContent?.includes("Archive"))!;
+  act(() => archive.click());
+  expect(onArchiveChat).toHaveBeenCalledExactlyOnceWith(irgat.id, "child", true);
+
+  // Folded away until asked for.
+  expect(container.querySelector("[data-irgat-archived-chat]")).toBeNull();
+  const toggle = container.querySelector<HTMLButtonElement>(
+    "[data-irgat-archived] > button[aria-expanded]",
+  )!;
+  expect(toggle.textContent?.trim()).toBe("Archived (2)");
+  act(() => toggle.click());
+  const rows = container.querySelectorAll("[data-irgat-archived-chat]");
+  expect([...rows].map((row) => row.textContent)).toEqual([
+    "Mail reply",
+    "Archived chat",
+  ]);
+  act(() => (rows[0].querySelector("button") as HTMLButtonElement).click());
+  expect(onOpenChat).toHaveBeenCalledWith(irgat.id, "done-1");
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Restore Mail reply"]')!
+      .click(),
+  );
+  expect(onArchiveChat).toHaveBeenLastCalledWith(irgat.id, "done-1", false);
+});

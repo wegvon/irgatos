@@ -20,6 +20,19 @@ import {
   loadCodePipelineSettings,
   type CodePipelineSettings,
 } from "./pipelineSettings";
+import { setChildOutputCoalesce } from "../../../integrations/harness/core/child";
+import {
+  isSilentAutoReview,
+  markSilentAutoReview,
+  unmarkSilentAutoReview,
+} from "./silentAutoReview";
+
+export { isSilentAutoReview };
+
+/** Reviewer agents running at once; later reviews wait their turn. */
+export const MAX_CONCURRENT_REVIEWS = 2;
+/** A headless reviewer's output reaches the WebView ~5 times a second. */
+const SILENT_OUTPUT_COALESCE_MS = 200;
 
 /**
  * Per-chat Auto Review (with per-project default on/off).
@@ -39,6 +52,8 @@ export type AutoReviewStatus =
       reviewerHarness: HarnessId;
       reviewerModel: string;
       reviewerSessionId?: string;
+      /** Waiting for a free reviewer slot; no agent runs yet. */
+      queued?: true;
     }
   | {
       state: "patching";
@@ -324,6 +339,28 @@ export function createAutoReviewController(
     emitStatusChanged(sessionId);
   };
 
+  // FIFO reviewer slots. A released slot passes straight to the next waiter.
+  let running = 0;
+  const waiting: { sessionId: string; wake: (go: boolean) => void }[] = [];
+  const acquireSlot = (sessionId: string) => {
+    if (running < MAX_CONCURRENT_REVIEWS) {
+      running += 1;
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((wake) => waiting.push({ sessionId, wake }));
+  };
+  const releaseSlot = () => {
+    const next = waiting.shift();
+    if (next) next.wake(true);
+    else running -= 1;
+  };
+  /** A superseded or stopped review leaves the queue without ever spawning. */
+  const dropWaiting = (sessionId: string) => {
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      if (waiting[i].sessionId === sessionId) waiting.splice(i, 1)[0].wake(false);
+    }
+  };
+
   const ensure = (sessionId: string) => {
     let entry = sessionState.get(sessionId);
     if (!entry) {
@@ -335,6 +372,7 @@ export function createAutoReviewController(
 
   return {
     noteUserTurn(sessionId) {
+      dropWaiting(sessionId);
       const entry = ensure(sessionId);
       entry.gen += 1;
       entry.round = 0;
@@ -343,6 +381,7 @@ export function createAutoReviewController(
     },
 
     clear(sessionId) {
+      dropWaiting(sessionId);
       const entry = ensure(sessionId);
       entry.gen += 1;
       entry.round = 0;
@@ -350,6 +389,7 @@ export function createAutoReviewController(
     },
 
     stop(sessionId) {
+      dropWaiting(sessionId);
       const entry = ensure(sessionId);
       entry.gen += 1;
       entry.stopped = true;
@@ -395,121 +435,175 @@ export function createAutoReviewController(
         return;
       }
 
-      const reviewer = settings.reviewer;
-      // Reviewer is read-only and receives the full diff in its prompt, so for
-      // remote projects run it on this Mac — letting local providers like
-      // Antigravity or Mistral Vibe review code written on remote Linux machines.
-      // Local Engine requires an absolute host path, never literal "~".
-      const isRemote = Boolean(parseRemotePath(input.projectCwd));
-      const reviewerCwd = isRemote ? await getLocalHome() : input.projectCwd;
-      if (entry.gen !== myGen || entry.stopped) return;
-      const reviewerSession: Session = {
-        ...newSession(
-          reviewer.harness,
-          reviewerCwd,
-          reviewer.model,
-          "full-access",
-          reviewer.modelSettings,
-        ),
-        title: `Auto Review #${round}: ${input.title}`,
-        ...(!isRemote && input.workCwd !== input.projectCwd
-          ? { worktreeCwd: input.workCwd }
-          : {}),
-      };
-      markPipelineManagedSession(reviewerSession.id);
-      setStatus(input.sessionId, {
-        state: "reviewing",
-        round,
-        maxRounds,
-        reviewerHarness: reviewer.harness,
-        reviewerModel: reviewer.model,
-        reviewerSessionId: reviewerSession.id,
-      });
-      host.add(reviewerSession);
-
-      try {
-        const outcome = await host.run(
-          reviewerSession.id,
-          buildReviewerPrompt({
-            title: input.title,
-            instruction: `Review the latest code changes made in chat "${input.title}".`,
-            diff,
-            round,
-            maxRounds,
-            targetScore: settings.targetScore,
-          }),
-        );
-        if (entry.gen !== myGen || entry.stopped) return;
-        if (outcome.status !== "completed") {
-          setStatus(input.sessionId, {
-            state: "error",
-            message: outcome.error || "Reviewer turn failed.",
-          });
-          return;
-        }
-
-        const verdict = parseReviewVerdict(outcome.text, settings.targetScore);
-        if (verdict.verdict === "APPROVE") {
-          entry.lastApprovedFingerprint = fingerprint;
-          setStatus(input.sessionId, {
-            state: "approved",
-            round,
-            summary: verdict.summary,
-            ...(verdict.score !== undefined ? { score: verdict.score } : {}),
-            reviewerHarness: reviewer.harness,
-            reviewerModel: reviewer.model,
-            reviewerSessionId: reviewerSession.id,
-          });
-          return;
-        }
-
-        if (verdict.verdict === "CHANGES_REQUESTED" && round <= settings.maxPatchRounds) {
-          setStatus(input.sessionId, {
-            state: "patching",
-            round,
-            maxRounds: settings.maxPatchRounds,
-            summary: verdict.summary,
-            findingsCount: verdict.findings.length,
-            ...(verdict.score !== undefined ? { score: verdict.score } : {}),
-            dqReasons: verdict.dqReasons,
-            reviewerHarness: reviewer.harness,
-            reviewerModel: reviewer.model,
-            reviewerSessionId: reviewerSession.id,
-          });
-          deps.submitPatch(
-            input.sessionId,
-            buildPatcherPrompt({
-              title: input.title,
-              round,
-              maxRounds: settings.maxPatchRounds,
-              targetScore: settings.targetScore,
-              verdict,
-            }),
-          );
-          return;
-        }
-
+      dropWaiting(input.sessionId);
+      if (running >= MAX_CONCURRENT_REVIEWS)
         setStatus(input.sessionId, {
-          state: "needs_attention",
+          state: "reviewing",
+          round,
+          maxRounds,
+          reviewerHarness: settings.reviewer.harness,
+          reviewerModel: settings.reviewer.model,
+          queued: true,
+        });
+      if (!(await acquireSlot(input.sessionId))) return;
+      try {
+        if (entry.gen !== myGen || entry.stopped) return;
+        await runReview(
+          host,
+          input,
+          entry,
+          myGen,
+          round,
+          maxRounds,
+          settings,
+          diff,
+          fingerprint,
+        );
+      } finally {
+        releaseSlot();
+      }
+    },
+  };
+
+  async function runReview(
+    host: PipelineAgentHost,
+    input: AutoReviewAfterTurnInput,
+    entry: { gen: number; stopped: boolean; lastApprovedFingerprint?: string },
+    myGen: number,
+    round: number,
+    maxRounds: number,
+    settings: CodePipelineSettings,
+    diff: GitWorktreeReviewDiff,
+    fingerprint: string,
+  ) {
+    const reviewer = settings.reviewer;
+    // Reviewer is read-only and receives the full diff in its prompt, so for
+    // remote projects run it on this Mac — letting local providers like
+    // Antigravity or Mistral Vibe review code written on remote Linux machines.
+    // Local Engine requires an absolute host path, never literal "~".
+    const isRemote = Boolean(parseRemotePath(input.projectCwd));
+    const reviewerCwd = isRemote ? await getLocalHome() : input.projectCwd;
+    if (entry.gen !== myGen || entry.stopped) return;
+    const reviewerSession: Session = {
+      ...newSession(
+        reviewer.harness,
+        reviewerCwd,
+        reviewer.model,
+        "full-access",
+        reviewer.modelSettings,
+      ),
+      title: `Auto Review #${round}: ${input.title}`,
+      ...(!isRemote && input.workCwd !== input.projectCwd
+        ? { worktreeCwd: input.workCwd }
+        : {}),
+    };
+    markPipelineManagedSession(reviewerSession.id);
+    markSilentAutoReview(reviewerSession.id);
+    setChildOutputCoalesce(reviewerSession.id, SILENT_OUTPUT_COALESCE_MS);
+    setStatus(input.sessionId, {
+      state: "reviewing",
+      round,
+      maxRounds,
+      reviewerHarness: reviewer.harness,
+      reviewerModel: reviewer.model,
+      reviewerSessionId: reviewerSession.id,
+    });
+    host.add(reviewerSession);
+
+    try {
+      const outcome = await host.run(
+        reviewerSession.id,
+        buildReviewerPrompt({
+          title: input.title,
+          instruction: `Review the latest code changes made in chat "${input.title}".`,
+          diff,
+          round,
+          maxRounds,
+          targetScore: settings.targetScore,
+        }),
+      );
+      if (entry.gen !== myGen || entry.stopped) return;
+      if (outcome.status !== "completed") {
+        setStatus(input.sessionId, {
+          state: "error",
+          message: outcome.error || "Reviewer turn failed.",
+        });
+        return;
+      }
+
+      const verdict = parseReviewVerdict(outcome.text, settings.targetScore);
+      if (verdict.verdict === "APPROVE") {
+        entry.lastApprovedFingerprint = fingerprint;
+        setStatus(input.sessionId, {
+          state: "approved",
           round,
           summary: verdict.summary,
+          ...(verdict.score !== undefined ? { score: verdict.score } : {}),
+          reviewerHarness: reviewer.harness,
+          reviewerModel: reviewer.model,
+          reviewerSessionId: reviewerSession.id,
+        });
+        return;
+      }
+
+      if (verdict.verdict === "CHANGES_REQUESTED" && round <= settings.maxPatchRounds) {
+        setStatus(input.sessionId, {
+          state: "patching",
+          round,
+          maxRounds: settings.maxPatchRounds,
+          summary: verdict.summary,
           findingsCount: verdict.findings.length,
-          findings: verdict.findings,
           ...(verdict.score !== undefined ? { score: verdict.score } : {}),
           dqReasons: verdict.dqReasons,
           reviewerHarness: reviewer.harness,
           reviewerModel: reviewer.model,
           reviewerSessionId: reviewerSession.id,
         });
-      } catch (err) {
-        if (entry.gen !== myGen || entry.stopped) return;
-        setStatus(input.sessionId, {
-          state: "error",
-          message: err instanceof Error ? err.message : String(err),
-        });
+        deps.submitPatch(
+          input.sessionId,
+          buildPatcherPrompt({
+            title: input.title,
+            round,
+            maxRounds: settings.maxPatchRounds,
+            targetScore: settings.targetScore,
+            verdict,
+          }),
+        );
+        return;
       }
-    },
-  };
+
+      setStatus(input.sessionId, {
+        state: "needs_attention",
+        round,
+        summary: verdict.summary,
+        findingsCount: verdict.findings.length,
+        findings: verdict.findings,
+        ...(verdict.score !== undefined ? { score: verdict.score } : {}),
+        dqReasons: verdict.dqReasons,
+        reviewerHarness: reviewer.harness,
+        reviewerModel: reviewer.model,
+        reviewerSessionId: reviewerSession.id,
+      });
+    } catch (err) {
+      if (entry.gen !== myGen || entry.stopped) return;
+      setStatus(input.sessionId, {
+        state: "error",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      // The status keeps the reviewer's id, score and findings; the chat
+      // itself goes to Archived and its agent process ends.
+      setChildOutputCoalesce(reviewerSession.id, undefined);
+      try {
+        await host.archive?.(reviewerSession.id);
+        unmarkSilentAutoReview(reviewerSession.id);
+      } catch (err) {
+        // The host kept it as an ordinary saved chat; it shows in the sidebar.
+        unmarkSilentAutoReview(reviewerSession.id);
+        console.warn("[auto-review] archive failed", err);
+      }
+    }
+  }
 }
 
 let activeController: AutoReviewController | null = null;

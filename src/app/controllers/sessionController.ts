@@ -5,7 +5,6 @@ import {
 import {
   type LocalEngineHarness,
   localEngineTransport,
-  mergeLocalEngineTurn,
   prepareLocalEngineResume,
   routesToLocalEngine,
 } from "../../features/local-engine/model/localEngineTransport";
@@ -49,7 +48,7 @@ import {
   proposalBlock,
   withOrchestrationProposal,
 } from "../../features/orchestration/model/orchestrationPlan";
-import { notifyGitChanged } from "../../platform/tauri/fs";
+import { homeDir, notifyGitChanged } from "../../platform/tauri/fs";
 import { invalidateProjectFiles } from "../../features/files/model/fileIndex";
 import {
   type HarnessEvent,
@@ -217,6 +216,7 @@ import { takeIrgatReport } from "../../features/irgats/model/irgatSessionComplet
 import { irgatMessagePrompt } from "../../features/irgats/model/irgatDirectMessages";
 import { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
 import { HarnessEventQueue } from "../model/harnessFlush";
+import type { LocalEngineUpdateQueue } from "../model/localEngineFlush";
 import { invoke } from "@tauri-apps/api/core";
 import {
   claimCodeSearchHint,
@@ -269,8 +269,10 @@ import {
   recordGoalContext,
 } from "../../features/goals/model/goalContext";
 import { shouldGenerateSessionTitle } from "../../features/sessions/model/sessionTitle";
+import { siblingThreadsContext } from "../../features/irgats/model/irgatThreads";
 import {
   providerAccountExists,
+  providerAccountLabel,
   selectedProviderAccountId,
   supportsProviderAccounts,
   DEFAULT_PROVIDER_ACCOUNT_ID,
@@ -374,6 +376,7 @@ import {
 import {
   loadIrgatRotation,
   planRotation,
+  restartRotation,
   rotationReason,
   saveIrgatRotation,
 } from "../../features/irgats/model/irgatRotation";
@@ -397,6 +400,8 @@ import {
   peekMailHint,
   setSessionMailAccess,
 } from "../../features/mail/model/mail";
+import { bindIrgatSessionScope } from "../../features/irgats/model/irgatScope";
+import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
 import {
   resolveLinkedWorkItem,
   linkedWorkItemFromAutomationEvent,
@@ -453,8 +458,16 @@ import type { QuickLaunch } from "../../features/quick-composer/model/quickCompo
 import { updateSessionState } from "../model/sessionState";
 import {
   createIrgatChildSession,
+  migratedIrgatCwd,
+  movedIrgatSession,
   resetIrgatSession,
+  syncIrgatChildRemoval,
 } from "../../features/irgats/model/irgatWorkspace";
+import {
+  irgatContextScope,
+  owningIrgatId,
+} from "../../features/irgats/model/irgatContextScope";
+import { irgatToolsAccess } from "../../features/irgats/model/mainIrgat";
 import {
   githubWorkItemThread,
   type InboxItem,
@@ -795,11 +808,14 @@ export class SessionPersistence {
       now,
       skip,
       persist,
+      removed,
     }: {
       visibleIds: ReadonlySet<string>;
       now: number;
       skip: (sessionId: string) => boolean;
       persist: (session: Session) => void;
+      /** A session that left the list, as it was last seen. */
+      removed?: (session: Session) => void;
     },
   ): number | undefined {
     const liveIds = new Set(sessions.map((session) => session.id));
@@ -853,11 +869,16 @@ export class SessionPersistence {
       }
       if (!session.busy) this.activeTurnSnapshots.delete(session.id);
     }
-    for (const sessionId of this.observed.keys()) {
+    for (const [sessionId, last] of this.observed) {
       if (liveIds.has(sessionId)) continue;
       this.observed.delete(sessionId);
       this.pending.delete(sessionId);
       this.activeTurnSnapshots.delete(sessionId);
+      // Reopening seeds these again; an unknown one costs one extra write.
+      this.lastPersisted.delete(sessionId);
+      this.lastBoundProvider.delete(sessionId);
+      this.lastPersistedUserBlock.delete(sessionId);
+      removed?.(last);
     }
     if (this.pending.size === 0) {
       this.pendingSince = undefined;
@@ -910,6 +931,8 @@ export type SessionTurnContext = {
   turnGen: RefObject<Map<string, number>>;
   flushHarnessEvents: HarnessEventQueue["flush"];
   enqueueHarnessEvent: HarnessEventQueue["enqueue"];
+  enqueueEngineUpdate: LocalEngineUpdateQueue["enqueue"];
+  flushEngineUpdates: LocalEngineUpdateQueue["flushSession"];
   projectLocationSyncs: RefObject<
     Map<string, ReturnType<typeof synchronizeProjectLocation>>
   >;
@@ -950,6 +973,8 @@ export function submitSessionTurn(
     turnGen,
     flushHarnessEvents,
     enqueueHarnessEvent,
+    enqueueEngineUpdate,
+    flushEngineUpdates,
     projectLocationSyncs,
     dismissNoticesForContinuedSession,
     editedResends,
@@ -1581,7 +1606,7 @@ export function submitSessionTurn(
     irgat && !pendingSwitch && !editedResend
       ? rotationReason(current)
       : undefined;
-  const irgatRotation = irgatRotationReason
+  let irgatRotation = irgatRotationReason
     ? planRotation(
         current.blocks,
         loadIrgatRotation(sessionId),
@@ -1938,6 +1963,44 @@ export function submitSessionTurn(
         })
         .catch(() => undefined);
     }
+    // An Irgat chat made when Irgats ran in the home folder moves to its own
+    // workspace; the app's transcript stays, the provider starts afresh there.
+    const ownIrgat = irgat ? irgatForSession(sessionId) : undefined;
+    const movedCwd =
+      ownIrgat && !current.worktreeCwd
+        ? await migratedIrgatCwd(
+            ownIrgat.id,
+            current.cwd,
+            await homeDir().catch(() => ""),
+          )
+        : undefined;
+    if (movedCwd) {
+      workCwd = movedCwd;
+      // Said once in the chat: the agent starts afresh there and no longer
+      // sees files it was working on in the home folder.
+      const note: Block = {
+        id: crypto.randomUUID(),
+        role: "system",
+        text: "This Irgat now works in its own folder instead of your home folder. Its chat history is kept; the agent starts a fresh conversation there.",
+      };
+      const moved = (session: Session) =>
+        session.id === sessionId
+          ? movedIrgatSession(session, movedCwd, note)
+          : session;
+      if (current.providerSessionId)
+        await forgetHarnessSession(current.harness, sessionId);
+      current = moved(current);
+      sessionsRef.current = sessionsRef.current.map(moved);
+      setSessions((prev) => prev.map(moved));
+    }
+    // An Irgat chat with no provider session (just moved, or reset earlier)
+    // starts a fresh one briefed on the chat, never a blank one.
+    if (irgat && !pendingSwitch && !editedResend && !irgatRotation)
+      irgatRotation = restartRotation(
+        current,
+        loadIrgatRotation(sessionId),
+        Date.now(),
+      );
     launchTitleGeneration(workCwd);
     if (turnGen.current.get(sessionId) !== gen) return;
     if (proposalDraft && proposalId) {
@@ -2213,7 +2276,11 @@ export function submitSessionTurn(
           return;
         }
       }
-      const sendTurn = (text: string, turnAttachments = prepared) =>
+      const sendTurn = (
+        text: string,
+        turnAttachments = prepared,
+        freshSessionText?: () => string | undefined,
+      ) =>
         engineTurn
           ? localEngineTransport()
               .runTurn({
@@ -2234,15 +2301,8 @@ export function submitSessionTurn(
                 intent: intent === "orchestrate" ? "plan" : intent,
                 onEvent: routeTurnEvent,
                 onUpdate: (update) => {
-                  if (turnGen.current.get(sessionId) !== gen) return;
-                  flushHarnessEvents();
-                  setSessions((prev) =>
-                    prev.map((session) =>
-                      session.id === sessionId
-                        ? mergeLocalEngineTurn(session, update)
-                        : session,
-                    ),
-                  );
+                  if (turnGen.current.get(sessionId) === gen)
+                    enqueueEngineUpdate(sessionId, update);
                 },
               })
               .then(({ text: reply }) => {
@@ -2251,6 +2311,8 @@ export function submitSessionTurn(
                 if (options?.onSettled && reply)
                   controlText = (controlText + reply + "\n").slice(-20_000);
               })
+              // The turn's last blocks land before its end (or error) does.
+              .finally(() => flushEngineUpdates(sessionId))
           : sendHarnessTurn({
               harness: current.harness,
               sessionId,
@@ -2272,6 +2334,7 @@ export function submitSessionTurn(
               text,
               attachments: turnAttachments,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
+              ...(freshSessionText ? { freshSessionText } : {}),
               onEvent: routeTurnEvent,
             });
       const handoffTranscript =
@@ -2355,7 +2418,10 @@ export function submitSessionTurn(
           conversationId: groupSeat
             ? groupMemoryConversation(groupSeat.groupId)
             : sessionId,
-          userText: memoryQuery,
+          // Another Irgat's irgats.send is not the user speaking.
+          userText: options?.fromIrgat
+            ? `[Message from Irgat ${options.fromIrgat.name}]: ${memoryQuery}`
+            : memoryQuery,
         };
       const agentFiles = irgatRecord
         ? await loadIrgatFiles(irgatRecord.id).catch(() => undefined)
@@ -2372,9 +2438,17 @@ export function submitSessionTurn(
           ...agentFiles,
           soulHash: `${agentFiles.soulHash}:${agentLook.name}:${agentLook.projects
             .map((project) => project.path)
-            .join("|")}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}`,
+            .join(
+              "|",
+            )}:${otherIrgats.join("|")}:${IRGAT_PROMPT_VERSION}:${JSON.stringify(
+            [
+              agentLook.mailAccess ?? null,
+              agentLook.abilities ?? [],
+              irgatRecord ? irgatToolsAccess(irgatRecord) : null,
+            ],
+          )}`,
         };
-      const agentPlan = handedFiles
+      let agentPlan = handedFiles
         ? planAgentContext(sessionId, current.providerSessionId, handedFiles, {
             contextRatio: contextRatio(current.context),
           })
@@ -2382,6 +2456,7 @@ export function submitSessionTurn(
       const handAgent = agentPlan ? agentPlan.soul : irgatFirstTurn;
       // What the app adds to the user's message rather than them.
       const appContext: string[] = [];
+      let agentContextAt = -1;
       if (options?.resumeContext) appContext.push(options.resumeContext);
       if (irgatRotation) {
         appContext.push(irgatRotation.brief(sessionId));
@@ -2403,10 +2478,27 @@ export function submitSessionTurn(
         !options?.irgatSessionCompletion &&
         !options?.fromIrgat
       ) {
-        const waiting = waitingOnUserContext(sessionId);
+        // A specialist hears only about its own chats and projects.
+        const scope = irgatRecord ? irgatContextScope(irgatRecord) : undefined;
+        const waiting = waitingOnUserContext(
+          sessionId,
+          undefined,
+          scope &&
+            ((session) => scope({ sessionId: session.id, cwd: session.cwd })),
+        );
         if (waiting) appContext.push(waiting);
-        const outside = outsideActionsContextFor(sessionId);
+        const outside = outsideActionsContextFor(sessionId, undefined, scope);
         if (outside) appContext.push(outside);
+      }
+      // What its other chats just did, so it is never a blind clone of them.
+      if (irgatRecord && !rawCommand && !proposalDraft && !options?.internal) {
+        const threads = siblingThreadsContext(
+          irgatRecord,
+          sessionId,
+          sessionsRef.current,
+          Date.now(),
+        );
+        if (threads) appContext.push(threads);
       }
       if (
         agentFiles &&
@@ -2414,8 +2506,16 @@ export function submitSessionTurn(
         agentPlan &&
         (agentPlan.soul || agentPlan.memory || agentPlan.state)
       ) {
-        const context = irgatContext(agentLook, agentFiles, agentPlan, otherIrgats);
-        if (context) appContext.push(context);
+        const context = irgatContext(
+          agentLook,
+          agentFiles,
+          agentPlan,
+          otherIrgats,
+        );
+        if (context) {
+          agentContextAt = appContext.length;
+          appContext.push(context);
+        }
       }
       const recalled = await memoryRecall;
       if (recalled) appContext.push(recalled);
@@ -2495,7 +2595,13 @@ export function submitSessionTurn(
           const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
           appContext.push(browserToolsContext(cli));
         }
-        const browserPage = claimBrowserPage(sessionId);
+        // Only the chat on screen is beside the page; a hidden run never is.
+        const browserPage =
+          !current.ephemeral &&
+          !isHiddenRun(sessionId) &&
+          sessionId === activeSessionIdRef.current
+            ? claimBrowserPage(sessionId)
+            : null;
         if (browserPage) {
           // A slow page only costs the excerpt, never the message.
           const excerpt = await Promise.race([
@@ -2507,9 +2613,14 @@ export function submitSessionTurn(
       }
       // Any chat can read with the user's own command-line tools; it
       // hears which are installed, once.
+      // An Irgat (its runs, seats and the chats it starts too) hears of
+      // them only with Tools access.
+      const toolsOwner =
+        irgatRecord ?? findIrgat(owningIrgatId(sessionId) ?? "");
       if (
         !rawCommand &&
         !orchestrator.forSession(sessionId) &&
+        (!toolsOwner || irgatToolsAccess(toolsOwner) === "all") &&
         claimMacToolsHint(sessionId)
       ) {
         const tools = macToolsContext(
@@ -2531,9 +2642,11 @@ export function submitSessionTurn(
       }
       // A Irgat reads who it is ahead of the message, so it never takes it
       // for something the user pasted. A command must stay first.
+      const baseText = sendText;
       if (irgat && !rawCommand) sendText = irgatTurn(sendText, appContext);
       // A group seat's turn ends on what it is asked; the context goes before.
-      else if (groupSeat) sendText = placeGroupTurnContext(sendText, appContext);
+      else if (groupSeat)
+        sendText = placeGroupTurnContext(sendText, appContext);
       else if (appContext.length) sendText += `\n\n${appContext.join("\n\n")}`;
       // Stopped while the turn was being put together (memory recall, files,
       // the browser page): it must not reach the provider at all.
@@ -2548,8 +2661,52 @@ export function submitSessionTurn(
         irgatRecord ?? findIrgat(hiddenRunIrgat(sessionId) ?? "");
       if (mailOwner) {
         await setSessionMailAccess(sessionId, irgatMailAccess(mailOwner));
+        // And the projects and app areas it may reach (irgat_scope.rs).
+        await bindIrgatSessionScope(sessionId, mailOwner, mainIrgatId());
       }
-      await sendTurn(sendText);
+      // Claude may find the resumed conversation gone and retry in a fresh
+      // one: that one gets the whole soul and the chat so far, not just this
+      // message. A turn that already starts fresh never needs it.
+      const freshText =
+        rawCommand || irgatRotation
+          ? undefined
+          : () => {
+              const context = [...appContext];
+              if (agentFiles && agentLook && agentPlan && !agentPlan.soul) {
+                const full = { soul: true, memory: true, state: true };
+                const whole = irgatContext(
+                  agentLook,
+                  agentFiles,
+                  full,
+                  otherIrgats,
+                );
+                if (whole) {
+                  if (agentContextAt >= 0) context[agentContextAt] = whole;
+                  else context.push(whole);
+                  agentPlan = full;
+                }
+              }
+              const restart = restartRotation(
+                { blocks: current.blocks },
+                irgat ? loadIrgatRotation(sessionId) : undefined,
+                Date.now(),
+              );
+              if (restart && irgat)
+                saveIrgatRotation(sessionId, restart.rotation);
+              const brief = restart?.brief(irgat ? sessionId : undefined);
+              if (irgat)
+                return irgatTurn(
+                  baseText,
+                  brief ? [brief, ...context] : context,
+                );
+              if (groupSeat)
+                return placeGroupTurnContext(
+                  baseText,
+                  brief ? [brief, ...context] : context,
+                );
+              return [brief, baseText, ...context].filter(Boolean).join("\n\n");
+            };
+      await sendTurn(sendText, prepared, freshText);
       if (mailLink) markMailHintSent(sessionId, mailHintProvider);
       if (adhdPlan.state && !providerFailureSeen) {
         recordAdhdContext(
@@ -2720,7 +2877,13 @@ export function submitSessionTurn(
         if (finished && !isHiddenRun(sessionId) && !irgatReports)
           void announceSessionFinished(finished, visible);
         // Remembered in the background; the next turn never waits on it.
-        if (finished && memoryBearIrgat && controlOutcome.status === "completed")
+        // A newer turn already owns the transcript: its reply is not this prompt's.
+        if (
+          finished &&
+          memoryBearIrgat &&
+          controlOutcome.status === "completed" &&
+          turnGen.current.get(sessionId) === gen
+        )
           void ingestIrgatTurn({
             irgatId: memoryBearIrgat.id,
             irgatName: memoryBearIrgat.name,
@@ -2886,6 +3049,8 @@ export function submitSessionTurn(
             owner ? irgatLook(owner).name : ended.title || "A chat",
             sessionId,
             sessionWorkCwd(ended),
+            undefined,
+            owner?.id ?? owningIrgatId(sessionId),
           ),
         );
       }
@@ -3167,6 +3332,8 @@ export async function removeHistorySession(
     });
     const removed = await remover.remove(sessionId);
     if (removed) forgetConversations([sessionId]);
+    // An Irgat's child chat leaves (or moves within) its rail list too.
+    if (removed) syncIrgatChildRemoval(sessionId, mode);
     if (removed && deleteWorktreePath && seed) {
       try {
         await onRemoveWorktree(seed.cwd, deleteWorktreePath, false);
@@ -4476,6 +4643,11 @@ export function selectProviderAccount(
           owner.id,
           current,
           (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+          {
+            // "Coolify (Work)", not "Coolify (Home) (Work)" on a second switch.
+            title: `${current.title.replace(/\s*\([^()]*\)$/, "")} (${providerAccountLabel(provider, accountId)})`,
+            keepParentModel: true,
+          },
         )
       : newSession(
           current.harness,
@@ -4874,6 +5046,11 @@ export type TakeOverKeptSessionTurnContext = {
   activeSessionIdRef: RefObject<string | undefined>;
 };
 
+export type TakeOverLocalEngineTurnContext = TakeOverKeptSessionTurnContext & {
+  enqueueEngineUpdate: LocalEngineUpdateQueue["enqueue"];
+  flushEngineUpdates: LocalEngineUpdateQueue["flushSession"];
+};
+
 export async function takeOverKeptSessionTurn(
   ctx: TakeOverKeptSessionTurnContext,
   sessionId: string,
@@ -4949,7 +5126,7 @@ export async function takeOverKeptSessionTurn(
  * turn for the chat.
  */
 export async function takeOverLocalEngineTurn(
-  ctx: TakeOverKeptSessionTurnContext,
+  ctx: TakeOverLocalEngineTurnContext,
   sessionId: string,
 ): Promise<boolean> {
   const {
@@ -4958,6 +5135,8 @@ export async function takeOverLocalEngineTurn(
     turnGen,
     enqueueHarnessEvent,
     flushHarnessEvents,
+    enqueueEngineUpdate,
+    flushEngineUpdates,
     activeSessionIdRef,
   } = ctx;
   const session = sessionsRef.current.find((s) => s.id === sessionId);
@@ -4984,16 +5163,13 @@ export async function takeOverLocalEngineTurn(
           enqueueHarnessEvent(sessionId, event);
       },
       onUpdate: (update) => {
-        if (turnGen.current.get(sessionId) !== gen) return;
-        flushHarnessEvents();
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === sessionId ? mergeLocalEngineTurn(s, update) : s,
-          ),
-        );
+        if (turnGen.current.get(sessionId) === gen)
+          enqueueEngineUpdate(sessionId, update);
       },
     });
   } catch (error) {
+    // The turn's last blocks land before its error does.
+    flushEngineUpdates(sessionId);
     if (attached && turnGen.current.get(sessionId) === gen)
       enqueueHarnessEvent(sessionId, {
         type: "session.error",
@@ -5002,6 +5178,7 @@ export async function takeOverLocalEngineTurn(
     return attached;
   } finally {
     if (attached && turnGen.current.get(sessionId) === gen) {
+      flushEngineUpdates(sessionId);
       flushHarnessEvents();
       await flushSessionCheckpoint(sessionId);
       setSessions((prev) =>

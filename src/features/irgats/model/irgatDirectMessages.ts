@@ -4,7 +4,12 @@ import type { IrgatSender, Session } from "../../sessions/model/session";
 export type IrgatContact = {
   id: string;
   name: string;
+  /** Mid-turn in any of its chats or runs. */
   busy: boolean;
+  /** Only its main chat; a message then goes to a thread of its own. */
+  mainBusy?: boolean;
+  /** Titles of its recent child chats, "(working)" on the busy ones. */
+  threads?: string[];
 };
 
 /** Finds the Irgat a message is for by id or by its unique name. */
@@ -87,6 +92,11 @@ export function assertRecipientAllowed(
   }
   targets.add(target.id);
   askedSinceUser.set(session.id, { turn, targets });
+}
+
+/** Forget who a deleted or finished chat asked. */
+export function forgetDirectMessagesSession(sessionId: string): void {
+  askedSinceUser.delete(sessionId);
 }
 
 /**

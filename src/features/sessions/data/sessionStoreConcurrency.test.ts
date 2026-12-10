@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+// Storage order only: the deleted session's app-wide cleanup is tested apart.
+vi.mock("../model/sessionCleanup", () => ({ releaseSessionState: vi.fn() }));
 
 type Deferred<T> = {
   promise: Promise<T>;

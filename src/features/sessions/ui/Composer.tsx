@@ -794,6 +794,15 @@ export function Composer({
     );
   const rankedFiles = useMemo(() => {
     if (!mentionOpen || sessionMentionQuery != null) return [];
+    // `@app/` naming an open window lists windows only; a project's own
+    // `app/` folder still ranks when no window matches.
+    if (
+      sessionId &&
+      !remote &&
+      mention?.query.startsWith("app/") &&
+      appOptions.length
+    )
+      return [];
     const fileHits = looksLikeProject(executionCwd)
       ? rankMentionFiles(
           files,
@@ -821,6 +830,8 @@ export function Composer({
     notes,
     notesEnabled,
     sessionCandidates,
+    remote,
+    appOptions.length,
     sessionId,
     sessionMentionQuery,
   ]);
@@ -1452,12 +1463,12 @@ export function Composer({
     [onDraftChange, syncHasValue],
   );
 
-  const pickAppWindow = async (window: AppWindow) => {
+  const pickAppWindow = async (window: AppWindow, allowControl = false) => {
     const el = ref.current;
     const token = mentionRef.current;
     if (!el || !token) return;
     const draft = el.value;
-    const selection = await appWindows.select(window);
+    const selection = await appWindows.select(window, allowControl);
     if (!selection || ref.current !== el || el.value !== draft) return;
     const label = appWindowToken(window).slice(1);
     const next = replaceMentionToken(draft, token, label);
@@ -1990,7 +2001,7 @@ export function Composer({
         const app = appOptions[mentionActive - rankedFiles.length];
         if (app) {
           e.preventDefault();
-          void pickAppWindow(app);
+          void pickAppWindow(app, e.metaKey || e.ctrlKey);
           return;
         }
         setMention(null);
@@ -2405,18 +2416,23 @@ export function Composer({
           </div>
         ) : mentionOpen && !pickerOpen ? (
           <div className="absolute inset-x-0 bottom-full z-30 mb-1">
-            <FileMentionPicker
-              files={rankedFiles}
-              query={mention?.query ?? ""}
-              active={mentionActive}
-              loading={
-                looksLikeProject(executionCwd) &&
-                peekProjectFiles(executionCwd) == null
-              }
-              includeNotes={notesEnabled}
-              onActive={setMentionActive}
-              onPick={pickMention}
-            />
+            {!remote &&
+            sessionId &&
+            !rankedFiles.length &&
+            (appOptions.length || mention?.query.startsWith("app/")) ? null : (
+              <FileMentionPicker
+                files={rankedFiles}
+                query={mention?.query ?? ""}
+                active={mentionActive}
+                loading={
+                  looksLikeProject(executionCwd) &&
+                  peekProjectFiles(executionCwd) == null
+                }
+                includeNotes={notesEnabled}
+                onActive={setMentionActive}
+                onPick={pickMention}
+              />
+            )}
             {sessionId ? (
               <AppWindowPicker
                 windows={appOptions}
@@ -2424,7 +2440,9 @@ export function Composer({
                 onActive={(index) =>
                   setMentionActive(index + rankedFiles.length)
                 }
-                onPick={(window) => void pickAppWindow(window)}
+                onPick={(window, control) =>
+                  void pickAppWindow(window, control)
+                }
                 loading={appWindows.loading}
                 error={appWindows.listError}
               />

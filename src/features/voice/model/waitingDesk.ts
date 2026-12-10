@@ -225,8 +225,13 @@ const WAITING_CONTEXT_MAX = 6;
 export function waitingOnUserContext(
   exceptSessionId: string,
   now = Date.now(),
+  /** A specialist Irgat hears only about its own chats and projects. */
+  include?: (session: Session) => boolean,
 ): string {
-  const items = deskItems(now).filter((item) => item.session.id !== exceptSessionId);
+  const items = deskItems(now).filter(
+    (item) =>
+      item.session.id !== exceptSessionId && (!include || include(item.session)),
+  );
   if (!items.length) return "";
   const lines = items.slice(0, WAITING_CONTEXT_MAX).map((item) => {
     const what =

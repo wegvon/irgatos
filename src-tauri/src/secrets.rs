@@ -648,13 +648,21 @@ fn meta_for_agent(meta: &SecretMeta) -> Value {
 }
 
 /// `secrets.list` for one chat: names only, never values.
+#[cfg(test)]
 fn list_core(loaded: &Loaded, session_id: &str) -> Value {
+    list_scoped(loaded, session_id, false)
+}
+
+/// `session_only`: a narrow project Irgat sees only what was saved for its
+/// own chat, never the inventory of every company's vault.
+fn list_scoped(loaded: &Loaded, session_id: &str, session_only: bool) -> Value {
     let mut names: Vec<&str> = loaded.values.iter().map(|(m, _)| m.name.as_str()).collect();
     names.sort();
     names.dedup();
     let secrets: Vec<Value> = names
         .into_iter()
         .filter_map(|name| loaded.visible(session_id, name))
+        .filter(|(meta, _)| !session_only || meta.session_id.as_deref() == Some(session_id))
         .map(|(meta, _)| meta_for_agent(meta))
         .collect();
     json!({
@@ -849,8 +857,10 @@ pub(crate) fn agent_action(
             }))
         }
         "secrets.list" => {
+            let session_only = crate::irgat_scope::restricted_scope(app, session_id)
+                .is_some_and(|scope| scope.require_tools().is_err());
             let mut listed = with_existing(app, list_core_empty(), |loaded| {
-                Ok(list_core(loaded, session_id))
+                Ok(list_scoped(loaded, session_id, session_only))
             })?;
             if one_password::installed() {
                 listed["onePassword"] = json!({
@@ -2176,6 +2186,24 @@ mod tests {
             .is_err(),
             "a chat value needs its chat"
         );
+    }
+
+    #[test]
+    fn a_narrow_irgat_lists_only_its_own_chats_secrets() {
+        let mut loaded = loaded();
+        stripe(&mut loaded);
+        save(
+            &mut loaded,
+            json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
+        );
+        let all = list_scoped(&loaded, "chat-1", false).to_string();
+        assert!(all.contains("GH_TOKEN") && all.contains("STRIPE_KEY"));
+        let narrow = list_scoped(&loaded, "chat-1", true).to_string();
+        assert!(narrow.contains("STRIPE_KEY"));
+        assert!(!narrow.contains("GH_TOKEN"));
+        assert!(!list_scoped(&loaded, "chat-2", true)
+            .to_string()
+            .contains("STRIPE_KEY"));
     }
 
     #[test]

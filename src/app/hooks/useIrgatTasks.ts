@@ -4,11 +4,14 @@ import {
   findIrgat,
   irgatLook,
   listIrgats,
+  resolveIrgatChoice,
   subscribeIrgats,
   type Irgat,
 } from "../../features/irgats/model/irgat";
 import { irgatCardsOf } from "../../features/irgats/model/irgatCards";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import {
   clearHabitRun,
   habitReport,
@@ -28,7 +31,10 @@ import {
   type TaskSessionState,
   type TaskWake,
 } from "../../features/irgats/model/irgatTasks";
-import { ingestIrgatTurn } from "../../features/irgats/model/memoryBear";
+import {
+  ingestIrgatTurn,
+  recallForIrgatTurn,
+} from "../../features/irgats/model/memoryBear";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
   holdAccountId,
@@ -59,13 +65,28 @@ function runSource(task: IrgatTask): HiddenRunSource {
   return { id: `task:${task.id}`, name: `Task · ${task.title}` };
 }
 
-/** Whether the Irgat is mid-turn: any of its chats, or one of its runs. */
-function irgatBusy(irgat: Irgat, sessions: readonly Session[]): boolean {
-  const own = new Set([irgat.sessionId, ...(irgat.childSessionIds ?? [])]);
+/** Whether one of the Irgat's own habit or task runs is mid-turn. */
+export function irgatRunBusy(
+  irgat: Pick<Irgat, "id">,
+  sessions: readonly Session[],
+): boolean {
   return sessions.some(
-    (session) =>
-      session.busy && (own.has(session.id) || habitRunIrgat(session.id) === irgat.id),
+    (session) => session.busy && habitRunIrgat(session.id) === irgat.id,
   );
+}
+
+/**
+ * Whether this wake-up has to wait: another run of the Irgat is going, or the
+ * chat it reports to is mid-turn. Talking in an unrelated chat never holds it.
+ */
+export function taskWakeBlocked(
+  irgat: Pick<Irgat, "id" | "sessionId">,
+  task: Pick<IrgatTask, "sourceSessionId">,
+  sessions: readonly Session[],
+): boolean {
+  if (irgatRunBusy(irgat, sessions)) return true;
+  const target = task.sourceSessionId ?? irgat.sessionId;
+  return sessions.some((session) => session.id === target && !!session.busy);
 }
 
 /**
@@ -73,7 +94,8 @@ function irgatBusy(irgat: Irgat, sessions: readonly Session[]): boolean {
  * scheduled task's time comes, or the session a task waits on stops, also
  * across restarts. Each wake-up is a hidden run like a habit's, posting to the
  * Irgat's chat only when the user should hear about it. One at a time across
- * all Irgats; never for a paused Irgat or one mid-turn; at most one wake-up
+ * all Irgats; never for a paused Irgat, while another of its runs is going, or
+ * while the chat it reports to is mid-turn; at most one wake-up
  * per task every few minutes, and after a few without progress the task
  * goes to the user instead.
  */
@@ -101,11 +123,14 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       const irgatSession = await host.open(irgatSessionId);
       const record = findIrgat(irgatId);
       if (!irgatSession || stopped || !record || record.paused) return;
-      if (irgatBusy(record, host.sessions())) return;
+      if (taskWakeBlocked(record, due.task, host.sessions())) return;
       // Out of quota: the task waits rather than spending its wake-ups.
-      const accountId = holdAccountId(irgatSession.harness, undefined, irgatSession.cwd);
-      if (usageLimitRegistry.get(irgatSession.harness, accountId)) return;
+      const { harness } = resolveIrgatChoice(record, irgatSession);
+      const accountId = holdAccountId(harness, undefined, irgatSession.cwd);
+      if (usageLimitRegistry.get(harness, accountId)) return;
       const files = await loadIrgatFiles(irgatId);
+      // The run starts in the Irgat's own folder, never the home folder.
+      const runCwd = await irgatWorkspaceCwd(irgatId, irgatSession.cwd);
       if (stopped) return;
       const now = Date.now();
       // Claim from the latest ledger: it may have been settled, moved or
@@ -142,16 +167,18 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
         );
         return;
       }
+      const choice = resolveIrgatChoice(latestRecord, irgatSession);
       const run: Session = {
         // Unattended, like a habit's run: edits go ahead, costly steps are
         // put to the user in the Irgat's chat (see watchRun).
         ...newSession(
-          irgatSession.harness,
-          irgatSession.cwd,
-          irgatSession.model,
-          readOnlyUnsupported(irgatSession.harness) ? "full-access" : "auto-accept-edits",
-          irgatSession.modelSettings,
+          choice.harness,
+          runCwd,
+          choice.model,
+          readOnlyUnsupported(choice.harness) ? "full-access" : "auto-accept-edits",
+          choice.modelSettings,
         ),
+        ...(choice.providerAccountId ? { providerAccountId: choice.providerAccountId } : {}),
         title: `${look.name} · ${claim.task.title}`,
         ephemeral: true,
       };
@@ -160,7 +187,14 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       host.add(run);
       let outcome: ControlOutcome;
       try {
-        const prompt = `/operator ${taskWakePrompt(look, files, claim.task, claim.reason, now)}`;
+        // What this Irgat alone learned about the task's target; short timeout, never blocks.
+        const recall = await recallForIrgatTurn({
+          irgatId,
+          irgatName: look.name,
+          query: `${claim.task.title} ${claim.task.target ?? ""}`,
+        });
+        const wake = taskWakePrompt(look, files, claim.task, claim.reason, now);
+        const prompt = `/operator ${recall ? `${wake}\n\n${recall}` : wake}`;
         outcome = await watchRun(host, targetSessionId, source, run.id, () => host.run(run.id, prompt));
       } catch (error) {
         outcome = {
@@ -175,6 +209,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       const cards = irgatCardsOf(ranSession?.blocks ?? []);
       host.endApprovals(run.id);
       await host.remove(run.id).catch(() => undefined);
+      void removeIrgatSessionScope(run.id).catch(() => undefined);
       clearHabitRun(run.id);
       const report = outcome.status === "completed" ? habitReport(reply) : undefined;
       if (report) {
@@ -182,7 +217,8 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
         void ingestIrgatTurn({
           irgatId,
           irgatName: look.name,
-          sessionId: targetSessionId,
+          // Its own conversation, so the chat's history stays the chat's.
+          sessionId: `task:${claim.task.id}`,
           userText: "",
           assistantText: `Follow-up on my task "${claim.task.title}":\n${report}`,
         });
@@ -218,9 +254,11 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
           if (stopped) return;
           // Tasks are opened from its chat or runs, so one never opened has none.
           if (!irgat.sessionId || irgat.paused) continue;
-          if (irgatBusy(irgat, hostRef.current.sessions())) continue;
+          if (irgatRunBusy(irgat, hostRef.current.sessions())) continue;
           const tasks = await loadTasks(irgat.id).catch(() => [] as IrgatTask[]);
-          const [due] = dueTaskWakes(tasks, Date.now(), sessionState, pastStartup());
+          const due = dueTaskWakes(tasks, Date.now(), sessionState, pastStartup()).find(
+            (wake) => !taskWakeBlocked(irgat, wake.task, hostRef.current.sessions()),
+          );
           // One wake-up per Irgat per check; the next comes on the next tick.
           if (due)
             await wake(irgat.id, irgat.sessionId, due).catch((error) =>

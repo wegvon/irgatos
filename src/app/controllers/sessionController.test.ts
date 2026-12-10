@@ -180,6 +180,28 @@ describe("SessionPersistence.observe", () => {
     expect([...persistence.observed.keys()]).toEqual(["b"]);
     expect([...persistence.pending.keys()]).toEqual(["b"]);
   });
+
+  it("drops a removed session's fingerprints and reports it once", () => {
+    const persistence = new SessionPersistence();
+    const a = { ...chat("a"), providerSessionId: "p-a" };
+    persistence.seed([a, chat("b")]);
+    const removed = vi.fn();
+    const options = {
+      visibleIds: new Set<string>(),
+      now: 0,
+      skip: noSkip,
+      persist: vi.fn(),
+      removed,
+    };
+    persistence.observe([a, chat("b")], options);
+    persistence.observe([chat("b")], options);
+    persistence.observe([chat("b")], options);
+    expect(removed).toHaveBeenCalledExactlyOnceWith(a);
+    expect(persistence.lastPersisted.has("a")).toBe(false);
+    expect(persistence.lastBoundProvider.has("a")).toBe(false);
+    expect(persistence.lastPersistedUserBlock.has("a")).toBe(false);
+    expect(persistence.lastPersisted.has("b")).toBe(true);
+  });
 });
 
 describe("SessionPersistence.save", () => {

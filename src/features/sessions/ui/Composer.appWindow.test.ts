@@ -125,16 +125,23 @@ it.each(["irgat", "session"])(
       window,
       allowControl: false,
     });
-    const checkbox = container.querySelector<HTMLInputElement>(
-      "[data-shared-app-window] input",
+    const access = container.querySelector("[data-window-access]")!;
+    expect(access.getAttribute("data-window-access")).toBe("view");
+    expect(
+      container.querySelector("[data-shared-app-window]")?.textContent,
+    ).toContain("cannot click or type");
+    const allow = [...access.querySelectorAll("button")].find(
+      (button) => button.textContent === "Allow control",
     )!;
-    expect(checkbox.checked).toBe(false);
-    await act(async () => checkbox.click());
+    expect(allow.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => allow.click());
     expect(invoke).toHaveBeenCalledWith("computer_use_select", {
       sessionId: "app-test",
       window,
       allowControl: true,
     });
+    expect(access.getAttribute("data-window-access")).toBe("control");
+    expect(allow.getAttribute("aria-pressed")).toBe("true");
     await act(async () =>
       field.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -160,3 +167,145 @@ it.each(["irgat", "session"])(
     expect(container.querySelector("[data-shared-app-window]")).toBeNull();
   },
 );
+
+it.each(["irgat", "session"])(
+  "shares with control in one click and lists only windows for @app/ in the %s composer",
+  async (kind) => {
+    await act(async () =>
+      root.render(
+        kind === "irgat"
+          ? createElement(IrgatComposer, {
+              sessionId: "app-test",
+              name: "Onna",
+              onSubmit: vi.fn(),
+            })
+          : createElement(Composer, {
+              sessionId: "app-test",
+              harness: "codex",
+              model: "",
+              runtimeMode: "supervised",
+              executionCwd: "~",
+              initialDraft: "",
+              hideTopBar: true,
+              onFocus: vi.fn(),
+              onCwdChange: vi.fn(),
+              onModelChange: vi.fn(),
+              onRuntimeModeChange: vi.fn(),
+              onSubmit: vi.fn(),
+            }),
+      ),
+    );
+    const field = container.querySelector<HTMLTextAreaElement>(
+      kind === "irgat"
+        ? '[aria-label="Message Onna"]'
+        : 'textarea:not([aria-hidden="true"])',
+    )!;
+    await act(async () => {
+      field.focus();
+      if (kind === "irgat") {
+        const props = Object.entries(field).find(([key]) =>
+          key.startsWith("__reactProps"),
+        )![1];
+        props.onChange({ target: { value: "@app/Text", selectionStart: 9 } });
+      } else {
+        field.setRangeText("@app/Text", 0, field.value.length, "end");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    const picker = container.querySelector("[data-app-window-picker]")!;
+    expect(picker.textContent).toContain("TextEdit");
+    // Only the window list shows: no empty file or mention list above it.
+    expect(picker.parentElement!.children).toHaveLength(1);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Share and allow control of TextEdit"]',
+        )!
+        .click(),
+    );
+    expect(invoke).toHaveBeenCalledWith("computer_use_select", {
+      sessionId: "app-test",
+      window,
+      allowControl: true,
+    });
+    expect(field.value).toContain("@app/TextEdit");
+    expect(
+      container
+        .querySelector("[data-window-access]")
+        ?.getAttribute("data-window-access"),
+    ).toBe("control");
+  },
+);
+
+function sessionComposer(executionCwd = "~") {
+  return createElement(Composer, {
+    sessionId: "app-test",
+    harness: "codex",
+    model: "",
+    runtimeMode: "supervised",
+    executionCwd,
+    initialDraft: "",
+    hideTopBar: true,
+    onFocus: vi.fn(),
+    onCwdChange: vi.fn(),
+    onModelChange: vi.fn(),
+    onRuntimeModeChange: vi.fn(),
+    onSubmit: vi.fn(),
+  });
+}
+
+async function typeMention(text: string) {
+  const field = container.querySelector<HTMLTextAreaElement>(
+    'textarea:not([aria-hidden="true"])',
+  )!;
+  await act(async () => {
+    field.focus();
+    field.setRangeText(text, 0, field.value.length, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return field;
+}
+
+it("shares with control from the keyboard with Cmd+Enter", async () => {
+  await act(async () => root.render(sessionComposer()));
+  const field = await typeMention("@app/Text");
+  await act(async () =>
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(invoke).toHaveBeenCalledWith("computer_use_select", {
+    sessionId: "app-test",
+    window,
+    allowControl: true,
+  });
+});
+
+it("still ranks files in a project's app/ folder when no window matches", async () => {
+  const project = "/tmp/irgatos-app-folder-project";
+  invoke.mockImplementation(async (command) => {
+    if (command === "computer_use_selected") return null;
+    if (command === "computer_use_windows") return [window];
+    if (command === "list_project_files")
+      return [
+        {
+          name: "page.tsx",
+          path: `${project}/app/page.tsx`,
+          relative: "app/page.tsx",
+        },
+      ];
+    if (command === "claude_mcp_list") return "";
+    return [];
+  });
+  await act(async () => root.render(sessionComposer(project)));
+  await typeMention("@app/page");
+  await act(async () => {});
+  expect(
+    container.querySelector("[data-mention-picker]")?.textContent,
+  ).toContain("page.tsx");
+});

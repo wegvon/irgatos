@@ -15,7 +15,7 @@ pub(super) fn follow_kept(
 ) {
     let stdout_app = app.clone();
     let stdout_id = session_id.clone();
-    let (stdout_tx, stdout_drained) = spawn_output_batcher(move |lines| {
+    let (stdout_tx, stdout_drained) = spawn_output_batcher(OUTPUT_COALESCE, move |lines| {
         let _ = stdout_app.emit(
             STDOUT_EVENT,
             HarnessLines {
@@ -203,6 +203,20 @@ pub fn harness_kill(host: State<'_, HarnessHost>, session_id: String) -> Result<
     if let Some(live) = host.kill_session(&session_id) {
         terminate(live.pid);
     }
+    Ok(())
+}
+
+/// Ends a deleted session's agent and forgets its spawn stamps.
+#[tauri::command(async)]
+pub fn harness_forget_session(
+    host: State<'_, HarnessHost>,
+    session_id: String,
+) -> Result<(), String> {
+    host.stop_sse(&session_id);
+    if let Some(live) = host.kill_session(&session_id) {
+        terminate(live.pid);
+    }
+    host.forget_session(&session_id);
     Ok(())
 }
 

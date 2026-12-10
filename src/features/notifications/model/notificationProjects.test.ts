@@ -83,7 +83,8 @@ it("uses the same local ID when Inbox enriches a path with repository metadata",
   });
   expect(project).toMatchObject({
     id: "local:/work/app",
-    name: "acme/app",
+    name: "app",
+    detail: "acme/app",
     kind: "repository",
   });
   rememberNotificationProjects([project]);
@@ -126,4 +127,22 @@ it("uses a new catalog version so old Git-derived path mappings are ignored", ()
   );
   expect(loadNotificationProjects()).toEqual([]);
   expect(knownNotificationProject("/work/app")?.id).toBe("local:/work/app");
+});
+
+it("heals a stored local entry an upstream fork's owner/repo had renamed", () => {
+  localStorage.setItem(
+    "irgat.notificationProjects.v2",
+    JSON.stringify([
+      {
+        id: "local:/Users/me/GitHub/irgatos",
+        name: "hardbeat920/monocode",
+        detail: "/Users/me/GitHub/irgatos",
+        kind: "repository",
+        paths: ["/Users/me/GitHub/irgatos"],
+      },
+    ]),
+  );
+  expect(knownNotificationProject("/Users/me/GitHub/irgatos")?.name).toBe(
+    "irgatos",
+  );
 });

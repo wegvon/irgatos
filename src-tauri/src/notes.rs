@@ -1385,6 +1385,12 @@ struct DeleteInput {
     id: String,
 }
 
+/// Notes a scoped Irgat's list or search reads before leaving out the ones
+/// it may not see.
+const SCOPED_SCAN_MAX: usize = 5_000;
+
+use crate::irgat_scope::SessionIrgatScope;
+
 fn parse_agent_input<T: serde::de::DeserializeOwned>(
     input: &Value,
     usage: &str,
@@ -1444,17 +1450,184 @@ pub(crate) fn agent_action(
 ) -> Result<Value, String> {
     let mut scrubbed = input.clone();
     crate::secrets::scrub_saved(app, &mut scrubbed);
-    notes_dispatch(app, session_id, cwd, request_id, action, &scrubbed)
+    let scope = crate::irgat_scope::restricted_scope(app, session_id);
+    notes_dispatch(
+        app,
+        scope.as_ref(),
+        session_id,
+        cwd,
+        request_id,
+        action,
+        &scrubbed,
+    )
 }
 
-fn notes_dispatch<R: tauri::Runtime>(
+/// Whether a note came from one of the Irgat's own sessions.
+fn owned_by_irgat<R: tauri::Runtime>(
     app: &AppHandle<R>,
+    scope: &SessionIrgatScope,
+    session_id: &str,
+    source_session: Option<&str>,
+) -> bool {
+    source_session.is_some_and(|source| {
+        source == session_id
+            || crate::irgat_scope::scope_for_session(app, source)
+                .is_some_and(|owner| owner.irgat_id == scope.irgat_id)
+    })
+}
+
+/// A note an Irgat may see: one of its own, or one from its projects.
+fn note_visible<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: &SessionIrgatScope,
+    session_id: &str,
+    source_session: Option<&str>,
+    source_cwd: Option<&str>,
+) -> bool {
+    owned_by_irgat(app, scope, session_id, source_session)
+        || source_cwd.is_some_and(|cwd| scope.allows_path(cwd))
+}
+
+/// `notes.*` for an Irgat that works on some projects only: what it may not
+/// see is left out of lists and refused by id, never shown.
+fn scoped_dispatch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: &SessionIrgatScope,
     session_id: &str,
     cwd: &str,
     request_id: &str,
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    fn refuse<T>() -> Result<T, String> {
+        Err(crate::irgat_scope::NO_PROJECT_ACCESS.to_string())
+    }
+    let load = |id: &str| -> Result<Note, String> {
+        validate_id(id, "note")?;
+        let store = note_store(app)?;
+        let conn = store.lock_conn()?;
+        get_note(&conn, id)
+            .map_err(sql)?
+            .ok_or_else(|| "Note was not found".to_string())
+    };
+    let visible = |note: &Note| {
+        note_visible(
+            app,
+            scope,
+            session_id,
+            note.source_session_id.as_deref(),
+            note.source_cwd.as_deref(),
+        )
+    };
+    let project_allowed = |project: Option<&str>| -> Result<(), String> {
+        match resolve_agent_project(cwd, project)? {
+            Some(project) if !scope.allows_path(&project) => refuse(),
+            _ => Ok(()),
+        }
+    };
+    match action {
+        "notes.list" | "notes.search" => {
+            let (query, tag, project, limit, offset) = if action == "notes.list" {
+                let input: ListInput = parse_agent_input(input, LIST_USAGE)?;
+                let limit = agent_limit(input.limit, LIST_LIMIT_DEFAULT)?;
+                (input.query, input.tag, input.project, limit, input.offset)
+            } else {
+                let input: SearchInput = parse_agent_input(input, SEARCH_USAGE)?;
+                let limit = agent_limit(input.limit, SEARCH_LIMIT_DEFAULT)?;
+                let query = input
+                    .query
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|query| !query.is_empty())
+                    .ok_or_else(|| "notes.search needs a query".to_string())?
+                    .to_string();
+                (Some(query), input.tag, input.project, limit, input.offset)
+            };
+            let offset = agent_offset(offset)?;
+            project_allowed(project.as_deref())?;
+            let store = note_store(app)?;
+            let conn = store.lock_conn()?;
+            // Filtered before paging, so a page never comes back short.
+            let (_, notes) = search_notes(
+                &conn,
+                query.as_deref(),
+                tag.as_deref(),
+                project.as_deref(),
+                SCOPED_SCAN_MAX,
+                0,
+            )?;
+            let notes: Vec<&Note> = notes.iter().filter(|note| visible(note)).collect();
+            Ok(json!({
+                "total": notes.len(),
+                "offset": offset,
+                "notes": notes
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|note| note_summary(note))
+                    .collect::<Vec<_>>(),
+            }))
+        }
+        "notes.read" => {
+            let value = notes_dispatch(app, None, session_id, cwd, request_id, action, input)?;
+            let field = |name: &str| value.get(name).and_then(Value::as_str);
+            if note_visible(
+                app,
+                scope,
+                session_id,
+                field("sourceSessionId"),
+                field("sourceCwd"),
+            ) {
+                Ok(value)
+            } else {
+                refuse()
+            }
+        }
+        "notes.write" | "notes.append" | "notes.delete" => {
+            let id = input.get("id").and_then(Value::as_str);
+            if let Some(id) = id {
+                let note = load(id);
+                match (&note, action) {
+                    // A new id is a create; its project is checked below.
+                    (Err(_), "notes.write") => {}
+                    (Err(error), _) => return Err(error.clone()),
+                    (Ok(note), "notes.delete") => {
+                        if !owned_by_irgat(
+                            app,
+                            scope,
+                            session_id,
+                            note.source_session_id.as_deref(),
+                        ) {
+                            return Err(
+                                "Agents can only delete notes their own Irgat created.".into()
+                            );
+                        }
+                    }
+                    (Ok(note), _) if !visible(note) => return refuse(),
+                    _ => {}
+                }
+            }
+            if action == "notes.write" {
+                project_allowed(input.get("project").and_then(Value::as_str))?;
+            }
+            notes_dispatch(app, None, session_id, cwd, request_id, action, input)
+        }
+        _ => notes_dispatch(app, None, session_id, cwd, request_id, action, input),
+    }
+}
+
+fn notes_dispatch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    scope: Option<&SessionIrgatScope>,
+    session_id: &str,
+    cwd: &str,
+    request_id: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    if let Some(scope) = scope {
+        return scoped_dispatch(app, scope, session_id, cwd, request_id, action, input);
+    }
     match action {
         "notes.list" => {
             let input: ListInput = parse_agent_input(input, LIST_USAGE)?;
@@ -2868,7 +3041,15 @@ mod tests {
         action: &str,
         input: Value,
     ) -> Result<Value, String> {
-        notes_dispatch(app, "session-1", "/work/Edefyn", request, action, &input)
+        notes_dispatch(
+            app,
+            None,
+            "session-1",
+            "/work/Edefyn",
+            request,
+            action,
+            &input,
+        )
     }
 
     #[test]
@@ -3029,6 +3210,7 @@ mod tests {
         .unwrap();
         let elsewhere = notes_dispatch(
             handle,
+            None,
             "session-2",
             "/work/Edefyn",
             "req-4",
@@ -3155,6 +3337,81 @@ mod tests {
         assert_eq!(
             agent(handle, "r4", "notes.list", json!({})).unwrap()["total"],
             json!(1)
+        );
+    }
+
+    #[test]
+    fn a_scoped_irgat_reaches_only_its_projects_notes() {
+        let app = agent_app();
+        let handle = app.handle();
+        let write = |session: &str, cwd: &str, request: &str, title: &str| {
+            notes_dispatch(
+                handle,
+                None,
+                session,
+                cwd,
+                request,
+                "notes.write",
+                &json!({"title": title, "body": "x"}),
+            )
+            .unwrap()
+        };
+        let mine = write("user-chat", "/work/Edefyn", "a1", "Edefyn plan");
+        let secret = write("user-chat", "/work/Secret", "a2", "Secret plan");
+        let scope = SessionIrgatScope {
+            irgat_id: "irgat-a".into(),
+            projects: vec!["/work/Edefyn".into()],
+            ..Default::default()
+        };
+        let scoped = |action: &str, input: Value| {
+            notes_dispatch(
+                handle,
+                Some(&scope),
+                "irgat-s",
+                "/home/me",
+                "r",
+                action,
+                &input,
+            )
+        };
+        let listed = scoped("notes.list", json!({})).unwrap();
+        assert_eq!(listed["total"], json!(1));
+        assert!(!listed.to_string().contains("Secret plan"));
+        let searched = scoped("notes.search", json!({"query": "plan"})).unwrap();
+        assert_eq!(searched["total"], json!(1));
+        assert!(scoped("notes.read", json!({"id": mine["id"]})).is_ok());
+        let refused = crate::irgat_scope::NO_PROJECT_ACCESS;
+        assert_eq!(
+            scoped("notes.read", json!({"id": secret["id"]})).unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped("notes.append", json!({"id": secret["id"], "text": "y"})).unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped("notes.write", json!({"id": secret["id"], "body": "y"})).unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped("notes.list", json!({"project": "/work/Secret"})).unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            scoped(
+                "notes.write",
+                json!({"body": "y", "project": "/work/Secret"})
+            )
+            .unwrap_err(),
+            refused
+        );
+        // Visible is not owned: another chat's note in its project stays.
+        assert!(scoped("notes.delete", json!({"id": mine["id"]})).is_err());
+        let own = scoped("notes.write", json!({"title": "Own", "body": "z"})).unwrap();
+        assert!(scoped("notes.read", json!({"id": own["id"]})).is_ok());
+        assert_eq!(
+            scoped("notes.delete", json!({"id": own["id"]})).unwrap()["deleted"],
+            json!(true)
         );
     }
 }

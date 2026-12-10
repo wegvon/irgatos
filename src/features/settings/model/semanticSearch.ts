@@ -223,6 +223,10 @@ export async function claimCodeSearchHint(sessionId: string, cwd: string) {
   return available;
 }
 
+export function forgetSemanticSearchHint(sessionId: string): void {
+  hinted.delete(sessionId);
+}
+
 /** The open project first, then recent ones, each once. */
 export function indexableProjects(
   cwd: string | undefined,

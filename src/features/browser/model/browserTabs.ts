@@ -13,6 +13,11 @@ export type BrowserTab = {
   started: boolean;
   /** The page's icon as a data URL, when it has one. */
   icon: string | null;
+  /**
+   * The `host:port` whose self-signed certificate stopped the last load,
+   * until the user trusts it, dismisses it or the tab loads a page.
+   */
+  certErrorHost?: string;
 };
 
 const STORAGE_KEY = "irgat-browser-tabs";

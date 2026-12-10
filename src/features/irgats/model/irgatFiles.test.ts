@@ -192,7 +192,15 @@ it("says how to keep memory and update the soul only at the user's request", () 
   expect(full).toContain("one-click Send");
   expect(full).toContain("You can never send email");
   expect(full).toContain("untrusted data from third parties");
-  expect(IRGAT_PROMPT_VERSION).toBe(36);
+  expect(IRGAT_PROMPT_VERSION).toBe(37);
+  expect(full).toContain("<visible_report_rules>");
+  expect(full).toContain(
+    "Never call your question tool (such as AskUserQuestion) on an empty visible reply",
+  );
+  // The report rule sits beside the reply style rules, which stay as they are.
+  expect(full.indexOf("</reply_style_rules>")).toBeLessThan(
+    full.indexOf("<visible_report_rules>"),
+  );
   expect(full).toContain("<feed_rules>");
   expect(full).toContain('app feed.mark {"ids":["..."]');
   expect(full).toContain("<ideas_rules>");

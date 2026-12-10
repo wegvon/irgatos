@@ -5,8 +5,12 @@ import {
   type Attachment,
   type Session,
 } from "../../features/sessions/model/session";
-import { findIrgat } from "../../features/irgats/model/irgat";
+import {
+  findIrgat,
+  resolveIrgatChoice,
+} from "../../features/irgats/model/irgat";
 import { loadIrgatFiles } from "../../features/irgats/model/irgatFiles";
+import { irgatWorkspaceCwd } from "../../features/irgats/model/irgatWorkspace";
 import {
   markGroupSeat,
   unmarkGroupSeat,
@@ -18,6 +22,7 @@ import {
   type IrgatGroupHost,
 } from "../../features/irgats/model/irgatGroupRunner";
 import { removeSessionMailAccess } from "../../features/mail/model/mail";
+import { removeIrgatSessionScope } from "../../features/irgats/model/irgatScope";
 import type { IrgatGroupMessage } from "../../features/irgats/model/irgatGroups";
 
 export type IrgatGroupChatHost = {
@@ -48,19 +53,26 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
   return {
     openSeat: async (irgatId, title, room) => {
       const own = await host.memberSession(irgatId);
-      if (!own || !findIrgat(irgatId)) return undefined;
+      const irgat = findIrgat(irgatId);
+      if (!own || !irgat) return undefined;
+      // The seat starts in the Irgat's own folder, never the home folder.
+      const cwd = await irgatWorkspaceCwd(irgatId, own.cwd);
+      const latest = findIrgat(irgatId);
+      if (!latest) return undefined;
+      // Its own default model, else its main chat's.
+      const choice = resolveIrgatChoice(latest, own);
       const seat: Session = {
         ...newSession(
-          own.harness,
-          own.cwd,
-          own.model,
-          own.runtimeMode,
-          own.modelSettings,
+          choice.harness,
+          cwd,
+          choice.model,
+          choice.runtimeMode,
+          choice.modelSettings,
         ),
         title,
         ephemeral: true,
-        ...(own.providerAccountId
-          ? { providerAccountId: own.providerAccountId }
+        ...(choice.providerAccountId
+          ? { providerAccountId: choice.providerAccountId }
           : {}),
       };
       markGroupSeat(seat.id, { ...room, irgatId });
@@ -81,6 +93,7 @@ export function groupRunnerHost(host: IrgatGroupChatHost): IrgatGroupHost {
         unmarkGroupSeat(seatId);
         // A seat's mailbox policy goes with it, so seats never pile up there.
         await removeSessionMailAccess(seatId).catch(() => undefined);
+        await removeIrgatSessionScope(seatId).catch(() => undefined);
       }
     },
     onReply: (groupId, message) => host.onReply?.(groupId, message),

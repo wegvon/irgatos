@@ -7,6 +7,8 @@ import {
   listIrgats,
   reorderIrgats,
   updateIrgat,
+  type Irgat,
+  type IrgatToolsAccess,
 } from "./irgat";
 import {
   newHabit,
@@ -95,6 +97,22 @@ function saveState(state: MainIrgatState): void {
 export function mainIrgatId(): string | undefined {
   const id = loadState()?.id;
   return id && findIrgat(id) ? id : undefined;
+}
+
+/**
+ * Whether the Irgat is told about the user's server, site, deploy and payment
+ * tools. The user's choice wins; otherwise the main assistant and Irgats with
+ * no project are, project specialists are not.
+ */
+export function irgatToolsAccess(
+  irgat: Pick<Irgat, "id" | "projects" | "toolsAccess" | "allowTools">,
+  mainId: string | undefined = mainIrgatId(),
+): IrgatToolsAccess {
+  if (typeof irgat.allowTools === "boolean") {
+    return irgat.allowTools ? "all" : "none";
+  }
+  if (irgat.toolsAccess) return irgat.toolsAccess;
+  return irgat.id === mainId || irgat.projects.length === 0 ? "all" : "none";
 }
 
 function railProjects(cwd: string): string[] {

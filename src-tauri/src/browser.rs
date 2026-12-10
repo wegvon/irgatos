@@ -3,14 +3,14 @@
 //! get no Tauri IPC, initialization scripts or app protocols, and existing
 //! `WebviewWindow` handling stays valid for windows that host one.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
 
 #[cfg(target_os = "macos")]
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, Url, WebviewWindow};
@@ -248,6 +248,132 @@ fn emit(window: &WebviewWindow, id: &str, kind: &'static str, url: String) {
     );
 }
 
+/// File under the app data folder listing the `host:port` servers whose
+/// self-signed certificates the user chose to trust.
+const TRUSTED_CERTS_FILE: &str = "browser-trusted-certs.json";
+
+/// The trusted set and the file it lives in, loaded on first use.
+static TRUSTED_CERTS: std::sync::Mutex<Option<(PathBuf, BTreeSet<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// The trust key for an address or bare `host[:port]`: `lowercase_host:port`,
+/// with HTTPS's 443 when no port is given. Only HTTPS servers have
+/// certificates, and wildcards or credentials are refused.
+fn cert_trust_key(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let invalid = || format!("\"{value}\" isn't a server address");
+    if value.is_empty() || value.contains('*') {
+        return Err(invalid());
+    }
+    let address = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("https://{value}")
+    };
+    let url = Url::parse(&address).map_err(|_| invalid())?;
+    if url.scheme() != "https" {
+        return Err("Only HTTPS servers have certificates to trust".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(invalid)?;
+    let port = url.port_or_known_default().ok_or_else(invalid)?;
+    Ok(format!("{}:{port}", host.to_ascii_lowercase()))
+}
+
+/// The trust key for a TLS challenge's host and port.
+#[cfg(any(target_os = "macos", test))]
+fn space_key(host: &str, port: isize) -> Option<String> {
+    let port = u16::try_from(port)
+        .ok()
+        .filter(|port| *port > 0)
+        .unwrap_or(443);
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    cert_trust_key(&format!("{host}:{port}")).ok()
+}
+
+fn with_trusted_certs<T>(
+    app: &tauri::AppHandle,
+    task: impl FnOnce(&mut BTreeSet<String>, &Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = TRUSTED_CERTS.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        let path = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(TRUSTED_CERTS_FILE);
+        let set = load_trusted_certs(&path)?;
+        *guard = Some((path, set));
+    }
+    let (path, set) = guard.as_mut().ok_or("Trusted certificates unavailable")?;
+    task(set, path)
+}
+
+fn load_trusted_certs(path: &Path) -> Result<BTreeSet<String>, String> {
+    let (saved, _) = crate::state_file::read_json_or_recover::<Vec<String>>(path)?;
+    // Keys are re-checked so a hand-edited file can't widen trust.
+    Ok(saved
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| cert_trust_key(key).ok())
+        .collect())
+}
+
+fn save_trusted_certs(set: &BTreeSet<String>, path: &Path) -> Result<(), String> {
+    crate::state_file::write_json_atomic(path, &set.iter().collect::<Vec<_>>(), true)
+}
+
+/// Whether the user trusted the self-signed certificate of `key`.
+#[cfg(target_os = "macos")]
+fn cert_trusted(app: &tauri::AppHandle, key: &str) -> bool {
+    with_trusted_certs(app, |set, _| Ok(set.contains(key))).unwrap_or(false)
+}
+
+/// Trusts the self-signed certificate of one `host:port`, after the user
+/// clicked "Trust & Continue". Returns the normalized key.
+#[tauri::command]
+pub fn browser_trust_cert(app: tauri::AppHandle, origin_or_url: String) -> Result<String, String> {
+    let key = cert_trust_key(&origin_or_url)?;
+    with_trusted_certs(&app, |set, path| {
+        if set.insert(key.clone()) {
+            if let Err(error) = save_trusted_certs(set, path) {
+                set.remove(&key);
+                return Err(error);
+            }
+        }
+        Ok(key)
+    })
+}
+
+#[tauri::command]
+pub fn browser_untrust_cert(app: tauri::AppHandle, origin_or_url: String) -> Result<(), String> {
+    let key = cert_trust_key(&origin_or_url)?;
+    with_trusted_certs(&app, |set, path| {
+        if set.remove(&key) {
+            if let Err(error) = save_trusted_certs(set, path) {
+                set.insert(key);
+                return Err(error);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The trusted `host:port` keys, sorted.
+#[tauri::command]
+pub fn browser_trusted_certs(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    with_trusted_certs(&app, |set, _| Ok(set.iter().cloned().collect()))
+}
+
 fn configure<'a>(
     builder: WebViewBuilder<'a>,
     window: &WebviewWindow,
@@ -364,11 +490,16 @@ mod watch {
     use std::ffi::c_void;
 
     use objc2::{
-        define_class, msg_send, rc::Retained, runtime::AnyObject, AllocAnyThread, DefinedClass,
+        class, define_class,
+        encode::{Encoding, RefEncode},
+        msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool, Sel},
+        AllocAnyThread, DefinedClass,
     };
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL};
     use objc2_web_kit::WKWebView;
-    use tauri::WebviewWindow;
+    use tauri::{Manager, WebviewWindow};
 
     const KEYS: [&str; 2] = ["URL", "loading"];
 
@@ -421,14 +552,211 @@ mod watch {
         }
     );
 
+    /// `SecTrustRef`, typed so message encodings match WebKit's.
+    #[repr(C)]
+    pub(super) struct SecTrust {
+        _private: [u8; 0],
+    }
+
+    unsafe impl RefEncode for SecTrust {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__SecTrust", &[]));
+    }
+
+    /// `NSURLSessionAuthChallengeDisposition` values.
+    const USE_CREDENTIAL: isize = 0;
+    const DEFAULT_HANDLING: isize = 1;
+    /// NSURLErrorDomain codes for a certificate the system does not trust:
+    /// `NSURLErrorSecureConnectionFailed` (also a name mismatch, e.g. a
+    /// public certificate reached by IP) through `...NotYetValid`.
+    const CERT_ERRORS: std::ops::RangeInclusive<isize> = -1204..=-1200;
+
+    type ChallengeHandler = block2::Block<dyn Fn(isize, *mut AnyObject)>;
+
+    pub(super) struct DelegateIvars {
+        /// Whether the user trusted this `host:port`'s certificate.
+        is_trusted: Box<dyn Fn(&str) -> bool>,
+        /// Reports a load refused for its certificate, with its `host:port`.
+        on_cert_error: Box<dyn Fn(String)>,
+        /// Wry's own delegate; everything this class does not handle goes there.
+        original: Retained<AnyObject>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and `NavDelegate`
+        // does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "IrgatBrowserNavDelegate"]
+        #[ivars = DelegateIvars]
+        pub(super) struct NavDelegate;
+
+        unsafe impl NSObjectProtocol for NavDelegate {}
+
+        impl NavDelegate {
+            #[unsafe(method(respondsToSelector:))]
+            fn responds(&self, sel: Sel) -> Bool {
+                let own: Bool = unsafe { msg_send![super(self), respondsToSelector: sel] };
+                let theirs: Bool =
+                    unsafe { msg_send![&*self.ivars().original, respondsToSelector: sel] };
+                Bool::new(own.as_bool() || theirs.as_bool())
+            }
+
+            #[unsafe(method(forwardingTargetForSelector:))]
+            fn forward(&self, sel: Sel) -> *mut AnyObject {
+                let original = &self.ivars().original;
+                let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                if theirs.as_bool() {
+                    Retained::as_ptr(original).cast_mut()
+                } else {
+                    unsafe { msg_send![super(self), forwardingTargetForSelector: sel] }
+                }
+            }
+
+            #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+            fn challenge(
+                &self,
+                view: *mut AnyObject,
+                challenge: &AnyObject,
+                handler: &ChallengeHandler,
+            ) {
+                let DelegateIvars { is_trusted, original, .. } = self.ivars();
+                let space: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![challenge, protectionSpace] };
+                let Some(space) = space else {
+                    return handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+                };
+                let method: Option<Retained<NSString>> =
+                    unsafe { msg_send![&*space, authenticationMethod] };
+                if method.is_none_or(|m| m.to_string() != "NSURLAuthenticationMethodServerTrust") {
+                    let sel = objc2::sel!(webView:didReceiveAuthenticationChallenge:completionHandler:);
+                    let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                    if theirs.as_bool() {
+                        let _: () = unsafe {
+                            msg_send![
+                                &**original,
+                                webView: view,
+                                didReceiveAuthenticationChallenge: challenge,
+                                completionHandler: handler
+                            ]
+                        };
+                        return;
+                    }
+                    return handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+                }
+                let host: Option<Retained<NSString>> = unsafe { msg_send![&*space, host] };
+                let port: isize = unsafe { msg_send![&*space, port] };
+                let trust: *mut SecTrust = unsafe { msg_send![&*space, serverTrust] };
+                let key = host.and_then(|host| super::space_key(&host.to_string(), port));
+                // Only a server the user explicitly trusted skips the system's
+                // check; every other one gets macOS's normal verdict.
+                if !trust.is_null() && key.is_some_and(|key| is_trusted(&key)) {
+                    let credential: Option<Retained<AnyObject>> = unsafe {
+                        msg_send![class!(NSURLCredential), credentialForTrust: trust]
+                    };
+                    if let Some(credential) = credential {
+                        return handler.call((USE_CREDENTIAL, Retained::as_ptr(&credential).cast_mut()));
+                    }
+                }
+                handler.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+            }
+
+            /// A top-level load the system refused for its certificate becomes
+            /// `cert-error`, so the panel can offer to trust that server.
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            fn failed(
+                &self,
+                view: Option<&AnyObject>,
+                navigation: *mut AnyObject,
+                error: &AnyObject,
+            ) {
+                let DelegateIvars { on_cert_error, original, .. } = self.ivars();
+                let code: isize = unsafe { msg_send![error, code] };
+                let domain: Option<Retained<NSString>> = unsafe { msg_send![error, domain] };
+                if CERT_ERRORS.contains(&code)
+                    && domain.is_some_and(|d| d.to_string() == "NSURLErrorDomain")
+                {
+                    if let Some(key) = failing_url(error, view)
+                        .and_then(|url| super::cert_trust_key(&url).ok())
+                    {
+                        on_cert_error(key);
+                    }
+                }
+                let sel = objc2::sel!(webView:didFailProvisionalNavigation:withError:);
+                let theirs: Bool = unsafe { msg_send![&**original, respondsToSelector: sel] };
+                if theirs.as_bool() {
+                    let _: () = unsafe {
+                        msg_send![
+                            &**original,
+                            webView: view,
+                            didFailProvisionalNavigation: navigation,
+                            withError: error
+                        ]
+                    };
+                }
+            }
+        }
+    );
+
+    /// The address a failed load was for: the error's failing URL (string or
+    /// NSURL form), else the view's own address.
+    fn failing_url(error: &AnyObject, view: Option<&AnyObject>) -> Option<String> {
+        let info: Option<Retained<NSDictionary>> = unsafe { msg_send![error, userInfo] };
+        let lookup = |key: &str| {
+            let key = NSString::from_str(key);
+            info.as_ref().and_then(|info| info.objectForKey(&key))
+        };
+        let from_string = lookup("NSErrorFailingURLStringKey")
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string());
+        let as_url = |value: Retained<AnyObject>| {
+            value
+                .downcast::<NSURL>()
+                .ok()
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+        };
+        from_string
+            .or_else(|| lookup("NSErrorFailingURLKey").and_then(as_url))
+            .or_else(|| {
+                let url: Option<Retained<AnyObject>> = unsafe { msg_send![view?, URL] };
+                url.and_then(as_url)
+            })
+    }
+
+    impl NavDelegate {
+        fn new(
+            original: Retained<AnyObject>,
+            is_trusted: impl Fn(&str) -> bool + 'static,
+            on_cert_error: impl Fn(String) + 'static,
+        ) -> Retained<Self> {
+            let delegate = Self::alloc().set_ivars(DelegateIvars {
+                is_trusted: Box::new(is_trusted),
+                on_cert_error: Box::new(on_cert_error),
+                original,
+            });
+            unsafe { msg_send![super(delegate), init] }
+        }
+    }
+
     /// Observes one view until dropped.
     pub(super) struct Watch {
         observer: Retained<PageObserver>,
         view: Retained<WKWebView>,
+        delegate: Retained<NavDelegate>,
     }
 
     impl Watch {
         pub(super) fn new(window: WebviewWindow, id: String, view: Retained<WKWebView>) -> Self {
+            let original: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*view, navigationDelegate] };
+            let original = original.unwrap_or_else(|| unsafe { msg_send![class!(NSObject), new] });
+            let (app, emitter, emit_id) = (window.app_handle().clone(), window.clone(), id.clone());
+            let delegate = NavDelegate::new(
+                original,
+                move |key| super::cert_trusted(&app, key),
+                move |key| super::emit(&emitter, &emit_id, "cert-error", key),
+            );
+            // WebKit holds its delegate weakly; `Watch` keeps this one alive.
+            let _: () = unsafe { msg_send![&*view, setNavigationDelegate: &*delegate] };
             let observer = PageObserver::alloc().set_ivars(Ivars { window, id });
             let observer: Retained<PageObserver> = unsafe { msg_send![super(observer), init] };
             for key in KEYS {
@@ -443,12 +771,18 @@ mod watch {
                     ];
                 }
             }
-            Self { observer, view }
+            Self {
+                observer,
+                view,
+                delegate,
+            }
         }
     }
 
     impl Drop for Watch {
         fn drop(&mut self) {
+            let original = &self.delegate.ivars().original;
+            let _: () = unsafe { msg_send![&*self.view, setNavigationDelegate: &**original] };
             for key in KEYS {
                 let key = NSString::from_str(key);
                 unsafe {
@@ -459,6 +793,253 @@ mod watch {
                     ];
                 }
             }
+        }
+    }
+
+    /// Drives the delegate with real Objective-C objects standing in for
+    /// wry's delegate and WebKit's challenge and error objects.
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        static FINISHED: AtomicUsize = AtomicUsize::new(0);
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[name = "IrgatTestWryDelegate"]
+            struct FakeWry;
+
+            impl FakeWry {
+                #[unsafe(method(webView:didFinishNavigation:))]
+                fn finished(&self, _view: *mut AnyObject, _navigation: *mut AnyObject) {
+                    FINISHED.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        );
+
+        struct SpaceIvars {
+            method: &'static str,
+            host: &'static str,
+            port: isize,
+        }
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[name = "IrgatTestProtectionSpace"]
+            #[ivars = SpaceIvars]
+            struct FakeSpace;
+
+            impl FakeSpace {
+                #[unsafe(method_id(authenticationMethod))]
+                fn method(&self) -> Retained<NSString> {
+                    NSString::from_str(self.ivars().method)
+                }
+                #[unsafe(method_id(host))]
+                fn host(&self) -> Retained<NSString> {
+                    NSString::from_str(self.ivars().host)
+                }
+                #[unsafe(method(port))]
+                fn port(&self) -> isize {
+                    self.ivars().port
+                }
+                #[unsafe(method(serverTrust))]
+                fn trust(&self) -> *mut SecTrust {
+                    std::ptr::null_mut()
+                }
+            }
+        );
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[name = "IrgatTestChallenge"]
+            #[ivars = Retained<FakeSpace>]
+            struct FakeChallenge;
+
+            impl FakeChallenge {
+                #[unsafe(method_id(protectionSpace))]
+                fn space(&self) -> Retained<FakeSpace> {
+                    self.ivars().clone()
+                }
+            }
+        );
+
+        fn wry() -> Retained<AnyObject> {
+            let wry: Retained<FakeWry> =
+                unsafe { msg_send![<FakeWry as objc2::ClassType>::class(), new] };
+            Retained::into_super(Retained::into_super(wry))
+        }
+
+        fn delegate(
+            trusted: &'static [&'static str],
+        ) -> (Retained<NavDelegate>, Rc<RefCell<Vec<String>>>) {
+            let errors = Rc::new(RefCell::new(Vec::new()));
+            let seen = errors.clone();
+            let delegate = NavDelegate::new(
+                wry(),
+                move |key| trusted.contains(&key),
+                move |key| seen.borrow_mut().push(key),
+            );
+            (delegate, errors)
+        }
+
+        fn responds(object: &AnyObject, sel: Sel) -> bool {
+            let value: Bool = unsafe { msg_send![object, respondsToSelector: sel] };
+            value.as_bool()
+        }
+
+        #[test]
+        fn forwards_what_it_does_not_handle_to_wrys_delegate() {
+            let (delegate, _) = delegate(&[]);
+            let object: &AnyObject = &delegate;
+            assert!(responds(object, objc2::sel!(webView:didFinishNavigation:)));
+            assert!(responds(
+                object,
+                objc2::sel!(webView:didReceiveAuthenticationChallenge:completionHandler:)
+            ));
+            // Nothing claims a method neither object has, so WebKit keeps
+            // its own behaviour for it.
+            assert!(!responds(object, objc2::sel!(webView:didCommitNavigation:)));
+            let before = FINISHED.load(Ordering::SeqCst);
+            let null = std::ptr::null_mut::<AnyObject>();
+            let _: () = unsafe { msg_send![object, webView: null, didFinishNavigation: null] };
+            assert_eq!(FINISHED.load(Ordering::SeqCst), before + 1);
+        }
+
+        fn decide(
+            trusted: &'static [&'static str],
+            method: &'static str,
+            host: &'static str,
+            port: isize,
+        ) -> isize {
+            let (delegate, errors) = delegate(trusted);
+            let space = FakeSpace::alloc().set_ivars(SpaceIvars { method, host, port });
+            let space: Retained<FakeSpace> = unsafe { msg_send![super(space), init] };
+            let challenge = FakeChallenge::alloc().set_ivars(space);
+            let challenge: Retained<FakeChallenge> = unsafe { msg_send![super(challenge), init] };
+            let decided = Rc::new(RefCell::new(None));
+            let record = decided.clone();
+            let handler = block2::RcBlock::new(move |disposition: isize, _: *mut AnyObject| {
+                *record.borrow_mut() = Some(disposition);
+            });
+            let null = std::ptr::null_mut::<AnyObject>();
+            let _: () = unsafe {
+                msg_send![
+                    &*delegate,
+                    webView: null,
+                    didReceiveAuthenticationChallenge: &*challenge,
+                    completionHandler: &*handler
+                ]
+            };
+            assert!(errors.borrow().is_empty(), "challenges never report errors");
+            let disposition = decided.borrow().expect("the handler is always called");
+            disposition
+        }
+
+        #[test]
+        fn leaves_certificates_to_macos_unless_the_server_is_trusted_with_a_trust_object() {
+            const SERVER_TRUST: &str = "NSURLAuthenticationMethodServerTrust";
+            assert_eq!(
+                decide(&[], SERVER_TRUST, "185.98.60.9", 8007),
+                DEFAULT_HANDLING
+            );
+            // Trusted, but without a certificate to vouch for nothing is accepted.
+            assert_eq!(
+                decide(&["185.98.60.9:8007"], SERVER_TRUST, "185.98.60.9", 8007),
+                DEFAULT_HANDLING
+            );
+            // Other challenges, such as HTTP passwords, keep the default.
+            assert_eq!(
+                decide(
+                    &["185.98.60.9:8007"],
+                    "NSURLAuthenticationMethodHTTPBasic",
+                    "185.98.60.9",
+                    8007
+                ),
+                DEFAULT_HANDLING
+            );
+        }
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[name = "IrgatTestWebView"]
+            struct FakeView;
+
+            impl FakeView {
+                #[unsafe(method_id(URL))]
+                fn url(&self) -> Retained<NSURL> {
+                    NSURL::URLWithString(&NSString::from_str("https://pve.lan:8006/")).unwrap()
+                }
+            }
+        );
+
+        fn info(key: &str, value: &AnyObject) -> Retained<AnyObject> {
+            let key = NSString::from_str(key);
+            unsafe { msg_send![class!(NSDictionary), dictionaryWithObject: value, forKey: &*key] }
+        }
+
+        fn fail(
+            code: isize,
+            info: Option<Retained<AnyObject>>,
+            view: Option<&AnyObject>,
+        ) -> Vec<String> {
+            let (delegate, errors) = delegate(&[]);
+            let domain = NSString::from_str("NSURLErrorDomain");
+            let info = info
+                .as_deref()
+                .map_or(std::ptr::null(), |info| info as *const AnyObject);
+            let error: Retained<AnyObject> = unsafe {
+                msg_send![class!(NSError), errorWithDomain: &*domain, code: code, userInfo: info]
+            };
+            let null = std::ptr::null_mut::<AnyObject>();
+            let view = view.map_or(null, |view| view as *const AnyObject as *mut AnyObject);
+            let _: () = unsafe {
+                msg_send![
+                    &*delegate,
+                    webView: view,
+                    didFailProvisionalNavigation: null,
+                    withError: &*error
+                ]
+            };
+            let errors = errors.borrow().clone();
+            errors
+        }
+
+        fn fail_with(code: isize, url: &str) -> Vec<String> {
+            fail(
+                code,
+                Some(info("NSErrorFailingURLStringKey", &NSString::from_str(url))),
+                None,
+            )
+        }
+
+        #[test]
+        fn reports_certificate_failures_with_their_host_and_port_only() {
+            let pbs = "https://185.98.60.9:8007/#/dashboard";
+            for code in [-1200, -1201, -1202, -1203, -1204] {
+                assert_eq!(fail_with(code, pbs), ["185.98.60.9:8007"], "code {code}");
+            }
+            // A timeout or offline host is not a certificate problem.
+            assert!(fail_with(-1001, pbs).is_empty());
+            assert!(fail_with(-1009, pbs).is_empty());
+            assert!(fail_with(-1205, pbs).is_empty());
+        }
+
+        #[test]
+        fn finds_the_failing_server_without_the_string_key() {
+            let url = NSURL::URLWithString(&NSString::from_str("https://idrac.lan:443/x")).unwrap();
+            assert_eq!(
+                fail(-1202, Some(info("NSErrorFailingURLKey", &url)), None),
+                ["idrac.lan:443"]
+            );
+            let view: Retained<FakeView> =
+                unsafe { msg_send![<FakeView as objc2::ClassType>::class(), new] };
+            assert_eq!(fail(-1202, None, Some(&view)), ["pve.lan:8006"]);
+            assert!(fail(-1202, None, None).is_empty());
         }
     }
 }
@@ -1503,6 +2084,70 @@ mod tests {
         assert!(!in_site(site, &cookie_host("example.org.evil.test")));
         assert!(!in_site(site, &cookie_host("other.test")));
         assert!(!in_site("", "example.org"));
+    }
+
+    #[test]
+    fn cert_trust_keys_are_one_lowercase_host_and_port() {
+        assert_eq!(
+            cert_trust_key("https://185.98.60.9:8007/#/dashboard").unwrap(),
+            "185.98.60.9:8007"
+        );
+        assert_eq!(
+            cert_trust_key("PVE.Example.LAN:8006").unwrap(),
+            "pve.example.lan:8006"
+        );
+        assert_eq!(
+            cert_trust_key("https://idrac.local").unwrap(),
+            "idrac.local:443"
+        );
+        assert_eq!(cert_trust_key(" [::1]:9443 ").unwrap(), "[::1]:9443");
+        for bad in [
+            "",
+            "   ",
+            "*.example.com",
+            "https://*:8006",
+            "http://185.98.60.9:8007",
+            "file:///etc/hosts",
+            "https://user:pass@host:8006",
+            "https://:8006",
+            "host:99999",
+        ] {
+            assert!(cert_trust_key(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn trusted_certs_round_trip_and_drop_edited_wildcards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TRUSTED_CERTS_FILE);
+        assert!(load_trusted_certs(&path).unwrap().is_empty());
+        std::fs::write(
+            &path,
+            r#"["PVE.lan:8006", "*.evil.test:443", "185.98.60.9:8007"]"#,
+        )
+        .unwrap();
+        let set = load_trusted_certs(&path).unwrap();
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["185.98.60.9:8007", "pve.lan:8006"]
+        );
+        save_trusted_certs(&set, &path).unwrap();
+        assert_eq!(load_trusted_certs(&path).unwrap(), set);
+    }
+
+    #[test]
+    fn challenge_hosts_map_to_the_same_keys() {
+        assert_eq!(
+            space_key("185.98.60.9", 8007).as_deref(),
+            Some("185.98.60.9:8007")
+        );
+        assert_eq!(space_key("PVE.lan", 0).as_deref(), Some("pve.lan:443"));
+        assert_eq!(space_key("::1", 8006).as_deref(), Some("[::1]:8006"));
+        assert_eq!(space_key("", 443), None);
+        assert_eq!(
+            space_key("185.98.60.9", 8007),
+            cert_trust_key("https://185.98.60.9:8007/").ok()
+        );
     }
 
     #[test]

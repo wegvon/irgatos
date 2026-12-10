@@ -102,4 +102,13 @@ describe("what already waits on the user", () => {
     registerDesk({ sessions: () => [], approve: vi.fn(), reply: vi.fn(), name: () => "" });
     expect(waitingOnUserContext("x")).toBe("");
   });
+
+  it("names only what a specialist's filter lets through", () => {
+    const sessions = [waiting("Penduses", 1), waiting("Ripefy", 2)];
+    registerDesk({ sessions: () => sessions, approve: vi.fn(), reply: vi.fn(), name: (s) => s.title });
+    const note = waitingOnUserContext("x", Date.now(), (s) => s.id === "Penduses");
+    expect(note).toContain("- Penduses");
+    expect(note).not.toContain("Ripefy");
+    expect(waitingOnUserContext("x", Date.now(), () => false)).toBe("");
+  });
 });

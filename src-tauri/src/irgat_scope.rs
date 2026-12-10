@@ -1,0 +1,618 @@
+//! Which projects and app areas each Irgat's sessions may reach.
+//!
+//! The page syncs every Irgat's policy and the sessions it owns; Rust checks
+//! it on every app action an agent sends, whatever its prompt says. A session
+//! with no entry is a normal project chat and keeps working as before. A
+//! session an Irgat's chat started (`app-<session>-<request>`) inherits its
+//! parent's scope, so spawning a chat never widens what an Irgat can reach.
+//!
+//! Stored in `<app data>/irgat-scopes.json`, written atomically. Past
+//! `MAX_SESSIONS` the least recently bound sessions go, never by id order.
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, Runtime};
+
+const SCOPES_FILE: &str = "irgat-scopes.json";
+/// Sessions the file keeps; the least recently bound go first.
+const MAX_SESSIONS: usize = 2_000;
+const MAX_ID_CHARS: usize = 512;
+const MAX_PROJECTS: usize = 200;
+
+pub const NO_PROJECT_ACCESS: &str =
+    "You do not have access to that project. Use app projects.list and projects.requestAccess.";
+pub const NO_FEED_ACCESS: &str = "This Irgat does not have Feed access. The user can turn on Feed under App access in its Settings, or make it the Feed's collector.";
+pub const NO_TOOLS_ACCESS: &str =
+    "This Irgat does not have access to the server and account tools. The user can turn on Server and account tools under App access in its Settings, or hand the job to Asistan.";
+
+/// What one session may reach, as it is enforced now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionIrgatScope {
+    pub irgat_id: String,
+    /// True ONLY for the user's Chief/Main Assistant (Asistan) which coordinates all projects.
+    pub is_chief: bool,
+    /// Normalized absolute/remote project paths this Irgat is allowed to access.
+    pub projects: Vec<String>,
+    /// Whether this Irgat may call tools.*/servers.* (Coolify, Cloudflare, Stripe, SSH health, etc.).
+    pub allow_tools: bool,
+    /// Whether this Irgat may call feed.* actions (chief or configured feed collector).
+    pub allow_feed: bool,
+    pub updated_at_ms: u64,
+}
+
+/// One Irgat's policy; every session it owns follows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IrgatScopePolicy {
+    pub is_chief: bool,
+    pub projects: Vec<String>,
+    pub allow_tools: bool,
+    pub allow_feed: bool,
+    /// The chats it owns as of the last sync. Resolved from here too, so a
+    /// session entry that was evicted or never written still fails closed.
+    pub session_ids: Vec<String>,
+}
+
+/// One Irgat as the page syncs it: its policy and the sessions it owns now.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IrgatScopeEntry {
+    pub irgat_id: String,
+    pub is_chief: bool,
+    pub projects: Vec<String>,
+    pub allow_tools: bool,
+    pub allow_feed: bool,
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Store {
+    irgats: HashMap<String, IrgatScopePolicy>,
+    sessions: HashMap<String, SessionIrgatScope>,
+}
+
+/// The loaded store and the file it came from.
+static STATE: Mutex<Option<(PathBuf, Store)>> = Mutex::new(None);
+
+impl SessionIrgatScope {
+    /// Whether `path` is one of its projects or inside one.
+    pub fn allows_path(&self, path: &str) -> bool {
+        let Some(path) = normalize_project(path) else {
+            return false;
+        };
+        self.projects
+            .iter()
+            .any(|project| path_within(&path, project))
+    }
+
+    /// `tools.*` and `servers.*` reach every account and server the user has.
+    pub fn require_tools(&self) -> Result<(), String> {
+        if self.is_chief || self.allow_tools {
+            Ok(())
+        } else {
+            Err(NO_TOOLS_ACCESS.into())
+        }
+    }
+
+    fn with_policy(mut self, policy: &IrgatScopePolicy) -> Self {
+        self.is_chief = policy.is_chief;
+        self.projects = policy.projects.clone();
+        self.allow_tools = policy.allow_tools;
+        self.allow_feed = policy.allow_feed;
+        self
+    }
+
+    fn normalized(mut self) -> Self {
+        self.irgat_id = self.irgat_id.trim().chars().take(MAX_ID_CHARS).collect();
+        self.projects = normalize_projects(&self.projects);
+        self
+    }
+}
+
+impl IrgatScopePolicy {
+    fn normalized(mut self) -> Self {
+        self.projects = normalize_projects(&self.projects);
+        self
+    }
+}
+
+/// A project path in the one form scopes compare: `~` expanded, `.` and `..`
+/// resolved, no trailing slash. None for an empty one.
+pub fn normalize_project(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let expanded = if trimmed == "~" || trimmed.starts_with("~/") {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{}{}", home.trim_end_matches('/'), &trimmed[1..])
+    } else {
+        trimmed.to_string()
+    };
+    if !expanded.starts_with('/') {
+        // A remote project (`host:/path`, `ssh://…`) is compared as written.
+        let kept = expanded.trim_end_matches('/');
+        return (!kept.is_empty()).then(|| kept.to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for component in Path::new(&expanded).components() {
+        match component {
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            _ => {}
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+fn normalize_projects(projects: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for project in projects.iter().take(MAX_PROJECTS) {
+        if let Some(path) = normalize_project(project) {
+            if !out.iter().any(|known| known.eq_ignore_ascii_case(&path)) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// `path` is `root` or inside it. Without case: macOS folders are
+/// case-insensitive, so `/Code/App` and `/code/app` are one project.
+fn path_within(path: &str, root: &str) -> bool {
+    if root.is_empty() || root == "/" {
+        return false;
+    }
+    let path = path.to_lowercase();
+    let root = root.to_lowercase();
+    path == root || path.starts_with(&format!("{root}/"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// The thread a provider child (`<session>#<n>`) belongs to.
+fn owning_session(session_id: &str) -> &str {
+    session_id
+        .split_once('#')
+        .map_or(session_id, |(session, _)| session)
+}
+
+impl Store {
+    /// The scope `session_id` runs under: its own entry, or the one of the
+    /// chat that started it, with its Irgat's current policy on top.
+    fn resolve(&self, session_id: &str) -> Option<SessionIrgatScope> {
+        let id = owning_session(session_id.trim());
+        if let Some(scope) = self.sessions.get(id) {
+            return Some(self.current(scope.clone()));
+        }
+        if let Some(scope) = self.owned_by_roster(id) {
+            return Some(scope);
+        }
+        // `app-<parent>-<request>`: the longest parent that matches, so a
+        // parent id that contains dashes is never cut short.
+        let rest = id.strip_prefix("app-")?;
+        let parents = self.sessions.keys().chain(
+            self.irgats
+                .values()
+                .flat_map(|policy| policy.session_ids.iter()),
+        );
+        let parent = parents
+            .filter(|parent| {
+                rest.len() > parent.len()
+                    && rest.starts_with(parent.as_str())
+                    && rest[parent.len()..].starts_with('-')
+            })
+            .max_by_key(|parent| parent.len())?;
+        match self.sessions.get(parent.as_str()) {
+            Some(scope) => Some(self.current(scope.clone())),
+            None => self.owned_by_roster(parent),
+        }
+    }
+
+    /// A stored scope with its Irgat's current policy on top.
+    fn current(&self, scope: SessionIrgatScope) -> SessionIrgatScope {
+        match self.irgats.get(&scope.irgat_id) {
+            Some(policy) => scope.with_policy(policy),
+            None => scope,
+        }
+    }
+
+    /// The scope of a chat the last sync listed under an Irgat.
+    fn owned_by_roster(&self, id: &str) -> Option<SessionIrgatScope> {
+        let (irgat_id, policy) = self
+            .irgats
+            .iter()
+            .find(|(_, policy)| policy.session_ids.iter().any(|owned| owned == id))?;
+        Some(
+            SessionIrgatScope {
+                irgat_id: irgat_id.clone(),
+                ..Default::default()
+            }
+            .with_policy(policy),
+        )
+    }
+
+    fn set_session(&mut self, session_id: &str, scope: SessionIrgatScope, now: u64) {
+        let id = session_id.trim();
+        if id.is_empty() || id.len() > MAX_ID_CHARS {
+            return;
+        }
+        let mut scope = scope.normalized();
+        if scope.irgat_id.is_empty() {
+            return;
+        }
+        if let Some(policy) = self.irgats.get(&scope.irgat_id) {
+            scope = scope.with_policy(policy);
+        }
+        scope.updated_at_ms = now;
+        self.sessions.insert(id.to_string(), scope);
+        self.evict();
+    }
+
+    /// The roster as the page has it now. Irgats it no longer lists lose
+    /// their policy; their sessions keep the scope they last had, so a
+    /// leftover session never gains access.
+    fn sync(&mut self, entries: Vec<IrgatScopeEntry>, now: u64) {
+        let mut irgats = HashMap::new();
+        let mut owned: Vec<(String, String)> = Vec::new();
+        for entry in entries {
+            let irgat_id = entry.irgat_id.trim().to_string();
+            if irgat_id.is_empty() || irgat_id.len() > MAX_ID_CHARS {
+                continue;
+            }
+            let session_ids: Vec<String> = entry
+                .session_ids
+                .iter()
+                .map(|session| session.trim().to_string())
+                .filter(|session| !session.is_empty() && session.len() <= MAX_ID_CHARS)
+                .collect();
+            let policy = IrgatScopePolicy {
+                is_chief: entry.is_chief,
+                projects: entry.projects,
+                allow_tools: entry.allow_tools,
+                allow_feed: entry.allow_feed,
+                session_ids: session_ids.clone(),
+            }
+            .normalized();
+            owned.extend(
+                session_ids
+                    .into_iter()
+                    .map(|session| (session, irgat_id.clone())),
+            );
+            irgats.insert(irgat_id, policy);
+        }
+        self.irgats = irgats;
+        for scope in self.sessions.values_mut() {
+            if let Some(policy) = self.irgats.get(&scope.irgat_id) {
+                *scope = scope.clone().with_policy(policy);
+            }
+        }
+        for (session, irgat_id) in owned {
+            let scope = SessionIrgatScope {
+                irgat_id,
+                ..Default::default()
+            };
+            self.set_session(&session, scope, now);
+        }
+    }
+
+    fn remove_session(&mut self, session_id: &str) -> bool {
+        self.sessions.remove(session_id.trim()).is_some()
+    }
+
+    /// Past the cap the sessions bound longest ago go; never a chat the
+    /// roster owns, which resolves from its Irgat's policy in any case.
+    fn evict(&mut self) {
+        if self.sessions.len() <= MAX_SESSIONS {
+            return;
+        }
+        let mut by_age: Vec<(u64, String)> = self
+            .sessions
+            .iter()
+            .filter(|(id, _)| self.owned_by_roster(id).is_none())
+            .map(|(id, scope)| (scope.updated_at_ms, id.clone()))
+            .collect();
+        by_age.sort();
+        let excess = (self.sessions.len() - MAX_SESSIONS).min(by_age.len());
+        for (_, id) in by_age.into_iter().take(excess) {
+            self.sessions.remove(&id);
+        }
+    }
+}
+
+fn scopes_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(SCOPES_FILE))
+}
+
+/// An unreadable file is moved aside and the last good copy restored; when
+/// nothing can be read every session starts as a normal chat again.
+fn load(path: &Path) -> Store {
+    crate::state_file::read_json_or_recover::<Store>(path)
+        .ok()
+        .and_then(|(store, _)| store)
+        .unwrap_or_default()
+}
+
+/// Runs `work` on the loaded store, saving it when `work` says it changed.
+fn with_store<R: Runtime, T>(
+    app: &AppHandle<R>,
+    work: impl FnOnce(&mut Store) -> (T, bool),
+) -> Result<T, String> {
+    let path = scopes_path(app).ok_or("The app data folder is unavailable")?;
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.as_ref().is_none_or(|(loaded, _)| loaded != &path) {
+        *state = Some((path.clone(), load(&path)));
+    }
+    let (_, store) = state.as_mut().expect("store loaded above");
+    let (result, changed) = work(store);
+    if changed {
+        crate::state_file::write_json_atomic(&path, store, false)?;
+    }
+    Ok(result)
+}
+
+/// The scope a session runs under. None for a normal project chat, which
+/// keeps everything it could do before Irgats had a scope.
+pub fn scope_for_session<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+) -> Option<SessionIrgatScope> {
+    with_store(app, |store| (store.resolve(session_id), false))
+        .ok()
+        .flatten()
+}
+
+/// The scope to enforce: None for a normal chat and for the chief, which
+/// coordinates every project.
+pub fn restricted_scope<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+) -> Option<SessionIrgatScope> {
+    scope_for_session(app, session_id).filter(|scope| !scope.is_chief)
+}
+
+/// Whether a session belongs to an Irgat, so a missing grant elsewhere must
+/// fail closed rather than open.
+pub fn is_irgat_session<R: Runtime>(app: &AppHandle<R>, session_id: &str) -> bool {
+    scope_for_session(app, session_id).is_some()
+}
+
+/// Every Irgat and the sessions it owns, whenever the roster changes.
+#[tauri::command]
+pub async fn irgat_scope_sync(app: AppHandle, entries: Vec<IrgatScopeEntry>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_store(&app, |store| {
+            store.sync(entries, now_ms());
+            ((), true)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Binds one session (a habit run, a task, a group seat, a started chat)
+/// right before its turn reaches the provider.
+#[tauri::command]
+pub async fn irgat_scope_set_session(
+    app: AppHandle,
+    session_id: String,
+    scope: SessionIrgatScope,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_store(&app, |store| {
+            store.set_session(&session_id, scope, now_ms());
+            ((), true)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Forgets a session that is gone, so the file never grows without end.
+#[tauri::command]
+pub async fn irgat_scope_remove_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_store(&app, |store| {
+            let removed = store.remove_session(&session_id);
+            ((), removed)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, projects: &[&str], sessions: &[&str]) -> IrgatScopeEntry {
+        IrgatScopeEntry {
+            irgat_id: id.into(),
+            projects: projects.iter().map(|p| p.to_string()).collect(),
+            session_ids: sessions.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_normal_chat_has_no_scope() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/app"], &["s1"])], 1);
+        assert!(store.resolve("plain-chat").is_none());
+        assert!(store.resolve("app-plain-chat-1").is_none());
+    }
+
+    #[test]
+    fn sessions_follow_their_irgats_current_policy() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/app/"], &["s1"])], 1);
+        store.set_session(
+            "habit-run",
+            SessionIrgatScope {
+                irgat_id: "a".into(),
+                ..Default::default()
+            },
+            2,
+        );
+        let scope = store.resolve("habit-run").unwrap();
+        assert_eq!(scope.projects, vec!["/code/app"]);
+        store.sync(vec![entry("a", &["/code/other"], &["s1"])], 3);
+        assert_eq!(
+            store.resolve("habit-run").unwrap().projects,
+            vec!["/code/other"]
+        );
+        assert_eq!(store.resolve("s1#2").unwrap().irgat_id, "a");
+    }
+
+    #[test]
+    fn started_sessions_inherit_their_parent_scope() {
+        let mut store = Store::default();
+        store.sync(
+            vec![
+                entry("a", &["/code/a"], &["chat-1"]),
+                entry("b", &["/code/b"], &["chat-1-x"]),
+            ],
+            1,
+        );
+        assert_eq!(store.resolve("app-chat-1-req9").unwrap().irgat_id, "a");
+        // The longest parent wins, so `chat-1-x` is not read as `chat-1`.
+        assert_eq!(store.resolve("app-chat-1-x-req9").unwrap().irgat_id, "b");
+        assert!(store.resolve("app-chat-1").is_none());
+    }
+
+    #[test]
+    fn a_removed_irgats_sessions_keep_their_last_scope() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], 1);
+        store.sync(Vec::new(), 2);
+        let scope = store.resolve("s1").unwrap();
+        assert_eq!(scope.projects, vec!["/code/a"]);
+        assert!(!scope.is_chief);
+    }
+
+    #[test]
+    fn eviction_drops_the_least_recently_bound_not_the_lowest_id() {
+        let mut store = Store::default();
+        for n in 0..MAX_SESSIONS {
+            store.set_session(
+                &format!("z-{n:05}"),
+                SessionIrgatScope {
+                    irgat_id: "x".into(),
+                    ..Default::default()
+                },
+                10 + n as u64,
+            );
+        }
+        // An old-looking id bound last stays; the oldest binding goes.
+        store.set_session(
+            "a-real-irgat",
+            SessionIrgatScope {
+                irgat_id: "x".into(),
+                ..Default::default()
+            },
+            u64::MAX,
+        );
+        assert_eq!(store.sessions.len(), MAX_SESSIONS);
+        assert!(store.sessions.contains_key("a-real-irgat"));
+        assert!(!store.sessions.contains_key("z-00000"));
+        assert!(store.sessions.contains_key("z-00001"));
+    }
+
+    #[test]
+    fn a_roster_chat_without_an_entry_still_fails_closed() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], 1);
+        // Lost to eviction or never written: the roster still knows it.
+        store.sessions.clear();
+        assert_eq!(store.resolve("s1").unwrap().projects, vec!["/code/a"]);
+        assert_eq!(store.resolve("app-s1-req").unwrap().irgat_id, "a");
+        for n in 0..MAX_SESSIONS + 5 {
+            store.set_session(
+                &format!("run-{n:05}"),
+                SessionIrgatScope {
+                    irgat_id: "a".into(),
+                    ..Default::default()
+                },
+                10 + n as u64,
+            );
+        }
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], u64::MAX);
+        assert!(store.sessions.contains_key("s1"));
+    }
+
+    #[test]
+    fn remove_forgets_a_session() {
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &[], &["s1"])], 1);
+        let run = SessionIrgatScope {
+            irgat_id: "a".into(),
+            ..Default::default()
+        };
+        store.set_session("habit-run", run, 2);
+        assert!(store.remove_session("habit-run"));
+        assert!(!store.remove_session("habit-run"));
+        assert!(store.resolve("habit-run").is_none());
+        // A chat the roster owns stays scoped through its Irgat.
+        assert!(store.remove_session("s1"));
+        assert!(store.resolve("s1").is_some());
+    }
+
+    #[test]
+    fn paths_are_compared_inside_projects_only() {
+        let scope = SessionIrgatScope {
+            irgat_id: "a".into(),
+            projects: normalize_projects(&["/Code/App/".into(), "host:/srv/site".into()]),
+            ..Default::default()
+        };
+        assert!(scope.allows_path("/code/app"));
+        assert!(scope.allows_path("/Code/App/src/main.rs"));
+        assert!(!scope.allows_path("/Code/AppOther"));
+        assert!(!scope.allows_path("/Code/App/../Other"));
+        assert!(scope.allows_path("host:/srv/site/"));
+        assert!(!scope.allows_path(""));
+        let root = SessionIrgatScope {
+            projects: vec!["/".into()],
+            ..Default::default()
+        };
+        assert!(!root.allows_path("/etc"));
+    }
+
+    #[test]
+    fn tools_need_chief_or_a_grant() {
+        let mut scope = SessionIrgatScope::default();
+        assert_eq!(scope.require_tools().unwrap_err(), NO_TOOLS_ACCESS);
+        scope.allow_tools = true;
+        assert!(scope.require_tools().is_ok());
+        scope.allow_tools = false;
+        scope.is_chief = true;
+        assert!(scope.require_tools().is_ok());
+    }
+
+    #[test]
+    fn the_store_round_trips_through_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SCOPES_FILE);
+        let mut store = Store::default();
+        store.sync(vec![entry("a", &["/code/a"], &["s1"])], 1);
+        crate::state_file::write_json_atomic(&path, &store, false).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.resolve("s1").unwrap().projects, vec!["/code/a"]);
+        std::fs::write(&path, "{not json").unwrap();
+        // A broken file falls back to its last good copy or to empty.
+        let _ = load(&path);
+    }
+}

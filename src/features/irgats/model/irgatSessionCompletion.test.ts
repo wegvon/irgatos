@@ -133,6 +133,11 @@ describe("Irgat session completion notifications", () => {
     expect(message.text).toContain(options.prompt);
     expect(message.text).not.toContain("Unrelated answer");
     expect(message.text).not.toContain("private tool output");
+    // The user sees neither the session nor the Irgat's thinking.
+    expect(message.text).toContain("The user cannot see these sessions");
+    expect(message.text).toContain(
+      "write the actual findings and results as visible chat text before you ask any follow-up question",
+    );
     expect(message.irgatSessionCompletion).toEqual({
       sessionId: "worker",
       title: "API fix",

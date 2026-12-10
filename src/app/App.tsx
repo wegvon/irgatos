@@ -7,7 +7,10 @@ import {
   localEngineStatus,
   setLocalEngineEnabled,
 } from "../features/local-engine/model/localEngine";
-import { localEngineTransport } from "../features/local-engine/model/localEngineTransport";
+import {
+  localEngineTransport,
+  mergeLocalEngineTurn,
+} from "../features/local-engine/model/localEngineTransport";
 import { LONG_TURN_NOTE, longTurnToNudge } from "../features/irgats/model/longTurn";
 import { runBrowserTabCommand } from "../features/browser/model/browserTabCommands";
 import {
@@ -31,6 +34,8 @@ import {
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
 import { HarnessEventQueue } from "./model/harnessFlush";
+import { LocalEngineUpdateQueue } from "./model/localEngineFlush";
+import { archiveReviewerSession } from "./model/autoReviewArchive";
 import { updateSessionState } from "./model/sessionState";
 import { workspaceChatTarget } from "./model/chatTarget";
 import type { AppSessionPlacement } from "../features/agent-app/model/agentApp";
@@ -399,6 +404,7 @@ import {
   deleteSession,
   getSession,
   listLinkedSessions,
+  listRecentSessions,
   listSessionsByProject,
   persistFingerprint,
   setSessionArchived,
@@ -428,6 +434,13 @@ import {
   createAutoReviewController,
   registerAutoReviewController,
 } from "../features/code-pipeline/model/autoReview";
+import {
+  autoReviewSweepDone,
+  idleAutoReviewIds,
+  isSilentAutoReview,
+  markAutoReviewSweepDone,
+  unmarkSilentAutoReview,
+} from "../features/code-pipeline/model/silentAutoReview";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useSessionSync } from "../features/sessions/hooks/useSessionSync";
 import {
@@ -460,6 +473,8 @@ import {
   type TabVisitHistory,
 } from "../features/workspace/model/tabVisitHistory";
 import {
+  irgatActiveSessionIds,
+  unarchiveIrgatChildSession,
   createIrgat,
   findIrgat,
   updateIrgat,
@@ -681,6 +696,7 @@ import {
   setSessionMailAccess,
   syncMailAccess,
 } from "../features/mail/model/mail";
+import { syncIrgatScopes } from "../features/irgats/model/irgatScope";
 import { useMailUnread } from "../features/mail/hooks/useMailUnread";
 import type {
   MailAskRequest,
@@ -1276,6 +1292,7 @@ function Workspace({
   );
   const irgatsSnap = useSyncExternalStore(subscribeIrgats, irgatsSnapshot);
   const irgatRoster = useSyncExternalStore(subscribeIrgats, irgatsView);
+  const irgatStoredTitlesRef = useRef<ReadonlyMap<string, string>>(new Map());
   // Rust enforces each Irgat's mailboxes by session, so every chat it owns
   // is synced whenever the roster changes. A chat's own turn syncs again
   // right before it reaches the provider.
@@ -1288,6 +1305,7 @@ function Workspace({
       }
     }
     void syncMailAccess(entries).catch(() => undefined);
+    void syncIrgatScopes(irgatRoster, mainIrgatId()).catch(() => undefined);
   }, [irgatRoster]);
   const [providerSignInRequest, setProviderSignInRequest] = useState<{
     key: string;
@@ -1710,6 +1728,37 @@ function Workspace({
           );
           if (next !== previous) syncDockBadge(next);
         },
+        // A headless Auto Review re-renders the app once, when its turn ends.
+        isSilentAutoReview,
+      ),
+  );
+  // Engine pushes land once per cadence for all chats, not once per push.
+  const [engineUpdates] = useState(
+    () =>
+      new LocalEngineUpdateQueue(
+        harnessEvents.isForeground,
+        (batches) => {
+          // Events these chats got before this output still land first.
+          for (const id of batches.keys()) harnessEvents.flushSession(id);
+          const previous = sessionsRef.current;
+          const next = updateSessionState(
+            sessionsRef,
+            setSessions,
+            (current) => {
+              let changed = false;
+              const updated = current.map((session) => {
+                const update = batches.get(session.id);
+                if (!update) return session;
+                changed = true;
+                return mergeLocalEngineTurn(session, update);
+              });
+              return changed ? updated : current;
+            },
+          );
+          if (next !== previous) syncDockBadge(next);
+        },
+        // A headless Auto Review re-renders the app once, when its turn ends.
+        isSilentAutoReview,
       ),
   );
   // Cap warm agent CLIs, sparing the conversations on screen.
@@ -1770,8 +1819,17 @@ function Workspace({
     persistence.current.seed(imported);
   }, [windowTransfer, resumed]);
 
-  const flushHarnessEvents = harnessEvents.flush;
-  const flushForegroundHarnessEvents = harnessEvents.flushForeground;
+  // Lifecycle flushes land held engine output too, ahead of later events.
+  const [flushHarnessEvents] = useState(() => () => {
+    engineUpdates.flush();
+    harnessEvents.flush();
+  });
+  const [flushForegroundHarnessEvents] = useState(() => () => {
+    engineUpdates.flushForeground();
+    harnessEvents.flushForeground();
+  });
+  const enqueueEngineUpdate = engineUpdates.enqueue;
+  const flushEngineUpdates = engineUpdates.flushSession;
 
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
@@ -1830,8 +1888,9 @@ function Workspace({
       window.removeEventListener("beforeunload", reap);
       stopBridge();
       harnessEvents.cancelScheduled();
+      engineUpdates.cancelScheduled();
     };
-  }, [resumed, readProjectReturnMemory, harnessEvents]);
+  }, [resumed, readProjectReturnMemory, harnessEvents, engineUpdates]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2444,7 +2503,32 @@ function Workspace({
     const key = normalizeProjectPath(cwd);
     setHistoryErrorCwd((prev) => (prev === key ? null : prev));
     try {
-      const rows = await listSessionsByProject(cwd);
+      let rows = await listSessionsByProject(cwd);
+      // Reviewer chats older builds left in the sidebar move to Archived,
+      // once per project, so a chat the user unarchives later stays put.
+      const staleReviews = new Set(
+        !autoReviewSweepDone(key)
+          ? idleAutoReviewIds(rows, (id) =>
+              sessionsRef.current.some((session) => session.id === id),
+            )
+          : [],
+      );
+      const archived = new Set<string>();
+      if (staleReviews.size > 0) {
+        await Promise.all(
+          [...staleReviews].map((id) =>
+            setSessionArchived(id, true).then(
+              () => archived.add(id),
+              () => undefined,
+            ),
+          ),
+        );
+        rows = rows.map((row) =>
+          archived.has(row.id) ? { ...row, archived: true } : row,
+        );
+      }
+      // A failed row is retried on the next load.
+      if (archived.size === staleReviews.size) markAutoReviewSweepDone(key);
       if (cwd !== sidebarCwdRef.current) return;
       setHistory((current) => replaceProjectHistory(current, cwd, rows));
       setLoadedProjects((prev) =>
@@ -2485,6 +2569,7 @@ function Workspace({
     if (
       !session ||
       !shouldPersistSession(session) ||
+      isSilentAutoReview(session.id) ||
       removingSessionIds.current.has(session.id) ||
       switchingWorktrees.current.has(session.id)
     )
@@ -2497,7 +2582,9 @@ function Workspace({
   }, []);
 
   useEffect(() => {
+    // A running Auto Review is saved once, when it is archived.
     const skip = (sessionId: string) =>
+      isSilentAutoReview(sessionId) ||
       removingSessionIds.current.has(sessionId) ||
       switchingWorktrees.current.has(sessionId);
     const delay = persistence.current.observe(sessions, {
@@ -2505,6 +2592,10 @@ function Workspace({
       now: Date.now(),
       skip,
       persist: persistSession,
+      // A turn still running elsewhere keeps its generation to settle with.
+      removed: (last) => {
+        if (!last.busy) turnGen.current.delete(last.id);
+      },
     });
     if (delay === undefined) return;
 
@@ -4660,6 +4751,9 @@ function Workspace({
       if (removingSessionIds.current.has(sessionId)) return false;
       try {
         await setSessionArchived(sessionId, false);
+        // An archived Irgat chat goes back on its rail list.
+        const owner = irgatForSession(sessionId);
+        if (owner) unarchiveIrgatChildSession(owner.id, sessionId);
         setHistory((current) =>
           current.map((entry) =>
             entry.id === sessionId ? { ...entry, archived: false } : entry,
@@ -5672,11 +5766,13 @@ function Workspace({
           turnGen,
           enqueueHarnessEvent,
           flushHarnessEvents,
+          enqueueEngineUpdate,
+          flushEngineUpdates,
           activeSessionIdRef,
         },
         session.id,
       ).catch(() => false);
-  }, [enqueueHarnessEvent, flushHarnessEvents]);
+  }, [enqueueHarnessEvent, flushHarnessEvents, enqueueEngineUpdate, flushEngineUpdates]);
 
   const submitSession = useCallback(
     (
@@ -5692,6 +5788,8 @@ function Workspace({
           turnGen,
           flushHarnessEvents,
           enqueueHarnessEvent,
+          enqueueEngineUpdate,
+          flushEngineUpdates,
           projectLocationSyncs,
           dismissNoticesForContinuedSession,
           editedResends,
@@ -5712,7 +5810,7 @@ function Workspace({
         attachments,
         options,
       ),
-    [applyProjectLocationChange, autoReview, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, flushHarnessEvents, isWorkspaceSwitching],
+    [applyProjectLocationChange, autoReview, completionGate, dismissNoticesForContinuedSession, editedResends, enqueueHarnessEvent, enqueueEngineUpdate, flushEngineUpdates, flushHarnessEvents, isWorkspaceSwitching],
   );
   submitAfterProjectSyncRef.current = submitSession;
   completionGateSubmitRef.current = submitSession;
@@ -5931,7 +6029,29 @@ function Workspace({
     () => recents.map((item) => item.path).filter(Boolean),
     [recents],
   );
-  useCodePipelineWatcher(irgatRunHost, pipelineProjectPaths);
+  useCodePipelineWatcher(
+    {
+      ...irgatRunHost,
+      archive: (id) =>
+        archiveReviewerSession(id, {
+          flush: flushHarnessEvents,
+          find: (sessionId) =>
+            sessionsRef.current.find((session) => session.id === sessionId),
+          stop: stopHarnessSession,
+          forget: forgetHarnessSession,
+          archive: (sessionId) =>
+            onRemoveHistorySession(sessionId, "archive", true, "cli"),
+          keep: (sessionId) => {
+            unmarkSilentAutoReview(sessionId);
+            const open = sessionsRef.current.find(
+              (session) => session.id === sessionId,
+            );
+            if (open) persistSession(open);
+          },
+        }),
+    },
+    pipelineProjectPaths,
+  );
   useSemanticIndexScheduler(sidebarCwd, recents);
 
   const automationSessionReservations = useRef(new Set<string>());
@@ -9527,12 +9647,58 @@ function Workspace({
         windowControls={irgatCovers && !IS_MAC ? <WindowControls /> : undefined}
       />
     ) : null;
+  // Irgat chats load only when opened: their stored titles keep the rail and
+  // the next "Chat N" number in step with what is saved.
+  const [irgatStoredTitles, setIrgatStoredTitles] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
+  irgatStoredTitlesRef.current = irgatStoredTitles;
+  // Refetched when the set of chats changes, not on every roster edit.
+  const irgatChatKey = irgatRoster
+    .map(
+      (irgat) =>
+        `${allIrgatSessionIds(irgat).join(",")}|${(irgat.archivedChildSessionIds ?? []).join(",")}`,
+    )
+    .join(";");
+  useEffect(() => {
+    const roster = listIrgats();
+    const ids = new Set(roster.flatMap(allIrgatSessionIds));
+    const archived = roster.flatMap(
+      (irgat) => irgat.archivedChildSessionIds ?? [],
+    );
+    if (!ids.size) return;
+    let live = true;
+    void Promise.all([
+      listRecentSessions(500),
+      // Archived chats are only found by id.
+      ...archived.map((id) => listRecentSessions(1, id)),
+    ])
+      .then((lists) => {
+        if (!live) return;
+        setIrgatStoredTitles(
+          new Map(
+            lists
+              .flat()
+              .filter((row) => ids.has(row.id))
+              .map((row) => [
+                row.id,
+                sessionDisplayTitle(row.title, row.harness),
+              ]),
+          ),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [irgatChatKey]);
   const irgatRailState = useMemo(() => {
     const states = new Map<string, IrgatState>();
     const alerts = new Map<string, RailAlertCounts>();
     for (const irgat of irgatRoster) {
+      // Archived chats have no row on the rail, so they raise no badge.
       const chats = sessions.filter((entry) =>
-        allIrgatSessionIds(irgat).includes(entry.id),
+        irgatActiveSessionIds(irgat).includes(entry.id),
       );
       const session =
         chats.find((entry) => irgatState(entry).status === "needs-you") ??
@@ -9597,7 +9763,9 @@ function Workspace({
       const child = createIrgatChildSession(
         irgatId,
         parent,
-        (id) => sessionsRef.current.find((entry) => entry.id === id)?.title,
+        (id) =>
+          sessionsRef.current.find((entry) => entry.id === id)?.title ??
+          irgatStoredTitlesRef.current.get(id),
       );
       sessionsRef.current = [...sessionsRef.current, child];
       setSessions(sessionsRef.current);
@@ -9651,7 +9819,11 @@ function Workspace({
   const onDeleteIrgatChat = useCallback(
     async (irgatId: string, sessionId: string) => {
       const irgat = findIrgat(irgatId);
-      if (!irgat?.childSessionIds?.includes(sessionId)) return;
+      if (
+        !irgat?.childSessionIds?.includes(sessionId) &&
+        !irgat?.archivedChildSessionIds?.includes(sessionId)
+      )
+        return;
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
@@ -9668,13 +9840,48 @@ function Workspace({
     },
     [onRemoveHistorySession, onOpenIrgat],
   );
+  /**
+   * Archives a finished child chat (off its rail list, still the Irgat's) or
+   * brings it back. The main chat is never archived.
+   */
+  const onArchiveIrgatChat = useCallback(
+    async (irgatId: string, sessionId: string, archived: boolean) => {
+      // The roster follows the store (see removeHistorySession and
+      // onArchiveHistorySession); here only the open view moves on.
+      if (!(await onArchiveHistorySession(sessionId, archived))) return;
+      if (archived && irgatViewIdRef.current === sessionId)
+        await onOpenIrgat(irgatId);
+    },
+    [onArchiveHistorySession, onOpenIrgat],
+  );
   // What a Fleet row offers on right-click, as the sidebar's card does.
-  // An Irgat's chats are deleted through the Irgat, so it drops them too.
+  // An Irgat's chats are deleted through the Irgat; its main chat is only
+  // cleared here, so the Irgat itself is never deleted by accident.
   const onDeleteFleetSession = useCallback(
     (sessionId: string) => {
       const irgat = irgatForSession(sessionId);
       if (!irgat) return void onDeleteHistorySession(sessionId);
-      if (irgat.sessionId === sessionId) return void onDeleteIrgat(irgat.id);
+      if (irgat.sessionId === sessionId) {
+        void (async () => {
+          const name = irgatLook(irgat).name;
+          const confirmed = await ask(
+            `Clear ${name}’s main chat? Only its messages go. ${name}, its soul, memory, habits, tasks and other chats stay. This can’t be undone.`,
+            {
+              title: "Clear main chat",
+              kind: "warning",
+              okLabel: "Clear chat",
+            },
+          );
+          if (!confirmed || !(await ensureOpenSession(sessionId))) return;
+          await onResetIrgat(sessionId);
+        })().catch((error) =>
+          message(String(error), {
+            title: "Could not clear the chat",
+            kind: "error",
+          }),
+        );
+        return;
+      }
       void onDeleteIrgatChat(irgat.id, sessionId).catch((error) =>
         message(String(error), {
           title: "Could not delete chat",
@@ -9682,7 +9889,7 @@ function Workspace({
         }),
       );
     },
-    [onDeleteHistorySession, onDeleteIrgat, onDeleteIrgatChat],
+    [onDeleteHistorySession, onDeleteIrgatChat, ensureOpenSession, onResetIrgat],
   );
   const fleetActions = useMemo(
     () => ({
@@ -9693,11 +9900,15 @@ function Workspace({
           ? onOpenFleetSession(sessionId)
           : onStop(sessionId),
       onArchive: (sessionId: string) => {
-        if (!remoteRunningTarget(sessionId))
-          void onArchiveHistorySession(sessionId, true);
+        if (remoteRunningTarget(sessionId)) return;
+        const irgat = irgatForSession(sessionId);
+        if (irgat) void onArchiveIrgatChat(irgat.id, sessionId, true);
+        else void onArchiveHistorySession(sessionId, true);
       },
+      // An Irgat's child chats archive; its main chat never does.
       canArchive: (sessionId: string) =>
-        !irgatForSession(sessionId) && !remoteRunningTarget(sessionId),
+        irgatForSession(sessionId)?.sessionId !== sessionId &&
+        !remoteRunningTarget(sessionId),
       onDelete: (sessionId: string) => {
         if (!remoteRunningTarget(sessionId)) onDeleteFleetSession(sessionId);
       },
@@ -9710,6 +9921,7 @@ function Workspace({
       onOpenFleetSession,
       onStop,
       onArchiveHistorySession,
+      onArchiveIrgatChat,
       onDeleteFleetSession,
       onSessionBoard,
       kanbanSessions.linkedIds,
@@ -9773,12 +9985,21 @@ function Workspace({
                   kind: "error",
                 }),
               ),
-            chatTitles: new Map(
-              sessions.map((session) => [
-                session.id,
-                sessionDisplayTitle(session.title, session.harness),
-              ]),
-            ),
+            onArchiveChat: (
+              irgatId: string,
+              sessionId: string,
+              archived: boolean,
+            ) => void onArchiveIrgatChat(irgatId, sessionId, archived),
+            chatTitles: new Map([
+              ...irgatStoredTitles,
+              ...sessions.map(
+                (session) =>
+                  [
+                    session.id,
+                    sessionDisplayTitle(session.title, session.harness),
+                  ] as const,
+              ),
+            ]),
             chatStates: new Map(
               sessions.map((session) => [
                 session.id,
@@ -9812,7 +10033,9 @@ function Workspace({
       onOpenBeside,
       onCreateIrgatChat,
       onDeleteIrgatChat,
+      onArchiveIrgatChat,
       onRenameHistorySession,
+      irgatStoredTitles,
       unseenFinishedIds,
       irgatReplies.counts,
       irgatViewId,

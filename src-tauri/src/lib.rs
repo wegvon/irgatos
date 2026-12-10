@@ -41,6 +41,7 @@ mod irgat;
 #[cfg(target_os = "macos")]
 mod irgat_chat;
 mod irgat_groups;
+mod irgat_scope;
 #[cfg(target_os = "macos")]
 mod island;
 mod irgat_transcript;
@@ -387,6 +388,7 @@ pub fn run() {
             control::control_attach_worker,
             control::control_authorize_turn,
             control::control_turn_finished,
+            control::control_release_session,
             control::app_cli_path,
             default_cwd,
             home_dir,
@@ -531,6 +533,9 @@ pub fn run() {
             browser::browser_set_bounds,
             browser::browser_action,
             browser::browser_close,
+            browser::browser_trust_cert,
+            browser::browser_untrust_cert,
+            browser::browser_trusted_certs,
             browser::browser_favicon,
             browser_agent::browser_set_agent_view,
             browser_agent::browser_set_agent_hold,
@@ -600,6 +605,7 @@ pub fn run() {
             memory_bear::memory_bear_test,
             memory_bear::memory_bear_recall,
             memory_bear::memory_bear_ingest,
+            memory_bear::memory_bear_forget_irgat,
             semantic_index::semantic_index_settings,
             semantic_index::semantic_index_save_settings,
             semantic_index::semantic_index_status,
@@ -680,6 +686,9 @@ pub fn run() {
             mail::mail_sync_access,
             mail::mail_set_session_access,
             mail::mail_remove_session_access,
+            irgat_scope::irgat_scope_sync,
+            irgat_scope::irgat_scope_set_session,
+            irgat_scope::irgat_scope_remove_session,
             cursor_store::cursor_tool_calls,
             cursor_store::cursor_subagent_runs,
             harness::harness_resolve_cursor,
@@ -731,6 +740,7 @@ pub fn run() {
             harness::harness_write,
             harness::harness_kill,
             harness::harness_kill_all,
+            harness::harness_forget_session,
             harness::harness_kept_list,
             harness::harness_reattach,
             harness::harness_kept_discard,
@@ -835,6 +845,7 @@ pub fn run() {
             irgat::irgat_load,
             irgat::irgat_read,
             irgat::irgat_save,
+            irgat::irgat_workspace_dir,
             checkpoint::session_checkpoint_ensure,
             checkpoint::session_checkpoint_begin_turn,
             checkpoint::session_checkpoint_finish_turn,

@@ -337,6 +337,15 @@ export function unwatchSse(sessionId: string) {
   ownedSse.delete(sessionId);
 }
 
+/** Per-session stdout batching window (ms) for background, headless runs. */
+const outputCoalesce = new Map<string, number>();
+
+/** Slower output batching for a session no one watches; `undefined` restores the default. */
+export function setChildOutputCoalesce(sessionId: string, ms: number | undefined) {
+  if (ms === undefined) outputCoalesce.delete(sessionId);
+  else outputCoalesce.set(sessionId, ms);
+}
+
 export async function spawnChild(
   sessionId: string,
   command: string,
@@ -367,6 +376,9 @@ export async function spawnChild(
     ...(codexStore ? { codexStore } : {}),
     ...(devinAskEdits ? { devinAskEdits } : {}),
     ...(keep ? { keep } : {}),
+    ...(outputCoalesce.has(sessionId)
+      ? { outputCoalesceMs: outputCoalesce.get(sessionId) }
+      : {}),
   });
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
@@ -426,6 +438,17 @@ export function killChild(sessionId: string): Promise<void> {
   pendingExit.delete(sessionId);
   unwatchChild(sessionId);
   return invoke("harness_kill", { sessionId });
+}
+
+/**
+ * Ends a deleted session's process and drops its spawn stamps in Rust, with
+ * those of its `session#n` child runs.
+ */
+export function forgetSessionEpoch(sessionId: string): Promise<void> {
+  livePid.delete(sessionId);
+  pendingExit.delete(sessionId);
+  unwatchChild(sessionId);
+  return invoke("harness_forget_session", { sessionId });
 }
 
 export function killAllChildren(): Promise<void> {

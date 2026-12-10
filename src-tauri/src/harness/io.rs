@@ -33,6 +33,18 @@ pub(super) struct HarnessSseBatch {
 /// Each `emit` is a JS eval in every window, and a streaming agent prints a
 /// line per token. Coalesce to about one hop per frame, like `pty-data`.
 pub(super) const OUTPUT_COALESCE: Duration = Duration::from_millis(16);
+/// Headless runs (Auto Review) may ask for a calmer window; clamped to this.
+pub(super) const OUTPUT_COALESCE_RANGE_MS: std::ops::RangeInclusive<u64> = 16..=500;
+
+/// The batching window a spawn asked for, defaulting to `OUTPUT_COALESCE`.
+pub(super) fn output_coalesce(requested_ms: Option<u64>) -> Duration {
+    requested_ms.map_or(OUTPUT_COALESCE, |ms| {
+        Duration::from_millis(ms.clamp(
+            *OUTPUT_COALESCE_RANGE_MS.start(),
+            *OUTPUT_COALESCE_RANGE_MS.end(),
+        ))
+    })
+}
 /// A huge tool result shouldn't hold back the lines queued behind it.
 pub(super) const OUTPUT_BATCH_BYTES: usize = 1 << 20;
 /// How long an exit waits for its last output. A grandchild that inherited
@@ -42,7 +54,10 @@ pub(super) const OUTPUT_DRAIN_WAIT: Duration = Duration::from_millis(500);
 /// Hands `emit` batches of the items sent on the returned channel. After an
 /// idle stretch the first item goes out at once; a burst then waits out the
 /// rest of the window. The receiver fires once everything sent has gone out.
-pub(super) fn spawn_output_batcher<F>(mut emit: F) -> (mpsc::Sender<String>, mpsc::Receiver<()>)
+pub(super) fn spawn_output_batcher<F>(
+    window: Duration,
+    mut emit: F,
+) -> (mpsc::Sender<String>, mpsc::Receiver<()>)
 where
     F: FnMut(Vec<String>) + Send + 'static,
 {
@@ -53,7 +68,7 @@ where
         while let Ok(first) = rx.recv() {
             let mut bytes = first.len();
             let mut batch = vec![first];
-            if let Some(deadline) = last_emit.map(|at| at + OUTPUT_COALESCE) {
+            if let Some(deadline) = last_emit.map(|at| at + window) {
                 while bytes < OUTPUT_BATCH_BYTES {
                     let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
                         break;

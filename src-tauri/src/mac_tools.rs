@@ -1277,6 +1277,11 @@ pub(crate) fn agent_action(
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    // These reach every server and account the user has (Coolify, Stripe,
+    // Cloudflare, ~/.ssh/config), so a narrow project Irgat needs a grant.
+    if let Some(scope) = crate::irgat_scope::restricted_scope(app, session) {
+        scope.require_tools()?;
+    }
     let mut result = match action {
         "tools.list" => Ok(list()),
         "tools.run" => run_tool(app, session, window, cwd, input),

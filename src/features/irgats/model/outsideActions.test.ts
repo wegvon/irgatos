@@ -63,3 +63,24 @@ describe("handing the list to a chat", () => {
     expect(outsideActionsContextFor("other", now)).toContain("git push");
   });
 });
+
+describe("a specialist's view", () => {
+  it("records who did it and where, and hands only what passes the filter", async () => {
+    const { forgetOutsideActionsSession, outsideActionsContextFor } = await import("./outsideActions");
+    const now = Date.UTC(2026, 10, 12);
+    const [own] = outsideActionsIn([tool("git push")], "Penduses", "p1", "/r/penduses", now, "irgat-p");
+    expect(own).toMatchObject({ irgatId: "irgat-p", cwd: "/r/penduses" });
+    recordOutsideActions([
+      own,
+      { at: now, who: "Ripefy", sessionId: "r1", what: "wrangler deploy", targets: [], irgatId: "irgat-r" },
+    ]);
+    const mine = (action: { irgatId?: string }) => action.irgatId === "irgat-p";
+    const context = outsideActionsContextFor("spec", now, mine);
+    expect(context).toContain("Penduses");
+    expect(context).not.toContain("Ripefy");
+    expect(outsideActionsContextFor("spec", now, mine)).toBe("");
+    forgetOutsideActionsSession("spec");
+    expect(outsideActionsContextFor("spec", now, mine)).toContain("Penduses");
+    expect(outsideActionsContextFor("spec2", now, () => false)).toBe("");
+  });
+});

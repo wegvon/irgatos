@@ -16,6 +16,9 @@ export type OutsideAction = {
   what: string;
   /** What it touched: e-mail addresses, URLs, repository references, a push target. */
   targets: string[];
+  /** The Irgat whose chat or run did it, and the folder it ran in. */
+  irgatId?: string;
+  cwd?: string;
 };
 
 const KEY = "irgat:outside-actions";
@@ -82,6 +85,7 @@ export function outsideActionsIn(
   sessionId: string,
   cwd: string | undefined,
   now = Date.now(),
+  irgatId?: string,
 ): OutsideAction[] {
   const actions: OutsideAction[] = [];
   for (const block of blocks) {
@@ -95,6 +99,8 @@ export function outsideActionsIn(
       sessionId,
       what: command.replace(/\s+/g, " ").slice(0, 200),
       targets: actionTargets(command, cwd),
+      ...(irgatId ? { irgatId } : {}),
+      ...(cwd ? { cwd } : {}),
     });
   }
   return actions;
@@ -134,8 +140,14 @@ export function recordOutsideActions(actions: readonly OutsideAction[]): void {
 }
 
 /** The last month's outside actions, newest last, for an Irgat about to act. */
-export function outsideActionsContext(now = Date.now(), limit = 12): string {
-  const recent = loadOutsideActions(now).slice(-limit);
+export function outsideActionsContext(
+  now = Date.now(),
+  limit = 12,
+  include?: (action: OutsideAction) => boolean,
+): string {
+  const recent = loadOutsideActions(now)
+    .filter((action) => !include || include(action))
+    .slice(-limit);
   if (!recent.length) return "";
   const lines = recent.map((entry) => {
     const day = new Date(entry.at).toISOString().slice(0, 10);
@@ -148,9 +160,19 @@ export function outsideActionsContext(now = Date.now(), limit = 12): string {
 const handed = new Map<string, string>();
 
 /** The context for one chat, only when the list changed since that chat last saw it. */
-export function outsideActionsContextFor(sessionId: string, now = Date.now()): string {
-  const context = outsideActionsContext(now);
+export function outsideActionsContextFor(
+  sessionId: string,
+  now = Date.now(),
+  /** A specialist Irgat hears only about its own chats and projects. */
+  include?: (action: OutsideAction) => boolean,
+): string {
+  const context = outsideActionsContext(now, 12, include);
   if (!context || handed.get(sessionId) === context) return "";
   handed.set(sessionId, context);
   return context;
+}
+
+/** Forget what a deleted or finished chat was handed. */
+export function forgetOutsideActionsSession(sessionId: string): void {
+  handed.delete(sessionId);
 }

@@ -1094,3 +1094,41 @@ it("does not repeat a thought's first paragraph above it once opened", () => {
   );
   expect(container.textContent).toContain("Then run the tests.");
 });
+
+it("shows the turn's saved report while it waits on the user's answer", () => {
+  const onOpenArtifact = vi.fn();
+  const card = { id: "report", kind: "document" as const, title: "Research" };
+  const user: Block = {
+    id: "user",
+    role: "user",
+    text: "Research it",
+    artifactCards: [card],
+    irgatCards: [{ type: "choices", options: ["Go", "Wait"] }],
+  };
+  const blocks = [user, tool("save")];
+  render(blocks, { busy: true });
+  expect(container.querySelector("[data-artifact-results]")).toBeNull();
+  expect(container.querySelector("[data-irgat-cards]")).toBeNull();
+
+  // A question pauses the turn: the report is what the user decides on.
+  render(blocks, { busy: true, awaitingAnswer: true, onOpenArtifact });
+  const cards = container.querySelector("[data-artifact-results]")!;
+  expect(cards.textContent).toContain("Research");
+  expect(container.querySelector("[data-irgat-cards]")).not.toBeNull();
+  act(() => cards.querySelector("button")!.click());
+  expect(onOpenArtifact).toHaveBeenCalledWith(card.id);
+});
+
+it("shows the turn's saved report while an approval is pending", () => {
+  const user: Block = {
+    id: "user",
+    role: "user",
+    text: "Research it",
+    artifactCards: [{ id: "report", kind: "document", title: "Research" }],
+  };
+  render(
+    [user, { ...tool("run", "pending"), approval: { requestId: 7 } }],
+    { busy: true },
+  );
+  expect(container.querySelector("[data-artifact-results]")).not.toBeNull();
+});
