@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-10
+
 ### Changed
 
 - Split the Kanban backend (`src-tauri/src/kanban.rs`, 4,700 lines) into focused submodules under `src-tauri/src/kanban/` (boards, cards, columns, sessions, agent CLI, validation, tests). No behavior change.
