@@ -25,6 +25,8 @@ import type {
 } from "../../sessions/model/session";
 import type { ThemePalette } from "../../settings/model/appearance";
 import type {
+  WebAutoReviewInfoWire,
+  WebAutoReviewStatusWire,
   WebModelsWire,
   WebOverviewWire,
   WebProjectsWire,
@@ -50,14 +52,18 @@ export type WebWaitingTask = {
   task: IrgatTask;
 };
 
+export type WebOverviewEntry = FleetEntry & {
+  autoReview?: WebAutoReviewStatusWire;
+};
+
 export type WebOverview = {
-  needsYou: FleetEntry[];
+  needsYou: WebOverviewEntry[];
   /** Irgat tasks explicitly waiting on a user decision. */
   waitingTasks?: WebWaitingTask[];
-  running: FleetEntry[];
-  review: FleetEntry[];
-  interrupted: FleetEntry[];
-  idle: FleetEntry[];
+  running: WebOverviewEntry[];
+  review: WebOverviewEntry[];
+  interrupted: WebOverviewEntry[];
+  idle: WebOverviewEntry[];
   appearance: WebAppearance;
   /** The Mac user's first name, for the greeting; empty when unknown. */
   owner: string;
@@ -123,6 +129,8 @@ export type WebSession = {
   runtimeMode?: RuntimeMode;
   /** The model's reasoning effort, when it has one. */
   effort?: WebEffort;
+  /** Per-chat Auto Review configuration and live status, if available. */
+  autoReview?: WebAutoReviewInfoWire;
 };
 
 /** `index` counts the block's images in the order the page got them. */
@@ -180,6 +188,8 @@ export type WebProject = {
   label: string;
   /** The provider and model a new chat here starts with. */
   choice: WebHarnessChoice;
+  /** Whether Auto Review is enabled by default for chats in this project. */
+  autoReview?: boolean;
 };
 
 export type WebProjects = {

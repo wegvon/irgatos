@@ -495,6 +495,149 @@ describe('tools', () => {
     const nothing = await callTool(ctx, 'irgatos_set_model', { sessionId: 's1' });
     expect(nothing.isError).toBe(true);
   });
+
+  it('surfaces Auto Review in status, overview, projects, delegate, wait and dedicated tools', async () => {
+    let poll = 0;
+    const { ctx, calls } = fakeApp({
+      projects: {
+        projects: [
+          { path: '/Users/me/app', label: 'app', choice: { harness: 'claude', model: 'opus' }, autoReview: true },
+        ],
+        mode: 'full-access',
+      },
+      models,
+      newChat: { sessionId: 's-new' },
+      overview: {
+        running: [
+          {
+            sessionId: 's1',
+            bucket: 'running',
+            title: 'Feature',
+            harness: 'claude',
+            project: '/Users/me/app',
+            projectLabel: 'app',
+            workCwd: '/Users/me/app',
+            requests: [],
+            editedPaths: [],
+            autoReview: {
+              state: 'reviewing',
+              round: 1,
+              maxRounds: 3,
+              reviewerHarness: 'vibe',
+              reviewerModel: 'deepseek-v4',
+              reviewerSessionId: 'rev-1',
+            },
+          },
+        ],
+        idle: [],
+      },
+      session: () => {
+        poll += 1;
+        if (poll === 1) {
+          // Builder turn finished, Auto Review is actively reviewing.
+          return session({
+            busy: false,
+            activity: undefined,
+            autoReview: {
+              enabled: true,
+              mode: 'on',
+              projectEnabled: true,
+              globalEnabled: true,
+              status: {
+                state: 'reviewing',
+                round: 1,
+                maxRounds: 3,
+                reviewerHarness: 'vibe',
+                reviewerModel: 'deepseek-v4',
+                reviewerSessionId: 'rev-1',
+              },
+            },
+          });
+        }
+        return session({
+          busy: false,
+          activity: undefined,
+          autoReview: {
+            enabled: true,
+            mode: 'on',
+            projectEnabled: true,
+            globalEnabled: true,
+            status: {
+              state: 'approved',
+              round: 1,
+              score: 9.2,
+              summary: 'Clean change',
+              reviewerHarness: 'vibe',
+              reviewerModel: 'deepseek-v4',
+              reviewerSessionId: 'rev-1',
+            },
+          },
+        });
+      },
+      autoReview: {
+        settings: { enabled: true, reviewerHarness: 'vibe', reviewerModel: 'deepseek-v4', maxPatchRounds: 2, targetScore: 8.5 },
+        projects: [{ path: '/Users/me/app', label: 'app', autoReview: true }],
+        sessions: [
+          {
+            sessionId: 's1',
+            title: 'Feature',
+            project: '/Users/me/app',
+            mode: 'on',
+            enabled: true,
+            status: { state: 'approved', round: 1, score: 9.2, summary: 'Clean change', reviewerSessionId: 'rev-1' },
+          },
+        ],
+        pipelines: [],
+      },
+      setAutoReview: { sessionId: 's1', autoReview: { enabled: false, mode: 'off', projectEnabled: true, globalEnabled: true } },
+    });
+
+    const projects = (await callTool(ctx, 'irgatos_projects', {})).data as { hosts: { local: { autoReview?: boolean }[] } };
+    expect(projects.hosts.local[0].autoReview).toBe(true);
+
+    const overview = (await callTool(ctx, 'irgatos_overview', {})).data as {
+      running: { autoReview?: { state: string; reviewerSessionId?: string } }[];
+    };
+    expect(overview.running[0].autoReview).toMatchObject({ state: 'reviewing', reviewerSessionId: 'rev-1' });
+
+    await callTool(ctx, 'irgatos_delegate', { prompt: 'Ship it', project: '/Users/me/app', autoReview: 'off' });
+    expect(calls.find((call) => call.url.includes('/api/newChat'))?.body).toMatchObject({ autoReview: 'off' });
+
+    // irgatos_wait waits through Auto Review's reviewing state until approved.
+    const waited = (await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 10 })).data as {
+      state: string;
+      timedOut: boolean;
+      autoReview?: { status?: { state: string; score?: number; reviewerSessionId?: string } };
+    };
+    expect(poll).toBe(2);
+    expect(waited).toMatchObject({
+      state: 'idle',
+      timedOut: false,
+      autoReview: { status: { state: 'approved', score: 9.2, reviewerSessionId: 'rev-1' } },
+    });
+
+    // waitForAutoReview: false settles immediately when the builder is not busy.
+    poll = 0;
+    const fast = (
+      await callTool(ctx, 'irgatos_wait', { sessionId: 's1', timeoutSeconds: 0, waitForAutoReview: false })
+    ).data as { state: string; autoReview?: { status?: { state: string } } };
+    expect(fast.state).toBe('idle');
+    expect(fast.autoReview?.status?.state).toBe('reviewing');
+
+    const ar = (await callTool(ctx, 'irgatos_auto_review', { sessionId: 's1' })).data as {
+      settings: { targetScore: number };
+      sessions: { sessionId: string; host: string }[];
+    };
+    expect(ar.settings.targetScore).toBe(8.5);
+    expect(ar.sessions[0]).toMatchObject({ sessionId: 's1', host: 'local' });
+
+    await callTool(ctx, 'irgatos_set_auto_review', { sessionId: 's1', mode: 'off' });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { id: 's1', mode: 'off' } });
+    await callTool(ctx, 'irgatos_set_auto_review', { sessionId: 's1', action: 'stop' });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { id: 's1', action: 'stop' } });
+    await callTool(ctx, 'irgatos_set_auto_review', { project: '/Users/me/app', enabled: false });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { cwd: '/Users/me/app', enabled: false } });
+  });
 });
 
 describe('shaping', () => {

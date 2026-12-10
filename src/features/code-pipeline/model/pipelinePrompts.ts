@@ -170,6 +170,28 @@ export function buildBuilderPrompt(params: {
   return sections.join("\n\n");
 }
 
+/**
+ * Reviewer prompt budget. A branch that drifted far from main can list
+ * hundreds of files and a long stat; the reviewer reads the repo itself, so
+ * the prompt only needs a bounded overview plus the head of the patch.
+ */
+export const REVIEW_PROMPT_MAX_FILES = 80;
+export const REVIEW_PROMPT_MAX_SUMMARY_CHARS = 4_000;
+export const REVIEW_PROMPT_MAX_PATCH_CHARS = 40_000;
+export const REVIEW_PROMPT_MAX_TEXT_CHARS = 2_000;
+
+function clipText(value: string, max: number, note: string): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, max)}\n[... ${note}: ${value.length - max} more characters omitted ...]`;
+}
+
+function changedFilesLine(files: readonly string[]): string {
+  if (files.length === 0) return "(none)";
+  const shown = files.slice(0, REVIEW_PROMPT_MAX_FILES).join(", ");
+  const rest = files.length - REVIEW_PROMPT_MAX_FILES;
+  return rest > 0 ? `${shown}, … and ${rest} more (run git diff --stat to list them)` : shown;
+}
+
 export function buildReviewerPrompt(params: {
   title: string;
   instruction: string;
@@ -187,19 +209,23 @@ export function buildReviewerPrompt(params: {
   const sections: string[] = [
     `You are the independent Blind Judge (Review round ${params.round}/${params.maxRounds}) in an Irgatos Kaggle-Lite Code Pipeline.`,
     "Inspect the changes ruthlessly and objectively. Do NOT modify files, and do NOT run slow install/build commands (`npm ci`, `npm install`, `cargo build`, or the full test suite) — inspect the provided diff and relevant files read-only and emit your `irgat-review` verdict promptly. Zero grade inflation.",
-    `Original task: ${params.title}\n${params.instruction}`,
-    `Branch: ${params.diff.head} -> ${params.diff.base}\nChanged files (${params.diff.changedFiles.length}): ${params.diff.changedFiles.join(", ") || "(none)"}`,
+    `Original task: ${clipText(params.title, REVIEW_PROMPT_MAX_TEXT_CHARS, "title")}\n${clipText(params.instruction, REVIEW_PROMPT_MAX_TEXT_CHARS, "instruction")}`,
+    `Branch: ${params.diff.head} -> ${params.diff.base}\nChanged files (${params.diff.changedFiles.length}): ${changedFilesLine(params.diff.changedFiles)}`,
   ];
   if (params.diff.summary) {
-    sections.push(`Diff summary:\n${params.diff.summary}`);
+    sections.push(
+      `Diff summary:\n${clipText(params.diff.summary, REVIEW_PROMPT_MAX_SUMMARY_CHARS, "summary truncated")}`,
+    );
   }
   if (params.verification) {
     sections.push(
       `Local verification (${params.verification.command}): ${params.verification.status}\n${params.verification.output.slice(0, 4_000)}`,
     );
   }
+  const patch = params.diff.patch || "(no diff)";
+  const patchClipped = patch.length > REVIEW_PROMPT_MAX_PATCH_CHARS;
   sections.push(
-    `Unified diff${params.diff.truncated ? " (truncated)" : ""}:\n\`\`\`diff\n${params.diff.patch || "(no diff)"}\n\`\`\``,
+    `Unified diff${params.diff.truncated || patchClipped ? " (truncated — read the files for the rest)" : ""}:\n\`\`\`diff\n${patchClipped ? patch.slice(0, REVIEW_PROMPT_MAX_PATCH_CHARS) : patch}\n\`\`\``,
   );
   sections.push(
     [

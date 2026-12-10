@@ -26,6 +26,9 @@ import {
   type JsonObject,
   type JsonRpcRequest,
   type JsonRpcResponse,
+  type WebAutoReviewInfoWire,
+  type WebAutoReviewOverviewWire,
+  type WebAutoReviewStatusWire,
   type WebBlockWire,
   type WebFleetEntryWire,
   type WebModelsWire,
@@ -356,6 +359,7 @@ export type McpEntry = {
   doing?: string;
   waitingOn?: McpRequest[];
   edited?: string[];
+  autoReview?: WebAutoReviewStatusWire;
 };
 export type McpOverview = Partial<Record<WebOverviewBucket, McpEntry[]>> & { idleCount?: number };
 export type McpBlock = {
@@ -378,10 +382,26 @@ export type McpSession = {
   state: 'needsInput' | 'running' | 'idle';
   doing?: string;
   waitingOn?: McpRequest[];
+  autoReview?: WebAutoReviewInfoWire;
   lastReply?: string;
   olderMessagesOmitted?: number;
   transcript: McpBlock[];
 };
+
+function isAutoReviewActive(status?: WebAutoReviewStatusWire): boolean {
+  return status?.state === 'reviewing' || status?.state === 'patching';
+}
+
+function autoReviewDoing(status: WebAutoReviewStatusWire): string {
+  const round = status.round ? ` #${status.round}` : '';
+  const who = status.reviewerHarness ? `, ${status.reviewerHarness}` : '';
+  if (status.state === 'patching') {
+    const count =
+      typeof status.findingsCount === 'number' ? `, ${status.findingsCount} findings` : '';
+    return `Auto Review${round} (patching${count})`;
+  }
+  return `Auto Review${round} (${status.state}${who})`;
+}
 
 /**
  * Questions as an outside agent can answer them: harness ids are often the
@@ -510,6 +530,7 @@ export function shapeEntry(entry: WebFleetEntryWire, names: HostNames = {}): Mcp
     ...(Array.isArray(entry.editedPaths) && entry.editedPaths.length
       ? { edited: entry.editedPaths }
       : {}),
+    ...(entry.autoReview ? { autoReview: entry.autoReview } : {}),
   };
 }
 
@@ -556,6 +577,18 @@ export function shapeSession(session: WebSessionWire, names: HostNames = {}): Mc
   const blocks = Array.isArray(session.blocks) ? session.blocks : [];
   const requests = Array.isArray(session.requests) ? session.requests : [];
   const lastReply = [...blocks].reverse().find((block) => block.role === 'assistant' && block.text);
+  const reviewStatus = session.autoReview?.status;
+  const reviewActive = isAutoReviewActive(reviewStatus);
+  const state: McpSession['state'] = requests.length
+    ? 'needsInput'
+    : session.busy || reviewActive
+      ? 'running'
+      : 'idle';
+  const doing = session.activity
+    ? clip(session.activity, 300)
+    : reviewActive && reviewStatus
+      ? autoReviewDoing(reviewStatus)
+      : undefined;
   return {
     sessionId: session.id,
     title: session.title,
@@ -566,9 +599,10 @@ export function shapeSession(session: WebSessionWire, names: HostNames = {}): Mc
     host: hostOf(String(session.cwd ?? ''), names),
     cwd: session.cwd,
     ...(session.branch ? { branch: session.branch } : {}),
-    state: requests.length ? 'needsInput' : session.busy ? 'running' : 'idle',
-    ...(session.activity ? { doing: clip(session.activity, 300) } : {}),
+    state,
+    ...(doing ? { doing } : {}),
     ...(requests.length ? { waitingOn: requests.map(shapeRequest) } : {}),
+    ...(session.autoReview ? { autoReview: session.autoReview } : {}),
     ...(lastReply ? { lastReply: clip(lastReply.text, TEXT_LIMIT) } : {}),
     olderMessagesOmitted: session.omitted,
     transcript: blocks.map(shapeBlock),
@@ -687,10 +721,14 @@ function instanceArg(args: JsonObject): string | undefined {
   return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
 }
 
-async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<McpSession> {
-  const session = await ctx
+async function readSessionRaw(ctx: Context, args: JsonObject, limit = 30): Promise<WebSessionWire> {
+  return ctx
     .client(instanceArg(args))
     .read<WebSessionWire>('session', { id: str(args, 'sessionId'), limit: String(limit) });
+}
+
+async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<McpSession> {
+  const session = await readSessionRaw(ctx, args, limit);
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
 
@@ -744,6 +782,7 @@ export const TOOLS: Tool[] = [
           label: project.label,
           defaultHarness: choice.harness,
           defaultModel: choice.model,
+          ...(typeof project.autoReview === 'boolean' ? { autoReview: project.autoReview } : {}),
         });
       }
       return {
@@ -800,6 +839,12 @@ export const TOOLS: Tool[] = [
             'irgatos_remove_worktree.',
         },
         plan: { type: 'boolean', description: 'Ask the agent to plan first instead of editing.' },
+        autoReview: {
+          type: 'string',
+          enum: ['inherit', 'on', 'off'],
+          description:
+            'Per-chat Auto Review override: "inherit" (use project default), "on", or "off".',
+        },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -807,7 +852,7 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) => {
       const client = ctx.client(instanceArg(args));
       const body: JsonObject = { text: str(args, 'prompt') };
-      for (const key of ['harness', 'mode', 'worktree', 'effort'] as const)
+      for (const key of ['harness', 'mode', 'worktree', 'effort', 'autoReview'] as const)
         if (str(args, key, false)) body[key] = args[key];
       const asked = str(args, 'model', false);
       const project = str(args, 'project', false);
@@ -916,7 +961,8 @@ export const TOOLS: Tool[] = [
     name: 'irgatos_status',
     description:
       'One chat: state (running / needsInput / idle), what it is doing now, pending approvals or ' +
-      'questions, its last reply and the recent transcript.',
+      'questions, Auto Review config & live verdict/findings (including reviewerSessionId), its ' +
+      'last reply and the recent transcript.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -936,13 +982,20 @@ export const TOOLS: Tool[] = [
     name: 'irgatos_wait',
     description:
       'Block until a chat stops running or needs input (approval/question), or until the timeout ' +
-      `(max ${WAIT_MAX_SECONDS}s). Returns its status, with only the latest messages. Call again ` +
-      'while state is still "running".',
+      `(max ${WAIT_MAX_SECONDS}s). By default also waits while per-chat Auto Review is reviewing ` +
+      'or bouncing a patch round (set waitForAutoReview:false to return as soon as the chat turn ' +
+      'itself finishes). Returns its status with only the latest messages. Call again while state ' +
+      'is still "running".',
     inputSchema: {
       type: 'object',
       properties: {
         ...sessionProps,
         timeoutSeconds: { type: 'number', description: `0-${WAIT_MAX_SECONDS}, default 40.` },
+        waitForAutoReview: {
+          type: 'boolean',
+          description:
+            'Wait while Auto Review is actively reviewing or patching this chat. Default true.',
+        },
       },
       required: ['sessionId'],
       additionalProperties: false,
@@ -950,6 +1003,7 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: true },
     run: async (args, ctx) => {
       const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
+      const waitForAutoReview = args.waitForAutoReview !== false;
       const deadline = ctx.now() + seconds * 1000;
       const sessionId = str(args, 'sessionId');
       // Woken by the app's change stream once it is open, polled until then
@@ -964,16 +1018,21 @@ export const TOOLS: Tool[] = [
       // A chat just delegated may not be busy yet; give it a moment to start.
       let seenRunning = false;
       const startedAt = ctx.now();
+      const names = ctx.hostNames(instanceArg(args));
       try {
         for (;;) {
           live.stream?.clear(sessionId);
           const readAt = ctx.now();
-          const status = await readSession(ctx, args, 8);
-          if (status.state === 'running') seenRunning = true;
+          const raw = await readSessionRaw(ctx, args, 8);
+          const status = shapeSession(raw, names);
+          const effectiveState: McpSession['state'] =
+            !waitForAutoReview && !raw.busy && status.state === 'running' ? 'idle' : status.state;
+          if (effectiveState === 'running') seenRunning = true;
           const settled =
-            status.state === 'needsInput' ||
-            (status.state === 'idle' && (seenRunning || ctx.now() - startedAt > START_GRACE_MS));
-          if (settled || ctx.now() >= deadline) return { ...status, timedOut: !settled };
+            effectiveState === 'needsInput' ||
+            (effectiveState === 'idle' && (seenRunning || ctx.now() - startedAt > START_GRACE_MS));
+          if (settled || ctx.now() >= deadline)
+            return { ...status, state: effectiveState, timedOut: !settled };
           const left = Math.max(0, deadline - ctx.now());
           // A stream that opened during the read kept every note since.
           const stream = live.stream;
@@ -990,6 +1049,112 @@ export const TOOLS: Tool[] = [
       } finally {
         abort.abort();
       }
+    },
+  },
+  {
+    name: 'irgatos_auto_review',
+    description:
+      'Inspect Auto Review and Code Pipeline state: global reviewer settings (enabled, reviewer ' +
+      'harness/model, targetScore, maxPatchRounds), per-project defaults, every chat with active ' +
+      'or recent Auto Review (state, round, score, summary, findings, reviewerSessionId), and ' +
+      'recent Code Pipeline runs. Filter by sessionId or project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        sessionId: { type: 'string', description: 'Optional chat id to inspect.' },
+        project: { type: 'string', description: 'Optional project path to filter by.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: async (args, ctx) => {
+      const params: Record<string, string> = {};
+      const sessionId = str(args, 'sessionId', false);
+      const project = str(args, 'project', false);
+      if (sessionId) params.id = sessionId;
+      if (project) params.cwd = project;
+      const data = await ctx
+        .client(instanceArg(args))
+        .read<WebAutoReviewOverviewWire>('autoReview', params);
+      const names = ctx.hostNames(instanceArg(args));
+      return {
+        ...data,
+        ...(Array.isArray(data.projects)
+          ? {
+              projects: data.projects.map((entry) => ({
+                ...entry,
+                host: hostOf(entry.path, names),
+              })),
+            }
+          : {}),
+        ...(Array.isArray(data.sessions)
+          ? {
+              sessions: data.sessions.map((entry) => ({
+                ...entry,
+                host: hostOf(entry.project ?? '', names),
+              })),
+            }
+          : {}),
+        ...(Array.isArray(data.pipelines)
+          ? {
+              pipelines: data.pipelines.map((entry) => ({
+                ...entry,
+                host: hostOf(entry.projectCwd ?? '', names),
+              })),
+            }
+          : {}),
+      };
+    },
+  },
+  {
+    name: 'irgatos_set_auto_review',
+    description:
+      'Configure or control Auto Review: set per-chat mode ("inherit", "on", "off") with ' +
+      'sessionId + mode; stop or clear an active review with sessionId + action ("stop" | ' +
+      '"clear"); or toggle a project default with project + enabled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        sessionId: { type: 'string', description: 'Chat id for per-chat mode or stop/clear.' },
+        mode: {
+          type: 'string',
+          enum: ['inherit', 'on', 'off'],
+          description: 'Per-chat Auto Review override.',
+        },
+        action: {
+          type: 'string',
+          enum: ['stop', 'clear'],
+          description: 'Stop an active Auto Review or clear its status banner on sessionId.',
+        },
+        project: {
+          type: 'string',
+          description: 'Project path from irgatos_projects (used with enabled).',
+        },
+        enabled: {
+          type: 'boolean',
+          description: 'Turn Auto Review on or off by default for project.',
+        },
+      },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const project = str(args, 'project', false);
+      if (project && typeof args.enabled === 'boolean') {
+        return client.write('setAutoReview', { cwd: project, enabled: args.enabled });
+      }
+      const id = str(args, 'sessionId');
+      const action = str(args, 'action', false);
+      if (action) return client.write('setAutoReview', { id, action });
+      const mode = str(args, 'mode', false);
+      if (!mode) {
+        throw new Error(
+          'Pass sessionId with mode ("inherit"|"on"|"off") or action ("stop"|"clear"), or project with enabled.',
+        );
+      }
+      return client.write('setAutoReview', { id, mode });
     },
   },
   {
@@ -1165,8 +1330,10 @@ export function createContext(fetchImpl: Fetch = fetch): Context {
 const INSTRUCTIONS =
   'Irgatos runs coding agents (Claude Code, Codex, Gemini, …) on this Mac and on connected ' +
   'remote hosts. Delegate with irgatos_projects -> irgatos_delegate, then loop irgatos_wait ' +
-  'until state is idle or needsInput; unblock with irgatos_respond / irgatos_answer, correct ' +
-  'with irgatos_send. irgatos_overview shows everything Irgatos is running.';
+  'until state is idle or needsInput (irgatos_wait also waits through active Auto Review ' +
+  'review/patch rounds by default); unblock with irgatos_respond / irgatos_answer, correct ' +
+  'with irgatos_send. irgatos_overview shows everything Irgatos is running, and ' +
+  'irgatos_auto_review / irgatos_set_auto_review inspect and control Auto Review & Code Pipeline.';
 
 /** Handles one JSON-RPC message; returns the response, or null for notifications. */
 export async function handleMessage(message: JsonRpcRequest, ctx: Context): Promise<JsonRpcResponse | null> {

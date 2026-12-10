@@ -7,7 +7,28 @@ import {
   webApiError,
   webApiOk,
   type WebApiEnvelope,
+  type WebAutoReviewOverviewWire,
+  type WebPipelineRunWire,
 } from "../../../contracts/webAccess";
+import {
+  autoReviewSessionInfo,
+  autoReviewStatus,
+  clearAutoReview,
+  listAutoReviewStatuses,
+  loadProjectAutoReview,
+  loadSessionAutoReview,
+  saveProjectAutoReview,
+  saveSessionAutoReview,
+  stopAutoReview,
+  subscribeAutoReviewStatus,
+  type SessionAutoReviewMode,
+} from "../../code-pipeline/model/autoReview";
+import { loadCodePipelineSettings } from "../../code-pipeline/model/pipelineSettings";
+import {
+  loadPipelineRuns,
+  subscribePipelineRuns,
+  type PipelineRun,
+} from "../../code-pipeline/model/pipelineStore";
 import {
   buildFleet,
   fleetActivity,
@@ -842,13 +863,18 @@ export async function handleWebAccess(
               Date.parse(a.task.updatedAt) - Date.parse(b.task.updatedAt),
           );
       }
+      const attachReview = <T extends { sessionId: string }>(entries: T[]) =>
+        entries.map((entry) => {
+          const review = autoReviewStatus(entry.sessionId);
+          return review ? { ...entry, autoReview: review } : entry;
+        });
       const overview: WebOverview = {
-        needsYou: fleet.needsYou,
+        needsYou: attachReview(fleet.needsYou),
         ...(waitingTasks.length ? { waitingTasks } : {}),
-        running: fleet.running,
-        review: fleet.review,
-        interrupted: fleet.interrupted,
-        idle: fleet.idle,
+        running: attachReview(fleet.running),
+        review: attachReview(fleet.review),
+        interrupted: attachReview(fleet.interrupted),
+        idle: attachReview(fleet.idle),
         appearance: deps.appearance(),
         owner: await deps.owner(),
         at: Date.now(),
@@ -889,6 +915,10 @@ export async function handleWebAccess(
           ? {}
           : { runtimeMode: session.runtimeMode }),
         ...effortOf(deps, session),
+        autoReview: autoReviewSessionInfo(
+          session.id,
+          isFreeChatCwd(session.cwd) ? "" : session.cwd,
+        ),
       };
       return view;
     }
@@ -1237,8 +1267,178 @@ export async function handleWebAccess(
     }
     case "stop": {
       const session = await findSession(deps, input);
+      const reviewActive = autoReviewStatus(session.id)?.state === "reviewing";
+      if (reviewActive) stopAutoReview(session.id);
       if (session.busy) deps.stop(session.id);
-      return { stopped: !!session.busy };
+      return { stopped: !!session.busy || reviewActive };
+    }
+    case "autoReview": {
+      const settings = loadCodePipelineSettings();
+      const filterId = typeof input.id === "string" ? input.id.trim() : "";
+      const filterCwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
+      const open = (deps.fleetSessions ?? deps.sessions)();
+      const byId = new Map(open.map((entry) => [entry.id, entry]));
+      const statusMap = listAutoReviewStatuses();
+      const seen = new Set<string>();
+      const sessions: NonNullable<WebAutoReviewOverviewWire["sessions"]> = [];
+      const addSession = (sessionId: string) => {
+        if (seen.has(sessionId)) return;
+        seen.add(sessionId);
+        const session = byId.get(sessionId);
+        const project =
+          session && !isFreeChatCwd(session.cwd) ? session.cwd : "";
+        if (filterCwd && project !== filterCwd) return;
+        const info = autoReviewSessionInfo(sessionId, project);
+        if (!filterId && !info.status && info.mode === "inherit") return;
+        sessions.push({
+          sessionId,
+          ...(session
+            ? {
+                title: sessionDisplayTitle(session.title, session.harness),
+                ...(project ? { project } : {}),
+                projectLabel: placeLabel(session),
+                ...(session.branch && !isFreeChatCwd(session.cwd)
+                  ? { branch: session.branch }
+                  : {}),
+              }
+            : {}),
+          mode: info.mode,
+          enabled: info.enabled,
+          ...(info.status ? { status: info.status } : {}),
+        });
+      };
+      if (filterId) {
+        addSession(filterId);
+      } else {
+        for (const id of Object.keys(statusMap)) addSession(id);
+        for (const session of open) {
+          if (loadSessionAutoReview(session.id) !== "inherit") {
+            addSession(session.id);
+          }
+        }
+      }
+      const shapePipeline = (run: PipelineRun): WebPipelineRunWire => ({
+        id: run.id,
+        title: run.title,
+        mode: run.mode,
+        projectCwd: run.projectCwd,
+        ...(run.worktreeCwd ? { worktreeCwd: run.worktreeCwd } : {}),
+        ...(run.branch ? { branch: run.branch } : {}),
+        ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}),
+        status: run.status,
+        ...(run.statusDetail ? { statusDetail: run.statusDetail } : {}),
+        round: run.round,
+        maxRounds: run.maxRounds,
+        ...(run.builderSessionId
+          ? { builderSessionId: run.builderSessionId }
+          : {}),
+        ...(run.reviewerSessionId
+          ? { reviewerSessionId: run.reviewerSessionId }
+          : {}),
+        reviews: run.reviews.map((review) => ({
+          round: review.round,
+          verdict: review.verdict,
+          summary: review.summary,
+          findingsCount: review.findings.length,
+          findings: review.findings,
+          ...(review.score !== undefined ? { score: review.score } : {}),
+          ...(review.dqReasons?.length ? { dqReasons: review.dqReasons } : {}),
+          at: review.at,
+        })),
+        ...(run.pr
+          ? {
+              pr: {
+                repo: run.pr.repo,
+                number: run.pr.number,
+                url: run.pr.url,
+                title: run.pr.title,
+                state: run.pr.state,
+              },
+            }
+          : {}),
+        ...(run.error ? { error: run.error } : {}),
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+        ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+      });
+      const pipelines = loadPipelineRuns()
+        .filter((run) => !filterCwd || run.projectCwd === filterCwd)
+        .filter(
+          (run) =>
+            !filterId ||
+            run.builderSessionId === filterId ||
+            run.reviewerSessionId === filterId,
+        )
+        .slice(0, 20)
+        .map(shapePipeline);
+      const result: WebAutoReviewOverviewWire = {
+        settings: {
+          enabled: settings.enabled,
+          reviewerHarness: settings.reviewer.harness,
+          reviewerModel: settings.reviewer.model,
+          maxPatchRounds: settings.maxPatchRounds,
+          targetScore: settings.targetScore,
+        },
+        projects: deps
+          .projects()
+          .slice(0, PROJECTS_LIMIT)
+          .filter((path) => !filterCwd || path === filterCwd)
+          .map((path) => ({
+            path,
+            label: projectName(path),
+            autoReview: loadProjectAutoReview(path),
+          })),
+        sessions,
+        pipelines,
+      };
+      return result;
+    }
+    case "setAutoReview": {
+      const cwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
+      if (cwd && typeof input.enabled === "boolean") {
+        if (!deps.projects().includes(cwd))
+          throw new Error("Pick one of your projects.");
+        saveProjectAutoReview(cwd, input.enabled);
+        webChanges.note({ type: "overview" });
+        return { project: cwd, autoReview: input.enabled };
+      }
+      const session = await findSession(deps, input);
+      const project = isFreeChatCwd(session.cwd) ? "" : session.cwd;
+      const action =
+        typeof input.action === "string" ? input.action.trim() : "";
+      if (action === "stop") {
+        stopAutoReview(session.id);
+        webChanges.note({ type: "session", sessionId: session.id });
+        webChanges.note({ type: "overview" });
+        return {
+          sessionId: session.id,
+          stopped: true,
+          autoReview: autoReviewSessionInfo(session.id, project),
+        };
+      }
+      if (action === "clear") {
+        clearAutoReview(session.id);
+        webChanges.note({ type: "session", sessionId: session.id });
+        webChanges.note({ type: "overview" });
+        return {
+          sessionId: session.id,
+          cleared: true,
+          autoReview: autoReviewSessionInfo(session.id, project),
+        };
+      }
+      const mode = typeof input.mode === "string" ? input.mode.trim() : "";
+      if (mode !== "inherit" && mode !== "on" && mode !== "off") {
+        throw new Error(
+          'Pass mode ("inherit", "on" or "off"), action ("stop" or "clear"), or project cwd with enabled.',
+        );
+      }
+      saveSessionAutoReview(session.id, mode as SessionAutoReviewMode);
+      webChanges.note({ type: "session", sessionId: session.id });
+      webChanges.note({ type: "overview" });
+      return {
+        sessionId: session.id,
+        autoReview: autoReviewSessionInfo(session.id, project),
+      };
     }
     case "projects": {
       const chat = deps.choice();
@@ -1258,6 +1458,7 @@ export async function handleWebAccess(
                 path,
                 label: projectName(path),
                 choice: harnessChoice(deps, choice.harness, choice.model),
+                autoReview: loadProjectAutoReview(path),
               };
             }),
         ],
@@ -1363,6 +1564,15 @@ export async function handleWebAccess(
       }
       const attachments = takeUploads(input);
       const sessionId = deps.newId();
+      const askedAutoReview =
+        typeof input.autoReview === "string" ? input.autoReview.trim() : "";
+      if (
+        askedAutoReview === "on" ||
+        askedAutoReview === "off" ||
+        askedAutoReview === "inherit"
+      ) {
+        saveSessionAutoReview(sessionId, askedAutoReview);
+      }
       await deps.launch(
         {
           prompt,
@@ -1760,6 +1970,13 @@ export function connectWebAccess(deps: () => WebAccessDeps): () => void {
   const window = getCurrentWebviewWindow();
   if (window.label !== "main") return () => {};
   const unstream = streamWebChanges();
+  const unReview = subscribeAutoReviewStatus((sessionId) => {
+    if (sessionId) webChanges.note({ type: "session", sessionId });
+    webChanges.note({ type: "overview" });
+  });
+  const unPipeline = subscribePipelineRuns(() => {
+    webChanges.note({ type: "overview" });
+  });
   const unlisten = window.listen<{
     id: string;
     action: string;
@@ -1779,6 +1996,8 @@ export function connectWebAccess(deps: () => WebAccessDeps): () => void {
   });
   return () => {
     unstream();
+    unReview();
+    unPipeline();
     void unlisten.then((stop) => stop());
   };
 }

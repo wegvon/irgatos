@@ -31,6 +31,7 @@ export const WEB_READ_ACTIONS = [
   "branches",
   "worktrees",
   "goals",
+  "autoReview",
 ] as const;
 
 /** Web Access writes, relayed with POST and the `X-Irgatos-Web` header. */
@@ -77,6 +78,7 @@ export const WEB_WRITE_ACTIONS = [
   "goalDone",
   "goalResume",
   "reviewMark",
+  "setAutoReview",
 ] as const;
 
 /** Feed, Notes, Board and Artifacts reads. */
