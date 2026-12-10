@@ -26,8 +26,17 @@ export type HealthInputs = {
   health: SystemHealth | null;
   memoryBear: MemoryBearSettings | null;
   backups: DataBackupOverview | null;
+  /** Why a read failed, so its row says so instead of "Checking…" forever. */
+  errors: { health?: string; memoryBear?: string; backups?: string };
   now: number;
 };
+
+const CHECKING = "Checking…";
+const failed = (label: string, error: string): HealthRow => ({
+  label,
+  tone: "error",
+  text: `Couldn't read: ${error}`,
+});
 
 const MB = 1024 * 1024;
 // The duty heartbeat ticks every 30 s; three missed ticks means it is stuck.
@@ -51,7 +60,7 @@ export function ago(ms: number): string {
 
 function sessions({ diagnostics, health }: HealthInputs): HealthRow {
   const label = "Sessions & memory";
-  if (!diagnostics) return { label, tone: "off", text: "Checking…" };
+  if (!diagnostics) return { label, tone: "off", text: CHECKING };
   const { harnessChildren, ptys } = diagnostics.processes;
   const parts = [plural(harnessChildren, "agent"), plural(ptys, "terminal")];
   const rss = health?.rssBytes ?? null;
@@ -63,11 +72,15 @@ function sessions({ diagnostics, health }: HealthInputs): HealthRow {
 function memoryBear({
   memoryBear: bear,
   health,
+  errors,
   now,
 }: HealthInputs): HealthRow {
   const label = "MemoryBear";
-  if (!bear?.enabled) return { label, tone: "off", text: "Off" };
+  if (errors.memoryBear) return failed(label, errors.memoryBear);
+  if (!bear) return { label, tone: "off", text: CHECKING };
+  if (!bear.enabled) return { label, tone: "off", text: "Off" };
   if (!bear.hasKey) return { label, tone: "warn", text: "On, but no API key" };
+  if (errors.health) return failed(label, errors.health);
   const recall = health?.lastRecall;
   if (!recall) return { label, tone: "ok", text: "On · no recall yet" };
   if (recall.error) {
@@ -84,9 +97,10 @@ function memoryBear({
   };
 }
 
-function backups({ backups: overview, now }: HealthInputs): HealthRow {
+function backups({ backups: overview, errors, now }: HealthInputs): HealthRow {
   const label = "Data backups";
-  if (!overview) return { label, tone: "off", text: "Checking…" };
+  if (errors.backups) return failed(label, errors.backups);
+  if (!overview) return { label, tone: "off", text: CHECKING };
   if (overview.lastRun?.error) {
     return {
       label,
@@ -104,10 +118,11 @@ function backups({ backups: overview, now }: HealthInputs): HealthRow {
   };
 }
 
-function engine({ diagnostics, health, now }: HealthInputs): HealthRow {
+function engine({ diagnostics, health, errors, now }: HealthInputs): HealthRow {
   const label = "24/7 engine";
+  if (errors.health) return failed(label, errors.health);
   const duty = health?.duty;
-  if (!diagnostics || !duty) return { label, tone: "off", text: "Checking…" };
+  if (!diagnostics || !duty) return { label, tone: "off", text: CHECKING };
   const local = diagnostics.localEngine;
   const engineText = !local.enabled
     ? "Engine off"
@@ -137,9 +152,16 @@ export const healthRows = (inputs: HealthInputs): HealthRow[] => [
 
 const RANK: Record<HealthTone, number> = { off: 0, ok: 1, warn: 2, error: 3 };
 
-/** The worst tone among the rows; "off" rows never raise the alarm. */
-export const overallTone = (rows: HealthRow[]): HealthTone =>
-  rows.reduce<HealthTone>(
-    (worst, row) => (RANK[row.tone] > RANK[worst] ? row.tone : worst),
-    "ok",
+/**
+ * The worst tone among the rows. "off" (neutral) while any row is still
+ * checking and nothing is wrong yet, so the card never says "All good"
+ * before it knows.
+ */
+export function overallTone(rows: HealthRow[]): HealthTone {
+  const worst = rows.reduce<HealthTone>(
+    (acc, row) => (RANK[row.tone] > RANK[acc] ? row.tone : acc),
+    "off",
   );
+  const pending = rows.some((row) => row.text === CHECKING);
+  return worst === "ok" && pending ? "off" : worst;
+}

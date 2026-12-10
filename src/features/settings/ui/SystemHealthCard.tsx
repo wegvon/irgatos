@@ -2,18 +2,15 @@ import { useEffect, useState } from "react";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { RefreshCw } from "../../../shared/ui/icons";
 import {
-  loadMemoryBearSettings,
+  memoryBearSettingsCached,
   type MemoryBearSettings,
 } from "../../irgats/model/memoryBear";
-import {
-  listDataBackups,
-  type AppDiagnostics,
-  type DataBackupOverview,
-} from "../model/diagnostics";
+import type { AppDiagnostics, DataBackupOverview } from "../model/diagnostics";
 import {
   healthRows,
   loadSystemHealth,
   overallTone,
+  type HealthInputs,
   type HealthTone,
   type SystemHealth,
 } from "../model/systemHealth";
@@ -27,27 +24,34 @@ const DOT: Record<HealthTone, string> = {
 
 const SUMMARY: Record<HealthTone, string> = {
   ok: "All good",
-  off: "All good",
+  off: "Checking…",
   warn: "Worth a look",
   error: "Needs attention",
 };
 
+// Ages ("heartbeat 10s ago") stay current between refreshes.
+const CLOCK_MS = 10_000;
+
 type Extras = {
   health: SystemHealth | null;
   memoryBear: MemoryBearSettings | null;
-  backups: DataBackupOverview | null;
+  errors: HealthInputs["errors"];
 };
 
-const settled = <T,>(result: PromiseSettledResult<T>) =>
-  result.status === "fulfilled" ? result.value : null;
+const message = (caught: unknown) =>
+  caught instanceof Error ? caught.message : String(caught);
 
 /** One glance at Irgatos's health; reloads whenever the diagnostics do. */
 export function SystemHealthCard({
   diagnostics,
+  backups,
+  backupsError,
   loading,
   onRefresh,
 }: {
   diagnostics: AppDiagnostics | null;
+  backups: DataBackupOverview | null;
+  backupsError: string;
   loading: boolean;
   onRefresh: () => void;
 }) {
@@ -55,18 +59,30 @@ export function SystemHealthCard({
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), CLOCK_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!diagnostics) return;
     let live = true;
     void Promise.allSettled([
       loadSystemHealth(),
-      loadMemoryBearSettings(),
-      listDataBackups(),
-    ]).then(([health, memoryBear, backups]) => {
+      memoryBearSettingsCached(),
+    ]).then(([health, bear]) => {
       if (!live) return;
+      const errors: HealthInputs["errors"] = {};
+      if (health.status === "rejected") errors.health = message(health.reason);
+      // The cached reader resolves null when the settings cannot be read.
+      if (bear.status === "fulfilled" && bear.value === null) {
+        errors.memoryBear = "settings unavailable";
+      }
+      if (bear.status === "rejected") errors.memoryBear = message(bear.reason);
       setNow(Date.now());
       setExtras({
-        health: settled(health),
-        memoryBear: settled(memoryBear),
-        backups: settled(backups),
+        health: health.status === "fulfilled" ? health.value : null,
+        memoryBear: bear.status === "fulfilled" ? bear.value : null,
+        errors,
       });
     });
     return () => {
@@ -78,7 +94,11 @@ export function SystemHealthCard({
     diagnostics,
     health: extras?.health ?? null,
     memoryBear: extras?.memoryBear ?? null,
-    backups: extras?.backups ?? null,
+    backups,
+    errors: {
+      ...extras?.errors,
+      ...(backupsError ? { backups: backupsError } : {}),
+    },
     now,
   });
   const overall = overallTone(rows);

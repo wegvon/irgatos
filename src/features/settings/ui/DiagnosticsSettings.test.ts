@@ -7,7 +7,10 @@ import type {
   DataBackup,
   DataBackupRun,
 } from "../model/diagnostics";
-import type { MemoryBearSettings } from "../../irgats/model/memoryBear";
+import {
+  resetMemoryBearCache,
+  type MemoryBearSettings,
+} from "../../irgats/model/memoryBear";
 import type { SystemHealth } from "../model/systemHealth";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 
@@ -64,6 +67,7 @@ let diagnosticsQueue: (() => Promise<unknown>)[];
 let backups: DataBackup[];
 let lastRun: DataBackupRun | null;
 let health: SystemHealth;
+let healthError: string;
 let bear: MemoryBearSettings;
 const diagnosticsCalls = () =>
   invoke.mock.calls.filter(([command]) => command === "app_diagnostics").length;
@@ -80,6 +84,8 @@ beforeEach(() => {
   diagnosticsQueue = [];
   backups = [];
   lastRun = null;
+  resetMemoryBearCache();
+  healthError = "";
   health = {
     rssBytes: 412 * 1024 * 1024,
     duty: {
@@ -100,7 +106,10 @@ beforeEach(() => {
   };
   invoke.mockImplementation(async (command: string) => {
     if (command === "list_data_backups") return { backups, lastRun };
-    if (command === "system_health") return health;
+    if (command === "system_health") {
+      if (healthError) throw new Error(healthError);
+      return health;
+    }
     if (command === "memory_bear_settings") return bear;
     if (command === "create_data_backup") {
       backups = [backup(1_765_000_100_000), ...backups];
@@ -238,4 +247,20 @@ it("shows the system health card at the top", async () => {
     "Engine running · heartbeat 10s ago",
   );
   expect(container.textContent).toContain("Needs attention");
+});
+
+it("says a failed health read on the card instead of All good", async () => {
+  healthError = "bridge down";
+  diagnosticsQueue.push(async () => diagnostics(1));
+  await act(async () => {
+    root.render(createElement(DiagnosticsSettings));
+  });
+  expect(healthRow("24/7 engine")?.dataset.tone).toBe("error");
+  expect(healthRow("24/7 engine")?.textContent).toContain(
+    "Couldn't read: bridge down",
+  );
+  expect(container.textContent).toContain("Needs attention");
+  expect(
+    invoke.mock.calls.filter(([command]) => command === "list_data_backups"),
+  ).toHaveLength(1);
 });
