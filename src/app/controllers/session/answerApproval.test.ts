@@ -28,6 +28,7 @@ import {
   isHiddenRunTrusted,
   markHabitRun,
   relayApproval,
+  userAnsweredRequest,
 } from "../../../features/irgats/model/irgatHabits";
 import { answerApproval, type AnswerApprovalContext } from "./answerApproval";
 
@@ -103,6 +104,18 @@ describe("allowing a hidden run for good", () => {
     expect(ctx.decideIrgatBlockRef.current).toHaveBeenCalledWith("chat", "run-h-b0", "allow");
     expect(ctx.decideIrgatBlockRef.current).toHaveBeenCalledWith("chat", "run-h-b1", "allow");
     expect(grant).toHaveBeenCalledWith("irgat-1", "habit-1");
+    // The run's watcher must not answer them again before the harness confirms.
+    expect(userAnsweredRequest(run.id, 11)).toBe(true);
+    expect(userAnsweredRequest(run.id, 12)).toBe(true);
+  });
+
+  it("trusts nothing for a run that is already gone", () => {
+    const { chat, ids } = relayed("run-gone", "habit-2");
+    const ctx = context([chat]);
+    answerApproval(ctx, "chat", ids[0], "allowAll");
+    expect(isHiddenRunTrusted("run-gone")).toBe(false);
+    expect(engine.respondSessionApproval).not.toHaveBeenCalled();
+    expect(ctx.decideIrgatBlockRef.current).toHaveBeenCalledWith("chat", "run-gone-b0", "cancelled");
   });
 
   it("trusts only the current run of a task wake-up", () => {

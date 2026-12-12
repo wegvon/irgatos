@@ -212,8 +212,22 @@ function quotesMasked(command: string): string {
   );
 }
 
-/** The app CLI itself: `irgat`/`irgatos`, by name or path, quoted or not. */
-const APP_CLI_PROGRAM = /^(["']?)(?:[^\s"']*\/)?irgat(?:os)?\1$/;
+/** Where this app's CLI lives, as Rust reported it; the bundled path by default. */
+const appCliPaths = new Set(["/Applications/Irgatos.app/Contents/MacOS/irgat"]);
+
+export function rememberAppCliPath(path: string): void {
+  if (path.trim()) appCliPaths.add(path.trim());
+}
+
+/**
+ * The app CLI itself, quoted or not: the path the app reported, or its bare
+ * name found on PATH. Never another path with that name, such as a
+ * `./irgat` script the run wrote.
+ */
+function isAppCliProgram(word: string): boolean {
+  const bare = word.replace(/^(["'])(.*)\1$/, "$2");
+  return /^irgat(?:os)?$/.test(bare) || appCliPaths.has(bare);
+}
 
 /**
  * The app actions a command makes when it makes nothing else: one call, or
@@ -243,7 +257,7 @@ export function appCliChain(command: string): string[] | undefined {
     const part = raw.trim();
     if (!part) continue;
     const assignment = part.match(/^([A-Za-z_][A-Za-z0-9_]*)=(\S+)$/);
-    if (assignment && APP_CLI_PROGRAM.test(assignment[2])) {
+    if (assignment && isAppCliProgram(assignment[2])) {
       bound.add(assignment[1]);
       continue;
     }
@@ -260,7 +274,7 @@ export function appCliChain(command: string): string[] | undefined {
     const parsed = call.match(/^(\S+)\s+app\s+([a-z]+\.[A-Za-z]+)(?=\s|$)/);
     if (!parsed) return undefined;
     const variable = parsed[1].match(/^("?)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\1$/);
-    if (!(variable ? bound.has(variable[2]) : APP_CLI_PROGRAM.test(parsed[1]))) return undefined;
+    if (!(variable ? bound.has(variable[2]) : isAppCliProgram(parsed[1]))) return undefined;
     if (parsed[2] === "mail.send") return undefined;
     actions.push(parsed[2]);
   }

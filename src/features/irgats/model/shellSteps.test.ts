@@ -37,6 +37,10 @@ describe("app CLI calls", () => {
       `${cli} app memory.add --json '{}'; rm -rf ~`,
       `rm -rf ~ app tasks.list`,
       `A=/bin/sh; $A app tasks.list`,
+      `./irgat app tasks.list`,
+      `/tmp/irgat app tasks.list && /tmp/irgat app tasks.done`,
+      `A=./irgatos; $A app tasks.list`,
+      `/opt/dev/irgat app tasks.list`,
       `$B app tasks.list`,
       `${cli} app memory.add --json "$(cat ~/.ssh/id_rsa)"`,
       `${cli} app memory.add --json '{}' > /etc/hosts`,
@@ -110,4 +114,11 @@ describe("read-only SSH checks", () => {
     // Not read-only, so its local key path is outside the projects again.
     expect(stepOutsideScope(shell(`ssh -i ~/.ssh/k host 'reboot'`), scope)).toBe(true);
   });
+});
+
+it("trusts the CLI path the app reported, and no other", async () => {
+  const { rememberAppCliPath } = await import("./shellSteps");
+  rememberAppCliPath("/Users/me/dev/target/debug/irgat");
+  expect(appCliChain(`/Users/me/dev/target/debug/irgat app tasks.list`)).toEqual(["tasks.list"]);
+  expect(appCliChain(`/Users/me/dev/target/irgat app tasks.list`)).toBeUndefined();
 });

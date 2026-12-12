@@ -53,6 +53,7 @@ import {
   holdHabitForQuota,
   isHiddenRunTrusted,
   isRelayed,
+  userAnsweredRequest,
   habitRunPrompt,
   loadHabits,
   markHabitRun,
@@ -192,6 +193,8 @@ export async function watchRun(
       [];
     for (const block of pending) {
       const requestId = block.approval!.requestId;
+      // Answered by the user through its relay; the harness has yet to confirm.
+      if (userAnsweredRequest(runId, requestId)) continue;
       // A look-only run never asks: it reads, and anything else is refused.
       if (habit.readOnly) {
         if (answered.has(requestId)) continue;

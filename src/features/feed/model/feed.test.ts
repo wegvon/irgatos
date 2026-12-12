@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { rememberAppCliPath } from "../../irgats/model/shellSteps";
 import {
   evaluateHabitExpression,
   habitExpressionContext,
@@ -79,6 +80,8 @@ describe("feed collector habit", () => {
 
 describe("the collector only looks", () => {
   it("may read interests and hand posts over, and nothing else", () => {
+    // The run's /operator turn reports where the app CLI lives.
+    rememberAppCliPath("/Apps/irgat");
     const allowed = habitAppActions({ appActions: COLLECTOR_APP_ACTIONS });
     const step = (title: string) =>
       ({ id: "b", role: "tool", text: "", tool: { kind: "execute", title } }) as never;

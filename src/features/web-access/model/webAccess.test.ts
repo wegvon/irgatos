@@ -840,6 +840,19 @@ describe("handleWebAccess", () => {
     expect(result).toEqual({ decided: "allow" });
   });
 
+  it("does not take an old relayed block for a chat's own request", async () => {
+    const old: Block = {
+      ...approval,
+      id: "old",
+      approval: { requestId: 7, decided: "allow" },
+      irgatHabit: { id: "habit-1", name: "Sabah", at: 0 },
+    };
+    const d = deps([chat("a", { blocks: [sent, old, approval] })]);
+    await handleWebAccess(d, "approval", { sessionId: "a", requestId: 7, decision: "allowAll" });
+    expect(d.approve).not.toHaveBeenCalledWith("a", 7, "allowAll");
+    expect(d.setRuntimeMode).toHaveBeenCalledWith("a", "full-access");
+  });
+
   it("answers a vault approval like the card on the Mac", async () => {
     const secretApproval = {
       requestId: "r1",

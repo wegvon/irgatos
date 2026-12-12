@@ -18,6 +18,7 @@ import {
   grantHabitFreeHand,
   hiddenRunIrgat,
   isTaskRunSource,
+  noteUserAnswered,
   takeRelayedApproval,
   takeRelaysForRun,
   trustHiddenRun,
@@ -248,8 +249,10 @@ export function answerApproval(
       const run = relay
         ? sessionsRef.current.find((s) => s.id === relay.runId)
         : undefined;
-      if (relay && run)
+      if (relay && run) {
+        noteUserAnswered(run.id, relay.requestId);
         respondSessionApproval(run.harness, run.id, relay.requestId, decision);
+      }
       decideIrgatBlockRef.current(
         sessionId,
         relay?.blockId ?? asked.id,
@@ -276,10 +279,14 @@ function allowHiddenRun(
   relay: NonNullable<ReturnType<typeof takeRelayedApproval>>,
   sourceId: string,
 ) {
-  trustHiddenRun(relay.runId);
   const run = ctx.sessionsRef.current.find((s) => s.id === relay.runId);
+  // A run already gone has nothing left to trust; clearHabitRun never comes.
+  if (run) trustHiddenRun(run.id);
   for (const open of [relay, ...takeRelaysForRun(chatId, relay.runId)]) {
-    if (run) respondSessionApproval(run.harness, run.id, open.requestId, "allow");
+    if (run) {
+      noteUserAnswered(run.id, open.requestId);
+      respondSessionApproval(run.harness, run.id, open.requestId, "allow");
+    }
     ctx.decideIrgatBlockRef.current(chatId, open.blockId, run ? "allow" : "cancelled");
   }
   if (isTaskRunSource(sourceId)) return;

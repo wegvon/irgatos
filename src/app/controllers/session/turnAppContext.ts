@@ -1,4 +1,5 @@
 import type { Session } from "../../../features/sessions/model/session";
+import { rememberAppCliPath } from "../../../features/irgats/model/shellSteps";
 import { orchestrator, shellPath } from "../../../features/orchestration/model/orchestration";
 import { invoke } from "@tauri-apps/api/core";
 import { VOICE_MODE_CONTEXT } from "../../../features/voice/model/spokenReply";
@@ -313,7 +314,7 @@ export async function buildTurnAppContext(
       : planGoalContext(sessionId, goalFirstTurn);
   if (goalPlan.context) appContext.push(goalPlan.context);
   if (operatorMatched || handAgent) {
-    const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+    const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(
       `<irgat_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start session tabs or split session panes right or down, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</irgat_app>`,
     );
@@ -325,7 +326,7 @@ export async function buildTurnAppContext(
     !orchestrator.forSession(sessionId) &&
     (await claimCodeSearchHint(sessionId, workCwd))
   ) {
-    const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+    const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(codeSearchContext(cli));
   }
   // Any chat can ask for a secret without seeing it; it hears how once.
@@ -334,14 +335,14 @@ export async function buildTurnAppContext(
     !orchestrator.forSession(sessionId) &&
     claimSecretsHint(sessionId)
   ) {
-    const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+    const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(secretsContext(cli));
   }
   // Any chat can see and use the Browser; it hears how once, and
   // hears about the page beside it whenever that page changes.
   if (!rawCommand && !orchestrator.forSession(sessionId)) {
     if (claimBrowserToolsHint(sessionId)) {
-      const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+      const cli = `${shellPath(await appCliPath())} app`;
       appContext.push(browserToolsContext(cli));
     }
     // Only the chat on screen is beside the page; a hidden run never is.
@@ -373,7 +374,7 @@ export async function buildTurnAppContext(
     claimMacToolsHint(sessionId)
   ) {
     const tools = macToolsContext(
-      `${shellPath(await invoke<string>("app_cli_path"))} app`,
+      `${shellPath(await appCliPath())} app`,
       await installedMacTools(),
     );
     if (tools) appContext.push(tools);
@@ -386,7 +387,7 @@ export async function buildTurnAppContext(
       ? null
       : await peekMailHint(sessionId, mailHintProvider);
   if (mailLink) {
-    const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+    const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(mailContext(cli, mailLink));
   }
   // A Irgat reads who it is ahead of the message, so it never takes it
@@ -421,3 +422,10 @@ export async function buildTurnAppContext(
 }
 
 export type TurnAppContext = Awaited<ReturnType<typeof buildTurnAppContext>>;
+
+/** The app CLI's path; remembered so habit checks know the real binary. */
+async function appCliPath(): Promise<string> {
+  const path = await invoke<string>("app_cli_path");
+  rememberAppCliPath(path);
+  return path;
+}

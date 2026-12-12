@@ -1199,6 +1199,24 @@ export function clearHabitRun(sessionId: string): void {
   runs.delete(sessionId);
   readOnlyRuns.delete(sessionId);
   trustedRuns.delete(sessionId);
+  userAnswered.delete(sessionId);
+}
+
+/**
+ * Requests of a run the user already answered through its relay. A block
+ * stays pending until the harness confirms, so the run's watcher must not
+ * answer it a second time.
+ */
+const userAnswered = new Map<string, Set<number>>();
+
+export function noteUserAnswered(runId: string, requestId: number): void {
+  const answered = userAnswered.get(runId) ?? new Set<number>();
+  answered.add(requestId);
+  userAnswered.set(runId, answered);
+}
+
+export function userAnsweredRequest(runId: string, requestId: number): boolean {
+  return userAnswered.get(runId)?.has(requestId) ?? false;
 }
 
 /** Hidden runs the user told to go on without asking, for the rest of the run. */

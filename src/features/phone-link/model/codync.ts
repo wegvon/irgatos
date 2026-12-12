@@ -6,6 +6,7 @@
  * Field names follow Codync's wire format (`apps/ios/Kit/Sources/CodyncKit/Models`),
  * which decodes leniently: anything left out takes the app's default.
  */
+import { allowAllChoice } from "../../irgats/model/irgatHabits";
 import type { FleetEntry, FleetRequest } from "../../fleet/model/fleet";
 import type { IrgatStatus } from "../../irgats/model/irgat";
 import type { IrgatGroupMessage } from "../../irgats/model/irgatGroups";
@@ -244,7 +245,14 @@ function approvalData(
     title,
     toolKind: block.tool?.kind ?? "other",
     ...(open?.kind === "approval" && open.detail ? { detail: open.detail } : {}),
-    options: APPROVAL_OPTIONS,
+    options:
+      open?.kind === "approval" && open.irgatHabit
+        ? APPROVAL_OPTIONS.map((option) =>
+            option.optionId === "allowAll"
+              ? { ...option, name: allowAllChoice(open.irgatHabit!.id).label }
+              : option,
+          )
+        : APPROVAL_OPTIONS,
     status: decided ? (decided === "cancelled" ? "expired" : "answered") : open ? "pending" : "expired",
     selected: decided && decided !== "cancelled" ? decided : null,
   };

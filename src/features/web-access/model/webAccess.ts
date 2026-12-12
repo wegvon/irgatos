@@ -1267,7 +1267,8 @@ export async function handleWebAccess(
       // A habit's or task's hidden run asks through its Irgat's chat: trust
       // that run (and the habit), not the chat, which already has full access.
       const relayed = session.blocks.find(
-        (block) => block.irgatHabit && block.approval?.requestId === id,
+        (block) =>
+          block.irgatHabit && block.approval?.requestId === id && !block.approval.decided,
       );
       if (relayed) {
         deps.approve(session.id, id, "allowAll");

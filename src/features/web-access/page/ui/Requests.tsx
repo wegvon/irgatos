@@ -9,6 +9,7 @@ import {
 } from "../../../notifications/model/decisionUrgency";
 import { Spinner, primaryButton, secondaryButton, useAction } from "./parts";
 import { Check, CheckCheck, X } from "../../../../shared/ui/icons";
+import { allowAllChoice } from "../../../irgats/model/irgatHabits";
 
 type Props = { sessionId: string; request: FleetRequest };
 
@@ -50,6 +51,8 @@ function Approval({
   request: Extract<FleetRequest, { kind: "approval" }>;
 }) {
   const { busy, run } = useAction();
+  // A habit's or task's hidden run: trusting it is not trusting this chat.
+  const hidden = request.irgatHabit ? allowAllChoice(request.irgatHabit.id) : undefined;
   const decide = (decision: "allow" | "deny" | "allowAll") =>
     run(
       decision,
@@ -63,7 +66,9 @@ function Approval({
         ? "Allowed"
         : decision === "deny"
           ? "Denied"
-          : "Allowed. This chat won't ask again",
+          : hidden
+            ? "Allowed. This run won't ask again"
+            : "Allowed. This chat won't ask again",
     );
   return (
     <div className="flex flex-col gap-3">
@@ -122,10 +127,11 @@ function Approval({
       <button
         className={`${secondaryButton} w-full`}
         disabled={busy !== null}
+        title={hidden?.title}
         onClick={() => void decide("allowAll")}
       >
         {busy === "allowAll" ? <Spinner /> : <CheckCheck className="size-4" />}
-        Allow all in this chat
+        {hidden?.label ?? "Allow all in this chat"}
       </button>
     </div>
   );

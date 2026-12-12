@@ -758,3 +758,42 @@ it("gives a habit a free hand for good, once", async () => {
   expect(await grantHabitFreeHand("irgat-1", habit.id)).toBe(false);
   expect(await grantHabitFreeHand("irgat-1", "missing")).toBe(false);
 });
+
+it("does not answer again what the user answered through the relay", async () => {
+  vi.useFakeTimers();
+  const { trustHiddenRun, noteUserAnswered, clearHabitRun } = await import(
+    "../../features/irgats/model/irgatHabits"
+  );
+  const run = {
+    id: "irgat-run-answered",
+    cwd: "/code/app",
+    blocks: [
+      {
+        id: "p",
+        role: "approval",
+        text: "",
+        tool: { title: "git push", kind: "execute" },
+        approval: { requestId: 5 },
+      },
+    ],
+  } as unknown as Session;
+  const respond = vi.fn();
+  const askApproval = vi.fn();
+  const host = { sessions: () => [run], respond, askApproval } as never;
+  trustHiddenRun(run.id);
+  noteUserAnswered(run.id, 5);
+  let finish!: () => void;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, () =>
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "done", text: "" });
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(4_100);
+  finish();
+  await vi.advanceTimersByTimeAsync(10);
+  await done;
+  vi.useRealTimers();
+  expect(respond).not.toHaveBeenCalled();
+  expect(askApproval).not.toHaveBeenCalled();
+  clearHabitRun(run.id);
+});
