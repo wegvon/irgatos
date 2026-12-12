@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-12
+
 ### Added
 
 - **"Always allow" on a habit's approval, "Allow this run" on a task check's.** Approval prompts that a background habit or task wake-up sends to an Irgat chat, toast or Fleet now have a third button. It allows every open request of that run and lets the rest of the run go on without asking. For a habit it also turns on Free hand, so the next runs don't ask either. On the web page and phone the same button carries the same name and does the same, instead of switching the Irgat chat to full access.
