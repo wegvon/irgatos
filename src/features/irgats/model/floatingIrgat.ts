@@ -1,4 +1,4 @@
-import type { ApprovalDecision } from "../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../integrations/harness";
 import type { Attachment, Session } from "../../sessions/model/session";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
@@ -33,7 +33,7 @@ export type FloatingIrgatAction =
     }
   | { kind: "stop" }
   | { kind: "create" }
-  | { kind: "approval"; requestId: number; decision: ApprovalDecision }
+  | { kind: "approval"; requestId: number; decision: ApprovalAnswer }
   | { kind: "question"; requestId: number; reply: UserQuestionReply }
   | { kind: "questionInteraction"; requestId: number }
   | { kind: "reveal" }
@@ -109,7 +109,7 @@ export type FloatingIrgatHost = {
   approval(
     sessionId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ): void;
   question(
     sessionId: string,

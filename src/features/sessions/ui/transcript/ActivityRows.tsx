@@ -9,7 +9,7 @@ import {
   Wrench,
 } from "../../../../shared/ui/icons";
 import { memo, useState } from "react";
-import type { ApprovalDecision } from "../../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../../integrations/harness";
 import type { Block } from "../../model/session";
 import { AgentMarkdown } from "../AgentMarkdown";
 import {
@@ -78,7 +78,7 @@ export const ActivityRow = memo(function ActivityRow({
   block: Block;
   cwd?: string;
   live?: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onOpenFile?: (path: string) => void;
   onOpenDiff?: (path: string) => void;
 }) {
@@ -370,7 +370,7 @@ function ActivityToolRow({
   cwd?: string;
   live?: boolean;
   bare?: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onOpenFile?: (path: string) => void;
   onOpenDiff?: (path: string) => void;
 }) {

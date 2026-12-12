@@ -28,7 +28,7 @@ import { PromptOutline } from "./PromptOutline";
 import {
   canCompactHarnessContext,
   generateHarnessTitle,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type UserQuestionReply,
 } from "../../../integrations/harness";
 import {
@@ -288,7 +288,7 @@ export type SessionPaneProps = {
   onApproval: (
     sessionId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ) => void;
   onQuestionReply: (
     sessionId: string,
@@ -590,7 +590,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       } as CSSProperties)
     : undefined;
   const approve = useCallback(
-    (requestId: number, decision: ApprovalDecision) =>
+    (requestId: number, decision: ApprovalAnswer) =>
       onApproval(session.id, requestId, decision),
     [onApproval, session.id],
   );

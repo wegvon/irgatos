@@ -11,6 +11,16 @@ import { isSilentAutoReview } from "../../code-pipeline/model/silentAutoReview";
 import { groupSeatOf } from "./irgatGroupSeats";
 import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 import {
+  appCliAction,
+  appCliChain,
+  heredocAppCall,
+  HARMLESS_REDIRECT,
+  isReadOnlySshCommand,
+  singleQuotesBlanked,
+  SSH_COMMAND,
+  unquoted,
+} from "./shellSteps";
+import {
   IrgatFileConflict,
   irgatContext,
   readAgentFile,
@@ -923,47 +933,10 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "chat.card",
 ]);
 
-/** The app action a shell command calls, as in `irgatos app sessions.list`. */
-export function appCliAction(command: string): string | undefined {
-  return command.match(/(?:^|[\s"'/])app\s+([a-z]+\.[A-Za-z]+)\b/)?.[1];
-}
+export { appCliAction, appCliChain, heredocAppCall, isReadOnlySshCommand } from "./shellSteps";
 
 /** Anything that would let a second command ride along with the first. */
 const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
-
-/**
- * `<app call> --input - <<'EOF'` with the JSON after it and the delimiter
- * alone on the last line. A quoted delimiter makes the shell expand nothing
- * in between, so that text is data, however it reads: this returns the
- * call's own line, or undefined when the command is anything else.
- */
-export function heredocAppCall(command: string): string | undefined {
-  const match = command.match(
-    /^([^\n]*?)\s*<<-?\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\2[ \t]*\n([\s\S]*)$/,
-  );
-  if (!match) return undefined;
-  const [, head, , delimiter, rest] = match;
-  const lines = rest.replace(/\n+$/, "").split("\n");
-  // The shell ends the data at the first line that is the delimiter, so one
-  // inside it would turn what follows into commands.
-  if (lines.pop() !== delimiter) return undefined;
-  if (lines.some((line) => line.trim() === delimiter)) return undefined;
-  if (!/\s--input\s+-(?:\s|$)/.test(head) || !appCliAction(head)) return undefined;
-  // Nothing may ride along on the call's own line either.
-  if (/[;&|`<>]|\$\(/.test(singleQuotesBlanked(head))) return undefined;
-  return head;
-}
-
-/** The command with single-quoted text blanked: the shell expands none of it. */
-function singleQuotesBlanked(command: string): string {
-  return command.replace(/'[^']*'/g, "''");
-}
-
-/**
- * Quieting or merging error output changes nothing, and agents add it out
- * of habit; it is taken off before looking for anything chained.
- */
-const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
 
 /**
  * How a look-only run's step is answered: reading and searching go ahead,
@@ -1021,88 +994,6 @@ const COSTLY_COMMAND = new RegExp(
   "i",
 );
 
-const SAFE_PIPE_FILTER =
-  /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
-
-/**
- * The command with its quoted text blanked out. Quoted arguments are data —
- * the JSON an app CLI call carries, an echo's words — so nothing a command
- * only mentions may be read as something it runs.
- */
-function unquoted(command: string): string {
-  return command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""');
-}
-
-/** `ssh` where a command starts, never one named inside a quoted argument. */
-const SSH_COMMAND = /(?:^|[;&|])\s*(?:sudo\s+)?ssh\b/i;
-
-const READ_ONLY_REMOTE_SEGMENT = new RegExp(
-  [
-    String.raw`^(?:cd\s+[^\s;&|<>]+|echo\b.*|printf\b.*|true)$`,
-    String.raw`^(?:df|du|free|uptime|uname|hostname|date|nproc|lscpu|lsblk|findmnt|swapon|ps|who|w|last|stat|ls|cat|head|tail|wc|grep|egrep|fgrep|rg|awk|sort|uniq|cut|tr|jq|readlink|realpath|which|id|whoami)\b`,
-    String.raw`^sed\b(?!.*(?:(?:^|\s)-[a-zA-Z]*i|--in-place))`,
-    String.raw`^top\s+.*-b.*-n\s*1\b`,
-    String.raw`^(?:ss|ip\s+(?:addr|a|route|r|link))\b`,
-    String.raw`^docker\s+(?:ps|images|info|version|inspect|logs|stats\s+--no-stream|system\s+df|network\s+ls|volume\s+ls)\b`,
-    String.raw`^docker\s+compose\s+(?:ps|logs|ls|config|images|top|version)\b`,
-    String.raw`^systemctl\s+(?:status|is-active|is-enabled|is-failed|list-units|list-timers|show)\b`,
-    String.raw`^journalctl\b(?!.*(?:--vacuum|--rotate|--flush))`,
-    String.raw`^zpool\s+(?:status|list|iostat|get)\b`,
-    String.raw`^zfs\s+(?:list|get)\b`,
-    String.raw`^(?:qm|pct)\s+(?:list|status|config)\b`,
-    String.raw`^(?:pvesh\s+get|pveversion|pvecm\s+status|pvesm\s+status)\b`,
-    String.raw`^proxmox-backup-manager\s+(?:datastore|snapshot|verify-job|sync-job)\s+list\b`,
-    String.raw`^ufw\s+status\b`,
-  ].join("|"),
-  "i",
-);
-
-/**
- * True only when a shell command is a single `ssh ... <target> '<remote>'`
- * inspection whose remote segments are strictly read-only (no writes,
- * redirects, subshells, restarts or unknown commands).
- */
-export function isReadOnlySshCommand(command: string): boolean {
-  const cleaned = command.replace(HARMLESS_REDIRECT, "").trim();
-  if (!/^ssh\s+/i.test(cleaned)) return false;
-  // Pull the quoted remote command (single or double quotes) after the ssh target.
-  const match = cleaned.match(
-    /^ssh(?:\s+(?:-[A-Za-z0-9]+(?:\s+[^\s'"]+)?|\S+@\S+|[^\s'"]+))+\s+('([^']*)'|"([^"]*)")(.*)$/,
-  );
-  if (!match) return false;
-  const remote = (match[2] ?? match[3] ?? "").trim();
-  const trailing = (match[4] ?? "").trim();
-  if (!remote) return false;
-  // Any trailing shell operators outside the SSH call may only pipe to read-only filters.
-  if (trailing) {
-    if (!trailing.startsWith("|")) return false;
-    const pipes = trailing
-      .slice(1)
-      .split("|")
-      .map((part) => part.trim());
-    if (
-      pipes.some(
-        (part) =>
-          !part ||
-          /[;&`<>\n\r]|\$\(/.test(part) ||
-          !SAFE_PIPE_FILTER.test(part),
-      )
-    )
-      return false;
-  }
-  const remoteCleaned = remote.replace(HARMLESS_REDIRECT, "");
-  if (/[<>`]|\$\(/.test(remoteCleaned)) return false;
-  const segments = remoteCleaned
-    .split(/\s*(?:&&|\|\||;|\|)\s*/)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  if (!segments.length) return false;
-  return segments.every((segment) => {
-    const withoutSudo = segment.replace(/^sudo\s+(?:-[a-zA-Z]+\s+)*/, "");
-    return READ_ONLY_REMOTE_SEGMENT.test(withoutSudo);
-  });
-}
-
 /**
  * The one command a step runs. A permission block may hold the command in its
  * title and in its text both, so it is taken from the first that has it rather
@@ -1119,31 +1010,6 @@ function stepCommand(block: Block): string {
 }
 
 /**
- * The app action a command makes when it makes just one, and nothing else:
- * quietened error output and pipes into read-only filters are all that may
- * ride along. Its JSON is the call's data, so what it says there — `ssh`, a
- * file it names — is not what the shell runs.
- */
-function soleAppCliAction(command: string): string | undefined {
-  const line = heredocAppCall(command) ?? command;
-  const action = appCliAction(line);
-  if (!action || action === "mail.send") return undefined;
-  // Double quotes still expand $(...) and backticks.
-  if (/`|\$\(/.test(singleQuotesBlanked(line))) return undefined;
-  const [first, ...pipes] = unquoted(line)
-    .replace(HARMLESS_REDIRECT, "")
-    .split("|");
-  if (/[;&<>`\n\r]|\$\(/.test(first)) return undefined;
-  if (
-    pipes.some(
-      (part) => /[;&<>`\n\r]|\$\(/.test(part) || !SAFE_PIPE_FILTER.test(part.trim()),
-    )
-  )
-    return undefined;
-  return action;
-}
-
-/**
  * How an unattended run with full access answers a step its agent asks
  * about: costly ones go to the user, the rest go ahead. Read-only SSH
  * inspections (`df`, `free`, `docker compose ps`, `zpool status`…) run
@@ -1157,15 +1023,15 @@ export function habitStepDecision(
   // Files outside a project specialist's projects are the user's call.
   if (stepOutsideScope(block, scope)) return "ask";
   const command = stepCommand(block);
-  // One app CLI call carries its JSON as data: words in it (a post that
+  // App CLI calls carry their JSON as data: words in it (a post that
   // says "curl", "ssh" or "smtplib") are not what the shell runs.
-  const sole = soleAppCliAction(command);
-  if (sendsMessage(sole ? unquoted(heredocAppCall(command) ?? command) : command))
+  const appCalls = appCliChain(command);
+  if (sendsMessage(appCalls ? unquoted(heredocAppCall(command) ?? command) : command))
     return "ask";
   const kind = block.tool?.kind;
   if (kind === "execute" || kind === "shell" || !kind || kind === "other") {
-    // Its own ledger, kept with the app CLI and nothing chained to it.
-    if (sole) return "allow";
+    // Its own ledger, kept with the app CLI and nothing else chained to it.
+    if (appCalls) return "allow";
     if (COSTLY_COMMAND.test(command)) return "ask";
     if (SSH_COMMAND.test(unquoted(command)))
       return isReadOnlySshCommand(command) ? "allow" : "ask";
@@ -1332,6 +1198,42 @@ export function habitRunIrgat(sessionId: string): string | undefined {
 export function clearHabitRun(sessionId: string): void {
   runs.delete(sessionId);
   readOnlyRuns.delete(sessionId);
+  trustedRuns.delete(sessionId);
+}
+
+/** Hidden runs the user told to go on without asking, for the rest of the run. */
+const trustedRuns = new Set<string>();
+
+export function trustHiddenRun(runId: string): void {
+  trustedRuns.add(runId);
+}
+
+export function isHiddenRunTrusted(runId: string): boolean {
+  return trustedRuns.has(runId);
+}
+
+/** A task wake-up's run; anything else relayed is a habit's. */
+export function isTaskRunSource(sourceId: string): boolean {
+  return sourceId.startsWith("task:");
+}
+
+/** The third answer a relayed approval offers: trust the habit, or this run. */
+export function allowAllChoice(sourceId: string): { label: string; title: string } {
+  return isTaskRunSource(sourceId)
+    ? { label: "Allow this run", title: "Allow the rest of this check without asking again" }
+    : { label: "Always allow", title: "Allow this habit to run without asking again" };
+}
+
+/** Gives a habit a free hand for good; false when it is gone or already has one. */
+export function grantHabitFreeHand(irgatId: string, habitId: string): Promise<boolean> {
+  return updateHabits(irgatId, (habits) => {
+    const habit = habits.find((entry) => entry.id === habitId);
+    if (!habit || habit.freeHand) return { habits, result: false };
+    return {
+      habits: habits.map((entry) => (entry.id === habitId ? { ...entry, freeHand: true } : entry)),
+      result: true,
+    };
+  });
 }
 
 /**
@@ -1386,6 +1288,17 @@ export function takeRelayedApproval(
   if (!relay || relay.irgatId !== irgatId) return undefined;
   relays.delete(requestId);
   return relay;
+}
+
+/** Every relay still open for a run, removed: answered all at once. */
+export function takeRelaysForRun(irgatId: string, runId: string): ApprovalRelay[] {
+  const taken: ApprovalRelay[] = [];
+  for (const [id, relay] of relays)
+    if (relay.runId === runId && relay.irgatId === irgatId) {
+      relays.delete(id);
+      taken.push(relay);
+    }
+  return taken;
 }
 
 /** Whether a run's request has already been put to the user. */

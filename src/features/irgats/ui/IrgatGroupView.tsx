@@ -18,7 +18,7 @@ import {
   UserAdd,
   X,
 } from "../../../shared/ui/icons";
-import type { ApprovalDecision } from "../../../integrations/harness/core/types";
+import type { ApprovalAnswer } from "../../../integrations/harness/core/types";
 import type { OpenFileFn } from "../../search/model/search";
 import { resolveModel } from "../../sessions/model/models";
 import { HARNESS_LABEL, type Session } from "../../sessions/model/session";
@@ -76,7 +76,7 @@ type Props = {
   onApproval?: (
     seatId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ) => void;
   /** Answers a question (AskUserQuestion) the speaking seat asked. */
   onQuestionReply?: (

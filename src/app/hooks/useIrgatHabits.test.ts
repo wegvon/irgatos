@@ -700,3 +700,61 @@ it.each([
     expect(askApproval).toHaveBeenCalled();
   }
 });
+
+it("lets a run the user trusted mid-run go on without asking", async () => {
+  vi.useFakeTimers();
+  const { trustHiddenRun, clearHabitRun, isHiddenRunTrusted } = await import(
+    "../../features/irgats/model/irgatHabits"
+  );
+  const run = {
+    id: "irgat-run-trusted",
+    cwd: "/code/app",
+    blocks: [
+      {
+        id: "p",
+        role: "approval",
+        text: "",
+        tool: { title: "git push", kind: "execute" },
+        approval: { requestId: 4 },
+      },
+    ],
+  } as unknown as Session;
+  const respond = vi.fn();
+  const askApproval = vi.fn();
+  const host = { sessions: () => [run], respond, askApproval } as never;
+  trustHiddenRun(run.id);
+  let finish!: () => void;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, () =>
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "done", text: "" });
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(2_100);
+  finish();
+  await vi.advanceTimersByTimeAsync(10);
+  await done;
+  vi.useRealTimers();
+  expect(respond).toHaveBeenCalledWith(run.id, 4, "allow");
+  expect(askApproval).not.toHaveBeenCalled();
+  clearHabitRun(run.id);
+  expect(isHiddenRunTrusted(run.id)).toBe(false);
+});
+
+it("gives a habit a free hand for good, once", async () => {
+  const { grantHabitFreeHand, newHabit } = await import(
+    "../../features/irgats/model/irgatHabits"
+  );
+  const habit = newHabit(
+    {
+      name: "Sabah kontrol",
+      instructions: "x",
+      schedule: { scheduleKind: "daily", minute: 0, time: "06:00", dayOfWeek: 1 },
+    },
+    0,
+  );
+  stored = [habit];
+  expect(await grantHabitFreeHand("irgat-1", habit.id)).toBe(true);
+  expect(stored[0].freeHand).toBe(true);
+  expect(await grantHabitFreeHand("irgat-1", habit.id)).toBe(false);
+  expect(await grantHabitFreeHand("irgat-1", "missing")).toBe(false);
+});

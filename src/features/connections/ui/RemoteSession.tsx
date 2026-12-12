@@ -1323,7 +1323,8 @@ function ConnectedRemoteSession({
       sessionId: hostSession.id,
       runId: snapshot.runId,
       requestId,
-      decision,
+      // A host has no hidden-run trust to give: allowing all allows this one.
+      decision: decision === "deny" ? "deny" : "allow",
     });
   };
   const answer = (

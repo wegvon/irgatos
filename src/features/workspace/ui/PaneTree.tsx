@@ -17,7 +17,7 @@ import {
   type TitleTabDropPosition,
 } from "../model/paneDrop";
 import type {
-  ApprovalDecision,
+  ApprovalAnswer,
   UserQuestionReply,
 } from "../../../integrations/harness";
 import type { EditorNavigationTarget } from "../../search/model/search";
@@ -138,7 +138,7 @@ type Shared = {
   onApproval: (
     sessionId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ) => void;
   onQuestionReply: (
     sessionId: string,

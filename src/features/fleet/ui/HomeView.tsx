@@ -57,7 +57,7 @@ type Props = {
   now: number;
   onOpenSession: (sessionId: string) => void;
   /** Answer a request from Home; without these the card only opens the chat. */
-  onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny") => void;
+  onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny" | "allowAll") => void;
   onQuestionReply?: (sessionId: string, requestId: number, reply: UserQuestionReply) => void;
   onQuestionInteraction?: (sessionId: string, requestId: number) => void;
   /** Opens Mail on a draft an Irgat wrote, so the user can read it in place. */

@@ -3,6 +3,7 @@ import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { ApprovalExplainer } from "../../sessions/ui/ApprovalExplainer";
 import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import type { FleetRequest } from "../model/fleet";
+import { allowAllChoice } from "../../irgats/model/irgatHabits";
 
 /**
  * An approval or question an agent waits on, answerable where it is listed.
@@ -16,7 +17,7 @@ export function RequestCard({
   onQuestionInteraction,
 }: {
   request: FleetRequest;
-  onApproval: (requestId: number, decision: "allow" | "deny") => void;
+  onApproval: (requestId: number, decision: "allow" | "deny" | "allowAll") => void;
   onQuestionReply: (requestId: number, reply: UserQuestionReply) => void;
   onQuestionInteraction?: (requestId: number) => void;
 }) {
@@ -68,6 +69,16 @@ export function RequestCard({
         >
           Allow
         </button>
+        {request.irgatHabit ? (
+          <button
+            type="button"
+            title={allowAllChoice(request.irgatHabit.id).title}
+            className="flex-1 rounded-md bg-content/10 px-3 py-1 text-[12px] font-medium text-content hover:bg-content/20 sm:flex-none"
+            onClick={() => onApproval(request.requestId, "allowAll")}
+          >
+            {allowAllChoice(request.irgatHabit.id).label}
+          </button>
+        ) : null}
         <button
           type="button"
           className="flex-1 rounded-md bg-content/10 px-3 py-1 text-[12px] font-medium text-content/70 hover:bg-content/20 sm:flex-none"

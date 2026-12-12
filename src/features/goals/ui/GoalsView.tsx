@@ -114,7 +114,7 @@ type Props = {
   onApproval: (
     sessionId: string,
     requestId: number,
-    decision: "allow" | "deny",
+    decision: "allow" | "deny" | "allowAll",
   ) => void;
   onQuestionReply: (
     sessionId: string,

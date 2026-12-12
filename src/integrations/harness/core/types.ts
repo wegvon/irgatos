@@ -161,6 +161,13 @@ export type HarnessEvent =
 
 export type ApprovalDecision = "allow" | "deny";
 
+/**
+ * What the user can answer an approval with. "allowAll" never reaches a
+ * provider: the app turns it into "allow" plus its own trust (a hidden
+ * run's, or the chat's access).
+ */
+export type ApprovalAnswer = ApprovalDecision | "allowAll";
+
 /** The turn is connecting or has just ended; retain the follow-up for later. */
 export class TurnNotReadyError extends Error {}
 

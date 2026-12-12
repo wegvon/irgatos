@@ -330,6 +330,30 @@ describe("habit card and page", () => {
     act(() => run.click());
     expect(container.textContent).toContain("exited with code 1");
   });
+
+  it("shows at a glance whether the habit has a free hand", () => {
+    const page = (overrides: Partial<Habit>) =>
+      act(() =>
+        root.render(
+          createElement(HabitPage, {
+            habit: habit(overrides),
+            color: "#f80",
+            cwd: "/code",
+            onBack: vi.fn(),
+            onRunNow: vi.fn(),
+            onToggle: vi.fn(),
+            onRemove: vi.fn(),
+          }),
+        ),
+      );
+    page({ freeHand: true });
+    expect(container.querySelector("[data-habit-free-hand]")?.textContent).toBe(
+      "Free hand · never pauses",
+    );
+    page({});
+    expect(container.querySelector("[data-habit-free-hand]")).toBeNull();
+    expect(container.textContent).toContain("Pauses on risky steps");
+  });
 });
 
 describe("habitApprovalEntries", () => {

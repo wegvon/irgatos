@@ -8,7 +8,8 @@ import {
 } from "../../../artifacts/ui/OpenInArtifactsButton";
 import { FileTypeIcon } from "../../../files/ui/FileTypeIcon";
 import { ToolDiffPreview } from "../ToolDiffPreview";
-import type { ApprovalDecision } from "../../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../../integrations/harness";
+import { allowAllChoice } from "../../../irgats/model/irgatHabits";
 import {
   isEditTool,
   isReadTool,
@@ -41,7 +42,7 @@ export function IrgatCallRow({
 }: {
   block: Block;
   call: IrgatToolCall;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
 }) {
   const state = toolCallState(block);
   const output =
@@ -191,7 +192,7 @@ export function ToolCall({
 }: {
   block: Block;
   cwd?: string;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onOpenFile?: (path: string) => void;
   onOpenDiff?: (path: string) => void;
   embedded?: boolean;
@@ -459,9 +460,10 @@ export function ApprovalControls({
   cwd?: string;
   /** Plain-words effect and undo line above the buttons. */
   explain?: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
 }) {
   const approval = block.approval;
+  const allowAll = block.irgatHabit ? allowAllChoice(block.irgatHabit.id) : undefined;
   if (!approval || approval.decided || !onApproval) return null;
   const brief =
     explain && !block.irgatProjectAccess && !block.irgatProposal
@@ -486,6 +488,16 @@ export function ApprovalControls({
       >
         {block.irgatProposal ? "Kur" : block.irgatProjectAccess ? "İzin ver" : "Allow"}
       </button>
+      {allowAll ? (
+        <button
+          type="button"
+          title={allowAll.title}
+          className="rounded-md bg-content/10 px-2.5 py-0.5 text-[11px] text-content hover:bg-content/20"
+          onClick={() => onApproval(approval.requestId, "allowAll")}
+        >
+          {allowAll.label}
+        </button>
+      ) : null}
       <button
         type="button"
         className="rounded-md bg-content/10 px-2.5 py-0.5 text-[11px] text-content/70 hover:bg-content/20"

@@ -169,6 +169,20 @@ export function HabitPage({
                 : "Paused"}
           </Row>
           {guardSummary ? <Row label="Guards">{guardSummary}</Row> : null}
+          {habit.readOnly ? null : (
+            <Row label="Approvals">
+              {habit.freeHand ? (
+                <span
+                  className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300"
+                  data-habit-free-hand
+                >
+                  Free hand · never pauses
+                </span>
+              ) : (
+                "Pauses on risky steps"
+              )}
+            </Row>
+          )}
           {awaiting ? (
             <Row label="Next">
               <span className="flex min-w-0 items-center gap-2">
@@ -274,7 +288,7 @@ export function habitGuardSummary(habit: Habit): string {
   const condition = habit.ifCondition;
   return [
     habit.requestApproval ? "Asks first" : "",
-    habit.readOnly ? "Only looks" : habit.freeHand ? "Free hand" : "",
+    habit.readOnly ? "Only looks" : "",
     condition
       ? `If ${condition.kind === "shell" ? condition.command : condition.expression}`
       : "",

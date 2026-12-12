@@ -16,7 +16,7 @@ import {
   X,
   type IconComponent,
 } from "../../../shared/ui/icons";
-import type { ApprovalDecision } from "../../../integrations/harness/core/types";
+import type { ApprovalAnswer } from "../../../integrations/harness/core/types";
 import {
   agentRunFromSession,
   formatClock,
@@ -53,7 +53,7 @@ type Props = {
     "id" | "blocks" | "busy" | "cwd" | "harness" | "model"
   >;
   onStop: () => void;
-  onApproval: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval: (requestId: number, decision: ApprovalAnswer) => void;
   /** Picks a paused or failed run back up. */
   onContinue: () => void;
   onOpenRun: (turnId: string) => void;

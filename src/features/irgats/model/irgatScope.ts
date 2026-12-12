@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Block } from "../../sessions/model/session";
 import { irgatSessionIds, type Irgat } from "./irgat";
+import {
+  appCliChain,
+  heredocAppCall,
+  isReadOnlySshCommand,
+  sshLocalText,
+  unquoted,
+} from "./shellSteps";
 
 /**
  * What an Irgat's sessions may reach. Rust enforces it on every app action
@@ -242,6 +249,17 @@ function shellCommand(block: Block): string | undefined {
   return (preview?.kind === "shell" && preview.title) || block.tool?.title || block.text;
 }
 
+/**
+ * What of a shell command names this Mac's files: the app CLI's JSON and a
+ * read-only SSH check's remote side are data, not local paths.
+ */
+function localText(command: string): string {
+  const bare = command.replace(/^Bash:\s*/i, "").trim();
+  if (isReadOnlySshCommand(bare)) return sshLocalText(bare);
+  if (appCliChain(bare)) return unquoted(heredocAppCall(bare) ?? bare);
+  return command;
+}
+
 /** Whether a step leaves the projects a non-chief Irgat was given. */
 export function stepOutsideScope(block: Block, scope: IrgatPathScope | undefined): boolean {
   if (!scope || scope.isChief) return false;
@@ -249,7 +267,7 @@ export function stepOutsideScope(block: Block, scope: IrgatPathScope | undefined
   if (outsideAssignedProjects(stepPaths(block), projects, scope.ownWorkspace)) return true;
   const command = shellCommand(block);
   if (!command || !projects.length) return false;
-  const named = commandPaths(command).filter(
+  const named = commandPaths(localText(command)).filter(
     (path) => path.startsWith("~") || !withinProjects(path, PROGRAM_ROOTS),
   );
   return outsideAssignedProjects(named, projects, scope.ownWorkspace);

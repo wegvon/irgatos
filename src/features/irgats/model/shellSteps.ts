@@ -1,0 +1,269 @@
+/**
+ * How the app reads a shell step an unattended Irgat run asks about: which
+ * calls are its own app CLI, and which SSH checks only look. Shared by the
+ * habit decisions and the project scope check.
+ */
+
+/** The app action a shell command calls, as in `irgatos app sessions.list`. */
+export function appCliAction(command: string): string | undefined {
+  return command.match(/(?:^|[\s"'/])app\s+([a-z]+\.[A-Za-z]+)\b/)?.[1];
+}
+
+/**
+ * `<app call> --input - <<'EOF'` with the JSON after it and the delimiter
+ * alone on the last line. A quoted delimiter makes the shell expand nothing
+ * in between, so that text is data, however it reads: this returns the
+ * call's own line, or undefined when the command is anything else.
+ */
+export function heredocAppCall(command: string): string | undefined {
+  const match = command.match(
+    /^([^\n]*?)\s*<<-?\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\2[ \t]*\n([\s\S]*)$/,
+  );
+  if (!match) return undefined;
+  const [, head, , delimiter, rest] = match;
+  const lines = rest.replace(/\n+$/, "").split("\n");
+  // The shell ends the data at the first line that is the delimiter, so one
+  // inside it would turn what follows into commands.
+  if (lines.pop() !== delimiter) return undefined;
+  if (lines.some((line) => line.trim() === delimiter)) return undefined;
+  if (!/\s--input\s+-(?:\s|$)/.test(head) || !appCliAction(head)) return undefined;
+  // Nothing may ride along on the call's own line either.
+  if (/[;&|`<>]|\$\(/.test(singleQuotesBlanked(head))) return undefined;
+  return head;
+}
+
+/** The command with single-quoted text blanked: the shell expands none of it. */
+export function singleQuotesBlanked(command: string): string {
+  return command.replace(/'[^']*'/g, "''");
+}
+
+/**
+ * Quieting or merging error output changes nothing, and agents add it out
+ * of habit; it is taken off before looking for anything chained.
+ */
+export const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
+
+/** Read-only filters a call's output may be piped into. */
+export const SAFE_PIPE_FILTER =
+  /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
+
+/**
+ * The command with its quoted text blanked out. Quoted arguments are data —
+ * the JSON an app CLI call carries, an echo's words — so nothing a command
+ * only mentions may be read as something it runs.
+ */
+export function unquoted(command: string): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""');
+}
+
+/** `ssh` where a command starts, never one named inside a quoted argument. */
+export const SSH_COMMAND = /(?:^|[;&|])\s*(?:sudo\s+)?ssh\b/i;
+
+const READ_ONLY_REMOTE_SEGMENT = new RegExp(
+  [
+    String.raw`^(?:cd\s+[^\s;&|<>]+|echo\b.*|printf\b.*|true)$`,
+    String.raw`^(?:df|du|free|uptime|uname|hostname|date|nproc|lscpu|lsblk|findmnt|swapon|ps|who|w|last|stat|ls|cat|head|tail|wc|grep|egrep|fgrep|rg|awk|sort|uniq|cut|tr|jq|readlink|realpath|which|id|whoami)\b`,
+    String.raw`^sed\b(?!.*(?:(?:^|\s)-[a-zA-Z]*i|--in-place))`,
+    String.raw`^top\s+.*-b.*-n\s*1\b`,
+    String.raw`^(?:ss|ip\s+(?:addr|a|route|r|link))\b`,
+    String.raw`^docker\s+(?:ps|images|info|version|inspect|logs|stats\s+--no-stream|system\s+df|network\s+ls|volume\s+ls)\b`,
+    String.raw`^docker\s+compose\s+(?:ps|logs|ls|config|images|top|version)\b`,
+    String.raw`^systemctl\s+(?:status|is-active|is-enabled|is-failed|list-units|list-timers|show)\b`,
+    String.raw`^journalctl\b(?!.*(?:--vacuum|--rotate|--flush))`,
+    String.raw`^zpool\s+(?:status|list|iostat|get)\b`,
+    String.raw`^zfs\s+(?:list|get)\b`,
+    String.raw`^(?:qm|pct)\s+(?:list|status|config)\b`,
+    String.raw`^(?:pvesh\s+get|pveversion|pvecm\s+status|pvesm\s+status)\b`,
+    String.raw`^proxmox-backup-manager\s+(?:datastore|snapshot|verify-job|sync-job)\s+list\b`,
+    String.raw`^ufw\s+status\b`,
+  ].join("|"),
+  "i",
+);
+
+/** SSH options that run a local command or replace the remote one. */
+const UNSAFE_SSH_OPTION =
+  /(?:^|\s)-o\s*["']?(?:ProxyCommand|LocalCommand|PermitLocalCommand|KnownHostsCommand|RemoteCommand)\b/i;
+
+/** A word a read-only `for` loop may walk over: plain text, no expansion. */
+const FOR_HEAD = /^for\s+[A-Za-z_][A-Za-z0-9_]*\s+in(?:\s+[\w./:@%+=,-]+)+$/;
+
+/**
+ * Remote segments, read-only one by one, with `for v in a b; do …; done`
+ * loops around some of them; the loop itself changes nothing.
+ */
+function readOnlyRemoteSegments(segments: readonly string[]): boolean {
+  let depth = 0;
+  let expectDo = false;
+  for (const raw of segments) {
+    let segment = raw;
+    if (expectDo) {
+      if (!/^do(?:\s|$)/.test(segment)) return false;
+      expectDo = false;
+      segment = segment.slice(2).trim();
+      if (!segment) continue;
+    }
+    if (FOR_HEAD.test(segment)) {
+      depth++;
+      expectDo = true;
+      continue;
+    }
+    if (segment === "done") {
+      if (!depth--) return false;
+      continue;
+    }
+    const withoutSudo = segment.replace(/^sudo\s+(?:-[a-zA-Z]+\s+)*/, "");
+    if (!READ_ONLY_REMOTE_SEGMENT.test(withoutSudo)) return false;
+  }
+  return depth === 0 && !expectDo;
+}
+
+const SSH_FLAG = /^-[46qnTN]+$/;
+const SSH_FLAG_WITH_VALUE = /^-[oJipl]$/;
+
+/** An option array holding nothing but plain SSH options and their values. */
+function safeSshOptions(options: string): boolean {
+  if (/[;&|<>`$()'"\\{}*?]/.test(options)) return false;
+  const words = options.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    if (SSH_FLAG.test(words[i])) continue;
+    const value = words[i + 1];
+    if (!SSH_FLAG_WITH_VALUE.test(words[i]) || !value || value.startsWith("-")) return false;
+    i++;
+  }
+  return !UNSAFE_SSH_OPTION.test(` ${options}`);
+}
+
+/**
+ * `J=(-o … -J bastion -i ~/.ssh/key); ssh "${J[@]}" host '…'`, bare or in
+ * `bash -c '…'`, as the plain `ssh -o … host '…'` it runs; undefined when the
+ * command is anything else.
+ */
+function sshArrayUnwrapped(command: string): string | undefined {
+  let text = command.trim();
+  const wrapped = text.match(/^(?:ba|z)?sh\s+-l?c\s+'([^']*)'$/);
+  if (wrapped) text = wrapped[1].trim();
+  const match = text.match(/^([A-Za-z_][A-Za-z0-9_]*)=\(([^()]*)\)\s*;\s*([\s\S]+)$/);
+  if (!match) return undefined;
+  const [, name, options, rest] = match;
+  if (!safeSshOptions(options)) return undefined;
+  const use = new RegExp(String.raw`^ssh\s+"?\$\{${name}\[@\]\}"?(?=\s)`);
+  if (!use.test(rest)) return undefined;
+  return rest.replace(use, `ssh ${options.trim().replace(/\s+/g, " ")}`);
+}
+
+/**
+ * True only when a shell command is a single `ssh ... <target> '<remote>'`
+ * inspection whose remote segments are strictly read-only (no writes,
+ * redirects, subshells, restarts or unknown commands). Its options may come
+ * from a plain option array, and its remote side may loop with `for`.
+ */
+export function isReadOnlySshCommand(command: string): boolean {
+  const cleaned = (sshArrayUnwrapped(command) ?? command).replace(HARMLESS_REDIRECT, "").trim();
+  if (!/^ssh\s+/i.test(cleaned)) return false;
+  // Pull the quoted remote command (single or double quotes) after the ssh target.
+  const match = cleaned.match(
+    /^ssh(?:\s+(?:-[A-Za-z0-9]+(?:\s+[^\s'"]+)?|\S+@\S+|[^\s'"]+))+\s+('([^']*)'|"([^"]*)")(.*)$/,
+  );
+  if (!match) return false;
+  const options = cleaned.slice(0, cleaned.length - match[1].length - match[4].length);
+  if (UNSAFE_SSH_OPTION.test(options)) return false;
+  const remote = (match[2] ?? match[3] ?? "").trim();
+  const trailing = (match[4] ?? "").trim();
+  if (!remote) return false;
+  // Any trailing shell operators outside the SSH call may only pipe to read-only filters.
+  if (trailing) {
+    if (!trailing.startsWith("|")) return false;
+    const pipes = trailing
+      .slice(1)
+      .split("|")
+      .map((part) => part.trim());
+    if (
+      pipes.some(
+        (part) =>
+          !part ||
+          /[;&`<>\n\r]|\$\(/.test(part) ||
+          !SAFE_PIPE_FILTER.test(part),
+      )
+    )
+      return false;
+  }
+  const remoteCleaned = remote.replace(HARMLESS_REDIRECT, "");
+  if (/[<>`]|\$\(/.test(remoteCleaned)) return false;
+  const segments = remoteCleaned
+    .split(/\s*(?:&&|\|\||;|\||\n)\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (!segments.length) return false;
+  return readOnlyRemoteSegments(segments);
+}
+
+/**
+ * The part of a read-only SSH check that is about this Mac: the remote
+ * command is the server's, and `-i ~/.ssh/<key>` is only the key it uses.
+ */
+export function sshLocalText(command: string): string {
+  return unquoted(command).replace(/(^|[\s(])-i\s+~\/\.ssh\/[^\s;&|<>()]+/g, "$1");
+}
+
+/** Quoted text masked character for character, so positions still match. */
+function quotesMasked(command: string): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (quoted) =>
+    `${quoted[0]}${"_".repeat(quoted.length - 2)}${quoted[0]}`,
+  );
+}
+
+/** The app CLI itself: `irgat`/`irgatos`, by name or path, quoted or not. */
+const APP_CLI_PROGRAM = /^(["']?)(?:[^\s"']*\/)?irgat(?:os)?\1$/;
+
+/**
+ * The app actions a command makes when it makes nothing else: one call, or
+ * several joined by `;` or `&&`, each by the app CLI's path or a variable
+ * bound to it (`A=/Applications/Irgatos.app/Contents/MacOS/irgat; $A app …`).
+ * Quietened error output and pipes into read-only filters may ride along.
+ * Its JSON is the call's data, so what it says there — `ssh`, a file it
+ * names — is not what the shell runs. Never a message that goes out.
+ */
+export function appCliChain(command: string): string[] | undefined {
+  const heredoc = heredocAppCall(command);
+  const line = (heredoc ?? command).replace(HARMLESS_REDIRECT, "");
+  // Double quotes still expand $(...) and backticks.
+  if (/`|\$\(/.test(singleQuotesBlanked(line))) return undefined;
+  const masked = quotesMasked(line);
+  if (/[<>\n\r]|\|\||(?<!&)&(?!&)/.test(masked)) return undefined;
+  const bound = new Set<string>();
+  const actions: string[] = [];
+  let start = 0;
+  const parts: [string, string][] = [];
+  for (const sep of masked.matchAll(/;|&&/g)) {
+    parts.push([line.slice(start, sep.index), masked.slice(start, sep.index)]);
+    start = sep.index + sep[0].length;
+  }
+  parts.push([line.slice(start), masked.slice(start)]);
+  for (const [raw, rawMasked] of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    const assignment = part.match(/^([A-Za-z_][A-Za-z0-9_]*)=(\S+)$/);
+    if (assignment && APP_CLI_PROGRAM.test(assignment[2])) {
+      bound.add(assignment[1]);
+      continue;
+    }
+    // The call, then what it pipes into, split where the shell splits.
+    const pieces: string[] = [];
+    let from = 0;
+    for (const pipe of rawMasked.matchAll(/\|/g)) {
+      pieces.push(raw.slice(from, pipe.index));
+      from = pipe.index + 1;
+    }
+    pieces.push(raw.slice(from));
+    const [call, ...pipes] = pieces.map((piece) => piece.trim());
+    if (pipes.some((pipe) => !SAFE_PIPE_FILTER.test(pipe))) return undefined;
+    const parsed = call.match(/^(\S+)\s+app\s+([a-z]+\.[A-Za-z]+)(?=\s|$)/);
+    if (!parsed) return undefined;
+    const variable = parsed[1].match(/^("?)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\1$/);
+    if (!(variable ? bound.has(variable[2]) : APP_CLI_PROGRAM.test(parsed[1]))) return undefined;
+    if (parsed[2] === "mail.send") return undefined;
+    actions.push(parsed[2]);
+  }
+  if (!actions.length || (heredoc && parts.length > 1)) return undefined;
+  return actions;
+}

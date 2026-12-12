@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import type { ApprovalDecision } from "../../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../../integrations/harness";
 import { Shimmer } from "../../../../shared/ui/Shimmer";
 import type { Block } from "../../model/session";
 import { AgentMarkdown } from "../AgentMarkdown";
@@ -51,7 +51,7 @@ export type ActivityPhasesProps = {
   done?: boolean;
   /** False inside a nested panel, which supplies its own gutter. */
   padded?: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onOpenFile?: (path: string) => void;
   onOpenDiff?: (path: string) => void;
 };
@@ -121,7 +121,7 @@ function ActivityPhaseGroup({
   phase: ActivityPhase;
   cwd?: string;
   active: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onOpenFile?: (path: string) => void;
   onOpenDiff?: (path: string) => void;
 }) {

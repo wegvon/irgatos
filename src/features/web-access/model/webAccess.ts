@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { ApprovalDecision } from "../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../integrations/harness";
 import { homeDir } from "../../../platform/tauri/fs";
 import { projectName } from "../../../shared/lib/paths";
 import {
@@ -271,7 +271,7 @@ export type WebAccessDeps = {
   approve: (
     sessionId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ) => void;
   /** Answers a vault approval card as the card on the Mac would. */
   answerSecretApproval: (
@@ -1263,6 +1263,15 @@ export async function handleWebAccess(
       if (decision !== "allowAll") {
         deps.approve(session.id, id, decision);
         return { decided: decision };
+      }
+      // A habit's or task's hidden run asks through its Irgat's chat: trust
+      // that run (and the habit), not the chat, which already has full access.
+      const relayed = session.blocks.find(
+        (block) => block.irgatHabit && block.approval?.requestId === id,
+      );
+      if (relayed) {
+        deps.approve(session.id, id, "allowAll");
+        return { decided: "allow" };
       }
       // A host changes a chat's access only between turns, and a request
       // waits inside one: allowing all cannot be honored there.

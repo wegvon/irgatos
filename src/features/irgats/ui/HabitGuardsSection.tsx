@@ -186,7 +186,7 @@ export function HabitGuardsSection({
         <GuardSwitch
           id={`habit-free-hand-${habit.id}`}
           label="Free hand"
-          description="Push, open pull requests, install packages, deploy and send without asking. Off: those wait for your yes in Fleet."
+          description="Run every step without pausing for approval — including local tools, SSH checks, scripts and changes. Off: pauses in Fleet on steps outside the Irgat's projects or risky actions."
           on={draft.freeHand}
           onChange={(freeHand) => edit({ freeHand })}
         />

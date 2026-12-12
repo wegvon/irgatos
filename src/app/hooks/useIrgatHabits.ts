@@ -51,6 +51,7 @@ import {
   HABIT_RUN_TIMEOUT_MS,
   habitReport,
   holdHabitForQuota,
+  isHiddenRunTrusted,
   isRelayed,
   habitRunPrompt,
   loadHabits,
@@ -200,7 +201,10 @@ export async function watchRun(
           requestId,
           readOnlyStepDecision(block, habitAppActions(habit), scope),
         );
-      } else if (!habit.freeHand && habitStepDecision(block, scope) === "allow") {
+      } else if (
+        isHiddenRunTrusted(runId) ||
+        (!habit.freeHand && habitStepDecision(block, scope) === "allow")
+      ) {
         if (answered.has(requestId)) continue;
         answered.add(requestId);
         host.respond(runId, requestId, "allow");

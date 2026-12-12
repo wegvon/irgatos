@@ -824,6 +824,22 @@ describe("handleWebAccess", () => {
     expect(result).toEqual({ decided: "allow", allowed: 2 });
   });
 
+  it("trusts a habit's hidden run, not the Irgat chat it asks through", async () => {
+    const relayed: Block = {
+      ...approval,
+      irgatHabit: { id: "habit-1", name: "Sabah", at: 0 },
+    };
+    const d = deps([chat("a", { blocks: [sent, relayed] })]);
+    const result = await handleWebAccess(d, "approval", {
+      sessionId: "a",
+      requestId: 7,
+      decision: "allowAll",
+    });
+    expect(d.setRuntimeMode).not.toHaveBeenCalled();
+    expect(d.approve).toHaveBeenCalledWith("a", 7, "allowAll");
+    expect(result).toEqual({ decided: "allow" });
+  });
+
   it("answers a vault approval like the card on the Mac", async () => {
     const secretApproval = {
       requestId: "r1",

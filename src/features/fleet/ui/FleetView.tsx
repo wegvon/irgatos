@@ -118,7 +118,7 @@ type Props = {
   onApproval: (
     sessionId: string,
     requestId: number,
-    decision: "allow" | "deny",
+    decision: "allow" | "deny" | "allowAll",
   ) => void;
   onQuestionReply: (
     sessionId: string,
@@ -880,7 +880,7 @@ function FleetRow({
   actions?: FleetRowActions;
   onMenu: (x: number, y: number) => void;
   onOpen: () => void;
-  onApproval: (requestId: number, decision: "allow" | "deny") => void;
+  onApproval: (requestId: number, decision: "allow" | "deny" | "allowAll") => void;
   onQuestionReply: (requestId: number, reply: UserQuestionReply) => void;
   onQuestionInteraction?: (requestId: number) => void;
 }) {

@@ -17,7 +17,7 @@ import {
 } from "../../features/voice/model/waitingDesk";
 import {
   keepHarnessQuestionOpen,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type UserQuestionReply,
 } from "../../integrations/harness";
 import { answerApproval } from "../controllers/sessionController";
@@ -42,7 +42,7 @@ export function useSessionRequestAnswers({
   submitSessionRef,
 }: SessionRequestAnswersOptions) {
   const onApproval = useCallback(
-    (sessionId: string, requestId: number, decision: ApprovalDecision) =>
+    (sessionId: string, requestId: number, decision: ApprovalAnswer) =>
       answerApproval(
         {
           remoteRunningRef,

@@ -5,7 +5,8 @@ import { allowsProjectNotification } from "../../notifications/model/notificatio
 import { knownNotificationProject } from "../../notifications/model/notificationProjects";
 import { useProjectNotificationPreferences } from "../../notifications/hooks/useProjectNotificationPreferences";
 import { useDecisionDeferrals } from "../../notifications/hooks/useDecisionDeferrals";
-import type { ApprovalDecision } from "../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../integrations/harness";
+import { allowAllChoice } from "../../irgats/model/irgatHabits";
 import type { PendingApprovalNotice } from "../../notifications/model/approvalToast";
 import {
   decisionKey,
@@ -41,7 +42,7 @@ type Props = {
   onApproval: (
     sessionId: string,
     requestId: number,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
   ) => void;
   /** Fleet lists every pending request, including deferred ones. */
   onOpenFleet?: () => void;
@@ -203,6 +204,8 @@ function ApprovalToastCard({
     notice.kind === "approval" && notice.block
       ? sessionApprovalBrief(session, notice.block)
       : undefined;
+  const habit = notice.kind === "approval" ? notice.block?.irgatHabit : undefined;
+  const allowAll = habit ? allowAllChoice(habit.id) : undefined;
   const [deferOpen, setDeferOpen] = useState(false);
 
   const openSession = () => onFocusSession(session.id);
@@ -271,6 +274,16 @@ function ApprovalToastCard({
             >
               Allow
             </button>
+            {allowAll ? (
+              <button
+                type="button"
+                title={allowAll.title}
+                className="flex-1 rounded-md bg-content/10 px-2.5 py-1 text-[11px] font-medium text-content hover:bg-content/20"
+                onClick={() => onApproval(session.id, requestId, "allowAll")}
+              >
+                {allowAll.label}
+              </button>
+            ) : null}
             <button
               type="button"
               className="flex-1 rounded-md bg-content/10 px-2.5 py-1 text-[11px] font-medium text-content/70 hover:bg-content/20"

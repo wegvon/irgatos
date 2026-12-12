@@ -5,6 +5,7 @@ import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { isThinkingBlock } from "../../sessions/model/transcriptActivity";
 import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import type { FleetRequest } from "../model/fleet";
+import { allowAllChoice } from "../../irgats/model/irgatHabits";
 import { spanText } from "../model/shift";
 
 /**
@@ -70,7 +71,11 @@ export function WaitingCard({
   items: readonly WaitingItem[];
   now: number;
   onOpenSession: (sessionId: string) => void;
-  onApproval?: (sessionId: string, requestId: number, decision: "allow" | "deny") => void;
+  onApproval?: (
+    sessionId: string,
+    requestId: number,
+    decision: "allow" | "deny" | "allowAll",
+  ) => void;
   onQuestionReply?: (sessionId: string, requestId: number, reply: UserQuestionReply) => void;
   onQuestionInteraction?: (sessionId: string, requestId: number) => void;
 }) {
@@ -79,7 +84,7 @@ export function WaitingCard({
   const item = items[index];
   const root = useRef<HTMLElement>(null);
 
-  const answer = (decision: "allow" | "deny") => {
+  const answer = (decision: "allow" | "deny" | "allowAll") => {
     if (!item || item.request.kind !== "approval" || !onApproval) return;
     // Stay on the same spot: the next request slides into it.
     setFocusKey(items[index + 1]?.key ?? items[index - 1]?.key);
@@ -199,6 +204,16 @@ export function WaitingCard({
                   >
                     Allow <kbd className="rounded bg-background-base/20 px-1 text-[10px]">A</kbd>
                   </button>
+                  {request.kind === "approval" && request.irgatHabit ? (
+                    <button
+                      type="button"
+                      title={allowAllChoice(request.irgatHabit.id).title}
+                      onClick={() => answer("allowAll")}
+                      className="flex flex-1 items-center justify-center rounded-md border border-content/15 px-3 py-1.5 text-[12.5px] text-content hover:bg-content/8"
+                    >
+                      {allowAllChoice(request.irgatHabit.id).label}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => answer("deny")}

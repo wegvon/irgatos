@@ -1,7 +1,7 @@
 import { respondSessionApproval } from "../../../features/local-engine/model/localEngineRouting";
 import type { RefObject } from "react";
 import type { SubmissionAcceptance } from "../../model/submissionAcceptance";
-import type { ApprovalDecision } from "../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../integrations/harness";
 import { projectName } from "../../../shared/lib/paths";
 import type {
   Attachment,
@@ -10,10 +10,18 @@ import type {
 } from "../../../features/sessions/model/session";
 import {
   findIrgat,
+  irgatForSession,
   isIrgatSession,
 } from "../../../features/irgats/model/irgat";
 import { editIrgatFile } from "../../../features/irgats/model/irgatFiles";
-import { takeRelayedApproval } from "../../../features/irgats/model/irgatHabits";
+import {
+  grantHabitFreeHand,
+  hiddenRunIrgat,
+  isTaskRunSource,
+  takeRelayedApproval,
+  takeRelaysForRun,
+  trustHiddenRun,
+} from "../../../features/irgats/model/irgatHabits";
 import { remoteSessionActions } from "../../../features/connections/model/remoteSessionActions";
 import { remoteProjectFor } from "../../../features/connections/model/remoteProjects";
 import {
@@ -62,8 +70,10 @@ export function answerApproval(
   ctx: AnswerApprovalContext,
   sessionId: string,
   requestId: number,
-  decision: ApprovalDecision,
+  answer: ApprovalAnswer,
 ) {
+  // Outside a hidden run's relay, allowing all is allowing this one.
+  const decision = answer === "allowAll" ? "allow" : answer;
   const {
     remoteRunningRef,
     sessionsRef,
@@ -231,6 +241,10 @@ export function answerApproval(
     );
     if (asked) {
       const relay = takeRelayedApproval(sessionId, requestId);
+      if (relay && answer === "allowAll") {
+        allowHiddenRun(ctx, sessionId, relay, asked.irgatHabit!.id);
+        return;
+      }
       const run = relay
         ? sessionsRef.current.find((s) => s.id === relay.runId)
         : undefined;
@@ -249,4 +263,30 @@ export function answerApproval(
     return;
   }
   respondSessionApproval(session.harness, sessionId, requestId, decision);
+}
+
+/**
+ * "Always allow" / "Allow this run" on a hidden run's relayed approval: the
+ * run stops asking now, every request it has open is allowed, and a habit
+ * keeps a free hand for its next runs too.
+ */
+function allowHiddenRun(
+  ctx: AnswerApprovalContext,
+  chatId: string,
+  relay: NonNullable<ReturnType<typeof takeRelayedApproval>>,
+  sourceId: string,
+) {
+  trustHiddenRun(relay.runId);
+  const run = ctx.sessionsRef.current.find((s) => s.id === relay.runId);
+  for (const open of [relay, ...takeRelaysForRun(chatId, relay.runId)]) {
+    if (run) respondSessionApproval(run.harness, run.id, open.requestId, "allow");
+    ctx.decideIrgatBlockRef.current(chatId, open.blockId, run ? "allow" : "cancelled");
+  }
+  if (isTaskRunSource(sourceId)) return;
+  // A task's chat may be a child chat; the run knows its Irgat.
+  const owner = hiddenRunIrgat(relay.runId) ?? irgatForSession(chatId)?.id;
+  if (!owner) return;
+  grantHabitFreeHand(owner, sourceId).catch((error: unknown) =>
+    console.error("Could not give the habit a free hand", error),
+  );
 }

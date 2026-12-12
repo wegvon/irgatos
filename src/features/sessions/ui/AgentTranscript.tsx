@@ -61,7 +61,7 @@ import { LaunchedSessionCard } from "../../irgats/ui/LaunchedSessionCard";
 import type { MessageDelivery } from "../../irgats/model/irgatMessaging";
 import { irgatReactionBlocks } from "../../irgats/model/irgatReaction";
 import { goalCriteriaBlocks } from "../../goals/model/criteria";
-import type { ApprovalDecision } from "../../../integrations/harness";
+import type { ApprovalAnswer } from "../../../integrations/harness";
 import {
   isHarnessAuthError,
   supportsHarnessLogin,
@@ -218,7 +218,7 @@ type Props = {
   awaitingAnswer?: boolean;
   /** Work the agent left running when it yielded; the turn waits on it. */
   backgroundTasks?: string[];
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onAddToChat?: (text: string) => void;
   onSaveNote?: (text: string) => void | Promise<void>;
   onSendDraft?: (block: Block) => boolean | void;
@@ -2322,7 +2322,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
   cwd?: string;
   /** Show local images and videos a reply links to, as Irgat chats do. */
   localMedia?: boolean;
-  onApproval?: (requestId: number, decision: ApprovalDecision) => void;
+  onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
   onSaveNote?: (text: string) => void | Promise<void>;
   onSendDraft?: (block: Block) => boolean | void;
   onRemoveDraft?: (block: Block) => boolean | void;

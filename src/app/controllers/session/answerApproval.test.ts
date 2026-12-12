@@ -13,6 +13,22 @@ vi.mock(
   }),
 );
 
+const grant = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../../../features/irgats/model/irgatHabits", async (original) => ({
+  ...(await original<object>()),
+  grantHabitFreeHand: grant,
+}));
+vi.mock("../../../features/irgats/model/irgat", async (original) => ({
+  ...(await original<object>()),
+  irgatForSession: (id: string) => (id === "chat" ? { id: "irgat-1" } : undefined),
+  isIrgatSession: (id: string) => id === "chat",
+}));
+
+import {
+  isHiddenRunTrusted,
+  markHabitRun,
+  relayApproval,
+} from "../../../features/irgats/model/irgatHabits";
 import { answerApproval, type AnswerApprovalContext } from "./answerApproval";
 
 function context(sessions: Session[]) {
@@ -25,7 +41,10 @@ function context(sessions: Session[]) {
   } as unknown as AnswerApprovalContext;
 }
 
-beforeEach(() => engine.respondSessionApproval.mockReset());
+beforeEach(() => {
+  engine.respondSessionApproval.mockReset();
+  grant.mockClear();
+});
 
 describe("answerApproval", () => {
   it("passes a plain approval to the session's harness", () => {
@@ -48,5 +67,56 @@ describe("answerApproval", () => {
     answerApproval(context([gone]), "s", 7, "allow");
     answerApproval(context([]), "x", 7, "deny");
     expect(engine.respondSessionApproval).not.toHaveBeenCalled();
+  });
+});
+
+describe("allowing a hidden run for good", () => {
+  function relayed(runId: string, sourceId: string) {
+    const run = { ...newSession("claude", "/repo"), id: runId };
+    const ids = [11, 12].map((requestId, i) =>
+      relayApproval({ irgatId: "chat", runId, requestId, blockId: `${runId}-b${i}` }),
+    );
+    const chat: Session = {
+      ...newSession("claude", "/irgat"),
+      id: "chat",
+      blocks: ids.map((requestId, i) => ({
+        id: `${runId}-b${i}`,
+        role: "approval",
+        text: "git push",
+        approval: { requestId },
+        irgatHabit: { id: sourceId, name: "Sabah", at: 0 },
+      })),
+    };
+    return { run, chat, ids };
+  }
+
+  it("trusts the run, allows every open request and frees the habit", () => {
+    const { run, chat, ids } = relayed("run-h", "habit-1");
+    markHabitRun(run.id, "irgat-1");
+    const ctx = context([chat, run]);
+    answerApproval(ctx, "chat", ids[0], "allowAll");
+    expect(isHiddenRunTrusted(run.id)).toBe(true);
+    expect(engine.respondSessionApproval.mock.calls).toEqual([
+      ["claude", run.id, 11, "allow"],
+      ["claude", run.id, 12, "allow"],
+    ]);
+    expect(ctx.decideIrgatBlockRef.current).toHaveBeenCalledWith("chat", "run-h-b0", "allow");
+    expect(ctx.decideIrgatBlockRef.current).toHaveBeenCalledWith("chat", "run-h-b1", "allow");
+    expect(grant).toHaveBeenCalledWith("irgat-1", "habit-1");
+  });
+
+  it("trusts only the current run of a task wake-up", () => {
+    const { run, chat, ids } = relayed("run-t", "task:t1");
+    answerApproval(context([chat, run]), "chat", ids[1], "allowAll");
+    expect(isHiddenRunTrusted(run.id)).toBe(true);
+    expect(engine.respondSessionApproval).toHaveBeenCalledTimes(2);
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("allows just the one request anywhere else", () => {
+    const session = { ...newSession("claude", "/repo"), id: "plain" };
+    answerApproval(context([session]), "plain", 7, "allowAll");
+    expect(engine.respondSessionApproval).toHaveBeenCalledWith("claude", "plain", 7, "allow");
+    expect(grant).not.toHaveBeenCalled();
   });
 });

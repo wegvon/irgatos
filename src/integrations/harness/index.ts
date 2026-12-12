@@ -206,6 +206,7 @@ export {
   stopHarnessTextPrompts,
 } from "./core/registry";
 export type {
+  ApprovalAnswer,
   ApprovalDecision,
   CompactContextInput,
   HarnessEvent,

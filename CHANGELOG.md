@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **"Always allow" on a habit's approval, "Allow this run" on a task check's.** Approval prompts that a background habit or task wake-up sends to an Irgat chat, toast or Fleet now have a third button. It allows every open request of that run and lets the rest of the run go on without asking. For a habit it also turns on Free hand, so the next runs don't ask either. "Allow all" from the web page or phone does the same for these prompts, instead of switching the Irgat chat to full access.
+
+### Fixed
+
+- **Habit and task checks stop asking on safe steps.** App CLI notes whose JSON mentions system paths (such as `/proc/meminfo`), chained app CLI calls (`A=…/irgat; $A app memory.add …; $A app tasks.done …`), and read-only SSH checks with `for … do … done` loops, `J=(…); ssh "${J[@]}"` option arrays or a `-i ~/.ssh/<key>` key no longer count as stepping outside the Irgat's projects or as risky. SSH that changes something, SSH options that run local commands, mixed shell commands and `mail.send` still ask.
+- **Free hand says what it covers.** The habit setting now explains that it skips every approval pause, and the habit page shows whether it is on.
+
 ## [2.11.0] - 2026-12-10
 
 ### Fixed

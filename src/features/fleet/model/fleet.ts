@@ -68,6 +68,8 @@ export type FleetRequest =
       brief?: ApprovalBrief;
       /** Epoch ms the request appeared; absent on sessions saved before it. */
       at?: number;
+      /** A habit's or task's hidden run asking through its Irgat's chat. */
+      irgatHabit?: { id: string; name: string };
     }
   | {
       kind: "question";
@@ -273,6 +275,9 @@ function approvalRequest(block: Block, session: Session): FleetRequest | null {
     label,
     brief: sessionApprovalBrief(session, block),
     ...(block.approval.askedAt ? { at: block.approval.askedAt } : {}),
+    ...(block.irgatHabit
+      ? { irgatHabit: { id: block.irgatHabit.id, name: block.irgatHabit.name } }
+      : {}),
     ...(detail && detail !== label
       ? {
           detail:
