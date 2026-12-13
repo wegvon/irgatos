@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-13
+
 ### Added
 
 - **Apple Reminders in Irgatos (macOS).** A new Reminders panel (bell icon in the rail) shows your Apple Reminders, synced with your iPhone and Apple Watch through iCloud. It has Today, Overdue, Upcoming, From Irgatos and Completed tabs, list filters, a quick-add bar with Today / Tonight / Tomorrow / Next week times, one-click tick-off, edit in place, and "Send to Board" / "Hand to Asistan" on any reminder. Connect it once from the panel; macOS asks for permission.
