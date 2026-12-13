@@ -31,6 +31,10 @@ import {
   type WebAutoReviewStatusWire,
   type WebBlockWire,
   type WebFleetEntryWire,
+  type WebIrgatChatWire,
+  type WebIrgatNewChatResult,
+  type WebIrgatsWire,
+  type WebIrgatWire,
   type WebModelsWire,
   type WebNewChatResult,
   type WebOverviewBucket,
@@ -609,6 +613,63 @@ export function shapeSession(session: WebSessionWire, names: HostNames = {}): Mc
   };
 }
 
+// --------------------------------------------------------------- irgats --
+
+const shapeIrgatChat = (chat: WebIrgatChatWire) => ({
+  sessionId: chat.sessionId,
+  title: chat.title ?? '',
+  status: chat.status ?? 'idle',
+});
+
+export function shapeIrgat(irgat: WebIrgatWire): JsonObject {
+  return {
+    id: irgat.id,
+    name: irgat.name ?? '',
+    ...(irgat.paused ? { paused: true } : {}),
+    projects: irgat.projects ?? [],
+    status: irgat.status ?? 'idle',
+    ...(irgat.activity ? { activity: irgat.activity } : {}),
+    // Builds before 2.14 do not send the main chat.
+    ...(irgat.mainChat ? { mainChat: shapeIrgatChat(irgat.mainChat) } : {}),
+    chats: (irgat.chats ?? []).map(shapeIrgatChat),
+  };
+}
+
+/** Irgats matching an id, else an exact name, else a name part; case ignored. */
+export function matchIrgats(irgats: WebIrgatWire[], asked: string): WebIrgatWire[] {
+  const byId = irgats.filter((irgat) => irgat.id === asked);
+  if (byId.length) return byId;
+  const want = asked.trim().toLowerCase();
+  const name = (irgat: WebIrgatWire) => (irgat.name ?? '').toLowerCase();
+  const exact = irgats.filter((irgat) => name(irgat) === want);
+  return exact.length ? exact : irgats.filter((irgat) => name(irgat).includes(want));
+}
+
+async function readIrgats(client: IrgatosClient): Promise<WebIrgatsWire> {
+  const listed = await client.read<WebIrgatsWire>('irgats');
+  if (listed.enabled === false) throw new Error('Irgats are turned off in this Irgatos app.');
+  return listed;
+}
+
+/** The one Irgat an agent meant; throws with the choices rather than guess. */
+async function resolveIrgat(client: IrgatosClient, asked: string): Promise<WebIrgatWire> {
+  const irgats = (await readIrgats(client)).irgats ?? [];
+  const hits = matchIrgats(irgats, asked);
+  if (hits.length === 1) return hits[0];
+  const names = (hits.length ? hits : irgats).map((irgat) => `${irgat.name} (${irgat.id})`);
+  if (hits.length) throw new Error(`"${asked}" matches several Irgats: ${names.join(', ')}. Give its id.`);
+  throw new Error(
+    irgats.length ? `No Irgat "${asked}". Use one of: ${names.join(', ')}.` : 'There are no Irgats yet.',
+  );
+}
+
+const irgatProp = {
+  irgat: {
+    type: 'string',
+    description: 'Irgat id or name from irgatos_irgats (e.g. LocalAI); case is ignored.',
+  },
+};
+
 // --------------------------------------------------------------- models --
 
 const slug = (text: unknown) =>
@@ -979,6 +1040,109 @@ export const TOOLS: Tool[] = [
         args.includeIdle === true,
         ctx.hostNames(instanceArg(args)),
       ),
+  },
+  {
+    name: 'irgatos_irgats',
+    description:
+      'The Irgats (named long-lived agents such as Infra, LocalAI, Asistan) with their main chat ' +
+      'and topic chats, each with its title and state. Call this before talking to an Irgat, to ' +
+      'find the chat that matches your topic.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        irgat: { type: 'string', description: 'Only this Irgat: its id or (part of) its name.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+    run: async (args, ctx) => {
+      const listed = await ctx.client(instanceArg(args)).read<WebIrgatsWire>('irgats');
+      const asked = str(args, 'irgat', false);
+      const irgats = asked ? matchIrgats(listed.irgats ?? [], asked) : (listed.irgats ?? []);
+      return { enabled: listed.enabled !== false, irgats: irgats.map(shapeIrgat) };
+    },
+  },
+  {
+    name: 'irgatos_irgat_open',
+    description:
+      'Open an Irgat chat so you can continue it with irgatos_send / irgatos_status: its main ' +
+      'chat, or one of its topic chats from irgatos_irgats. Loads chats that are not open yet.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        ...irgatProp,
+        sessionId: {
+          type: 'string',
+          description: 'A main or topic chat id from irgatos_irgats. Omit for the main chat.',
+        },
+      },
+      required: ['irgat'],
+      additionalProperties: false,
+    },
+    annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const irgat = await resolveIrgat(client, str(args, 'irgat'));
+      const chat = str(args, 'sessionId', false);
+      const { sessionId } = await client.write<WebNewChatResult>('irgatOpen', {
+        irgatId: irgat.id,
+        ...(chat ? { sessionId: chat } : {}),
+      });
+      return { sessionId, irgatId: irgat.id, irgatName: irgat.name };
+    },
+  },
+  {
+    name: 'irgatos_irgat_new_chat',
+    description:
+      'Start a new topic chat with an Irgat, titled by its topic, and optionally send its first ' +
+      'message. Use it when no chat from irgatos_irgats fits your topic. Follow it with ' +
+      'irgatos_wait.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...instanceProp,
+        ...irgatProp,
+        title: { type: 'string', description: 'Short topic title for the chat (max 120 characters).' },
+        prompt: { type: 'string', description: 'First message, sent right away. Omit to only create it.' },
+        ...modelProps,
+      },
+      required: ['irgat'],
+      additionalProperties: false,
+    },
+    annotations: WRITE_ANNOTATIONS,
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const irgat = await resolveIrgat(client, str(args, 'irgat'));
+      const asked = str(args, 'title', false);
+      const created = await client.write<WebIrgatNewChatResult>('irgatNewChat', {
+        irgatId: irgat.id,
+        ...(asked ? { title: asked } : {}),
+      });
+      const id = created.sessionId;
+      // Builds before 2.14 ignore the title and do not echo one back.
+      if (asked && created.title === undefined)
+        await client.write('renameChat', { id, title: asked }).catch(() => undefined);
+      const model = str(args, 'model', false);
+      const effort = str(args, 'effort', false);
+      if (model)
+        await client.write('setModel', {
+          id,
+          ...pickModel(await client.read<WebModelsWire>('models'), model),
+          ...(effort ? { effort } : {}),
+        });
+      else if (effort) await client.write('setEffort', { id, value: effort });
+      const prompt = str(args, 'prompt', false);
+      if (prompt) await client.write('send', { id, text: prompt });
+      return {
+        sessionId: id,
+        irgatId: irgat.id,
+        irgatName: irgat.name,
+        title: created.title ?? asked,
+        sent: !!prompt,
+      };
+    },
   },
   {
     name: 'irgatos_status',
@@ -1361,7 +1525,11 @@ const INSTRUCTIONS =
   'until state is idle or needsInput (irgatos_wait also waits through active Auto Review ' +
   'review/patch rounds by default); unblock with irgatos_respond / irgatos_answer, correct ' +
   'with irgatos_send. irgatos_overview shows everything Irgatos is running, and ' +
-  'irgatos_auto_review / irgatos_set_auto_review inspect and control Auto Review & Code Pipeline.';
+  'irgatos_auto_review / irgatos_set_auto_review inspect and control Auto Review & Code Pipeline. ' +
+  'To collaborate with a named Irgat (e.g. Infra, LocalAI, Asistan), call irgatos_irgats first ' +
+  'to see its main chat and topic chats with their titles; either open and continue the ' +
+  'matching topic chat (irgatos_irgat_open -> irgatos_send), or start a fresh titled topic chat ' +
+  '(irgatos_irgat_new_chat). Never send an unrelated topic into an arbitrary existing chat.';
 
 /** Handles one JSON-RPC message; returns the response, or null for notifications. */
 export async function handleMessage(message: JsonRpcRequest, ctx: Context): Promise<JsonRpcResponse | null> {

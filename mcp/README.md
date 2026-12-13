@@ -53,12 +53,21 @@ The same block works for Claude Desktop, Cursor and others.
 | `irgatos_stop` | Stop a running chat |
 | `irgatos_set_model` | Change a chat's model and/or effort for its next message |
 | `irgatos_delete` | Delete a chat, on its remote host too |
+| `irgatos_irgats` | Irgats with their main chat and topic chats (titles and state); filter by id or name |
+| `irgatos_irgat_open` | Open an Irgat's main chat or one of its topic chats (by Irgat id or name) → `sessionId` |
+| `irgatos_irgat_new_chat` | Start a new titled topic chat under an Irgat, optionally on a `model`/`effort` and with a first `prompt` |
 | `irgatos_worktrees` | List a project's git worktrees, local or remote |
 | `irgatos_remove_worktree` | Delete a linked worktree (branch kept; `force` discards changes) |
 
 Usual loop: `irgatos_projects` → `irgatos_delegate` → `irgatos_wait` until
 `state` is `idle` or `needsInput` → `irgatos_respond` / `irgatos_answer` /
 `irgatos_send` → repeat.
+
+To work with a named Irgat (e.g. Infra, LocalAI, Asistan), call
+`irgatos_irgats` first to see its main chat and topic chats with their titles;
+either open and continue the matching topic chat (`irgatos_irgat_open` →
+`irgatos_send`), or start a fresh titled topic chat (`irgatos_irgat_new_chat`).
+Never send an unrelated topic into an arbitrary existing chat.
 
 ## Local and remote hosts
 

@@ -653,6 +653,102 @@ describe('tools', () => {
     await callTool(ctx, 'irgatos_set_auto_review', { project: '/Users/me/app', enabled: false });
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { cwd: '/Users/me/app', enabled: false } });
   });
+
+  const irgats = {
+    enabled: true,
+    irgats: [
+      {
+        id: 'i1',
+        name: 'LocalAI',
+        mascot: { name: 'crab', color: 'red' },
+        projects: ['models'],
+        status: 'idle',
+        mainChat: { sessionId: 'm1', title: 'LocalAI', status: 'idle' },
+        chats: [{ sessionId: 'c1', title: 'Rerank', status: 'idle' }],
+      },
+      // As builds before 2.14 send it: no main chat.
+      { id: 'i2', name: 'Infra', paused: true, projects: [], status: 'working', activity: 'Deploying', chats: [] },
+      { id: 'i3', name: 'Infra Backup', projects: [], status: 'idle', chats: [] },
+    ],
+  };
+
+  it('lists Irgats with their main and topic chats, all or filtered', async () => {
+    const { ctx } = fakeApp({ irgats });
+    const all = await callTool(ctx, 'irgatos_irgats', {});
+    expect(all.data.enabled).toBe(true);
+    expect(all.data.irgats[0]).toEqual({
+      id: 'i1',
+      name: 'LocalAI',
+      projects: ['models'],
+      status: 'idle',
+      mainChat: { sessionId: 'm1', title: 'LocalAI', status: 'idle' },
+      chats: [{ sessionId: 'c1', title: 'Rerank', status: 'idle' }],
+    });
+    expect(all.data.irgats[1]).toEqual({
+      id: 'i2', name: 'Infra', paused: true, projects: [], status: 'working', activity: 'Deploying', chats: [],
+    });
+    const byName = await callTool(ctx, 'irgatos_irgats', { irgat: 'localai' });
+    expect(byName.data.irgats.map((irgat: { id: string }) => irgat.id)).toEqual(['i1']);
+    // An exact name wins over names that only contain it.
+    const exact = await callTool(ctx, 'irgatos_irgats', { irgat: 'infra' });
+    expect(exact.data.irgats.map((irgat: { id: string }) => irgat.id)).toEqual(['i2']);
+    const byId = await callTool(ctx, 'irgatos_irgats', { irgat: 'i3' });
+    expect(byId.data.irgats.map((irgat: { id: string }) => irgat.id)).toEqual(['i3']);
+  });
+
+  it('opens an Irgat chat by name, main or topic, and refuses unclear names', async () => {
+    const { ctx, calls } = fakeApp({ irgats, irgatOpen: (body: { sessionId?: string }) => ({ sessionId: body.sessionId ?? 'm1' }) });
+    const main = await callTool(ctx, 'irgatos_irgat_open', { irgat: 'LocalAI' });
+    expect(main.data).toEqual({ sessionId: 'm1', irgatId: 'i1', irgatName: 'LocalAI' });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { irgatId: 'i1' } });
+    const topic = await callTool(ctx, 'irgatos_irgat_open', { irgat: 'local', sessionId: 'c1' });
+    expect(topic.data.sessionId).toBe('c1');
+    expect(calls.at(-1)!.body).toEqual({ irgatId: 'i1', sessionId: 'c1' });
+
+    const unknown = await callTool(ctx, 'irgatos_irgat_open', { irgat: 'Asistan' });
+    expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining('No Irgat "Asistan"') });
+    const ambiguous = await callTool(ctx, 'irgatos_irgat_open', { irgat: 'inf' });
+    expect(ambiguous).toMatchObject({ isError: true, text: expect.stringContaining('matches several Irgats') });
+    expect(calls.filter((call) => call.url.includes('irgatOpen'))).toHaveLength(2);
+  });
+
+  it('starts a titled topic chat, then sets its model and sends its prompt', async () => {
+    const { ctx, calls } = fakeApp({
+      irgats,
+      models,
+      irgatNewChat: (body: { title?: string }) => ({ sessionId: 'n1', title: body.title ?? 'Chat 2' }),
+      setModel: {},
+      setEffort: {},
+      send: {},
+    });
+    const titled = await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'LocalAI', title: 'Rerank v2' });
+    expect(titled.data).toEqual({ sessionId: 'n1', irgatId: 'i1', irgatName: 'LocalAI', title: 'Rerank v2', sent: false });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { irgatId: 'i1', title: 'Rerank v2' } });
+
+    calls.length = 0;
+    const sent = await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'i1', title: 'Evals', prompt: 'Run them' });
+    expect(sent.data.sent).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ url: expect.stringContaining('/api/send'), body: { id: 'n1', text: 'Run them' } });
+
+    calls.length = 0;
+    await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'i1', prompt: 'go', model: 'sonnet', effort: 'high' });
+    const posted = calls.filter((call) => call.method === 'POST').map((call) => new URL(call.url).pathname);
+    expect(posted).toEqual(['/api/irgatNewChat', '/api/setModel', '/api/send']);
+    expect(calls.find((call) => call.url.includes('setModel'))!.body).toEqual({
+      id: 'n1', harness: 'claude', model: 'claude:sonnet', effort: 'high',
+    });
+
+    calls.length = 0;
+    await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'i1', effort: 'low' });
+    expect(calls.at(-1)).toMatchObject({ url: expect.stringContaining('/api/setEffort'), body: { id: 'n1', value: 'low' } });
+  });
+
+  it('renames the new chat when an older app ignores its title', async () => {
+    const { ctx, calls } = fakeApp({ irgats, irgatNewChat: { sessionId: 'n1' }, renameChat: {} });
+    const result = await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'LocalAI', title: 'Rerank v2' });
+    expect(result.data.title).toBe('Rerank v2');
+    expect(calls.at(-1)).toMatchObject({ url: expect.stringContaining('/api/renameChat'), body: { id: 'n1', title: 'Rerank v2' } });
+  });
 });
 
 describe('shaping', () => {

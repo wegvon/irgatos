@@ -29,6 +29,7 @@ import type {
   WebAutoReviewStatusWire,
   WebModelsWire,
   WebOverviewWire,
+  WebIrgatsWire,
   WebProjectsWire,
   WebSessionWire,
 } from "../../../contracts/webAccess";
@@ -222,6 +223,11 @@ export type WebIrgat = {
   /** Its most pressing chat: waiting on you, then working, then the main one. */
   status: IrgatStatus;
   activity?: string;
+  /** Set only when the Irgat is paused. */
+  paused?: boolean;
+  /** Its main chat, when it has one. */
+  mainChat?: WebIrgatChat;
+  /** Its topic chats. */
   chats: WebIrgatChat[];
 };
 
@@ -761,4 +767,5 @@ export type WebWireCompatibility = [
   Expect<Fits<WebSession, WebSessionWire>>,
   Expect<Fits<WebModels, WebModelsWire>>,
   Expect<Fits<WebProjects, WebProjectsWire>>,
+  Expect<Fits<WebIrgats, WebIrgatsWire>>,
 ];

@@ -233,3 +233,26 @@ export type WebProjectsWire = {
 };
 
 export type WebNewChatResult = { sessionId: string };
+
+export type WebIrgatChatWire = {
+  sessionId: string;
+  title?: string;
+  status?: string;
+};
+
+export type WebIrgatWire = {
+  id: string;
+  name?: string;
+  paused?: boolean;
+  projects?: string[];
+  status?: string;
+  activity?: string;
+  /** Missing from builds before 2.14. */
+  mainChat?: WebIrgatChatWire;
+  chats?: WebIrgatChatWire[];
+};
+
+export type WebIrgatsWire = { enabled?: boolean; irgats?: WebIrgatWire[] };
+
+/** `title` is missing from builds before 2.14. */
+export type WebIrgatNewChatResult = { sessionId: string; title?: string };

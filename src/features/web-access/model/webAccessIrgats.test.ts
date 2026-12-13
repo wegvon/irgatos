@@ -123,6 +123,8 @@ describe("Irgats on the web page", () => {
         projects: ["shop"],
         status: "needs-you",
         activity: "Ship today?",
+        // Still untitled: named after the Irgat.
+        mainChat: { sessionId: "main", title: "Crab", status: "working" },
         chats: [
           { sessionId: "c1", title: "Release notes", status: "needs-you" },
           // Not loaded on the Mac yet: named as the desktop rail names it.
@@ -224,6 +226,53 @@ describe("Irgats on the web page", () => {
     expect(findIrgat(crab.id)?.childSessionIds).toEqual([sessionId]);
     expect(sessions).toHaveLength(2);
   });
+  it("lists the main chat by its saved title and marks a paused Irgat", async () => {
+    irgat({ name: "LocalAI", sessionId: "main", paused: true });
+    const { deps } = mac([], [stored("main", { title: "Rerank setup" })]);
+
+    const result = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+
+    expect(result.irgats[0]).toMatchObject({
+      paused: true,
+      mainChat: { sessionId: "main", title: "Rerank setup", status: "idle" },
+    });
+    // Without a main chat or a pause, neither field is sent.
+    localStorage.clear();
+    irgat();
+    const fresh = (await handleWebAccess(deps, "irgats", {})) as WebIrgats;
+    expect(fresh.irgats[0]).not.toHaveProperty("mainChat");
+    expect(fresh.irgats[0]).not.toHaveProperty("paused");
+  });
+
+  it("names a new chat by the title it is given", async () => {
+    const crab = irgat({ sessionId: "main" });
+    const { deps } = mac([stored("main")]);
+
+    const named = await handleWebAccess(deps, "irgatNewChat", {
+      irgatId: crab.id,
+      title: "  Rerank\n  benchmarks  ",
+    });
+    expect(named).toEqual({
+      sessionId: expect.any(String),
+      title: "Rerank benchmarks",
+    });
+    const { sessionId } = named as { sessionId: string };
+    expect(deps.saveSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: sessionId, title: "Rerank benchmarks" }),
+    );
+    expect(storedIrgatSessionTitle(sessionId)).toBe("Rerank benchmarks");
+
+    const long = (await handleWebAccess(deps, "irgatNewChat", {
+      irgatId: crab.id,
+      title: "x".repeat(300),
+    })) as { title: string };
+    expect(long.title).toHaveLength(120);
+    // A blank title falls back to the numbered name.
+    expect(
+      await handleWebAccess(deps, "irgatNewChat", { irgatId: crab.id, title: "  " }),
+    ).toMatchObject({ title: "Chat 3" });
+  });
+
   it("names chats not loaded on the Mac by their saved titles", async () => {
     irgat({ sessionId: "main", childSessionIds: ["c1", "c2", "c3"] });
     const { deps } = mac(

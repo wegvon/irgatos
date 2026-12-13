@@ -51,6 +51,7 @@ import {
 } from "../../ideas/model/ideas";
 import {
   findIrgat,
+  irgatActiveSessionIds,
   irgatForSession,
   irgatLook,
   irgatSessionIds,
@@ -182,6 +183,7 @@ import type {
   WebImageData,
   WebModels,
   WebIrgat,
+  WebIrgatChat,
   WebIrgats,
   WebMail,
   WebMailThread,
@@ -638,16 +640,30 @@ function webIrgat(irgat: Irgat, open: ReadonlyMap<string, Session>): WebIrgat {
     projects: look.projects.map((project) => project.name),
     status: state.status,
     ...(state.activity ? { activity: state.activity } : {}),
-    chats: (irgat.childSessionIds ?? []).map((sessionId, index) => {
-      const session = open.get(sessionId);
-      return {
-        sessionId,
-        title: session
-          ? sessionDisplayTitle(session.title, session.harness)
-          : (storedIrgatSessionTitle(sessionId) ?? `Chat ${index + 1}`),
-        status: session ? irgatState(session).status : "idle",
-      };
-    }),
+    ...(irgat.paused ? { paused: true } : {}),
+    ...(irgat.sessionId
+      ? { mainChat: webIrgatChat(irgat.sessionId, open, look.name) }
+      : {}),
+    chats: (irgat.childSessionIds ?? []).map((sessionId, index) =>
+      webIrgatChat(sessionId, open, `Chat ${index + 1}`),
+    ),
+  };
+}
+
+/** One Irgat chat; one not loaded on the Mac reads its saved title. */
+function webIrgatChat(
+  sessionId: string,
+  open: ReadonlyMap<string, Session>,
+  fallback: string,
+): WebIrgatChat {
+  const session = open.get(sessionId);
+  return {
+    sessionId,
+    title:
+      (session
+        ? sessionDisplayTitle(session.title, session.harness)
+        : storedIrgatSessionTitle(sessionId)) || fallback,
+    status: session ? irgatState(session).status : "idle",
   };
 }
 
@@ -1656,7 +1672,7 @@ export async function handleWebAccess(
       await warmStoredIrgatTitles(
         deps,
         roster.flatMap((irgat) =>
-          (irgat.childSessionIds ?? []).filter((id) => !open.has(id)),
+          irgatActiveSessionIds(irgat).filter((id) => !open.has(id)),
         ),
       );
       const result: WebIrgats = {
@@ -1691,7 +1707,13 @@ export async function handleWebAccess(
         deps,
         irgatSessionIds(irgat).filter((id) => !loaded.has(id)),
       );
-      const child = createIrgatChildSession(irgat.id, parent, titleOf);
+      const title =
+        typeof input.title === "string"
+          ? input.title.replace(/\s+/g, " ").trim().slice(0, 120).trim()
+          : "";
+      const child = createIrgatChildSession(irgat.id, parent, titleOf, {
+        title,
+      });
       try {
         // A row with nothing stored behind it could not be opened later.
         if (!(await deps.saveSession(child)))
@@ -1707,7 +1729,7 @@ export async function handleWebAccess(
       }
       rememberIrgatStoredTitle(child.id, child.title, Date.now());
       deps.irgatHost.add(child);
-      return { sessionId: child.id };
+      return { sessionId: child.id, title: child.title };
     }
     case "ideas":
       return deps.ideas.load();
