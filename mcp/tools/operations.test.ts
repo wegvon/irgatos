@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-// server.ts first: it loads operations.ts, which reads server.ts back.
-import { type Context, type Fetch, handleMessage, IrgatosClient, TOOLS } from '../server';
+// operations.ts first: it must load on its own, not only through server.ts.
 import { OPERATIONS_TOOLS } from './operations';
+import { type Context, type Fetch, handleMessage, IrgatosClient, TOOLS } from '../server';
 
 type Call = { method: string; action: string; query: Record<string, string>; body?: unknown };
 
@@ -73,7 +73,7 @@ describe('operations tools', () => {
     });
     await callTool(ctx, 'irgatos_mail', { action: 'list', folder: 'unread', search: '' });
     const thread = await callTool(ctx, 'irgatos_mail', { action: 'thread', account: 'me', id: 't1' });
-    expect(thread.data.messages[0]).toEqual({ body: 'x'.repeat(4_000), from: 'a' });
+    expect(thread.data.messages[0]).toEqual({ body: 'x'.repeat(4_000), from: 'a', truncated: true });
     await callTool(ctx, 'irgatos_mail', { action: 'mark_read', account: 'me', id: 't1' });
     expect(calls).toEqual([
       { method: 'GET', action: 'mail', query: { folder: 'unread' }, body: undefined },

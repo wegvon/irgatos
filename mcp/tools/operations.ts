@@ -4,19 +4,16 @@
  * calls, so it sees and does what the phone page does.
  */
 import type { JsonObject, WebIrgatsWire, WebReadAction } from '../../src/contracts';
-import { type Context, instanceArg, matchIrgats, str, type Tool } from '../server';
-
-// shortcut: these mirror server.ts's constants, which are not initialized yet
-// when this module loads (server.ts imports it); share them once they move out.
-const READ_ONLY: JsonObject = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
-const WRITE: JsonObject = { readOnlyHint: false, destructiveHint: false };
-const DESTRUCTIVE: JsonObject = { readOnlyHint: false, destructiveHint: true };
-const instanceProp = {
-  instance: {
-    type: 'string',
-    description: 'Which Irgatos app to use (see irgatos_instances). Defaults to "local".',
-  },
-};
+import type { Context } from '../server';
+import {
+  instanceArg,
+  instanceProp,
+  matchIrgats,
+  READ_ONLY_ANNOTATIONS,
+  str,
+  type Tool,
+  WRITE_ANNOTATIONS,
+} from './shared';
 
 const BODY_LIMIT = 4_000;
 
@@ -77,7 +74,7 @@ const mail: Tool = {
     more: { type: 'string', description: 'The "more" value of the previous list page.' },
     id: { type: 'string', description: 'Thread id (thread, mark_read).' },
   }),
-  annotations: WRITE,
+  annotations: WRITE_ANNOTATIONS,
   run: dispatch({
     list: (args, ctx) => read(args, ctx, 'mail', ['folder', 'search', 'account', 'more']),
     thread: async (args, ctx) => {
@@ -87,10 +84,12 @@ const mail: Tool = {
       });
       return {
         ...thread,
-        messages: (thread.messages ?? []).map(({ quoted: _quoted, ...message }) => ({
-          ...message,
-          body: (message.body ?? '').slice(0, BODY_LIMIT),
-        })),
+        messages: (thread.messages ?? []).map(({ quoted: _quoted, ...message }) => {
+          const body = message.body ?? '';
+          return body.length > BODY_LIMIT
+            ? { ...message, body: body.slice(0, BODY_LIMIT), truncated: true }
+            : { ...message, body };
+        }),
       };
     },
     mark_read: (args, ctx) =>
@@ -111,7 +110,7 @@ const inbox: Tool = {
     key: { type: 'string', description: 'Item key from list (read, start_chat).' },
     text: { type: 'string', description: 'Extra instructions for start_chat.' },
   }),
-  annotations: WRITE,
+  annotations: WRITE_ANNOTATIONS,
   run: dispatch({
     list: (args, ctx) => read(args, ctx, 'inbox'),
     read: (args, ctx) => client(args, ctx).read('inboxItem', { key: str(args, 'key') }),
@@ -134,7 +133,7 @@ const automations: Tool = {
     id: { type: 'string', description: 'Automation id from list.' },
     enabled: { type: 'boolean', description: 'For set_enabled.' },
   }),
-  annotations: WRITE,
+  annotations: WRITE_ANNOTATIONS,
   run: dispatch({
     list: (args, ctx) => read(args, ctx, 'automations'),
     runs: (args, ctx) => client(args, ctx).read('automationRuns', { id: str(args, 'id') }),
@@ -163,7 +162,7 @@ const goals: Tool = {
     sessionId: { type: 'string', description: 'Chat to resume (resume).' },
     cause: { type: 'string', enum: ['interrupted', 'limit'] },
   }),
-  annotations: WRITE,
+  annotations: WRITE_ANNOTATIONS,
   run: dispatch({
     list: (args, ctx) => read(args, ctx, 'goals'),
     done: (args, ctx) =>
@@ -188,7 +187,7 @@ const system: Tool = {
     ...fresh,
     cwd: { type: 'string', description: 'For models: a project path, remote:// for another host.' },
   }),
-  annotations: READ_ONLY,
+  annotations: READ_ONLY_ANNOTATIONS,
   run: dispatch({
     usage: (args, ctx) => read(args, ctx, 'usage'),
     services: (args, ctx) => read(args, ctx, 'services'),
@@ -226,7 +225,8 @@ const groups: Tool = {
     'members, whether a turn runs and message counts. read: a room\'s latest messages ' +
     '("limit", default 40). create: a room of two or more Irgats ("members": names or ids, ' +
     'optional "name"). send: post "text" and let the members reply, as the app does. stop: ' +
-    'stop the reply in progress. delete: delete a room and its transcript (cannot be undone).',
+    'stop the reply in progress. delete (destructive): deletes a room and its transcript for ' +
+    'good; only delete rooms you made or were asked to remove.',
   inputSchema: schema(['list', 'read', 'create', 'send', 'stop', 'delete'], {
     id: { type: 'string', description: 'Room id from list.' },
     limit: { type: 'number', description: 'For read: how many latest messages (max 500).' },
@@ -238,7 +238,7 @@ const groups: Tool = {
     },
     text: { type: 'string', description: 'For send: the message; @Name addresses one member.' },
   }),
-  annotations: DESTRUCTIVE,
+  annotations: WRITE_ANNOTATIONS,
   run: dispatch({
     list: (args, ctx) => read(args, ctx, 'irgatGroups'),
     read: (args, ctx) => {

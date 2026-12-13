@@ -47,6 +47,29 @@ import {
   type WebWriteAction,
 } from '../src/contracts';
 import { OPERATIONS_TOOLS } from './tools/operations';
+import {
+  DESTRUCTIVE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceArg,
+  instanceProp,
+  matchIrgats,
+  READ_ONLY_ANNOTATIONS,
+  str,
+  type Tool,
+  WRITE_ANNOTATIONS,
+} from './tools/shared';
+
+export {
+  DESTRUCTIVE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceArg,
+  instanceProp,
+  matchIrgats,
+  READ_ONLY_ANNOTATIONS,
+  str,
+  type Tool,
+  WRITE_ANNOTATIONS,
+};
 
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
@@ -636,16 +659,6 @@ export function shapeIrgat(irgat: WebIrgatWire): JsonObject {
   };
 }
 
-/** Irgats matching an id, else an exact name, else a name part; case ignored. */
-export function matchIrgats(irgats: WebIrgatWire[], asked: string): WebIrgatWire[] {
-  const byId = irgats.filter((irgat) => irgat.id === asked);
-  if (byId.length) return byId;
-  const want = asked.trim().toLowerCase();
-  const name = (irgat: WebIrgatWire) => (irgat.name ?? '').toLowerCase();
-  const exact = irgats.filter((irgat) => name(irgat) === want);
-  return exact.length ? exact : irgats.filter((irgat) => name(irgat).includes(want));
-}
-
 async function readIrgats(client: IrgatosClient): Promise<WebIrgatsWire> {
   const listed = await client.read<WebIrgatsWire>('irgats');
   if (listed.enabled === false) throw new Error('Irgats are turned off in this Irgatos app.');
@@ -744,14 +757,6 @@ const modelProps = {
 
 // ---------------------------------------------------------------- tools --
 
-export type Tool = {
-  name: string;
-  description: string;
-  inputSchema: JsonObject;
-  annotations?: JsonObject;
-  run: (args: JsonObject, ctx: Context) => Promise<unknown>;
-};
-
 export type Context = {
   instances: () => Instance[];
   client: (name?: string) => IrgatosClient;
@@ -761,27 +766,10 @@ export type Context = {
   now: () => number;
 };
 
-export const instanceProp = {
-  instance: {
-    type: 'string',
-    description: 'Which Irgatos app to use (see irgatos_instances). Defaults to "local".',
-  },
-};
 const sessionProps = {
   ...instanceProp,
   sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
 };
-
-export function str(args: JsonObject, key: string, required = true): string {
-  const value = args[key];
-  if (typeof value === 'string' && value.trim()) return value;
-  if (required) throw new Error(`"${key}" is required.`);
-  return '';
-}
-
-export function instanceArg(args: JsonObject): string | undefined {
-  return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
-}
 
 async function readSessionRaw(ctx: Context, args: JsonObject, limit = 30): Promise<WebSessionWire> {
   return ctx
@@ -793,25 +781,6 @@ async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<
   const session = await readSessionRaw(ctx, args, limit);
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
-
-export const READ_ONLY_ANNOTATIONS: JsonObject = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-export const WRITE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: false,
-};
-export const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-export const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: true,
-};
 
 export const TOOLS: Tool[] = [
   {
