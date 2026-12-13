@@ -306,7 +306,13 @@ export const WORKSPACE_TOOLS: Tool[] = [
           description: 'Only posts of this interest (list, mark_all).',
         },
         unread: { type: 'boolean', description: 'Only unread posts (list).' },
-        offset: { type: 'integer', minimum: 0, description: 'Posts to skip for paging (list).' },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description:
+            'How many posts are already loaded (list). The result grows from the newest ' +
+            '(0 = first 30, 30 = first 60); it does not skip posts.',
+        },
         since: {
           type: 'string',
           enum: ['daily', 'weekly', 'monthly'],

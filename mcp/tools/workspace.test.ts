@@ -7,6 +7,7 @@ type Call = { method: string; action: string; query: Record<string, string>; bod
 
 function fakeApp() {
   const calls: Call[] = [];
+  const instances: string[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const parsed = new URL(url);
     calls.push({
@@ -19,22 +20,29 @@ function fakeApp() {
   }) as unknown as Fetch;
   const ctx: Context = {
     instances: () => [{ name: 'local', url: 'http://127.0.0.1:47620', token: 't' }],
-    client: (name = 'local') =>
-      new IrgatosClient({ name, url: 'http://127.0.0.1:47620', token: 't' }, fetchImpl),
+    client: (name = 'local') => {
+      instances.push(name);
+      return new IrgatosClient({ name, url: 'http://127.0.0.1:47620', token: 't' }, fetchImpl);
+    },
     hostNames: () => ({}),
     sleep: async () => {},
     now: () => 0,
   };
-  return { ctx, calls };
+  return { ctx, calls, instances };
 }
 
 async function call(name: string, args: Record<string, unknown>) {
-  const { ctx, calls } = fakeApp();
+  const { ctx, calls, instances } = fakeApp();
   const response = (await handleMessage(
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
     ctx,
   )) as { result: { content: { text: string }[]; isError?: boolean } };
-  return { isError: !!response.result.isError, text: response.result.content[0].text, calls };
+  return {
+    isError: !!response.result.isError,
+    text: response.result.content[0].text,
+    calls,
+    instances,
+  };
 }
 
 const GET = (action: string, query: Record<string, string> = {}) => ({
@@ -210,6 +218,13 @@ describe('workspace tools', () => {
     expect(isError).toBe(true);
     expect(text).toContain(message);
     expect(calls).toEqual([]);
+  });
+
+  it('sends each call to the instance the agent names', async () => {
+    expect((await call('irgatos_notes', { action: 'list' })).instances).toEqual(['local']);
+    const studio = await call('irgatos_notes', { action: 'list', instance: 'studio' });
+    expect(studio.instances).toEqual(['studio']);
+    expect(studio.calls).toEqual([GET('notes')]);
   });
 
   it('covers every action of every tool', () => {
