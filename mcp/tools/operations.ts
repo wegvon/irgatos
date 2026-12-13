@@ -9,6 +9,7 @@ import {
   instanceArg,
   instanceProp,
   matchIrgats,
+  DESTRUCTIVE_ANNOTATIONS,
   READ_ONLY_ANNOTATIONS,
   str,
   type Tool,
@@ -225,9 +226,8 @@ const groups: Tool = {
     'members, whether a turn runs and message counts. read: a room\'s latest messages ' +
     '("limit", default 40). create: a room of two or more Irgats ("members": names or ids, ' +
     'optional "name"). send: post "text" and let the members reply, as the app does. stop: ' +
-    'stop the reply in progress. delete (destructive): deletes a room and its transcript for ' +
-    'good; only delete rooms you made or were asked to remove.',
-  inputSchema: schema(['list', 'read', 'create', 'send', 'stop', 'delete'], {
+    'stop the reply in progress. Delete a room with irgatos_group_delete.',
+  inputSchema: schema(['list', 'read', 'create', 'send', 'stop'], {
     id: { type: 'string', description: 'Room id from list.' },
     limit: { type: 'number', description: 'For read: how many latest messages (max 500).' },
     name: { type: 'string', description: 'For create: the room name.' },
@@ -253,8 +253,30 @@ const groups: Tool = {
     send: (args, ctx) =>
       client(args, ctx).write('irgatGroupSend', { id: str(args, 'id'), text: str(args, 'text') }),
     stop: (args, ctx) => client(args, ctx).write('irgatGroupStop', { id: str(args, 'id') }),
-    delete: (args, ctx) => client(args, ctx).write('irgatGroupDelete', { id: str(args, 'id') }),
   }),
 };
 
-export const OPERATIONS_TOOLS: Tool[] = [mail, inbox, automations, goals, system, groups];
+const groupDelete: Tool = {
+  name: 'irgatos_group_delete',
+  description:
+    'Permanently delete an Irgat group chat room and its transcript, stopping it first. Its ' +
+    'Irgats stay. Cannot be undone; only delete rooms you made or were asked to remove.',
+  inputSchema: {
+    type: 'object',
+    properties: { ...instanceProp, id: { type: 'string', description: 'Room id from irgatos_groups.' } },
+    required: ['id'],
+    additionalProperties: false,
+  },
+  annotations: DESTRUCTIVE_ANNOTATIONS,
+  run: (args, ctx) => client(args, ctx).write('irgatGroupDelete', { id: str(args, 'id') }),
+};
+
+export const OPERATIONS_TOOLS: Tool[] = [
+  mail,
+  inbox,
+  automations,
+  goals,
+  system,
+  groups,
+  groupDelete,
+];

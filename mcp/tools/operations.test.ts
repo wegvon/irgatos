@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 // operations.ts first: it must load on its own, not only through server.ts.
 import { OPERATIONS_TOOLS } from './operations';
 import { type Context, type Fetch, handleMessage, IrgatosClient, TOOLS } from '../server';
+import { webActionMethod } from '../../src/contracts';
 
 type Call = { method: string; action: string; query: Record<string, string>; body?: unknown };
 
@@ -11,6 +12,9 @@ function fakeApp(answers: Record<string, unknown>) {
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const parsed = new URL(url);
     const action = parsed.pathname.replace('/api/', '');
+    // The relay refuses anything outside the contract lists, or with the wrong method.
+    if (webActionMethod(action) !== init.method)
+      throw new Error(`${init.method} ${action} is not a web-access action.`);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: init.method!, action, query: Object.fromEntries(parsed.searchParams), body });
     const answer = answers[action];
@@ -47,6 +51,7 @@ describe('operations tools', () => {
       'irgatos_goals',
       'irgatos_system',
       'irgatos_groups',
+      'irgatos_group_delete',
     ]);
     for (const tool of OPERATIONS_TOOLS) expect(TOOLS).toContain(tool);
     const listed = (await handleMessage(
@@ -177,20 +182,33 @@ describe('operations tools', () => {
       irgatGroup: { messages: [] },
       irgatGroupSend: {},
       irgatGroupStop: { stopped: true },
-      irgatGroupDelete: { deleted: true },
     });
     await callTool(ctx, 'irgatos_groups', { action: 'list' });
     await callTool(ctx, 'irgatos_groups', { action: 'read', id: 'g1', limit: 5 });
     await callTool(ctx, 'irgatos_groups', { action: 'send', id: 'g1', text: '@Infra check disk' });
     await callTool(ctx, 'irgatos_groups', { action: 'stop', id: 'g1' });
-    await callTool(ctx, 'irgatos_groups', { action: 'delete', id: 'g1' });
     expect(calls.map((call) => [call.method, call.action, call.query, call.body])).toEqual([
       ['GET', 'irgatGroups', {}, undefined],
       ['GET', 'irgatGroup', { id: 'g1', limit: '5' }, undefined],
       ['POST', 'irgatGroupSend', {}, { id: 'g1', text: '@Infra check disk' }],
       ['POST', 'irgatGroupStop', {}, { id: 'g1' }],
-      ['POST', 'irgatGroupDelete', {}, { id: 'g1' }],
     ]);
+    const gone = await callTool(ctx, 'irgatos_groups', { action: 'delete', id: 'g1' });
+    expect(gone.text).toContain('Unknown action "delete"');
     expect((await callTool(ctx, 'irgatos_groups', { action: 'read' })).text).toContain('"id" is required');
+  });
+
+  it('group_delete is its own destructive tool', async () => {
+    const tool = OPERATIONS_TOOLS.find((entry) => entry.name === 'irgatos_group_delete');
+    expect(tool?.annotations?.destructiveHint).toBe(true);
+    const { ctx, calls } = fakeApp({ irgatGroupDelete: { deleted: true } });
+    const out = await callTool(ctx, 'irgatos_group_delete', { id: 'g1' });
+    expect(out.data).toEqual({ deleted: true });
+    expect(calls).toEqual([{ method: 'POST', action: 'irgatGroupDelete', query: {}, body: { id: 'g1' } }]);
+  });
+
+  it('the fake app refuses actions outside the contract', async () => {
+    const { ctx } = fakeApp({});
+    await expect(ctx.client().read('nope' as never)).rejects.toThrow('not a web-access action');
   });
 });

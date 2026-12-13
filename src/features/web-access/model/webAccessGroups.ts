@@ -14,6 +14,7 @@ import {
   type IrgatGroupMessage,
 } from "../../irgats/model/irgatGroups";
 import { phoneRooms, type RoomRunner } from "../../phone-link/model/rooms";
+import type { WebGroup, WebGroupDetail, WebGroupMessage } from "./protocol";
 
 /**
  * Irgat group chats over web access (and so the MCP server): list and read
@@ -77,7 +78,7 @@ function nameOf(irgatId: string): string {
   return irgat ? irgatLook(irgat).name : irgatId;
 }
 
-function summary(deps: WebGroupsDeps, group: IrgatGroup) {
+function summary(deps: WebGroupsDeps, group: IrgatGroup): WebGroup {
   const state = deps.groupRunner?.state(group.id) ?? IDLE;
   const messages = loadIrgatGroupMessages(group.id);
   const members = groupMembers(group);
@@ -97,7 +98,7 @@ function summary(deps: WebGroupsDeps, group: IrgatGroup) {
   };
 }
 
-function message(entry: IrgatGroupMessage) {
+function message(entry: IrgatGroupMessage): WebGroupMessage {
   return {
     id: entry.id,
     role: entry.role,
@@ -145,10 +146,11 @@ export async function handleWebGroups(
     case "irgatGroup": {
       const group = await room(id(input));
       const messages = loadIrgatGroupMessages(group.id);
-      return {
+      const detail: WebGroupDetail = {
         ...summary(deps, group),
         messages: messages.slice(-limitOf(input.limit)).map(message),
       };
+      return detail;
     }
     case "irgatGroupCreate": {
       await ensureIrgatGroupsLoaded();
@@ -171,6 +173,7 @@ export async function handleWebGroups(
     }
     case "irgatGroupDelete": {
       const group = await room(id(input));
+      // No runner means nothing runs here to stop; the room is still deleted.
       await deps.groupRunner?.forget(group.id);
       removeIrgatGroup(group.id);
       return { deleted: true };
