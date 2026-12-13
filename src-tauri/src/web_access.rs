@@ -89,7 +89,7 @@ const PUBLIC_FILES: [&str; 5] = [
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://generativelanguage.googleapis.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Reads relayed with GET; everything else changes state and needs POST.
-const READ_ACTIONS: [&str; 26] = [
+const READ_ACTIONS: [&str; 28] = [
     "overview",
     "session",
     "projects",
@@ -119,8 +119,11 @@ const READ_ACTIONS: [&str; 26] = [
     "goals",
     // Per-chat Auto Review & Code Pipeline status and settings.
     "autoReview",
+    // Irgat group chat rooms and their transcripts.
+    "irgatGroups",
+    "irgatGroup",
 ];
-const WRITE_ACTIONS: [&str; 43] = [
+const WRITE_ACTIONS: [&str; 47] = [
     "upload",
     "send",
     "approval",
@@ -165,6 +168,10 @@ const WRITE_ACTIONS: [&str; 43] = [
     "goalResume",
     "reviewMark",
     "setAutoReview",
+    "irgatGroupCreate",
+    "irgatGroupSend",
+    "irgatGroupStop",
+    "irgatGroupDelete",
 ];
 
 /// Feed, Notes, Board and Artifacts, as the desktop rail shows them.

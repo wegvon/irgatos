@@ -217,6 +217,7 @@ import {
   webAccessDefaults,
   type WebAccessDeps,
 } from "../../features/web-access/model/webAccess";
+import type { WebGroupsRunner } from "../../features/web-access/model/webAccessGroups";
 import {
   runAutomationNow,
   webAgentsDefaults,
@@ -1980,7 +1981,7 @@ export type SurfaceBridgeOptions = {
   webAccess: Omit<WebAccessContext, "fleetSessions">;
   sessions: readonly Session[];
   fleetSessions: readonly Session[];
-  irgatGroups: Parameters<typeof phoneRooms>[0];
+  irgatGroups: WebGroupsRunner;
   agentRequests: AgentRequestContext;
   control: ControlRequestContext;
 };
@@ -2004,6 +2005,7 @@ export function useSurfaceBridge({
     ...webAccess,
     fleetSessions: () => fleetSessionsRef.current,
   });
+  webAccessDeps.current.groupRunner = irgatGroups;
   // The listeners below connect once; what they read stays the same objects.
   const connected = useRef({ irgatGroups, agentRequests, control }).current;
   const { persistSession } = agentRequests;

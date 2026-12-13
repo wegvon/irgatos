@@ -46,6 +46,7 @@ import {
   type WebSessionWire,
   type WebWriteAction,
 } from '../src/contracts';
+import { OPERATIONS_TOOLS } from './tools/operations';
 
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
@@ -743,7 +744,7 @@ const modelProps = {
 
 // ---------------------------------------------------------------- tools --
 
-type Tool = {
+export type Tool = {
   name: string;
   description: string;
   inputSchema: JsonObject;
@@ -760,7 +761,7 @@ export type Context = {
   now: () => number;
 };
 
-const instanceProp = {
+export const instanceProp = {
   instance: {
     type: 'string',
     description: 'Which Irgatos app to use (see irgatos_instances). Defaults to "local".',
@@ -771,14 +772,14 @@ const sessionProps = {
   sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
 };
 
-function str(args: JsonObject, key: string, required = true): string {
+export function str(args: JsonObject, key: string, required = true): string {
   const value = args[key];
   if (typeof value === 'string' && value.trim()) return value;
   if (required) throw new Error(`"${key}" is required.`);
   return '';
 }
 
-function instanceArg(args: JsonObject): string | undefined {
+export function instanceArg(args: JsonObject): string | undefined {
   return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
 }
 
@@ -793,21 +794,21 @@ async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
 
-const READ_ONLY_ANNOTATIONS: JsonObject = {
+export const READ_ONLY_ANNOTATIONS: JsonObject = {
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
 };
-const WRITE_ANNOTATIONS: JsonObject = {
+export const WRITE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: false,
 };
-const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
+export const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: true,
 };
-const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
+export const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: true,
 };
@@ -1493,6 +1494,7 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },
+  ...OPERATIONS_TOOLS,
 ];
 
 // -------------------------------------------------------------- JSON-RPC --

@@ -170,6 +170,11 @@ import {
   type WebGoalsDeps,
 } from "./webAccessGoals";
 import {
+  handleWebGroups,
+  isWebGroupsAction,
+  type WebGroupsRunner,
+} from "./webAccessGroups";
+import {
   handleWorkspaceAction,
   type WorkspaceDeps,
 } from "./webAccessWorkspace";
@@ -344,6 +349,8 @@ export type WebAccessDeps = {
   workspace?: WorkspaceDeps;
   /** Goals: orchestration runs, gate results and Resume, from the app. */
   goals?: Omit<WebGoalsDeps, "sessions">;
+  /** The app's group runner, for posting into Irgat group chats. */
+  groupRunner?: WebGroupsRunner;
 };
 
 /** The providers and models a machine offers, as its host lists them. */
@@ -1925,6 +1932,7 @@ export async function handleWebAccess(
           action,
           input,
         );
+      if (isWebGroupsAction(action)) return handleWebGroups(deps, action, input);
       if (isWebAgentsAction(action))
         return handleWebAgents(
           { ...deps, findSession: (given) => findSession(deps, given) },
