@@ -96,8 +96,8 @@ export function ReminderRow({
         lists={lists}
         onCancel={() => setEditing(false)}
         onSave={async (input) => {
-          await onSave(input);
-          setEditing(false);
+          // A refused save keeps the editor open with what was typed.
+          if ((await onSave(input)) !== undefined) setEditing(false);
         }}
       />
     );

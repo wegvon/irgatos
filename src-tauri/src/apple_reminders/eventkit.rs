@@ -258,7 +258,19 @@ fn set_due(reminder: &EKReminder, due: Due) {
         .and_then(|url| url.absoluteString())
         .is_some_and(|url| url.to_string().starts_with(super::LINK_SCHEME));
     unsafe {
-        reminder.setAlarms(None);
+        // The alarm at the old due time moves with it; any other alarm the
+        // user set on the iPhone stays.
+        let previous = reminder
+            .dueDateComponents()
+            .and_then(|components| due_of(&components).0);
+        for alarm in reminder.alarms().map(|a| a.to_vec()).unwrap_or_default() {
+            let at_old_due = alarm
+                .absoluteDate()
+                .is_some_and(|date| Some(ms(&date)) == previous);
+            if matches!(due, Due::Clear) || at_old_due {
+                reminder.removeAlarm(&alarm);
+            }
+        }
         match due {
             Due::Clear => reminder.setDueDateComponents(None),
             Due::At { at, all_day } => {

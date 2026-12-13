@@ -80,7 +80,7 @@ export const DOCK_LABELS: Record<DockKind, string> = {
 };
 
 /** Views that live only in a panel and have no full page to expand to. */
-export const PANEL_ONLY_KINDS: ReadonlySet<DockItem> = new Set<DockItem>(["reminders"]);
+export const PANEL_ONLY_KINDS: ReadonlySet<DockKind> = new Set<DockKind>(["reminders"]);
 
 export type DockSide = "left" | "right";
 

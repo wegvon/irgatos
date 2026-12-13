@@ -24,6 +24,7 @@ import {
   type DockColumn,
   type DockDrag,
   type DockItem,
+  type DockKind,
   type DockSide,
 } from "../model/surfaceDock";
 import { IS_MAC } from "../../../platform/tauri/platform";
@@ -224,7 +225,7 @@ function DockedView({
             {label}
           </span>
         </div>
-        {PANEL_ONLY_KINDS.has(kind) ? null : (
+        {PANEL_ONLY_KINDS.has(kind as DockKind) ? null : (
           <button
             type="button"
             title={`Open ${label} full page`}

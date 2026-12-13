@@ -646,8 +646,10 @@ pub async fn apple_reminders_create(
 ) -> Result<ReminderItem, String> {
     blocking(move || {
         let input = scrub_input(&app, input);
-        let item = agent::create(backend(), &input)?;
-        sync::remember_created(&app, &item);
+        let item = sync::create_remembered(&app, || {
+            let item = agent::create(backend(), &input)?;
+            Ok((item.clone(), Some(item)))
+        })?;
         let _ = app.emit(CHANGED, ());
         Ok(item)
     })

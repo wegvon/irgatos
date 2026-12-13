@@ -12,7 +12,8 @@ import { syncLabel } from "../model/reminders";
 type Props = {
   status: AppleRemindersStatus;
   lists: readonly ReminderList[];
-  onSave: (settings: AppleRemindersSettings) => void;
+  /** Saves only what changed, merged into the latest settings. */
+  onSave: (patch: Partial<AppleRemindersSettings>) => void;
   onSyncNow: () => Promise<void>;
 };
 
@@ -81,8 +82,7 @@ export function RemindersSettingsPanel({
 }: Props) {
   const settings = status.settings;
   const [syncing, setSyncing] = useState(false);
-  const change = (patch: Partial<AppleRemindersSettings>) =>
-    onSave({ ...settings, ...patch });
+  const change = (patch: Partial<AppleRemindersSettings>) => onSave(patch);
 
   return (
     <section

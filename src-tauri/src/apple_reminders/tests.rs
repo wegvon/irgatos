@@ -243,6 +243,9 @@ impl SyncHost for Host {
     fn chief_irgat(&self) -> Option<String> {
         self.data().chief.clone()
     }
+    fn scrub(&self, text: &str) -> String {
+        text.replace("sk-live-123", "[secret]")
+    }
     fn add_task(
         &self,
         irgat: &str,
@@ -866,6 +869,31 @@ fn items_waiting_for_the_user_mirror_once_and_complete_when_resolved() {
     );
     host.data().attention.push(waiting("t9"));
     assert_eq!(sync_pass(&fake, &host, &mut state).attention_mirrored, 0);
+}
+
+#[test]
+fn mirrors_bound_for_icloud_are_scrubbed_of_secrets() {
+    let fake = Fake::new();
+    let host = Host::default();
+    let mut state = enabled();
+    let mut row = session("s1", 20 * DAY_MS);
+    row.title = "Rotate sk-live-123".into();
+    host.data().sessions.push(row);
+    host.data().attention.push(AttentionItem {
+        key: "task:ops:t1".into(),
+        irgat_id: "ops".into(),
+        task_id: "t1".into(),
+        title: "Check key".into(),
+        notes: Some("The key is sk-live-123".into()),
+        session_id: None,
+    });
+    sync_pass(&fake, &host, &mut state);
+    for item in fake.data().items.values() {
+        assert!(!item.title.contains("sk-live"), "{}", item.title);
+        assert!(!item.notes.clone().unwrap_or_default().contains("sk-live"));
+    }
+    // The raw title stays in the link, so it is not rewritten every pass.
+    assert_eq!(sync_pass(&fake, &host, &mut state).sessions_updated, 0);
 }
 
 #[test]

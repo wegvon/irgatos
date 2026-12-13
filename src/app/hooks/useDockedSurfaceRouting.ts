@@ -180,6 +180,7 @@ export function useDockedSurfaceRouting({
       mail: wrap("mail", onOpenMail),
       ideas: wrap("ideas", onOpenIdeas),
       feed: wrap("feed", onOpenFeed),
+      reminders: wrap("reminders", () => openInDock("reminders")),
       chat: wrap("chat", onOpenChat),
     };
   }, [

@@ -160,7 +160,7 @@ export function RemindersView({
               <RemindersSettingsPanel
                 status={model.status}
                 lists={model.lists}
-                onSave={(settings) => void model.saveSettings(settings)}
+                onSave={(patch) => void model.saveSettings(patch)}
                 onSyncNow={model.syncNow}
               />
             ) : null}
@@ -171,13 +171,7 @@ export function RemindersView({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (model.status)
-                      void model.saveSettings({
-                        ...model.status.settings,
-                        enabled: true,
-                      });
-                  }}
+                  onClick={() => void model.saveSettings({ enabled: true })}
                   className="rounded-md bg-accent px-2.5 py-1 text-[12px] font-medium text-background-base"
                 >
                   Turn on

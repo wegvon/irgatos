@@ -49,13 +49,15 @@ export function RemindersQuickAdd({ lists, listId, onAdd }: Props) {
     const when = due();
     setBusy(true);
     try {
-      await onAdd({
+      const added = await onAdd({
         title: text,
         listId: chosenList || undefined,
         ...(when ? { dueAt: when.dueAt, allDay: when.allDay } : {}),
         ...(priority !== "none" ? { priority } : {}),
         ...(notes.trim() ? { notes: notes.trim() } : {}),
       });
+      // A refused reminder keeps what was typed, so it can be fixed.
+      if (added === undefined) return;
       setTitle("");
       setNotes("");
       setPreset("none");

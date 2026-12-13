@@ -141,10 +141,12 @@ pub(crate) fn agent_action(
     let mut scrubbed = input.clone();
     crate::secrets::scrub_saved(app, &mut scrubbed);
     let linked = super::store::snapshot(app)?.linked_ids();
-    let (result, created) = dispatch(super::backend(), action, &scrubbed, now_millis(), &linked)?;
-    if let Some(item) = created {
-        super::sync::remember_created(app, &item);
-    }
+    let run = || dispatch(super::backend(), action, &scrubbed, now_millis(), &linked);
+    let result = if action == "reminders.add" {
+        super::sync::create_remembered(app, run)?
+    } else {
+        run()?.0
+    };
     if !matches!(action, "reminders.lists" | "reminders.list") {
         super::nudge();
         let _ = app.emit(CHANGED, ());

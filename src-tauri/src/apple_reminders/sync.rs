@@ -81,6 +81,10 @@ pub(crate) trait SyncHost {
     fn card_state(&self, card_id: &str) -> Result<Linked, String>;
     fn complete_card(&self, card_id: &str) -> Result<(), String>;
     fn chief_irgat(&self) -> Option<String>;
+    /// Saved secret values out of text bound for iCloud.
+    fn scrub(&self, text: &str) -> String {
+        text.to_string()
+    }
     fn add_task(
         &self,
         irgat_id: &str,
@@ -281,7 +285,7 @@ fn sync_sessions(
         };
         if row.due_at != link.due_at || title != link.title || mirror.completed {
             let patch = ReminderPatch {
-                title: Some(title.clone()),
+                title: Some(host.scrub(&title)),
                 due: Some(Due::At {
                     at: row.due_at,
                     all_day: false,
@@ -320,12 +324,12 @@ fn sync_sessions(
         };
         let title = session_title(row);
         let draft = ReminderDraft {
-            title: title.clone(),
+            title: host.scrub(&title),
             list_id,
-            notes: Some(format!(
+            notes: Some(host.scrub(&format!(
                 "Irgatos chat reminder · {}\nOpen Reminders in Irgatos and choose Open chat to continue.",
                 project_name(&row.cwd)
-            )),
+            ))),
             due_at: Some(row.due_at),
             all_day: false,
             priority: Priority::None,
@@ -435,9 +439,9 @@ fn sync_attention(
             notes.push_str(&extra.chars().take(1_000).collect::<String>());
         }
         let draft = ReminderDraft {
-            title: title.clone(),
+            title: host.scrub(&title),
             list_id,
-            notes: Some(notes),
+            notes: Some(host.scrub(&notes)),
             due_at: None,
             all_day: false,
             priority: Priority::None,
@@ -719,9 +723,23 @@ pub(crate) fn save_settings(app: &AppHandle, settings: store::Settings) -> Resul
     Ok(())
 }
 
-/// Made in Irgatos (the view or an agent): never captured back.
-pub(crate) fn remember_created(app: &AppHandle, item: &ReminderItem) {
+/// Runs `create` and records what it made under the sync lock, so a pass
+/// can never see the new reminder before its link and capture it back.
+pub(crate) fn create_remembered<T>(
+    app: &AppHandle,
+    create: impl FnOnce() -> Result<(T, Option<ReminderItem>), String>,
+) -> Result<T, String> {
     let _guard = lock();
+    let (result, made) = create()?;
+    if let Some(item) = made {
+        remember_created(app, &item);
+    }
+    Ok(result)
+}
+
+/// Made in Irgatos (the view or an agent): never captured back. The caller
+/// holds the sync lock.
+fn remember_created(app: &AppHandle, item: &ReminderItem) {
     let Ok(mut state) = store::snapshot(app) else {
         return;
     };
@@ -976,6 +994,12 @@ impl SyncHost for AppHost<'_> {
 
     fn chief_irgat(&self) -> Option<String> {
         crate::irgat_scope::chief_irgat_id(self.app)
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        let mut value = Value::String(text.to_string());
+        crate::secrets::scrub_saved(self.app, &mut value);
+        value.as_str().unwrap_or_default().to_string()
     }
 
     fn add_task(

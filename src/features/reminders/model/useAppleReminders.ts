@@ -118,14 +118,32 @@ export function useAppleReminders() {
     [run],
   );
 
-  const saveSettings = useCallback(async (settings: AppleRemindersSettings) => {
-    try {
-      setStatus(await appleReminders.saveSettings(settings));
-      setError(null);
-    } catch (err: unknown) {
-      setError(message(err));
-    }
-  }, []);
+  // Changes made before the last save answers build on each other, not on
+  // the settings the panel last rendered; otherwise follow what Rust says.
+  const pendingSettings = useRef<AppleRemindersSettings | null>(null);
+  const savesInFlight = useRef(0);
+  if (status && savesInFlight.current === 0)
+    pendingSettings.current = status.settings;
+  const saveSettings = useCallback(
+    async (patch: Partial<AppleRemindersSettings>) => {
+      const base = pendingSettings.current;
+      if (!base) return;
+      const settings = { ...base, ...patch };
+      pendingSettings.current = settings;
+      savesInFlight.current += 1;
+      try {
+        const next = await appleReminders.saveSettings(settings);
+        savesInFlight.current -= 1;
+        setStatus(next);
+        setError(null);
+      } catch (err: unknown) {
+        savesInFlight.current -= 1;
+        setError(message(err));
+        await loadStatus();
+      }
+    },
+    [loadStatus],
+  );
 
   const syncNow = useCallback(async () => {
     try {
