@@ -122,6 +122,7 @@ html.ui-v2 button[data-rail-tone="inbox"] { --tone: #7fa2ea; }
 html.ui-v2 button[data-rail-tone="mail"] { --tone: #79b8e8; }
 html.ui-v2 button[data-rail-tone="ideas"] { --tone: #e7b45e; }
 html.ui-v2 button[data-rail-tone="feed"] { --tone: #e6936c; }
+html.ui-v2 button[data-rail-tone="reminders"] { --tone: #e98a8a; }
 html.ui-v2 button[data-rail-tone="notes"] { --tone: #d8c766; }
 html.ui-v2 button[data-rail-tone="automations"] { --tone: #be9ae6; }
 html.ui-v2 button[data-rail-tone="kanban"] { --tone: #6cc4d0; }

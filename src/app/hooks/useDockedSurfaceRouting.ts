@@ -149,6 +149,7 @@ export function useDockedSurfaceRouting({
       mail: onOpenMail,
       ideas: onOpenIdeas,
       feed: onOpenFeed,
+      reminders: () => openInDock("reminders"),
       chat: () => openFreeChat(),
     }),
     [

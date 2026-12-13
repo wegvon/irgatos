@@ -117,6 +117,10 @@ export function IrgatSettings({
     subscribeIrgats,
     () => findIrgat(irgatId)?.allowFeed === true,
   );
+  const reminders = useSyncExternalStore(
+    subscribeIrgats,
+    () => findIrgat(irgatId)?.allowReminders === true,
+  );
   return (
     <div
       ref={lock}
@@ -236,7 +240,7 @@ export function IrgatSettings({
 
       <GroupHeading
         title="App access"
-        description="What it may reach beyond its projects. Asistan always has both."
+        description="What it may reach beyond its projects. Asistan always has all of them."
       />
       <SettingGroup>
         <SwitchRow
@@ -258,6 +262,16 @@ export function IrgatSettings({
           onChange={(on) =>
             updateIrgat(irgatId, ({ allowFeed: _, ...irgat }) =>
               on ? { ...irgat, allowFeed: true } : irgat,
+            )
+          }
+        />
+        <SwitchRow
+          label="Apple Reminders"
+          description="Read, add and tick off your reminders, which sync to your iPhone and Watch."
+          on={reminders}
+          onChange={(on) =>
+            updateIrgat(irgatId, ({ allowReminders: _, ...irgat }) =>
+              on ? { ...irgat, allowReminders: true } : irgat,
             )
           }
         />

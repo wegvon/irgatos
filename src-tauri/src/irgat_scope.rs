@@ -26,6 +26,7 @@ pub const NO_PROJECT_ACCESS: &str =
 pub const NO_FEED_ACCESS: &str = "This Irgat does not have Feed access. The user can turn on Feed under App access in its Settings, or make it the Feed's collector.";
 pub const NO_TOOLS_ACCESS: &str =
     "This Irgat does not have access to the server and account tools. The user can turn on Server and account tools under App access in its Settings, or hand the job to Asistan.";
+pub const NO_REMINDERS_ACCESS: &str = "This Irgat does not have Apple Reminders access. The user can turn on Apple Reminders under App access in its Settings, or hand the job to Asistan.";
 
 /// What one session may reach, as it is enforced now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,8 @@ pub struct SessionIrgatScope {
     pub allow_tools: bool,
     /// Whether this Irgat may call feed.* actions (chief or configured feed collector).
     pub allow_feed: bool,
+    /// Whether this Irgat may call reminders.* (Apple Reminders); the chief always may.
+    pub allow_reminders: bool,
     /// Its own `<app data>/irgats/<id>/workspace`, normalized; empty if unknown.
     pub own_workspace: String,
     pub updated_at_ms: u64,
@@ -53,6 +56,7 @@ pub struct IrgatScopePolicy {
     pub projects: Vec<String>,
     pub allow_tools: bool,
     pub allow_feed: bool,
+    pub allow_reminders: bool,
     pub own_workspace: String,
     /// The chats it owns as of the last sync. Resolved from here too, so a
     /// session entry that was evicted or never written still fails closed.
@@ -68,6 +72,7 @@ pub struct IrgatScopeEntry {
     pub projects: Vec<String>,
     pub allow_tools: bool,
     pub allow_feed: bool,
+    pub allow_reminders: bool,
     pub own_workspace: String,
     pub session_ids: Vec<String>,
 }
@@ -109,6 +114,7 @@ impl SessionIrgatScope {
         self.projects = policy.projects.clone();
         self.allow_tools = policy.allow_tools;
         self.allow_feed = policy.allow_feed;
+        self.allow_reminders = policy.allow_reminders;
         if !policy.own_workspace.is_empty() {
             self.own_workspace = policy.own_workspace.clone();
         }
@@ -312,6 +318,7 @@ impl Store {
                 projects: entry.projects,
                 allow_tools: entry.allow_tools,
                 allow_feed: entry.allow_feed,
+                allow_reminders: entry.allow_reminders,
                 own_workspace: entry.own_workspace,
                 session_ids: session_ids.clone(),
             }
@@ -414,6 +421,22 @@ pub fn restricted_scope<R: Runtime>(
     session_id: &str,
 ) -> Option<SessionIrgatScope> {
     scope_for_session(app, session_id).filter(|scope| !scope.is_chief)
+}
+
+/// The user's Asistan, as the page last synced the roster.
+pub fn chief_irgat_id<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    with_store(app, |store| {
+        let mut chiefs: Vec<&String> = store
+            .irgats
+            .iter()
+            .filter(|(_, policy)| policy.is_chief)
+            .map(|(id, _)| id)
+            .collect();
+        chiefs.sort();
+        (chiefs.first().map(|id| id.to_string()), false)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Whether a session belongs to an Irgat, so a missing grant elsewhere must
@@ -656,6 +679,32 @@ mod tests {
             ..Default::default()
         };
         assert!(!root.allows_path("/etc"));
+    }
+
+    #[test]
+    fn reminders_access_follows_the_irgats_current_policy() {
+        let mut store = Store::default();
+        let mut shop = entry("shop", &["/code/shop"], &["s1"]);
+        store.sync(vec![shop.clone()], 1);
+        store.set_session(
+            "habit-run",
+            SessionIrgatScope {
+                irgat_id: "shop".into(),
+                allow_reminders: true,
+                ..Default::default()
+            },
+            2,
+        );
+        // The page's policy wins over what a bound session once claimed.
+        assert!(!store.resolve("habit-run").unwrap().allow_reminders);
+        shop.allow_reminders = true;
+        store.sync(vec![shop], 3);
+        assert!(store.resolve("habit-run").unwrap().allow_reminders);
+        assert!(store.resolve("app-s1-r1").unwrap().allow_reminders);
+        // A file from before the switch existed reads as off.
+        let old: SessionIrgatScope =
+            serde_json::from_str(r#"{"irgatId":"a","allowFeed":true}"#).unwrap();
+        assert!(!old.allow_reminders);
     }
 
     #[test]

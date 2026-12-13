@@ -13,6 +13,7 @@ export const DOCK_KINDS = [
   "mail",
   "ideas",
   "feed",
+  "reminders",
   "chat",
   "notes",
   "automations",
@@ -70,12 +71,16 @@ export const DOCK_LABELS: Record<DockKind, string> = {
   mail: "Mail",
   ideas: "Ideas",
   feed: "Feed",
+  reminders: "Reminders",
   chat: "Chat",
   notes: "Notes",
   automations: "Automations",
   kanban: "Board",
   fleet: "Fleet",
 };
+
+/** Views that live only in a panel and have no full page to expand to. */
+export const PANEL_ONLY_KINDS: ReadonlySet<DockItem> = new Set<DockItem>(["reminders"]);
 
 export type DockSide = "left" | "right";
 

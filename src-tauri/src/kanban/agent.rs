@@ -182,6 +182,28 @@ pub(crate) fn agent_action(
     )
 }
 
+/// `kanban.*` on the app's own behalf (Apple Reminders capture): no Irgat
+/// scope and no project, so cards go to General unless a board is named; the
+/// same request id always reaches the same card.
+pub(crate) fn system_action(
+    app: &AppHandle,
+    request_id: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    let mut scrubbed = input.clone();
+    crate::secrets::scrub_saved(app, &mut scrubbed);
+    kanban_dispatch(
+        app,
+        None,
+        "apple-reminders",
+        "",
+        request_id,
+        action,
+        &scrubbed,
+    )
+}
+
 /// A board a scoped Irgat may read: one of its projects', General, or a
 /// custom board holding a card assigned to it.
 pub(super) fn board_allowed(

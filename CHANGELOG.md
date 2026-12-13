@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Apple Reminders in Irgatos (macOS).** A new Reminders panel (bell icon in the rail) shows your Apple Reminders, synced with your iPhone and Apple Watch through iCloud. It has Today, Overdue, Upcoming, From Irgatos and Completed tabs, list filters, a quick-add bar with Today / Tonight / Tomorrow / Next week times, one-click tick-off, edit in place, and "Send to Board" / "Hand to Asistan" on any reminder. Connect it once from the panel; macOS asks for permission.
+- **Siri and iPhone capture.** What you add to the "Irgatos" list with Siri or on your iPhone becomes a Board card, a task for Asistan, or both (you choose). Each reminder is filed once, and finishing either side ticks off the other.
+- **Chat reminders and items waiting for you show up in Apple Reminders.** A "Remind me" on a chat appears in your Irgatos list, and ticking it off on your iPhone clears it in Irgatos. When an Irgat marks a task as waiting for you, it shows up there too and ticks itself off once settled. These mirrors don't ring on the Mac, where Irgatos already notifies you.
+- **`reminders.*` for agents.** Asistan can list, add, update, complete and delete your reminders, even in a 24/7 habit with no window open. Other Irgats can only after you turn on Apple Reminders under App access in their Settings.
+
 ## [2.12.0] - 2026-12-12
 
 ### Added

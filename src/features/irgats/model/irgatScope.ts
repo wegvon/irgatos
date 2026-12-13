@@ -11,9 +11,9 @@ import {
 
 /**
  * What an Irgat's sessions may reach. Rust enforces it on every app action
- * (code search, boards, notes, ideas, Feed, tools, the vault, mail); the
- * page keeps it in sync. A chat that belongs to no Irgat has no scope and
- * works as it always did.
+ * (code search, boards, notes, ideas, Feed, Reminders, tools, the vault,
+ * mail); the page keeps it in sync. A chat that belongs to no Irgat has no
+ * scope and works as it always did.
  */
 export type IrgatScope = {
   irgatId: string;
@@ -24,6 +24,8 @@ export type IrgatScope = {
   allowTools: boolean;
   /** feed.*; the Feed's collector is allowed by Rust on its own. */
   allowFeed: boolean;
+  /** reminders.* (Apple Reminders); Asistan always may. */
+  allowReminders: boolean;
   /** Its own workspace folder, once known: inside its scope too. */
   ownWorkspace?: string;
 };
@@ -33,7 +35,7 @@ export type IrgatScope = {
  * server tools it is for; a project specialist does without them.
  */
 export function irgatScopeOf(
-  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed">,
+  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed" | "allowReminders">,
   chiefId: string | undefined,
 ): IrgatScope {
   const isChief = !!chiefId && irgat.id === chiefId;
@@ -44,6 +46,7 @@ export function irgatScopeOf(
     projects: [...irgat.projects],
     allowTools: isChief || irgatToolsAllowed(irgat),
     allowFeed: isChief || irgat.allowFeed === true,
+    allowReminders: isChief || irgat.allowReminders === true,
     ...(ownWorkspace ? { ownWorkspace } : {}),
   };
 }
@@ -143,7 +146,7 @@ export async function syncIrgatScopes(
  */
 export async function bindIrgatSessionScope(
   sessionId: string,
-  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed">,
+  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed" | "allowReminders">,
   chiefId: string | undefined,
 ): Promise<void> {
   if (!inTauri()) return;

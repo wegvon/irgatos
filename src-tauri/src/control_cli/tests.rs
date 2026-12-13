@@ -107,6 +107,14 @@ fn app_mode_exposes_only_app_actions_and_safe_request_ids() {
     assert!(parse_args_for(&args(&["sessions.start", "--request-id", "bad/id"]), true).is_err());
     assert!(app_help().contains("notes.read"));
     assert!(app_help().contains("notes.write"));
+    for action in crate::apple_reminders::AGENT_ACTIONS {
+        assert!(matches!(
+            parse_args_for(&args(&[action, "--json", r#"{"id":"r1"}"#]), true),
+            Ok(Parsed::Call(_, _, _))
+        ));
+        assert!(parse_args_for(&args(&[action]), false).is_err());
+        assert!(app_help().contains(action));
+    }
     for action in crate::ideas::AGENT_ACTIONS {
         assert!(matches!(
             parse_args_for(&args(&[action, "--json", r#"{"id":"i1"}"#]), true),

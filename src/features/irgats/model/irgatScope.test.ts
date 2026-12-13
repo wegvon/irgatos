@@ -32,12 +32,18 @@ it("gives the chief everything and a specialist only its projects", () => {
     projects: [],
     allowTools: true,
     allowFeed: true,
+    allowReminders: true,
   });
   expect(irgatScopeOf({ id: "ops", projects: [] }, "a")).toMatchObject({
     isChief: false,
     allowTools: true,
     allowFeed: false,
+    allowReminders: false,
   });
+  // Apple Reminders only when the user switched it on for that Irgat.
+  expect(
+    irgatScopeOf({ id: "home", projects: ["/w/home"], allowReminders: true }, "a"),
+  ).toMatchObject({ isChief: false, allowReminders: true });
   expect(irgatScopeOf({ id: "web", projects: ["/w/web"] }, undefined)).toMatchObject({
     isChief: false,
     allowTools: false,

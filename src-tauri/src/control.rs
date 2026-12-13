@@ -257,7 +257,8 @@ fn request_grant(
 /// and `browser.*`, which work in the browser of the turn's own window, and
 /// `secrets.*`, which never hand a value to the agent, and `tools.*` and
 /// `servers.*`, which only read with the user's own command-line tools.
-/// `notes.*`, `kanban.*` and `ideas.*` answer in Rust too, against SQLite: a 24/7
+/// `notes.*`, `kanban.*`, `ideas.*` and `reminders.*` (Apple Reminders) answer
+/// in Rust too, against SQLite and EventKit: a 24/7
 /// background or habit run has no window to wait on, so neither may ever be
 /// relayed to one — and neither needs a checkout, which is what lets an ops
 /// Irgat with no project keep the board.
@@ -614,6 +615,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 || crate::notes::AGENT_ACTIONS.contains(&action)
                 || crate::kanban::AGENT_ACTIONS.contains(&action)
                 || crate::ideas::AGENT_ACTIONS.contains(&action)
+                || crate::apple_reminders::AGENT_ACTIONS.contains(&action)
                 || crate::data_backup::AGENT_ACTIONS.contains(&action))
         {
             let (session, cwd, window) = {
@@ -657,6 +659,8 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                     action,
                     &request.input,
                 )?
+            } else if action.starts_with("reminders.") {
+                crate::apple_reminders::agent_action(app, &session, action, &request.input)?
             } else if action.starts_with("ideas.") {
                 crate::ideas::agent_action(
                     app,

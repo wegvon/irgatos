@@ -189,7 +189,75 @@ const feedItems = {
   total: 3,
 };
 
+const startOfToday = new Date(now).setHours(0, 0, 0, 0);
+const reminderLists = [
+  { id: "l1", title: "Irgatos", color: "#f2994a", count: 3, isDefault: false },
+  { id: "l2", title: "Home", color: "#56ccf2", count: 1, isDefault: true },
+];
+const reminder = (
+  id: string,
+  title: string,
+  list: (typeof reminderLists)[number],
+  dueAt: number | null,
+  extra: Record<string, unknown> = {},
+) => ({
+  id,
+  externalId: null,
+  title,
+  notes: null,
+  listId: list.id,
+  listName: list.title,
+  listColor: list.color,
+  dueAt,
+  allDay: false,
+  priority: "none",
+  completed: false,
+  completedAt: null,
+  url: null,
+  createdAt: now - HOUR,
+  updatedAt: now - HOUR,
+  link: null,
+  ...extra,
+});
+const noLink = { sessionId: null, cardId: null, irgatId: null, taskId: null };
+const appleReminders = [
+  reminder("r1", "Renew the car insurance", reminderLists[1], startOfToday - 24 * HOUR, {
+    allDay: true,
+    priority: "high",
+  }),
+  reminder("r2", "Pick up the parcel", reminderLists[0], startOfToday, {
+    allDay: true,
+    notes: "Before the post office closes",
+    link: { ...noLink, kind: "inbox", cardId: "c1" },
+  }),
+  reminder("r3", "Continue: checkout redesign", reminderLists[0], startOfToday + 20 * HOUR, {
+    url: "irgatos://session/s1",
+    notes: "Irgatos chat reminder · mobile-app",
+    link: { ...noLink, kind: "session", sessionId: "s1" },
+  }),
+  reminder("r4", "Approve the Stripe payout change", reminderLists[0], null, {
+    link: { ...noLink, kind: "attention", irgatId: "ops" },
+  }),
+];
+
 export const PREVIEW_DATA: Record<string, unknown> = {
+  apple_reminders_status: {
+    status: "full_access",
+    message: "Connected to Apple Reminders.",
+    settings: {
+      enabled: true,
+      inboxListName: "Irgatos",
+      inboxEnabled: true,
+      inboxTarget: "kanban",
+      mirrorSessionReminders: true,
+      mirrorAttentionItems: true,
+      mirrorListName: "Irgatos",
+    },
+    lastSyncAt: now - 2 * MIN,
+    lastSyncError: null,
+  },
+  apple_reminders_lists: reminderLists,
+  apple_reminders_list: appleReminders,
   mail_settings: mailSettings,
   mail_accounts: mailAccounts,
   mail_list: mailList,

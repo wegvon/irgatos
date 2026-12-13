@@ -123,7 +123,7 @@ fn set(conn: &mut Connection, ids: &[String], due_at: i64, now: i64) -> Result<(
     tx.commit().map_err(|error| error.to_string())
 }
 
-fn clear(
+pub(crate) fn clear(
     conn: &mut Connection,
     ids: &[String],
     expected_due_at: Option<i64>,
@@ -183,6 +183,8 @@ pub fn reminder_set(
     set(&mut conn, &session_ids, due_at, now_millis())?;
     drop(conn);
     let _ = app.emit(CHANGED, ());
+    // Mirrored into Apple Reminders by its own thread; never fails this.
+    crate::apple_reminders::nudge();
     Ok(())
 }
 
@@ -197,6 +199,7 @@ pub fn reminder_clear(
     clear(&mut conn, &session_ids, expected_due_at)?;
     drop(conn);
     let _ = app.emit(CHANGED, ());
+    crate::apple_reminders::nudge();
     Ok(())
 }
 

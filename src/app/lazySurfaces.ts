@@ -72,6 +72,13 @@ export const MailView = lazySurface(
   },
   { suspense: false },
 );
+export const RemindersView = lazySurface(
+  async () => {
+    const module = await import("../features/reminders/ui/RemindersView");
+    return { default: module.RemindersView };
+  },
+  { suspense: false },
+);
 export const IdeasView = lazySurface(
   async () => {
     const module = await import("../features/ideas/ui/IdeasView");

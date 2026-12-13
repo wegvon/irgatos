@@ -1,9 +1,10 @@
 Irgatos app access — use in a thread enabled by /operator.
 code.search, backups.*, browser.*, mail.*, feed.*, secrets.*, tools.*,
-servers.*, notes.*, kanban.* and ideas.* are the exceptions: they work during any agent
-turn started in Irgatos. The mail, notes, kanban and ideas actions work in a
-habit too — a 24/7 Irgat with no project can watch a mailbox, keep its notes,
-keep the board and file ideas — and none of the mail actions can send.
+servers.*, notes.*, kanban.*, ideas.* and reminders.* are the exceptions: they
+work during any agent turn started in Irgatos. The mail, notes, kanban, ideas
+and reminders actions work in a habit too — a 24/7 Irgat with no project can
+watch a mailbox, keep its notes, keep the board, file ideas and keep the
+user's Apple Reminders — and none of the mail actions can send.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -541,6 +542,33 @@ Actions:
                   its labels behind there). Works in a habit too.
   ideas.archive  {"id":"...","archived":true}  Archive an idea, or restore it
                   with archived:false. Ideas are never deleted by agents.
+  reminders.lists {}  The user's Apple Reminders lists (synced to iPhone and
+                  Watch through iCloud): id, title, color, count of open
+                  reminders, isDefault. Asistan always has Apple Reminders;
+                  another Irgat only when the user turned it on under App
+                  access in its Settings. Works in a habit too.
+  reminders.list {"filter":"today","listName":"Irgatos","query":"bank","limit":50}
+                  Reminders: id, title, notes, listId, listName, dueAt (Unix
+                  ms), allDay, priority (none, low, medium, high), completed,
+                  completedAt, url, createdAt, updatedAt. filter is today
+                  (due by tonight, overdue included), overdue, upcoming, all
+                  (every open one, the default), completed (last 30 days) or
+                  irgatos (what Irgatos mirrored or filed). Works in a habit.
+  reminders.add  {"title":"Call the bank","listName":"Irgatos",
+                  "dueAt":1767225600000,"allDay":false,"priority":"high",
+                  "notes":"Ask about fees","url":"https://..."}
+                  Add a reminder; it reaches the user's iPhone and Watch. A
+                  timed one rings there. Without a list it goes to their
+                  default list. Only add what the user asked for or truly
+                  needs to remember: never chatter. Secrets are redacted.
+  reminders.update {"id":"...","title":"...","listName":"...","notes":"...",
+                  "dueAt":1767225600000,"clearDue":true,"allDay":false,
+                  "priority":"none","url":"","completed":true}
+                  Omitted fields stay unchanged; "" clears notes or the link.
+  reminders.complete {"id":"...","completed":true}  Tick a reminder off, or
+                  reopen it with "completed":false.
+  reminders.delete {"id":"..."}  Delete a reminder for good. Prefer
+                  reminders.complete; delete only what the user asked you to.
   redline.add    {"target":"Plan “Webhooks”","notes":[{"kind":"change",
                   "severity":"Major","quote":"retry forever","note":"..."}]}
                   Leave review notes on a plan or document in the project's

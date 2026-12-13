@@ -10,6 +10,7 @@ import { setGrabbing, suppressTextSelection } from "../../../shared/lib/drag";
 import {
   DEFAULT_DOCK_WIDTH,
   DOCK_LABELS,
+  PANEL_ONLY_KINDS,
   clampDockWidth,
   getDockLayout,
   resizeDockColumn,
@@ -223,15 +224,17 @@ function DockedView({
             {label}
           </span>
         </div>
-        <button
-          type="button"
-          title={`Open ${label} full page`}
-          aria-label={`Open ${label} full page`}
-          className="grid size-5 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content"
-          onClick={onExpand}
-        >
-          <Maximize2 className="size-3" strokeWidth={1.75} />
-        </button>
+        {PANEL_ONLY_KINDS.has(kind) ? null : (
+          <button
+            type="button"
+            title={`Open ${label} full page`}
+            aria-label={`Open ${label} full page`}
+            className="grid size-5 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content"
+            onClick={onExpand}
+          >
+            <Maximize2 className="size-3" strokeWidth={1.75} />
+          </button>
+        )}
         <button
           type="button"
           title={`Close ${label}`}

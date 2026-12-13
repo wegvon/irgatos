@@ -80,7 +80,7 @@ pub(super) const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-pub(super) const APP_ACTIONS: [&str; 114] = [
+pub(super) const APP_ACTIONS: [&str; 120] = [
     "code.search",
     "backups.list",
     "backups.create",
@@ -168,6 +168,12 @@ pub(super) const APP_ACTIONS: [&str; 114] = [
     "ideas.update",
     "ideas.move",
     "ideas.archive",
+    "reminders.lists",
+    "reminders.list",
+    "reminders.add",
+    "reminders.update",
+    "reminders.complete",
+    "reminders.delete",
     "redline.add",
     "artifacts.list",
     "artifacts.read",

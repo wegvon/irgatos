@@ -913,6 +913,9 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
   "ideas.add",
   "ideas.update",
   "ideas.move",
+  // Apple Reminders: a look-only run may read the user's day, never change it.
+  "reminders.lists",
+  "reminders.list",
   "artifacts.list",
   "artifacts.read",
   "soul.read",

@@ -88,6 +88,8 @@ export type Irgat = {
   allowTools?: boolean;
   /** May read and add to the Feed (feed.*) without being its collector. */
   allowFeed?: boolean;
+  /** May read and change the user's Apple Reminders (reminders.*); Asistan always may. */
+  allowReminders?: boolean;
   /** Says hello in its chat once it is first open; cleared once it has. */
   introduce?: boolean;
   /** Superseded by SOUL.md; only read once, to seed it. */
@@ -314,6 +316,7 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...parseToolsAccess(entry.toolsAccess),
     ...(typeof entry.allowTools === "boolean" ? { allowTools: entry.allowTools } : {}),
     ...(typeof entry.allowFeed === "boolean" ? { allowFeed: entry.allowFeed } : {}),
+    ...(typeof entry.allowReminders === "boolean" ? { allowReminders: entry.allowReminders } : {}),
     ...(entry.introduce === true ? { introduce: true } : {}),
     ...(instructions ? { instructions } : {}),
     ...(legacyProject ? { legacyProject } : {}),
@@ -581,6 +584,7 @@ export function removeIrgat(id: string): void {
               projects: [],
               allowTools: false,
               allowFeed: false,
+              allowReminders: false,
               updatedAtMs: 0,
             },
           }),

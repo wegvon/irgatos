@@ -17,6 +17,10 @@
 	<string>Irgatos opens project folders you choose, including Downloads.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Irgatos listens while you dictate a message or talk to an agent in voice mode.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Irgatos shows and manages your Apple Reminders, files what you capture with Siri into the Irgatos list, and adds your chat reminders and items waiting for you.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Irgatos shows and manages your Apple Reminders, files what you capture with Siri into the Irgatos list, and adds your chat reminders and items waiting for you.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Irgatos turns what you say into text for the message composer, on this Mac when the language is installed.</string>
 </dict>

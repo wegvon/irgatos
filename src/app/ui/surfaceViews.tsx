@@ -12,6 +12,7 @@ import {
   KanbanView,
   MailView,
   NotesView,
+  RemindersView,
   SearchView,
 } from "../lazySurfaces";
 
@@ -35,7 +36,8 @@ export type SurfaceViewKind =
   | "fleet"
   | "feed"
   | "mail"
-  | "ideas";
+  | "ideas"
+  | "reminders";
 
 /** Everything a page needs from the workspace, the same wherever it is drawn. */
 export type SurfaceViewDeps = {
@@ -295,6 +297,17 @@ export function renderSurfaceView(
             deps.openSettings("semantic-search", "semantic-search-service")
           }
           onResearchIdea={deps.onResearchIdea}
+          onOpenSession={deps.onOpenMailChat}
+          onClose={onClose}
+          onToggleSidebar={onToggleSidebar}
+        />
+      );
+    case "reminders":
+      return (
+        <RemindersView
+          besideRail={besideRail}
+          docked={docked}
+          compactRail={compactRail}
           onOpenSession={deps.onOpenMailChat}
           onClose={onClose}
           onToggleSidebar={onToggleSidebar}

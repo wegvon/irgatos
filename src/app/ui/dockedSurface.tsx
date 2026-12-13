@@ -265,4 +265,5 @@ const SURFACE_VIEW_KINDS: ReadonlySet<string> = new Set<SurfaceViewKind>([
   "feed",
   "mail",
   "ideas",
+  "reminders",
 ]);

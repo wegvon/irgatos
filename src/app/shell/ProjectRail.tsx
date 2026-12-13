@@ -100,6 +100,7 @@ import {
 } from "./RailAction";
 import { DevModeSlot, TabVisitNav } from "./TitleBar";
 import { CompactRailAction } from "./CompactRailAction";
+import { RemindersRailAction } from "../../features/reminders/ui/RemindersRailAction";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
 import { useDeveloperMode } from "../../features/settings/model/displayPrefs";
 import type { InstalledUpdate } from "../model/updateNotice";
@@ -540,6 +541,7 @@ export function ProjectRail({
               onClick={onOpenIdeas}
             />
           ) : null}
+          {IS_MAC ? <RemindersRailAction /> : null}
           {onOpenFeed ? (
             <CompactRailAction
               label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}

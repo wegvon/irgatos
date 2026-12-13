@@ -76,6 +76,7 @@ mod pty;
 mod quick_composer;
 mod rate_limits;
 mod reminders;
+mod apple_reminders;
 mod remote;
 mod remote_ssh;
 mod search;
@@ -330,6 +331,7 @@ pub fn run() {
             web_access::init(app.handle())?;
             phone_link::init(app.handle())?;
             reminders::init(app.handle());
+            apple_reminders::init(app.handle());
             feed::init(app.handle());
             checkpoint::init(app.handle())?;
             menu::install(app.handle())?;
@@ -427,6 +429,18 @@ pub fn run() {
             reminders::reminder_take_open,
             reminders::reminder_register_window,
             reminders::reminder_open,
+            apple_reminders::apple_reminders_status,
+            apple_reminders::apple_reminders_request_access,
+            apple_reminders::apple_reminders_open_settings,
+            apple_reminders::apple_reminders_lists,
+            apple_reminders::apple_reminders_create_list,
+            apple_reminders::apple_reminders_list,
+            apple_reminders::apple_reminders_create,
+            apple_reminders::apple_reminders_update,
+            apple_reminders::apple_reminders_delete,
+            apple_reminders::apple_reminders_save_settings,
+            apple_reminders::apple_reminders_sync_now,
+            apple_reminders::apple_reminders_route,
             automations::automations_list,
             automations::automations_upsert,
             automations::automations_delete,

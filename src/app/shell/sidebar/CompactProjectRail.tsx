@@ -18,7 +18,7 @@ import {
 } from "../../../shared/ui/icons";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type SidebarTabId } from "../../../features/settings/model/appearance";
-import { MOD } from "../../../platform/tauri/platform";
+import { IS_MAC, MOD } from "../../../platform/tauri/platform";
 import { collectRailProjects, type RecentProject } from "../../../features/projects/model/recents";
 import { CompactRailAction } from "../CompactRailAction";
 import { InboxNotificationMenu } from "../../../features/inbox/ui/InboxNotificationMenu";
@@ -27,6 +27,7 @@ import { irgatLook, irgatsView, subscribeIrgats } from "../../../features/irgats
 import { useRailIrgatsPinned } from "../../../features/settings/model/displayPrefs";
 import type { PickerIrgats } from "../../../features/projects/ui/SearchableProjectPicker";
 import { IrgatContextMenu, type IrgatRailProps } from "../IrgatRailSection";
+import { RemindersRailAction } from "../../../features/reminders/ui/RemindersRailAction";
 import { useFeedUnread } from "../../../features/feed/hooks/useFeedUnread";
 import {
   CompactRailIrgat,
@@ -351,6 +352,7 @@ export function CompactProjectRail({
             onClick={action(ideasActive, onOpenIdeas)}
           />
         ) : null}
+        {IS_MAC ? <RemindersRailAction /> : null}
         {onOpenFeed ? (
           <CompactRailAction
             label={feedUnread > 0 ? `Feed (${feedUnread} unread)` : "Feed"}

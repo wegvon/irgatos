@@ -407,9 +407,90 @@ pub async fn irgat_save(
     .map_err(|e| e.to_string())?
 }
 
+/// Every Irgat's task ledger, for the Apple Reminders sync: `(id, tasks)`.
+/// A missing or unreadable ledger is an empty one.
+pub(crate) fn task_ledgers(
+    app: &AppHandle,
+) -> Result<Vec<(String, Vec<serde_json::Value>)>, String> {
+    ledgers_in(&irgats_root(app)?)
+}
+
+fn ledgers_in(root: &Path) -> Result<Vec<(String, Vec<serde_json::Value>)>, String> {
+    let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Ok(Vec::new());
+    };
+    let mut ledgers = Vec::new();
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !valid_id(&id) || !entry.path().is_dir() {
+            continue;
+        }
+        let tasks = read_optional(&entry.path().join(TASKS_FILE))?
+            .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
+            .unwrap_or_default();
+        ledgers.push((id, tasks));
+    }
+    ledgers.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(ledgers)
+}
+
+/// Changes one Irgat's tasks.json over the version it read, retrying when
+/// the page or a wake-up saved in between, like the app's own writes.
+pub(crate) fn edit_tasks(
+    app: &AppHandle,
+    irgat: &str,
+    change: impl Fn(&mut Vec<serde_json::Value>) -> Result<(), String>,
+) -> Result<(), String> {
+    edit_tasks_in(&irgats_root(app)?, irgat, change)
+}
+
+fn edit_tasks_in(
+    root: &Path,
+    irgat: &str,
+    change: impl Fn(&mut Vec<serde_json::Value>) -> Result<(), String>,
+) -> Result<(), String> {
+    for attempt in 0.. {
+        let file = read(root, irgat, None, TASKS_FILE)?;
+        let mut tasks: Vec<serde_json::Value> = match file.text.as_deref().map(str::trim) {
+            None | Some("") => Vec::new(),
+            Some(text) => serde_json::from_str(text)
+                .map_err(|e| format!("{TASKS_FILE} is not a task list: {e}"))?,
+        };
+        change(&mut tasks)?;
+        let text = serde_json::to_string_pretty(&tasks).map_err(|e| e.to_string())?;
+        match save(root, irgat, None, TASKS_FILE, &text, Some(&file.hash)) {
+            Err(error) if error == CONFLICT && attempt < 2 => continue,
+            other => return other.map(|_| ()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reminders_sync_reads_and_edits_task_ledgers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        edit_tasks_in(root, "asistan", |tasks| {
+            tasks.push(serde_json::json!({"id":"t1","title":"Call Ada","status":"active"}));
+            Ok(())
+        })
+        .unwrap();
+        save(root, "ops", None, TASKS_FILE, "", None).unwrap();
+        let ledgers = ledgers_in(root).unwrap();
+        assert_eq!(ledgers.len(), 2);
+        assert_eq!(ledgers[0].0, "asistan");
+        assert_eq!(ledgers[0].1[0]["title"], "Call Ada");
+        assert!(ledgers[1].1.is_empty());
+        // A malformed ledger is refused rather than overwritten.
+        std::fs::write(root.join("asistan").join(TASKS_FILE), "{oops").unwrap();
+        assert!(edit_tasks_in(root, "asistan", |_| Ok(())).is_err());
+        assert!(ledgers_in(root).unwrap()[0].1.is_empty());
+    }
 
     fn temp_root() -> PathBuf {
         let root = std::env::temp_dir().join(format!("irgat-{}", uuid::Uuid::new_v4()));

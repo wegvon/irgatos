@@ -135,6 +135,9 @@ fn send(
         200
     } else if action.starts_with("mail.") {
         95
+    } else if action.starts_with("reminders.") {
+        // EventKit can be slow right after iCloud wakes up.
+        75
     } else {
         40
     };
