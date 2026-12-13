@@ -9,6 +9,8 @@ import {
   type Irgat,
 } from "../../irgats/model/irgat";
 import type { IrgatFiles } from "../../irgats/model/irgatFiles";
+import type { Habit, updateHabits } from "../../irgats/model/irgatHabits";
+import type { IrgatTask, updateTasks } from "../../irgats/model/irgatTasks";
 import { newSession, type Session } from "../../sessions/model/session";
 import { VOICE_SETTINGS_DEFAULTS } from "../../voice/model/voiceSettings";
 import { LIVE_SETTINGS_DEFAULTS } from "../../voice/live/liveSettings";
@@ -345,7 +347,7 @@ describe("Irgat settings on the web page", () => {
       handleWebAccess(deps, "irgatHabit", {
         irgatId: crab.id,
         habitId: "digest",
-        command: "delete",
+        command: "explode",
       }),
     ).rejects.toThrow("Unknown habit command");
   });
@@ -438,6 +440,218 @@ describe("Irgat settings on the web page", () => {
       text: "Turel likes short replies",
     });
     expect(memory()).toBe("# Memory\n");
+  });
+});
+
+/** A habits.json / tasks.json held in memory, changed the way the files are. */
+function ledgers(agents: WebAgentsDeps) {
+  let habits: Habit[] = [];
+  let tasks: IrgatTask[] = [];
+  agents.irgats.updateHabits = (async (_id, change) => {
+    const { habits: next, result } = change(habits);
+    habits = next;
+    return result;
+  }) as typeof updateHabits;
+  agents.irgats.updateTasks = (async (_id, change) => {
+    const { tasks: next, result } = change(tasks);
+    tasks = next;
+    return result;
+  }) as typeof updateTasks;
+  return { habits: () => habits, tasks: () => tasks };
+}
+
+describe("Irgat files, habits and tasks for the MCP orchestrator", () => {
+  it("saves STATE.md and PLAYBOOK.md over their hashes, within 24 KB", async () => {
+    const crab = irgat();
+    const { deps, agents } = mac([]);
+    const saveFile = vi.fn(async () => "h3");
+    agents.irgats.saveFile = saveFile;
+    vi.mocked(agents.irgats.files).mockResolvedValue({
+      ...files(),
+      state: "old state",
+      stateHash: "s1",
+      playbook: "",
+      playbookHash: "p1",
+    });
+
+    await handleWebAccess(deps, "irgatSoul", {
+      irgatId: crab.id,
+      file: "state",
+      text: "# State\nAll green.\n",
+      was: "old state",
+    });
+    await handleWebAccess(deps, "irgatSoul", {
+      irgatId: crab.id,
+      file: "playbook",
+      text: "# Playbook\n",
+    });
+    expect(saveFile.mock.calls).toEqual([
+      [crab.id, "state", "# State\nAll green.\n", "s1"],
+      [crab.id, "playbook", "# Playbook\n", "p1"],
+    ]);
+    expect(agents.irgats.saveSoul).not.toHaveBeenCalled();
+
+    await expect(
+      handleWebAccess(deps, "irgatSoul", {
+        irgatId: crab.id,
+        file: "state",
+        text: "x",
+        was: "older",
+      }),
+    ).rejects.toThrow("STATE.md changed");
+    await expect(
+      handleWebAccess(deps, "irgatSoul", {
+        irgatId: crab.id,
+        file: "playbook",
+        text: "x".repeat(25 * 1024),
+      }),
+    ).rejects.toThrow("under 24 KB");
+    await expect(
+      handleWebAccess(deps, "irgatSoul", { irgatId: crab.id, file: "memory", text: "x" }),
+    ).rejects.toThrow("soul, state or playbook");
+    expect(saveFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("creates a habit, gives it a free hand and deletes it", async () => {
+    const crab = irgat();
+    const { deps, agents } = mac([]);
+    const store = ledgers(agents);
+
+    const { habitId } = (await handleWebAccess(deps, "irgatHabit", {
+      irgatId: crab.id,
+      command: "create",
+      name: "CI check",
+      instructions: "Look at CI.",
+      schedule: { kind: "weekdays", time: "08:30" },
+      readOnly: true,
+      enabled: false,
+    })) as { habitId: string };
+    expect(store.habits()).toMatchObject([
+      {
+        id: habitId,
+        name: "CI check",
+        readOnly: true,
+        enabled: false,
+        schedule: { scheduleKind: "weekdays", time: "08:30" },
+      },
+    ]);
+    expect(store.habits()[0].freeHand).toBeUndefined();
+
+    await handleWebAccess(deps, "irgatHabit", {
+      irgatId: crab.id,
+      command: "setFreeHand",
+      habitId,
+      freeHand: true,
+    });
+    expect(store.habits()[0].freeHand).toBe(true);
+    await expect(
+      handleWebAccess(deps, "irgatHabit", {
+        irgatId: crab.id,
+        command: "setFreeHand",
+        habitId,
+      }),
+    ).rejects.toThrow("freeHand must be true or false");
+
+    await handleWebAccess(deps, "irgatHabit", {
+      irgatId: crab.id,
+      command: "delete",
+      habitId,
+    });
+    expect(store.habits()).toEqual([]);
+    await expect(
+      handleWebAccess(deps, "irgatHabit", {
+        irgatId: crab.id,
+        command: "delete",
+        habitId,
+      }),
+    ).rejects.toThrow("That habit is gone");
+    await expect(
+      handleWebAccess(deps, "irgatHabit", {
+        irgatId: crab.id,
+        command: "create",
+        name: "Bad",
+        instructions: "x",
+        schedule: { kind: "every-5-minutes" },
+      }),
+    ).rejects.toThrow("schedule.kind");
+    expect(agents.irgats.habitCommand).not.toHaveBeenCalled();
+  });
+
+  it("adds tasks and settles them with notes and wake times", async () => {
+    const crab = irgat();
+    const { deps, agents } = mac([]);
+    const store = ledgers(agents);
+    const taskCommand = vi.fn(async () => undefined);
+    agents.irgats.taskCommand = taskCommand;
+
+    const { task } = (await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "add",
+      title: "Watch the deploy",
+      target: "shop",
+      nextStep: "Check the logs",
+      priority: "high",
+      status: "done",
+    })) as { task: IrgatTask };
+    expect(task).toMatchObject({
+      title: "Watch the deploy",
+      target: "shop",
+      nextStep: "Check the logs",
+      priority: "high",
+      status: "active",
+    });
+    const { task: later } = (await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "add",
+      title: "Ping back",
+      wakeAt: "2h",
+    })) as { task: IrgatTask };
+    expect(later.status).toBe("waiting_time");
+
+    await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "snooze",
+      taskId: task.id,
+      wakeAt: "30m",
+    });
+    expect(store.tasks()[0]).toMatchObject({ status: "waiting_time" });
+    await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "done",
+      taskId: task.id,
+      note: "Deployed fine.",
+    });
+    await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "cancel",
+      taskId: later.id,
+      note: "Not needed.",
+    });
+    expect(store.tasks().map((entry) => [entry.status, entry.lastNote])).toEqual([
+      ["done", "Deployed fine."],
+      ["cancelled", "Not needed."],
+    ]);
+    expect(taskCommand).not.toHaveBeenCalled();
+
+    // The bare quick actions keep the panel's path.
+    await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "snooze",
+      taskId: task.id,
+    });
+    expect(taskCommand).toHaveBeenCalledWith(crab.id, task.id, "snooze");
+
+    await expect(
+      handleWebAccess(deps, "irgatTask", { irgatId: crab.id, command: "add" }),
+    ).rejects.toThrow("title");
+    await expect(
+      handleWebAccess(deps, "irgatTask", {
+        irgatId: crab.id,
+        command: "done",
+        taskId: "nope",
+        note: "x",
+      }),
+    ).rejects.toThrow("That task is gone");
   });
 });
 

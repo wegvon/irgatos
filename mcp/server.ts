@@ -46,6 +46,22 @@ import {
   type WebSessionWire,
   type WebWriteAction,
 } from '../src/contracts';
+import { IRGAT_MANAGEMENT_TOOLS } from './tools/irgats';
+import {
+  DESTRUCTIVE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceProp,
+  READ_ONLY_ANNOTATIONS,
+  WRITE_ANNOTATIONS,
+} from './tools/shared';
+
+export {
+  DESTRUCTIVE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceProp,
+  READ_ONLY_ANNOTATIONS,
+  WRITE_ANNOTATIONS,
+};
 
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
@@ -652,7 +668,7 @@ async function readIrgats(client: IrgatosClient): Promise<WebIrgatsWire> {
 }
 
 /** The one Irgat an agent meant; throws with the choices rather than guess. */
-async function resolveIrgat(client: IrgatosClient, asked: string): Promise<WebIrgatWire> {
+export async function resolveIrgat(client: IrgatosClient, asked: string): Promise<WebIrgatWire> {
   const irgats = (await readIrgats(client)).irgats ?? [];
   const hits = matchIrgats(irgats, asked);
   if (hits.length === 1) return hits[0];
@@ -743,7 +759,7 @@ const modelProps = {
 
 // ---------------------------------------------------------------- tools --
 
-type Tool = {
+export type Tool = {
   name: string;
   description: string;
   inputSchema: JsonObject;
@@ -760,25 +776,19 @@ export type Context = {
   now: () => number;
 };
 
-const instanceProp = {
-  instance: {
-    type: 'string',
-    description: 'Which Irgatos app to use (see irgatos_instances). Defaults to "local".',
-  },
-};
 const sessionProps = {
   ...instanceProp,
   sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
 };
 
-function str(args: JsonObject, key: string, required = true): string {
+export function str(args: JsonObject, key: string, required = true): string {
   const value = args[key];
   if (typeof value === 'string' && value.trim()) return value;
   if (required) throw new Error(`"${key}" is required.`);
   return '';
 }
 
-function instanceArg(args: JsonObject): string | undefined {
+export function instanceArg(args: JsonObject): string | undefined {
   return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
 }
 
@@ -792,25 +802,6 @@ async function readSession(ctx: Context, args: JsonObject, limit = 30): Promise<
   const session = await readSessionRaw(ctx, args, limit);
   return shapeSession(session, ctx.hostNames(instanceArg(args)));
 }
-
-const READ_ONLY_ANNOTATIONS: JsonObject = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-const WRITE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: false,
-};
-const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
-  readOnlyHint: false,
-  destructiveHint: true,
-};
 
 export const TOOLS: Tool[] = [
   {
@@ -1493,6 +1484,7 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },
+  ...IRGAT_MANAGEMENT_TOOLS,
 ];
 
 // -------------------------------------------------------------- JSON-RPC --

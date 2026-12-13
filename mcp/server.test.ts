@@ -89,7 +89,12 @@ describe('protocol', () => {
       .filter((tool) => tool.annotations?.destructiveHint)
       .map((tool) => tool.name)
       .sort();
-    expect(destructive).toEqual(['irgatos_delete', 'irgatos_remove_worktree']);
+    expect(destructive).toEqual([
+      'irgatos_delete',
+      'irgatos_irgat_habits',
+      'irgatos_irgat_manage',
+      'irgatos_remove_worktree',
+    ]);
     expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, ctx)).toBeNull();
   });
 
