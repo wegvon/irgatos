@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-13
+
 ### Added
 
 - **Irgats in the MCP server.** Outside agents (e.g. Antigravity) can now list Irgats with their main chat and topic chats by title (`irgatos_irgats`), open one of those chats (`irgatos_irgat_open`), or start a new titled topic chat with an optional first message (`irgatos_irgat_new_chat`), instead of posting into an unrelated chat. The browser-access API now also sends each Irgat's main chat and paused state, and takes a title for a new Irgat chat.
