@@ -615,7 +615,11 @@ async function editTasks(
             current,
             {
               status: "waiting_time",
-              wakeAt: parseWakeAt(text(input, "wakeAt", 100), now),
+              // Same hour as the panel's bare snooze.
+              wakeAt: parseWakeAt(
+                input.wakeAt === undefined ? "1h" : text(input, "wakeAt", 100),
+                now,
+              ),
               ...(note?.trim() ? { lastNote: note } : {}),
             },
             now,

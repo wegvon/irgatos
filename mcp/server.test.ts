@@ -90,6 +90,7 @@ describe('protocol', () => {
       .map((tool) => tool.name)
       .sort();
     expect(destructive).toEqual([
+      'irgatos_chat_permissions',
       'irgatos_delete',
       'irgatos_irgat_habits',
       'irgatos_irgat_manage',

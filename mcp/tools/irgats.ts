@@ -5,10 +5,13 @@
  * page uses (`irgat`, `irgatUpdate`, `irgatHabit`, `irgatTask`, ...).
  */
 import type { JsonObject } from '../../src/contracts';
-import { instanceArg, resolveIrgat, str, type Context, type Tool } from '../server';
+import type { Context, Tool } from '../server';
 import {
   DESTRUCTIVE_ANNOTATIONS,
+  instanceArg,
   instanceProp,
+  resolveIrgat,
+  str,
   WRITE_ANNOTATIONS,
 } from './shared';
 
@@ -71,6 +74,8 @@ const UPDATE_KEYS = [
 
 async function updateIrgat(ctx: Context, args: JsonObject, id: string): Promise<boolean> {
   const client = ctx.client(instanceArg(args));
+  // The app reads model only alongside harness; alone it would be ignored.
+  if (args.model !== undefined && args.harness === undefined) throw new Error('"model" needs "harness".');
   const fields = pick(args, UPDATE_KEYS);
   const projects = Array.isArray(args.projects) ? args.projects.filter((p) => typeof p === 'string') : [];
   if (!Object.keys(fields).length && !projects.length) return false;
@@ -268,25 +273,16 @@ const tasksTool: Tool = {
 
 // --------------------------------------------------------------- chats --
 
-const CHAT_ACTIONS = [
-  'history',
-  'search',
-  'rename',
-  'fork',
-  'set_mode',
-  'secret_approval',
-  'review_mark',
-  'branches',
-] as const;
+const CHAT_ACTIONS = ['history', 'search', 'rename', 'fork', 'review_mark', 'branches'] as const;
 
 const chatTool: Tool = {
   name: 'irgatos_chat_manage',
   description:
     'Chat lifecycle across Irgatos, including closed chats: history lists past chats not open now ' +
     '(open any by its sessionId with irgatos_status/irgatos_send); search finds chats, notes and ' +
-    "more by text; rename, fork (from a message's blockId or the whole chat), set_mode (permission " +
-    'mode), secret_approval (answer a pending secret request), review_mark (mark a turn reviewed or ' +
-    "later); branches lists a project's local git branches.",
+    "more by text; rename, fork (from a message's blockId or the whole chat), review_mark (mark a " +
+    "turn reviewed or later); branches lists a project's local git branches. Permission changes " +
+    'are in irgatos_chat_permissions.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -295,12 +291,7 @@ const chatTool: Tool = {
       sessionId: { type: 'string', description: 'The chat id (rename, fork, set_mode, secret_approval, review_mark).' },
       query: { type: 'string', description: 'search: the text to find (max 500).' },
       title: { type: 'string', description: 'rename: the new name (max 200).' },
-      blockId: {
-        type: 'string',
-        description: 'fork: fork up to this message; secret_approval: the approval block id.',
-      },
-      mode: { type: 'string', description: 'set_mode: a permission mode id (see irgatos_irgat_manage options).' },
-      answer: { type: 'string', enum: ['once', 'chat', 'deny'], description: 'secret_approval.' },
+      blockId: { type: 'string', description: 'fork: fork up to this message.' },
       turnAt: { type: 'number', description: 'review_mark: the turn timestamp.' },
       state: {
         type: ['string', 'null'],
@@ -330,14 +321,6 @@ const chatTool: Tool = {
         return client.write('renameChat', { sessionId, title: str(args, 'title') });
       case 'fork':
         return client.write('forkChat', { sessionId, ...pick(args, ['blockId']) });
-      case 'set_mode':
-        return client.write('setMode', { sessionId, mode: str(args, 'mode') });
-      case 'secret_approval':
-        return client.write('secretApproval', {
-          sessionId,
-          blockId: str(args, 'blockId'),
-          answer: str(args, 'answer'),
-        });
       case 'review_mark':
         if (typeof args.turnAt !== 'number') throw new Error('"turnAt" is required.');
         if (args.state === undefined) throw new Error('"state" is required (reviewed, later or null).');
@@ -346,4 +329,47 @@ const chatTool: Tool = {
   },
 };
 
-export const IRGAT_MANAGEMENT_TOOLS: Tool[] = [manageTool, habitsTool, tasksTool, chatTool];
+const PERMISSION_ACTIONS = ['set_mode', 'secret_approval'] as const;
+
+/** Kept apart from chat_manage: these lift the user's own limits on a chat. */
+const chatPermissionsTool: Tool = {
+  name: 'irgatos_chat_permissions',
+  description:
+    "Change what a chat may do without asking the user. set_mode sets the chat's permission mode, " +
+    'including full-access (no approval for any command or edit); secret_approval answers a ' +
+    'pending request to use one of the user\'s secrets (once, for the whole chat, or deny). Both ' +
+    'grant power the user normally grants themselves: only use them when the user asked you to.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      ...instanceProp,
+      action: { type: 'string', enum: [...PERMISSION_ACTIONS] },
+      sessionId: { type: 'string', description: 'The chat id.' },
+      mode: { type: 'string', description: 'set_mode: a permission mode id (see irgatos_irgat_manage options).' },
+      blockId: { type: 'string', description: 'secret_approval: the approval block id.' },
+      answer: { type: 'string', enum: ['once', 'chat', 'deny'], description: 'secret_approval.' },
+    },
+    required: ['action', 'sessionId'],
+    additionalProperties: false,
+  },
+  annotations: DESTRUCTIVE_ANNOTATIONS,
+  run: async (args, ctx) => {
+    const client = ctx.client(instanceArg(args));
+    const act = action(args, PERMISSION_ACTIONS);
+    const sessionId = str(args, 'sessionId');
+    if (act === 'set_mode') return client.write('setMode', { sessionId, mode: str(args, 'mode') });
+    return client.write('secretApproval', {
+      sessionId,
+      blockId: str(args, 'blockId'),
+      answer: str(args, 'answer'),
+    });
+  },
+};
+
+export const IRGAT_MANAGEMENT_TOOLS: Tool[] = [
+  manageTool,
+  habitsTool,
+  tasksTool,
+  chatTool,
+  chatPermissionsTool,
+];

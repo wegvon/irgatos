@@ -50,18 +50,14 @@ import { IRGAT_MANAGEMENT_TOOLS } from './tools/irgats';
 import {
   DESTRUCTIVE_ANNOTATIONS,
   IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceArg,
   instanceProp,
+  matchIrgats,
   READ_ONLY_ANNOTATIONS,
+  resolveIrgat,
+  str,
   WRITE_ANNOTATIONS,
 } from './tools/shared';
-
-export {
-  DESTRUCTIVE_ANNOTATIONS,
-  IDEMPOTENT_WRITE_ANNOTATIONS,
-  instanceProp,
-  READ_ONLY_ANNOTATIONS,
-  WRITE_ANNOTATIONS,
-};
 
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
@@ -651,34 +647,6 @@ export function shapeIrgat(irgat: WebIrgatWire): JsonObject {
   };
 }
 
-/** Irgats matching an id, else an exact name, else a name part; case ignored. */
-export function matchIrgats(irgats: WebIrgatWire[], asked: string): WebIrgatWire[] {
-  const byId = irgats.filter((irgat) => irgat.id === asked);
-  if (byId.length) return byId;
-  const want = asked.trim().toLowerCase();
-  const name = (irgat: WebIrgatWire) => (irgat.name ?? '').toLowerCase();
-  const exact = irgats.filter((irgat) => name(irgat) === want);
-  return exact.length ? exact : irgats.filter((irgat) => name(irgat).includes(want));
-}
-
-async function readIrgats(client: IrgatosClient): Promise<WebIrgatsWire> {
-  const listed = await client.read<WebIrgatsWire>('irgats');
-  if (listed.enabled === false) throw new Error('Irgats are turned off in this Irgatos app.');
-  return listed;
-}
-
-/** The one Irgat an agent meant; throws with the choices rather than guess. */
-export async function resolveIrgat(client: IrgatosClient, asked: string): Promise<WebIrgatWire> {
-  const irgats = (await readIrgats(client)).irgats ?? [];
-  const hits = matchIrgats(irgats, asked);
-  if (hits.length === 1) return hits[0];
-  const names = (hits.length ? hits : irgats).map((irgat) => `${irgat.name} (${irgat.id})`);
-  if (hits.length) throw new Error(`"${asked}" matches several Irgats: ${names.join(', ')}. Give its id.`);
-  throw new Error(
-    irgats.length ? `No Irgat "${asked}". Use one of: ${names.join(', ')}.` : 'There are no Irgats yet.',
-  );
-}
-
 const irgatProp = {
   irgat: {
     type: 'string',
@@ -780,17 +748,6 @@ const sessionProps = {
   ...instanceProp,
   sessionId: { type: 'string', description: 'The chat id irgatos_delegate returned.' },
 };
-
-export function str(args: JsonObject, key: string, required = true): string {
-  const value = args[key];
-  if (typeof value === 'string' && value.trim()) return value;
-  if (required) throw new Error(`"${key}" is required.`);
-  return '';
-}
-
-export function instanceArg(args: JsonObject): string | undefined {
-  return typeof args.instance === 'string' && args.instance ? args.instance : undefined;
-}
 
 async function readSessionRaw(ctx: Context, args: JsonObject, limit = 30): Promise<WebSessionWire> {
   return ctx

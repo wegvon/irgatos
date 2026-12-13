@@ -633,6 +633,19 @@ describe("Irgat files, habits and tasks for the MCP orchestrator", () => {
     ]);
     expect(taskCommand).not.toHaveBeenCalled();
 
+    // A note alone snoozes for the panel's hour.
+    const before = Date.now();
+    const { task: snoozed } = (await handleWebAccess(deps, "irgatTask", {
+      irgatId: crab.id,
+      command: "snooze",
+      taskId: later.id,
+      note: "Try again later.",
+    })) as { task: IrgatTask };
+    expect(snoozed).toMatchObject({ status: "waiting_time", lastNote: "Try again later." });
+    const wait = Date.parse(snoozed.wakeAt!) - before;
+    expect(wait).toBeGreaterThanOrEqual(60 * 60_000 - 1_000);
+    expect(wait).toBeLessThanOrEqual(60 * 60_000 + 1_000);
+
     // The bare quick actions keep the panel's path.
     await handleWebAccess(deps, "irgatTask", {
       irgatId: crab.id,

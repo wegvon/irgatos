@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-// server first: it loads tools/irgats.ts itself, as the CLI does.
-import { type Context, type Fetch, handleMessage, IrgatosClient, TOOLS } from '../server';
 import { IRGAT_MANAGEMENT_TOOLS } from './irgats';
+import { type Context, type Fetch, handleMessage, IrgatosClient, TOOLS } from '../server';
 
 type Call = { method: string; action: string; query: string; body?: Record<string, unknown> };
 
@@ -47,18 +46,19 @@ async function call(ctx: Context, name: string, args: Record<string, unknown>) {
 }
 
 describe('registration', () => {
-  it('adds the four tools to the server, each with an action enum and the instance argument', () => {
+  it('adds the five tools to the server, each with an action enum and the instance argument', () => {
     const names = IRGAT_MANAGEMENT_TOOLS.map((tool) => tool.name);
     expect(names).toEqual([
       'irgatos_irgat_manage',
       'irgatos_irgat_habits',
       'irgatos_irgat_tasks',
       'irgatos_chat_manage',
+      'irgatos_chat_permissions',
     ]);
     for (const tool of IRGAT_MANAGEMENT_TOOLS) {
       expect(TOOLS).toContain(tool);
       const props = tool.inputSchema.properties as Record<string, { enum?: unknown[] }>;
-      expect(props.action.enum?.length).toBeGreaterThan(3);
+      expect(props.action.enum?.length).toBeGreaterThan(1);
       expect(props.instance).toBeDefined();
       expect(tool.annotations).toBeDefined();
     }
@@ -110,6 +110,9 @@ describe('irgatos_irgat_manage', () => {
     const { ctx, made } = fakeApp({ irgats: IRGATS });
     await call(ctx, 'irgatos_irgat_manage', { action: 'update', irgat: 'i1', paused: true, mode: 'auto' });
     expect(made()[0].body).toEqual({ irgatId: 'i1', paused: true, mode: 'auto' });
+    const modelOnly = await call(ctx, 'irgatos_irgat_manage', { action: 'update', irgat: 'i1', model: 'opus' });
+    expect(modelOnly).toMatchObject({ isError: true, text: '"model" needs "harness".' });
+    expect(made()).toHaveLength(1);
     const empty = await call(ctx, 'irgatos_irgat_manage', { action: 'update', irgat: 'i1' });
     expect(empty).toMatchObject({ isError: true, text: 'Nothing to update: give at least one field.' });
   });
@@ -206,8 +209,8 @@ describe('irgatos_chat_manage', () => {
     await call(ctx, 'irgatos_chat_manage', { action: 'branches', project: '/Users/me/app' });
     await call(ctx, 'irgatos_chat_manage', { action: 'rename', sessionId: s, title: 'Login' });
     await call(ctx, 'irgatos_chat_manage', { action: 'fork', sessionId: s, blockId: 'b7' });
-    await call(ctx, 'irgatos_chat_manage', { action: 'set_mode', sessionId: s, mode: 'auto' });
-    await call(ctx, 'irgatos_chat_manage', { action: 'secret_approval', sessionId: s, blockId: 'b9', answer: 'once' });
+    await call(ctx, 'irgatos_chat_permissions', { action: 'set_mode', sessionId: s, mode: 'auto' });
+    await call(ctx, 'irgatos_chat_permissions', { action: 'secret_approval', sessionId: s, blockId: 'b9', answer: 'once' });
     await call(ctx, 'irgatos_chat_manage', { action: 'review_mark', sessionId: s, turnAt: 42, state: null });
     expect(made().map((entry) => [entry.method, entry.action, entry.query, entry.body])).toEqual([
       ['GET', 'history', '', undefined],
@@ -219,6 +222,15 @@ describe('irgatos_chat_manage', () => {
       ['POST', 'secretApproval', '', { sessionId: s, blockId: 'b9', answer: 'once' }],
       ['POST', 'reviewMark', '', { sessionId: s, turnAt: 42, state: null }],
     ]);
+  });
+
+  it('keeps permission changes out of chat_manage, in a destructive tool', async () => {
+    const { ctx } = fakeApp();
+    const moved = await call(ctx, 'irgatos_chat_manage', { action: 'set_mode', sessionId: 'c1', mode: 'full-access' });
+    expect(moved.isError).toBe(true);
+    const tool = IRGAT_MANAGEMENT_TOOLS.find((entry) => entry.name === 'irgatos_chat_permissions');
+    expect(tool?.annotations).toMatchObject({ destructiveHint: true });
+    expect(tool?.description).toContain('full-access');
   });
 
   it('asks for the fields an action needs', async () => {
