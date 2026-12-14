@@ -132,10 +132,23 @@ pub(crate) fn rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    rpc_timeout(endpoint, token, environment_id, method, params, RPC_TIMEOUT)
+}
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn rpc_timeout(
+    endpoint: &str,
+    token: &str,
+    environment_id: Option<&str>,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(timeout)
         .build();
     let payload = json!({ "version": 1, "environmentId": environment_id, "method": method, "params": params });
     let response = agent
@@ -345,6 +358,18 @@ fn request(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    request_timeout(app, state, machine_id, method, params, RPC_TIMEOUT)
+}
+
+/// A host request that may run longer than usual, such as a Git clone.
+pub(crate) fn request_timeout(
+    app: &AppHandle,
+    state: &RemoteConnections,
+    machine_id: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let machine = stored_machine(app, state, machine_id)?;
     let tunnel_lease = if let Some(target) = &machine.ssh {
         Some(state.tunnels.endpoint(&machine.id, target)?)
@@ -355,12 +380,13 @@ fn request(
         .as_ref()
         .map(|lease| lease.endpoint.as_str())
         .unwrap_or(&machine.endpoint);
-    let response = rpc(
+    let response = rpc_timeout(
         endpoint,
         &machine.token,
         Some(&machine.environment_id),
         method,
         params,
+        timeout,
     );
     if response
         .as_ref()
@@ -379,6 +405,15 @@ fn request(
         return Err("Host identity changed. Add this machine again before continuing.".into());
     }
     Ok(result)
+}
+
+/// The SSH address a machine was added by, if any.
+pub(crate) fn machine_ssh(
+    app: &AppHandle,
+    state: &RemoteConnections,
+    machine_id: &str,
+) -> Result<Option<SshTarget>, String> {
+    Ok(stored_machine(app, state, machine_id)?.ssh)
 }
 
 fn stored_machine(
@@ -827,6 +862,10 @@ pub(crate) fn supported_remote_method(method: &str) -> bool {
             | "projects.list"
             | "projects.browse"
             | "projects.open"
+            | "projects.copyGit"
+            | "projects.copyArchiveBegin"
+            | "projects.copyArchiveChunk"
+            | "projects.copyArchiveFinish"
             | "models.list"
             | "providers.refresh"
             | "sessions.list"

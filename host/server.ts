@@ -24,6 +24,7 @@ import type { SessionMetadataPatch } from "./store";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
+import { copyGitProject, ProjectCopies } from "./project-copy";
 import {
   createHostBranch,
   hostBranches,
@@ -371,6 +372,8 @@ export function createHostServer(
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
   >();
   const transfers = new SyncTransfers();
+  const projectCopies = new ProjectCopies();
+  const openCopiedProject = (cwd: string) => engine.openProject(cwd);
   const serialized = new WeakMap<HostLiveEvent, string>();
   const workspace = new WorkspaceCommands(
     engine.store,
@@ -495,6 +498,8 @@ export function createHostServer(
               capabilities: [
                 "sessions",
                 "projects.browse",
+                // `projects.copyGit` and `projects.copyArchive{Begin,Chunk,Finish}`.
+                "projects.copy",
                 "models.list",
                 "providers.refresh",
                 "approvals",
@@ -551,6 +556,18 @@ export function createHostServer(
             break;
           case "projects.open":
             result = await engine.openProject(String(params.cwd ?? ""));
+            break;
+          case "projects.copyGit":
+            result = await copyGitProject(params, openCopiedProject);
+            break;
+          case "projects.copyArchiveBegin":
+            result = await projectCopies.begin(params);
+            break;
+          case "projects.copyArchiveChunk":
+            result = await projectCopies.chunk(params);
+            break;
+          case "projects.copyArchiveFinish":
+            result = await projectCopies.finish(params, openCopiedProject);
             break;
           case "models.list":
             result = await models(params.projectId);

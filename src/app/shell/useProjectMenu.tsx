@@ -3,6 +3,7 @@ import {
   AppWindow,
   Archive,
   BellOff,
+  CloudUpload,
   Columns,
   FolderOpen,
   FolderTree,
@@ -81,6 +82,7 @@ import { useProjectNotificationPreferences } from "../../features/notifications/
 import { useNotificationProjects } from "../../features/notifications/hooks/useNotificationProjects";
 import { updateNotificationPreferences } from "../../features/notifications/model/notificationPreferences";
 import type { ExplorerMenuItem } from "../../features/files/ui/ExplorerMenu";
+import { useRemoteCopyMenu } from "../../features/connections/ui/useRemoteCopyMenu";
 
 const REVEAL_LABEL = IS_MAC
   ? "Reveal in Finder"
@@ -96,6 +98,7 @@ function projectMenuExtraItems(
   externalEditors: ExternalEditor[] | null,
   projectGroups: ProjectGroup[],
   currentProjectGroupId?: string,
+  remoteCopy?: ExplorerMenuItem[],
 ): TabGroupMenuExtraItem[] {
   const groupSubmenu: ExplorerMenuItem[] = [
     { kind: "item", id: "project-group:new", label: "New group…" },
@@ -131,6 +134,9 @@ function projectMenuExtraItems(
       ? { id: "unpin", label: "Unpin project", icon: PinOff }
       : { id: "pin", label: "Pin project", icon: Pin },
     { id: "reveal", label: REVEAL_LABEL, icon: FolderOpen },
+    ...(remoteCopy
+      ? [{ id: "remote-copy", label: "Copy to remote machine", icon: CloudUpload, submenu: remoteCopy }]
+      : []),
     {
       id: "external-editor",
       label: "Open in editor",
@@ -241,6 +247,7 @@ export function useProjectMenu({
   const notificationPreferences = useProjectNotificationPreferences();
   const menuPath = projectMenu?.path;
   useNotificationProjects(menuPath ? [menuPath] : []);
+  const remoteCopy = useRemoteCopyMenu(menuPath);
   const readyNotificationProject = menuPath
     ? knownNotificationProject(menuPath)
     : undefined;
@@ -331,6 +338,7 @@ export function useProjectMenu({
   const onPick = (action: string) => {
     if (!projectMenu) return;
     const { path, projectKey: key } = projectMenu;
+    if (remoteCopy.pick(action, path)) return;
     if (action === "project-group:new") {
       createGroup(projectMenu.x, projectMenu.y, path);
     } else if (action === "project-group:none") {
@@ -455,6 +463,7 @@ export function useProjectMenu({
             projectMenu.path,
             loadProjectGroupAssignments(),
           ),
+          remoteCopy.submenu,
         )}
         footer={
           menuError ? (
@@ -538,6 +547,7 @@ export function useProjectMenu({
     <>
       {renderProjectMenu()}
       {renderGroupMenu()}
+      {remoteCopy.element}
       {notificationMenu ? (
         <Popover
           key={notificationMenu.path}
@@ -604,7 +614,8 @@ export function useProjectMenu({
       groupMenu != null ||
       notificationMenu != null ||
       removing != null ||
-      backgroundProject != null,
+      backgroundProject != null ||
+      remoteCopy.dialogOpen,
     element,
   };
 }

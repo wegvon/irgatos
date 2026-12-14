@@ -78,6 +78,7 @@ mod rate_limits;
 mod reminders;
 mod apple_reminders;
 mod remote;
+mod remote_copy;
 mod remote_ssh;
 mod search;
 mod secrets;
@@ -372,6 +373,8 @@ pub fn run() {
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            remote_copy::remote_copy_inspect,
+            remote_copy::remote_copy_project,
             diagnostics::app_diagnostics,
             duty::duty_status,
             system_health::system_health,

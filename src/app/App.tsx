@@ -179,13 +179,16 @@ import {
 } from "../features/projects/model/projectLocation";
 import {
   lastProjectPath,
-  loadRecents,
   isRemoteProjectPath,
   looksLikeProject,
   normalizeProjectPath,
   rememberProject,
   sameProjectPath,
 } from "../features/projects/model/recents";
+import {
+  initialRecents,
+  useReloadRecentsOnAdd,
+} from "../features/projects/hooks/useRecentProjects";
 import {
   findOpenSessionTab,
   workspaceTabCwd,
@@ -501,11 +504,8 @@ function Workspace({
       lastProjectPath() ??
       "~",
   );
-  const [recents, setRecents] = useState(() =>
-    resumed?.projectCwd && looksLikeProject(resumed.projectCwd)
-      ? rememberProject(resumed.projectCwd)
-      : loadRecents(),
-  );
+  const [recents, setRecents] = useState(() => initialRecents(resumed?.projectCwd));
+  useReloadRecentsOnAdd(setRecents);
   const [seed] = useState(() => {
     const cwd = lastProjectPath() ?? "~";
     const session = newDefaultSession(cwd);

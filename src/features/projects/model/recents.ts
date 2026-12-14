@@ -9,6 +9,7 @@ const RAIL_PINNED_KEY = "irgat.projectRailPinned";
 const ARCHIVED_KEY = "irgat.archivedProjects";
 const ARCHIVED_CHANGED = "irgat:archived-projects-changed";
 const PROJECT_PATHS_CHANGED = "irgat:project-paths-changed";
+export const RECENTS_ADDED = "irgat:recent-project-added";
 const MAX = 20;
 
 export type RecentProject = {
@@ -75,6 +76,13 @@ export function rememberProject(path: string): RecentProject[] {
   );
   save(next);
   return next;
+}
+
+/** Adds a project to the rail without opening it; `useRecentProjects` picks it up. */
+export function addRailProject(path: string): void {
+  rememberProject(path);
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new Event(RECENTS_ADDED));
 }
 
 function replacePath(paths: string[], from: string, to: string): string[] {

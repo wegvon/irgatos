@@ -191,7 +191,7 @@ impl Job {
 /// Host key checking is left to OpenSSH (its default asks) and the user's
 /// ~/.ssh/config, so a host whose config disables it, such as a Coder
 /// workspace whose tunnel authenticates the host, still reconnects unattended.
-fn command(target: &SshTarget, interactive: bool) -> Command {
+pub(crate) fn command(target: &SshTarget, interactive: bool) -> Command {
     let mut command = Command::new("ssh");
     command.args([
         "-T",

@@ -58,7 +58,10 @@ pub fn local_engine_set_enabled(
 
 pub(super) fn local_method(method: &str) -> bool {
     // The token is this process's, not a paired device's.
-    method != "devices.revokeSelf" && remote::supported_remote_method(method)
+    // Copying a project onto this Mac's own host is never needed.
+    method != "devices.revokeSelf"
+        && !method.starts_with("projects.copy")
+        && remote::supported_remote_method(method)
 }
 
 pub(super) fn require_enabled(app: &AppHandle) -> Result<(), String> {

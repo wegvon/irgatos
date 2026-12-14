@@ -446,6 +446,27 @@ export function useRemoteMachineOnline(machineId?: string): boolean | undefined 
   return online;
 }
 
+/** Whether each machine is reachable; watched only while `machineIds` is non-empty. */
+export function useRemoteMachinesOnline(
+  machineIds: readonly string[],
+): Record<string, boolean | undefined> {
+  const key = machineIds.join("\n");
+  const [online, setOnline] = useState<Record<string, boolean | undefined>>({});
+  useEffect(() => {
+    const ids = key ? key.split("\n") : [];
+    const update = () =>
+      setOnline(Object.fromEntries(ids.map((id) => [id, machineOnline.get(id)])));
+    update();
+    window.addEventListener(STATUS, update);
+    const unwatch = ids.map(watchMachineStatus);
+    return () => {
+      window.removeEventListener(STATUS, update);
+      unwatch.forEach((stop) => stop());
+    };
+  }, [key]);
+  return online;
+}
+
 const historyKey = (project: string) => `irgat.remote-history.v2:${project}`;
 
 function cachedSessions(project: string): HostSessionSummary[] {

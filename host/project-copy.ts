@@ -1,0 +1,284 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readlink,
+  rm,
+  stat,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+
+/** Copies a desktop project onto this host: a Git clone/update, or a
+ * chunked `.tar.gz` upload (project files, or only its `.env` files). */
+export type CopyOutcome =
+  | "cloned"
+  | "updated"
+  | "uploaded"
+  | "dirty"
+  | "cloneFailed";
+export type CopyResult<P> = { project?: P; outcome: CopyOutcome; message?: string };
+
+export const MAX_COPY_ARCHIVE_BYTES = 1024 * 1024 * 1024;
+const MAX_CHUNK_BYTES = 3 * 1024 * 1024;
+const TRANSFER_TTL_MS = 10 * 60_000;
+const GIT_TIMEOUT_MS = 15 * 60_000;
+const GIT_ENV = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? "ssh -o BatchMode=yes",
+};
+
+export const DIRTY_MESSAGES = {
+  notRepo:
+    "The folder already exists and is not a Git repository, so it was left unchanged.",
+  changes:
+    "The folder on this machine has uncommitted changes, so it was left unchanged.",
+  fetch:
+    "Could not fetch from the remote on this machine (no access?), so the folder was left unchanged.",
+  diverged:
+    "The folder's history has diverged and cannot fast-forward, so it was left unchanged.",
+} as const;
+
+function checkTarget(parentDir: unknown, name: unknown): string {
+  if (
+    typeof parentDir !== "string" ||
+    !parentDir ||
+    parentDir.length > 4096 ||
+    parentDir.includes("\0") ||
+    !isAbsolute(parentDir) ||
+    parentDir.split(/[\\/]/).includes("..")
+  )
+    throw new Error("Choose an absolute destination folder");
+  if (
+    typeof name !== "string" ||
+    !name ||
+    name.length > 255 ||
+    name === "." ||
+    name === ".." ||
+    /[\\/\0]/.test(name)
+  )
+    throw new Error("Invalid project folder name");
+  return join(normalize(parentDir), name);
+}
+
+function checkRemoteUrl(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 2048 ||
+    value.startsWith("-") ||
+    /[\0-\x1f\x7f]/.test(value)
+  )
+    throw new Error("Invalid Git remote URL");
+  return value;
+}
+
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+const git = (cwd: string, ...args: string[]) =>
+  exec("git", args, { cwd, env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+const succeeds = (promise: Promise<unknown>) => promise.then(() => true, () => false);
+
+async function isDirtyRepo(dest: string): Promise<boolean> {
+  const { stdout } = await git(dest, "status", "--porcelain");
+  return stdout.trim().length > 0;
+}
+
+/** Fast-forwards an existing clone; never resets or overwrites local work. */
+async function updateClone(dest: string): Promise<{ outcome: CopyOutcome; message?: string }> {
+  if (!(await succeeds(git(dest, "rev-parse", "--is-inside-work-tree"))))
+    return { outcome: "dirty", message: DIRTY_MESSAGES.notRepo };
+  if (await isDirtyRepo(dest)) return { outcome: "dirty", message: DIRTY_MESSAGES.changes };
+  if (!(await succeeds(git(dest, "fetch", "--quiet"))))
+    return { outcome: "dirty", message: DIRTY_MESSAGES.fetch };
+  if (!(await succeeds(git(dest, "pull", "--ff-only", "--quiet"))))
+    return { outcome: "dirty", message: DIRTY_MESSAGES.diverged };
+  return { outcome: "updated" };
+}
+
+export async function copyGitProject<P>(
+  params: Record<string, unknown>,
+  openProject: (cwd: string) => Promise<P>,
+): Promise<CopyResult<P>> {
+  const dest = checkTarget(params.parentDir, params.name);
+  const url = checkRemoteUrl(params.remoteUrl);
+  const branch = typeof params.branch === "string" ? params.branch : "";
+  if (branch && (branch.startsWith("-") || /[\0-\x20\x7f~^:?*[\\]/.test(branch)))
+    throw new Error("Invalid branch name");
+  if (await exists(dest)) {
+    const result = await updateClone(dest);
+    return { ...result, project: await openProject(dest) };
+  }
+  const parent = dirname(dest);
+  await mkdir(parent, { recursive: true });
+  const hasBranch =
+    branch !== "" &&
+    (await succeeds(git(parent, "ls-remote", "--exit-code", "--heads", url, `refs/heads/${branch}`)));
+  const cloned = await succeeds(
+    git(parent, "clone", "--quiet", ...(hasBranch ? ["--branch", branch] : []), "--", url, dest),
+  );
+  if (!cloned) {
+    // Leave nothing half-cloned behind, so the desktop can upload instead.
+    await rm(dest, { recursive: true, force: true });
+    return { outcome: "cloneFailed" };
+  }
+  return { outcome: "cloned", project: await openProject(dest) };
+}
+
+type Transfer = {
+  file: string;
+  dir: string;
+  dest: string;
+  mode: "project" | "env";
+  size: number;
+  received: number;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+/** Validates every member path, then extracts into a scratch folder to catch
+ * symlinks that leave the project before anything reaches the destination. */
+async function checkArchive(file: string, scratch: string): Promise<string[]> {
+  const { stdout } = await exec("tar", ["-tzf", file], { maxBuffer: 64 * 1024 * 1024 });
+  const members = stdout.split("\n").filter(Boolean);
+  for (const member of members) {
+    if (isAbsolute(member) || member.includes("\0") || member.split(/[\\/]/).includes(".."))
+      throw new Error("The archive contains a path outside the project");
+  }
+  await exec("tar", ["-xzf", file, "--no-same-owner", "-C", scratch]);
+  const root = resolve(scratch);
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = resolve(dirname(path), await readlink(path));
+        if (target !== root && !target.startsWith(root + sep))
+          throw new Error("The archive contains a link outside the project");
+      } else if (entry.isDirectory()) await walk(path);
+    }
+  };
+  await walk(root);
+  return members;
+}
+
+export class ProjectCopies {
+  private transfers = new Map<string, Transfer>();
+
+  private drop(id: string) {
+    const transfer = this.transfers.get(id);
+    if (!transfer) return;
+    clearTimeout(transfer.timer);
+    this.transfers.delete(id);
+    void rm(transfer.dir, { recursive: true, force: true });
+  }
+
+  private touch(id: string, transfer: Transfer) {
+    clearTimeout(transfer.timer);
+    transfer.timer = setTimeout(() => this.drop(id), TRANSFER_TTL_MS);
+    transfer.timer.unref?.();
+  }
+
+  async begin(params: Record<string, unknown>): Promise<{ transfer: string }> {
+    const dest = checkTarget(params.parentDir, params.name);
+    const mode = params.mode === "env" ? "env" : "project";
+    const size = params.size;
+    if (!Number.isSafeInteger(size) || Number(size) <= 0 || Number(size) > MAX_COPY_ARCHIVE_BYTES)
+      throw new Error("Invalid archive size");
+    const dir = await mkdtemp(join(tmpdir(), "irgat-copy-"));
+    const file = join(dir, "archive.tar.gz");
+    await (await open(file, "w", 0o600)).close();
+    const id = randomUUID();
+    const transfer: Transfer = {
+      file,
+      dir,
+      dest,
+      mode,
+      size: Number(size),
+      received: 0,
+      timer: setTimeout(() => {}, 0),
+    };
+    this.transfers.set(id, transfer);
+    this.touch(id, transfer);
+    return { transfer: id };
+  }
+
+  /** An offset makes a repeated chunk safe when its response was lost. */
+  async chunk(params: Record<string, unknown>): Promise<{ offset: number }> {
+    const id = String(params.transfer ?? "");
+    const transfer = this.transfers.get(id);
+    if (!transfer) throw new Error("Upload expired; start the copy again");
+    const { offset, data } = params;
+    if (
+      !Number.isSafeInteger(offset) ||
+      typeof data !== "string" ||
+      data.length > Math.ceil(MAX_CHUNK_BYTES / 3) * 4 ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
+    )
+      throw new Error("Invalid archive chunk");
+    const bytes = Buffer.from(data, "base64");
+    if (Number(offset) + bytes.length > transfer.size) throw new Error("Invalid archive chunk size");
+    if (Number(offset) < transfer.received && Number(offset) + bytes.length <= transfer.received)
+      return { offset: transfer.received };
+    if (Number(offset) !== transfer.received) throw new Error("Archive chunks are out of order");
+    const handle = await open(transfer.file, "r+");
+    try {
+      await handle.write(bytes, 0, bytes.length, transfer.received);
+    } finally {
+      await handle.close();
+    }
+    transfer.received += bytes.length;
+    this.touch(id, transfer);
+    return { offset: transfer.received };
+  }
+
+  async finish<P>(
+    params: Record<string, unknown>,
+    openProject: (cwd: string) => Promise<P>,
+  ): Promise<CopyResult<P>> {
+    const id = String(params.transfer ?? "");
+    const transfer = this.transfers.get(id);
+    if (!transfer) throw new Error("Upload expired; start the copy again");
+    if (transfer.received !== transfer.size) throw new Error("Archive upload is incomplete");
+    try {
+      const { dest, mode, file } = transfer;
+      const existed = await exists(dest);
+      if (
+        mode === "project" &&
+        existed &&
+        (await exists(join(dest, ".git"))) &&
+        (await isDirtyRepo(dest).catch(() => false))
+      )
+        return { outcome: "dirty", message: DIRTY_MESSAGES.changes, project: await openProject(dest) };
+      const scratch = join(transfer.dir, "check");
+      await mkdir(scratch);
+      const members = await checkArchive(file, scratch);
+      await mkdir(dest, { recursive: true });
+      await exec("tar", ["-xzf", file, "--no-same-owner", "-C", dest]);
+      if (mode === "env") {
+        for (const member of members) {
+          const path = join(dest, member);
+          if ((await stat(path)).isFile()) await chmod(path, 0o600);
+        }
+      }
+      return {
+        outcome: mode === "env" || existed ? "updated" : "uploaded",
+        project: await openProject(dest),
+      };
+    } finally {
+      this.drop(id);
+    }
+  }
+}
