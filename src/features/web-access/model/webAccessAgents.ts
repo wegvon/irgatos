@@ -57,7 +57,9 @@ import {
 import {
   editIrgatFile,
   loadIrgatFiles,
+  PLAYBOOK_MAX_BYTES,
   saveIrgatFile,
+  STATE_MAX_BYTES,
   type IrgatFiles,
 } from "../../irgats/model/irgatFiles";
 import { memoryLines, withoutLine } from "../../irgats/model/irgatMemory";
@@ -68,11 +70,29 @@ import {
   type HabitCommand,
 } from "../../irgats/model/habitCommands";
 import {
+  HABITS_MAX,
+  habitSchedule,
   habitScheduleLabel,
   loadHabits,
+  newHabit,
+  updateHabits,
   type Habit,
 } from "../../irgats/model/irgatHabits";
-import { parseTasks, taskActions } from "../../irgats/model/irgatTasks";
+import {
+  applyTaskPatch,
+  closeTask,
+  isOpenTask,
+  newTask,
+  parseTasks,
+  parseWakeAt,
+  taskActions,
+  taskPatchInput,
+  tidyTask,
+  TASK_NOTE_MAX,
+  TASKS_MAX,
+  updateTasks,
+  type IrgatTask,
+} from "../../irgats/model/irgatTasks";
 import { irgatLaunchesAcrossChats } from "../../irgats/model/irgatSpawnedSessions";
 import { ensureIrgatSession } from "../../irgats/model/irgatWorkspace";
 import { PROJECT_MASCOTS } from "../../projects/model/projectMascots";
@@ -132,6 +152,17 @@ export type WebAgentsDeps = {
     create: () => Irgat;
     files: (irgatId: string) => Promise<IrgatFiles>;
     saveSoul: (irgatId: string, text: string, hash: string) => Promise<string>;
+    /** STATE.md / PLAYBOOK.md; optional so older hosts keep compiling. */
+    saveFile?: (
+      irgatId: string,
+      file: "state" | "playbook",
+      text: string,
+      hash: string,
+    ) => Promise<string>;
+    /** habits.json read-change-write (create, free hand, delete). */
+    updateHabits?: typeof updateHabits;
+    /** tasks.json read-change-write (add, and done/cancel/snooze with detail). */
+    updateTasks?: typeof updateTasks;
     forget: (
       irgatId: string,
       edit: (text: string) => string,
@@ -199,6 +230,10 @@ export const webAgentsDefaults: Omit<
     files: loadIrgatFiles,
     saveSoul: (irgatId, text, hash) =>
       saveIrgatFile(irgatId, "soul", text, hash),
+    saveFile: (irgatId, file, text, hash) =>
+      saveIrgatFile(irgatId, file, text, hash),
+    updateHabits,
+    updateTasks,
     forget: (irgatId, edit) => editIrgatFile(irgatId, "memory", edit),
     habits: loadHabits,
     habitCommand: applyHabitCommand,
@@ -483,6 +518,127 @@ function harnessTitle(harness: HarnessId): string {
   return HARNESS_TITLE[harness] ?? harness;
 }
 
+const FILE_MAX_BYTES = { state: STATE_MAX_BYTES, playbook: PLAYBOOK_MAX_BYTES };
+
+function flag(input: Input, key: string): boolean | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") throw new Error(`${key} must be true or false`);
+  return value;
+}
+
+/** Habit changes the phone's run/pause commands do not cover. */
+async function editHabits(
+  deps: WebAgentsDeps,
+  irgatId: string,
+  command: "create" | "setFreeHand" | "delete",
+  input: Input,
+): Promise<unknown> {
+  const update = deps.irgats.updateHabits ?? updateHabits;
+  if (command === "create") {
+    const name = text(input, "name", 80).trim();
+    const instructions = text(input, "instructions", 4_000).trim();
+    if (!name || !instructions)
+      throw new Error("A habit needs a name and instructions.");
+    const schedule = habitSchedule(input.schedule);
+    const freeHand = flag(input, "freeHand");
+    const readOnly = flag(input, "readOnly");
+    const enabled = flag(input, "enabled");
+    const habit = await update(irgatId, (list) => {
+      if (list.length >= HABITS_MAX)
+        throw new Error(`An Irgat can have at most ${HABITS_MAX} habits`);
+      const created: Habit = {
+        ...newHabit(
+          { name, instructions, schedule, ...(readOnly ? { readOnly } : {}) },
+          Date.now(),
+        ),
+        ...(freeHand ? { freeHand } : {}),
+        ...(enabled === false ? { enabled } : {}),
+      };
+      return { habits: [...list, created], result: created };
+    });
+    return { habitId: habit.id };
+  }
+  const habitId = text(input, "habitId", 200);
+  const freeHand = command === "setFreeHand" ? flag(input, "freeHand") : false;
+  if (freeHand === undefined) throw new Error("freeHand must be true or false");
+  const found = await update(irgatId, (list) => {
+    if (!list.some((habit) => habit.id === habitId))
+      return { habits: list, result: false };
+    return {
+      habits:
+        command === "delete"
+          ? list.filter((habit) => habit.id !== habitId)
+          : list.map((habit) =>
+              habit.id === habitId ? { ...habit, freeHand } : habit,
+            ),
+      result: true,
+    };
+  });
+  if (!found) throw new Error("That habit is gone. Pull to refresh.");
+  return { done: true };
+}
+
+/** Task ledger changes that carry detail: a new task, a note, a wake time. */
+async function editTasks(
+  deps: WebAgentsDeps,
+  irgatId: string,
+  command: "add" | "done" | "snooze" | "cancel",
+  input: Input,
+): Promise<{ task: IrgatTask }> {
+  const update = deps.irgats.updateTasks ?? updateTasks;
+  const now = Date.now();
+  if (command === "add") {
+    const { title, target, nextStep, wakeAt, priority } = input;
+    const patch = taskPatchInput(
+      { title, target, nextStep, wakeAt, priority },
+      now,
+      true,
+    );
+    const task = await update(irgatId, (tasks) => {
+      if (tasks.filter(isOpenTask).length >= TASKS_MAX)
+        throw new Error(`At most ${TASKS_MAX} open tasks; close some first.`);
+      const created = newTask(patch, now);
+      return { tasks: [...tasks, created], result: created };
+    });
+    return { task };
+  }
+  const taskId = text(input, "taskId", 200);
+  const note =
+    input.note === undefined ? undefined : text(input, "note", TASK_NOTE_MAX);
+  const task = await update(irgatId, (tasks) => {
+    const current = tasks.find((entry) => entry.id === taskId);
+    if (!current) throw new Error("That task is gone. Pull to refresh.");
+    const next = tidyTask(
+      command === "snooze"
+        ? applyTaskPatch(
+            current,
+            {
+              status: "waiting_time",
+              // Same hour as the panel's bare snooze.
+              wakeAt: parseWakeAt(
+                input.wakeAt === undefined ? "1h" : text(input, "wakeAt", 100),
+                now,
+              ),
+              ...(note?.trim() ? { lastNote: note } : {}),
+            },
+            now,
+          )
+        : closeTask(
+            current,
+            command === "done" ? "done" : "cancelled",
+            note,
+            now,
+          ),
+    );
+    return {
+      tasks: tasks.map((entry) => (entry.id === taskId ? next : entry)),
+      result: next,
+    };
+  });
+  return { task };
+}
+
 /** Answers the companion's agents, automations, Irgat and voice calls. */
 export async function handleWebAgents(
   host: WebAgentsHost,
@@ -688,6 +844,22 @@ export async function handleWebAgents(
     }
     case "irgatSoul": {
       const irgat = requestedIrgat(host, input);
+      const file = input.file ?? "soul";
+      if (file === "state" || file === "playbook") {
+        const body = text(input, "text", 50_000);
+        const max = FILE_MAX_BYTES[file];
+        if (new TextEncoder().encode(body).length > max)
+          throw new Error(`${file.toUpperCase()}.md must stay under ${max / 1024} KB.`);
+        const current = await deps.irgats.files(irgat.id);
+        if (typeof input.was === "string" && input.was !== current[file])
+          throw new Error(
+            `${file.toUpperCase()}.md changed on your Mac while you were editing. Reopen it.`,
+          );
+        const save = deps.irgats.saveFile ?? saveIrgatFile;
+        await save(irgat.id, file, body, current[`${file}Hash`]);
+        return { saved: true };
+      }
+      if (file !== "soul") throw new Error("file must be soul, state or playbook");
       const soul = text(input, "soul", 50_000);
       const files = await deps.irgats.files(irgat.id);
       if (typeof input.was === "string" && input.was !== files.soul)
@@ -700,6 +872,8 @@ export async function handleWebAgents(
     case "irgatHabit": {
       const irgat = requestedIrgat(host, input);
       const command = input.command;
+      if (command === "create" || command === "setFreeHand" || command === "delete")
+        return editHabits(deps, irgat.id, command, input);
       if (!isHabitCommand(command)) throw new Error("Unknown habit command");
       await deps.irgats.habitCommand(
         irgat.id,
@@ -711,8 +885,13 @@ export async function handleWebAgents(
     case "irgatTask": {
       const irgat = requestedIrgat(host, input);
       const command = input.command;
+      if (command === "add") return editTasks(deps, irgat.id, command, input);
       if (command !== "done" && command !== "snooze" && command !== "cancel")
         throw new Error("Unknown task command");
+      // A note or a wake time goes through the ledger; the bare quick
+      // actions keep the panel's behavior.
+      if (input.note !== undefined || input.wakeAt !== undefined)
+        return editTasks(deps, irgat.id, command, input);
       const run =
         deps.irgats.taskCommand ??
         ((id: string, taskId: string, cmd: "done" | "snooze" | "cancel") => {
