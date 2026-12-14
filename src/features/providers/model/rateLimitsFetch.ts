@@ -256,9 +256,9 @@ export function antigravityRateLimitsFromFetch(
 }
 
 /**
- * Antigravity's 5-hour and weekly quota per model group. The host reads the
- * `agy` login from the Keychain and asks the same backend `agy /usage` does;
- * that backend is not a documented API, so failures stay errors, never zero.
+ * Antigravity's 5-hour and weekly quota per model group. The host runs the
+ * official `agy -p "/usage" --output-format json` and reports "not-installed"
+ * or "not-signed-in" itself; failures stay errors, never zero.
  */
 export async function fetchAntigravityRateLimits(): Promise<ProviderRateLimits> {
   try {
@@ -272,9 +272,7 @@ export async function fetchAntigravityRateLimits(): Promise<ProviderRateLimits> 
   }
   try {
     return antigravityRateLimitsFromFetch(
-      await invoke<AntigravityUsageFetch>("fetch_antigravity_usage", {
-        cliVersion: null,
-      }),
+      await invoke<AntigravityUsageFetch>("fetch_antigravity_usage"),
     );
   } catch (error) {
     return errorRateLimits(

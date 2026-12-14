@@ -70,6 +70,7 @@ vi.mock("../../../integrations/harness/core/jsonRpc", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+  antigravityRateLimitsFromFetch,
   cachedDevinIdentity,
   cursorRateLimitsFromFetch,
   fetchClaudeRateLimits,
@@ -164,6 +165,49 @@ describe("fetchCursorRateLimits", () => {
     const limits = await fetchCursorRateLimits();
     expect(limits.status).toBe("error");
     expect(limits.error).toBe("command not found");
+  });
+});
+
+describe("antigravityRateLimitsFromFetch", () => {
+  it("maps the agy /usage groups and keeps an unused bucket without a reset", () => {
+    const limits = antigravityRateLimitsFromFetch({
+      status: "ok",
+      usage: {
+        plan: null,
+        groups: [
+          {
+            id: "Gemini Models",
+            label: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", label: "Weekly", window: "weekly",
+                remainingFraction: 0.95, resetsAt: 1_797_738_808_000 },
+              { id: "gemini-5h", label: "5h", window: "session",
+                remainingFraction: 1, resetsAt: null },
+            ],
+          },
+        ],
+      },
+    });
+    expect(limits.status).toBe("ok");
+    expect(limits.weekly?.resetsAt).toBe(1_797_738_808_000);
+    expect(limits.session?.usedPercent).toBe(0);
+    expect(limits.session?.resetsAt).toBeNull();
+  });
+
+  it("keeps the host's not-installed and not-signed-in reasons", () => {
+    for (const reason of ["not-installed", "not-signed-in"]) {
+      const limits = antigravityRateLimitsFromFetch({
+        status: "unavailable",
+        reason,
+        error: "hint",
+      });
+      expect(limits.status).toBe("unavailable");
+      expect(limits.reason).toBe(reason);
+      expect(limits.error).toBe("hint");
+    }
+    expect(
+      antigravityRateLimitsFromFetch({ status: "error", error: "boom" }).status,
+    ).toBe("error");
   });
 });
 
