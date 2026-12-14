@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Antigravity runs on the `agy` CLI.** Irgatos now starts Antigravity with `agy acp` when the installed `agy` has it, so the separate ACP server download is no longer needed. Machines that only have `agy_acp_server.par` (or an older `agy`) keep working as before, and either binary can be set as the Antigravity path in Settings. Leftover `agy acp` processes are cleaned up; your own `agy` runs in Terminal are never touched.
+
 ## [2.15.0] - 2026-12-14
 
 ### Added
