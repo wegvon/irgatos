@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-14
+
 ### Added
 
 - **Full-control MCP orchestrator plane (36 tools total).** External MCP clients such as Google Antigravity can now manage every area of Irgatos from one screen:
