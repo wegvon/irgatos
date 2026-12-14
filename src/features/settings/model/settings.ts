@@ -308,6 +308,19 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "semantic periodic auto update refresh schedule interval remote minutes background",
   },
   {
+    id: "code-graph",
+    section: "semantic-search",
+    label: "Code graph (Graphify)",
+    keywords:
+      "code graph graphify mcp structure symbols calls imports ast install uv auto refresh",
+  },
+  {
+    id: "code-graph-projects",
+    section: "semantic-search",
+    label: "Code graphs",
+    keywords: "code graph graphify build update remove open graph html project",
+  },
+  {
     id: "semantic-search-projects",
     section: "semantic-search",
     label: "Semantic search indexes",

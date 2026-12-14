@@ -739,7 +739,7 @@ async function ensureLive(
     path,
     buildClaudeSpawnArgs({
       ...launch,
-      mcpConfig: claudeSharedMcpConfig(await sharedMcpLaunches()),
+      mcpConfig: claudeSharedMcpConfig(await sharedMcpLaunches(input.cwd)),
     }),
     input.cwd,
     { provider: "claude", id: input.providerAccountId ?? "default" },

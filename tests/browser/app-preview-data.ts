@@ -241,6 +241,14 @@ const appleReminders = [
 ];
 
 export const PREVIEW_DATA: Record<string, unknown> = {
+  code_graph_settings: { enabled: true, autoRefreshMinutes: 30 },
+  code_graph_env_status: {
+    uvPath: "/opt/homebrew/bin/uv",
+    graphifyPath: "/Users/demo/.local/bin/graphify",
+    mcpPath: "/Users/demo/.local/bin/graphify-mcp",
+    installed: true,
+    installing: false,
+  },
   apple_reminders_status: {
     status: "full_access",
     message: "Connected to Apple Reminders.",

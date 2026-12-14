@@ -10,6 +10,7 @@ import { forgetMacToolsHint } from "../../macTools/model/macTools";
 import { forgetMailHint, removeSessionMailAccess } from "../../mail/model/mail";
 import { forgetSecretsHint } from "../../secrets/model/secrets";
 import { forgetSemanticSearchHint } from "../../settings/model/semanticSearch";
+import { forgetCodeGraphHint } from "../../code-graph/model/codeGraph";
 
 /**
  * Everything the app keeps per session outside the session itself, dropped
@@ -22,6 +23,7 @@ export function releaseSessionState(sessionId: string): void {
   forgetSecretsHint(sessionId);
   forgetMacToolsHint(sessionId);
   forgetSemanticSearchHint(sessionId);
+  forgetCodeGraphHint(sessionId);
   forgetMailHint(sessionId);
   forgetOutsideActionsSession(sessionId);
   forgetDirectMessagesSession(sessionId);

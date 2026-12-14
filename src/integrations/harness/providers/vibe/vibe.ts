@@ -281,7 +281,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       throw vibeStartupError(error);
     }
 
-    const mcpServers = await acpSharedMcpServers();
+    const mcpServers = await acpSharedMcpServers(input.cwd);
     let setup: unknown;
     let acpSessionId: string | undefined;
     let didLoad = false;

@@ -44,6 +44,7 @@ import { useIrgatHabits, type IrgatHabitHost } from "./useIrgatHabits";
 import { useIrgatTasks } from "./useIrgatTasks";
 import { useLightpandaAutostart } from "./useLightpandaAutostart";
 import { useSemanticIndexScheduler } from "./useSemanticIndexScheduler";
+import { useCodeGraphAutoRefresh } from "../../features/code-graph/model/codeGraph";
 
 type Options = {
   sessionsRef: RefObject<Session[]>;
@@ -318,6 +319,7 @@ export function useIrgatBackgroundRuns({
     pipelineProjectPaths,
   );
   useSemanticIndexScheduler(sidebarCwd, recents);
+  useCodeGraphAutoRefresh(sidebarCwd, recents);
 
   return { decideIrgatBlockRef, appendLiveRef, pipelineProjectPaths };
 }

@@ -17,6 +17,10 @@ import {
   codeSearchContext,
 } from "../../../features/settings/model/semanticSearch";
 import {
+  claimCodeGraphHint,
+  codeGraphContext,
+} from "../../../features/code-graph/model/codeGraph";
+import {
   claimSecretsHint,
   secretsContext,
 } from "../../../features/secrets/model/secrets";
@@ -329,6 +333,11 @@ export async function buildTurnAppContext(
     const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(codeSearchContext(cli));
   }
+  // Sessions launched with the project's `graphify` MCP server hear about it once.
+  const graphSummary = rawCommand
+    ? null
+    : await claimCodeGraphHint(sessionId, workCwd, current.harness);
+  if (graphSummary !== null) appContext.push(codeGraphContext(graphSummary));
   // Any chat can ask for a secret without seeing it; it hears how once.
   if (
     !rawCommand &&
