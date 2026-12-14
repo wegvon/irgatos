@@ -142,4 +142,12 @@ describe("allowing a hidden run for good", () => {
     expect(harness.setHarnessRuntimeMode).toHaveBeenCalledWith("claude", "plain", "full-access");
     expect(grant).not.toHaveBeenCalled();
   });
+
+  it("saves full access on the chat when the app can, so the next turn keeps it", () => {
+    const session = { ...newSession("claude", "/repo"), id: "plain" };
+    const setRuntimeMode = vi.fn();
+    answerApproval({ ...context([session]), setRuntimeMode }, "plain", 7, "allowAll");
+    expect(setRuntimeMode).toHaveBeenCalledWith("plain", "full-access");
+    expect(engine.respondSessionApproval).toHaveBeenCalledWith("claude", "plain", 7, "allow", true);
+  });
 });

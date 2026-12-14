@@ -1,8 +1,9 @@
 use super::*;
 
 /// "Allow all in this chat" from the phone or the web: allow this request and
-/// give the chat full access. Blocks carry no "sends a message" marker, so only
-/// the request the user answered is allowed now; the rest wait for the user.
+/// give the chat full access. Only the answered request is allowed here; when
+/// the mode switches live, the provider settles its other waiting requests
+/// itself, except messages to other people.
 fn allow_all(
     engine: &mut dyn EngineRpc,
     mut snapshot: Value,

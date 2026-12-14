@@ -70,6 +70,7 @@ import {
   stringField,
   summarizeToolRequest,
   toClaudePermissionResult,
+  withSettingsMode,
   toolKindFromName,
   toolResultsFromUserMessage,
   toolStartFromEvent,
@@ -425,10 +426,8 @@ export function setClaudeRuntimeMode(
   const live = liveByThread.get(sessionId);
   if (!live || live.runtimeMode === mode) return;
   live.runtimeMode = mode;
-  // The next turn keeps this process: the mode is the key's next-to-last part.
-  const parts = live.settingsKey.split("|");
-  parts[parts.length - 2] = mode;
-  live.settingsKey = parts.join("|");
+  // The next turn keeps this process instead of restarting for the new mode.
+  live.settingsKey = withSettingsMode(live.settingsKey, mode);
   live.onEvent({ type: "session.configChanged", runtimeMode: mode });
   if (!live.planning && live.initialized)
     void writeJson(

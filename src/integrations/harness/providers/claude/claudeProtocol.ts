@@ -1165,6 +1165,16 @@ export function summarizeToolRequest(
   }
 }
 
+/** The same settings key with another access mode (the key's mode part). */
+export function withSettingsMode(key: string, mode: RuntimeMode): string {
+  const parts = key.split("|");
+  parts[parts.length - 1 - SETTINGS_KEY_PARTS_AFTER_MODE] = mode;
+  return parts.join("|");
+}
+
+/** claudeSettingsKey fields after runtimeMode; keep in step with it. */
+const SETTINGS_KEY_PARTS_AFTER_MODE = 1;
+
 export function claudeSettingsKey(input: {
   model: string;
   effort?: string;

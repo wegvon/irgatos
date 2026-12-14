@@ -23,6 +23,8 @@ import {
   parseBackgroundTasks,
   parseClaudeVersion,
   parseControlRequest,
+  claudeSettingsKey,
+  withSettingsMode,
   parseControlResponse,
   parseTaskNotification,
   parseTaskProgress,
@@ -235,6 +237,16 @@ describe("buildClaudeUserMessage", () => {
         data: "AQIDBA==",
       },
     });
+  });
+});
+
+describe("settings key", () => {
+  it("swaps only the access mode, matching a key built with that mode", () => {
+    const base = { model: "m", effort: "high", fast: "true", thinking: "true", context: "1m" };
+    const auto = `acct:${claudeSettingsKey({ ...base, runtimeMode: "auto" })}`;
+    expect(withSettingsMode(auto, "full-access")).toBe(
+      `acct:${claudeSettingsKey({ ...base, runtimeMode: "full-access" })}`,
+    );
   });
 });
 

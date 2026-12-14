@@ -40,6 +40,7 @@ export function useSessionRequestAnswers({
   decideIrgatBlockRef,
   appendLiveRef,
   submitSessionRef,
+  setRuntimeMode,
 }: SessionRequestAnswersOptions) {
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalAnswer) =>
@@ -50,6 +51,7 @@ export function useSessionRequestAnswers({
           decideIrgatBlockRef,
           appendLiveRef,
           submitSessionRef,
+          setRuntimeMode,
         },
         sessionId,
         requestId,
@@ -60,6 +62,7 @@ export function useSessionRequestAnswers({
       decideIrgatBlockRef,
       remoteRunningRef,
       sessionsRef,
+      setRuntimeMode,
       submitSessionRef,
     ],
   );

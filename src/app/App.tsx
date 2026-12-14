@@ -3120,6 +3120,7 @@ function Workspace({
       decideIrgatBlockRef,
       appendLiveRef,
       submitSessionRef,
+      setRuntimeMode: onRuntimeModeChange,
     });
 
   const onOpenApprovalSession = useCallback(

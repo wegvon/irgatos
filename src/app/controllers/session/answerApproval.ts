@@ -58,6 +58,11 @@ export type AnswerApprovalContext = {
       attempt?: number,
     ) => void
   >;
+  /**
+   * Saves a chat's access mode and pushes it to the running harness
+   * (useComposerSessionActions' onRuntimeModeChange).
+   */
+  setRuntimeMode?: (sessionId: string, mode: Session["runtimeMode"]) => void;
   submitSessionRef: RefObject<
     (
       sessionId: string,
@@ -275,8 +280,11 @@ export function answerApproval(
   );
   // "Allow all in this chat": the chat runs with full access from here on;
   // the harness switches now and settles what else is waiting (not sends).
-  if (answer === "allowAll")
-    setHarnessRuntimeMode(session.harness, sessionId, "full-access");
+  if (answer === "allowAll") {
+    // Saved on the chat too, so the next turn keeps it even if no process runs.
+    if (ctx.setRuntimeMode) ctx.setRuntimeMode(sessionId, "full-access");
+    else setHarnessRuntimeMode(session.harness, sessionId, "full-access");
+  }
 }
 
 /**
