@@ -25,25 +25,16 @@ const OUTPUT_KEEP: usize = 64 * 1024;
 const OUTPUT_TAIL: usize = 8 * 1024;
 const MAX_URLS: usize = 10;
 const PROGRESS: &str = "irgat:remote-deploy-progress";
+const GIT_TIMEOUT: Duration = Duration::from_secs(90);
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// `auto_sync` defaults to off: nothing is pushed or pulled until the user opts in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeployConfig {
     pub auto_sync: bool,
     pub prod_command: String,
     pub staging_command: Option<String>,
     pub status_command: Option<String>,
-}
-
-impl Default for DeployConfig {
-    fn default() -> Self {
-        Self {
-            auto_sync: true,
-            prod_command: String::new(),
-            staging_command: None,
-            status_command: None,
-        }
-    }
 }
 
 impl DeployConfig {
@@ -146,22 +137,79 @@ pub(crate) fn normalize_git_url(url: &str) -> String {
     format!("{host}/{path}").to_ascii_lowercase()
 }
 
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_until(dir, args, &NEVER)
+}
+
+/// Runs git with no prompts (HTTPS or SSH), stopping it at `GIT_TIMEOUT` or
+/// as soon as `cancel` is set, so an unreachable remote never hangs a sync.
+fn git_until(dir: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String, String> {
     let mut command = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut command);
-    let output = command
+    let mut child = command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env(
+            "GIT_SSH_COMMAND",
+            std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| "ssh -o BatchMode=yes".into()),
+        )
         .env("PATH", crate::harness::gui_search_path())
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Could not run git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    let pipe = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let stdout = pipe(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = pipe(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let started = Instant::now();
+    let stopped = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break Ok(status);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            break Err("Cancelled on the Mac.".to_string());
+        }
+        if started.elapsed() > GIT_TIMEOUT {
+            break Err(format!(
+                "git {} took longer than {} seconds (remote unreachable?)",
+                args.first().unwrap_or(&""),
+                GIT_TIMEOUT.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if stopped.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    match stopped? {
+        status if status.success() => Ok(stdout.trim().to_string()),
+        _ => Err(stderr.trim().to_string()),
     }
 }
 
@@ -187,7 +235,15 @@ pub struct LocalSync {
 /// on whatever branch it has, when none is named). Never resets, merges,
 /// stashes or switches branches.
 fn sync_local(root: &Path, branch: Option<&str>) -> Result<LocalSync, String> {
-    git(root, &["fetch", "--prune", "--quiet"])
+    sync_local_until(root, branch, &NEVER)
+}
+
+fn sync_local_until(
+    root: &Path,
+    branch: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<LocalSync, String> {
+    git_until(root, &["fetch", "--prune", "--quiet"], cancel)
         .map_err(|e| format!("Could not fetch on this Mac: {e}"))?;
     let current = git_ok(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let head = || git_ok(root, &["rev-parse", "HEAD"]);
@@ -316,6 +372,15 @@ struct Ran {
     cancelled: bool,
 }
 
+/// The user's own shell (`$SHELL`, e.g. zsh), so `-l` reads their profile;
+/// `/bin/sh` when it is unset or not an absolute path.
+fn login_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| shell.starts_with('/') && Path::new(shell).is_file())
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
 /// Runs `command` with the login shell's PATH, collecting stdout + stderr.
 fn run_shell(
     cwd: &Path,
@@ -324,7 +389,7 @@ fn run_shell(
     cancel: &AtomicBool,
     mut progress: impl FnMut(&str),
 ) -> Result<Ran, String> {
-    let mut shell = Command::new("/bin/sh");
+    let mut shell = Command::new(login_shell());
     shell
         .arg("-lc")
         .arg(command)
@@ -443,8 +508,9 @@ fn prepare_checkout(
     root: &Path,
     branch: Option<&str>,
     commit: Option<&str>,
+    cancel: &AtomicBool,
 ) -> Result<Checkout, String> {
-    let sync = sync_local(root, branch)?;
+    let sync = sync_local_until(root, branch, cancel)?;
     let commit = match commit.filter(|c| !c.is_empty()) {
         Some(commit) => commit.to_string(),
         None => {
@@ -499,7 +565,10 @@ fn deploy(
     mut progress: impl FnMut(&str, Option<String>),
 ) -> Result<DeployOutcome, String> {
     progress("syncing", None);
-    let checkout = prepare_checkout(root, branch, commit)?;
+    let checkout = prepare_checkout(root, branch, commit, cancel)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Cancelled on the Mac before the command started.".into());
+    }
     progress("running", None);
     let ran = run_shell(checkout.path(), command, timeout, cancel, |text| {
         progress("running", Some(scrubbed_tail(scrub, text)))
@@ -745,7 +814,7 @@ mod tests {
         .unwrap();
         let file = load(&path).unwrap();
         let config = file.projects.get("/p").unwrap();
-        assert!(config.auto_sync, "autoSync defaults to on");
+        assert!(!config.auto_sync, "autoSync is opt-in");
         assert_eq!(config.prod_command, "vercel --prod");
         assert!(file.links.is_empty());
         update(&path, |file| {
@@ -971,6 +1040,39 @@ mod tests {
         )
         .unwrap();
         assert!(ran.cancelled);
+    }
+
+    #[test]
+    fn a_cancelled_deploy_stops_before_running_and_git_is_bounded() {
+        let (_tmp, _origin, _remote, mac) = repos();
+        let cancel = AtomicBool::new(true);
+        let ran = AtomicBool::new(false);
+        let err = deploy(
+            &mac,
+            "touch ran",
+            Some("main"),
+            None,
+            Duration::from_secs(30),
+            &cancel,
+            &|text| text,
+            |stage, _| ran.store(stage == "running", Ordering::SeqCst),
+        )
+        .unwrap_err();
+        assert!(err.contains("Cancelled"), "{err}");
+        assert!(!ran.load(Ordering::SeqCst) && !mac.join("ran").exists());
+        // An SSH remote never prompts: BatchMode fails fast instead.
+        run(
+            &mac,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "ssh://nobody@127.0.0.1:1/x.git",
+            ],
+        );
+        let started = Instant::now();
+        assert!(sync_local(&mac, None).is_err());
+        assert!(started.elapsed() < GIT_TIMEOUT);
     }
 
     #[test]

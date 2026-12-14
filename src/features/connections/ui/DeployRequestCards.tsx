@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { deployCommand, type DeployConfig } from "../model/deployConfig";
+import { cancelDeployOnMac, deployCommand, type DeployConfig } from "../model/deployConfig";
 import {
   DEPLOY_TARGET_LABELS,
   deployFinished,
@@ -123,6 +123,17 @@ export function DeployRequestCards({
                     {output}
                   </pre>
                 ) : null}
+              </div>
+            ) : null}
+            {live?.runId && !deployFinished(request.status) ? (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void cancelDeployOnMac(live.runId!).catch(fail(request.id))}
+                  className="rounded-md px-3 py-1 text-content/70 hover:bg-content/8 hover:text-content"
+                >
+                  Cancel on Mac
+                </button>
               </div>
             ) : null}
             {pending ? (

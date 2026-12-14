@@ -66,7 +66,7 @@ export function ProjectDeployDialog({ localPath, onClose }: { localPath: string;
           <input
             type="checkbox"
             className="mt-0.5"
-            checked={config?.autoSync ?? true}
+            checked={config?.autoSync ?? false}
             disabled={!config}
             onChange={(event) => setConfig((current) => current && { ...current, autoSync: event.target.checked })}
           />

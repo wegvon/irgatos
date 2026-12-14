@@ -7,6 +7,7 @@ import {
   mkdtemp,
   open,
   readdir,
+  rename,
   rm,
   stat,
 } from "node:fs/promises";
@@ -109,6 +110,24 @@ async function updateClone(dest: string): Promise<{ outcome: CopyOutcome; messag
   if (!(await succeeds(git(dest, "pull", "--ff-only", "--quiet"))))
     return { outcome: "dirty", message: DIRTY_MESSAGES.diverged };
   return { outcome: "updated" };
+}
+
+/** `.env` files are unpacked into an owner-only (0700) folder inside `dest`,
+ * locked to 0600 there, then moved into place: never readable by others. */
+async function placeEnvFiles(file: string, members: string[], dest: string): Promise<void> {
+  const staging = await mkdtemp(join(dest, ".irgat-env-"));
+  try {
+    await exec("tar", ["-xzf", file, "--no-same-owner", "-C", staging]);
+    for (const member of members) {
+      const from = join(staging, member);
+      if (!(await stat(from)).isFile()) continue;
+      await chmod(from, 0o600);
+      await mkdir(dirname(join(dest, member)), { recursive: true });
+      await rename(from, join(dest, member));
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
 }
 
 export async function copyGitProject<P>(
@@ -279,13 +298,8 @@ export class ProjectCopies {
         return { outcome: "dirty", message: DIRTY_MESSAGES.notEmpty, project: await openProject(dest) };
       const members = await checkArchive(file);
       await mkdir(dest, { recursive: true });
-      await exec("tar", ["-xzf", file, "--no-same-owner", "-C", dest]);
-      if (mode === "env") {
-        for (const member of members) {
-          const path = join(dest, member);
-          if ((await stat(path)).isFile()) await chmod(path, 0o600);
-        }
-      }
+      if (mode === "env") await placeEnvFiles(file, members, dest);
+      else await exec("tar", ["-xzf", file, "--no-same-owner", "-C", dest]);
       return {
         outcome: mode === "env" || existed ? "updated" : "uploaded",
         project: await openProject(dest),

@@ -9,7 +9,8 @@ export type DeployConfig = {
   statusCommand?: string | null;
 };
 
-export const DEFAULT_DEPLOY_CONFIG: DeployConfig = { autoSync: true, prodCommand: "" };
+/** Auto-sync is opt-in: nothing is pushed or pulled until the user turns it on. */
+export const DEFAULT_DEPLOY_CONFIG: DeployConfig = { autoSync: false, prodCommand: "" };
 
 export const loadDeployConfig = (localPath: string) =>
   invoke<DeployConfig>("remote_deploy_config_get", { localPath });

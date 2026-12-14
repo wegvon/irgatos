@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -73,6 +73,15 @@ it("extracts uploads, locks .env files and refuses escaping links", async () => 
   execFileSync("tar", ["-czf", archive, "-C", source, ".env"]);
   expect((await upload(new ProjectCopies(), archive, parentDir, "env")).outcome).toBe("updated");
   expect(statSync(join(parentDir, "app", ".env")).mode & 0o777).toBe(0o600);
+  // Nested ones too, and no staging folder is left behind.
+  mkdirSync(join(source, "apps", "web"), { recursive: true });
+  writeFileSync(join(source, "apps", "web", ".env.local"), "TOKEN=2");
+  execFileSync("chmod", ["644", join(source, "apps", "web", ".env.local")]);
+  execFileSync("tar", ["-czf", archive, "-C", source, ".env", "apps/web/.env.local"]);
+  expect((await upload(new ProjectCopies(), archive, parentDir, "env")).outcome).toBe("updated");
+  expect(statSync(join(parentDir, "app", "apps", "web", ".env.local")).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(parentDir, "app", "apps", "web", ".env.local"), "utf8")).toBe("TOKEN=2");
+  expect(readdirSync(join(parentDir, "app")).some((name) => name.startsWith(".irgat-env-"))).toBe(false);
   // A second project upload never writes over the now non-empty folder.
   execFileSync("tar", ["-czf", archive, "-C", source, "src"]);
   writeFileSync(join(parentDir, "app", "src", "main.ts"), "theirs");

@@ -13,6 +13,7 @@ vi.mock("../../projects/model/recents", () => ({
   isLocalProject: (path: string) => !path.startsWith("remote://"),
 }));
 
+import { DEFAULT_DEPLOY_CONFIG } from "./deployConfig";
 import { localSyncText, pullRemoteBeforeTurn, syncRemoteProject } from "./remoteSync";
 
 const remote = { key: "remote://env/home/me/app", environmentId: "env", projectId: "p1", cwd: "/home/me/app" };
@@ -65,6 +66,10 @@ it("auto-sync stays out of the way without a linked repo or with it turned off",
   expect(await syncRemoteProject("m1", remote, { auto: true })).toBeUndefined();
   // Only the status was read: nothing pushed or pulled.
   expect(calls.remote.mock.calls.every((call) => call[2].direction === "status")).toBe(true);
+});
+
+it("keeps auto-sync off until the user turns it on", () => {
+  expect(DEFAULT_DEPLOY_CONFIG.autoSync).toBe(false);
 });
 
 it("leaves a dirty Mac repo alone with a calm notice", () => {

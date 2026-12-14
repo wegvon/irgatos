@@ -46,11 +46,14 @@ it("pushes, runs only the target by name on the Mac and reports back", async () 
       return { status: "succeeded", exitCode: 0, urls: ["https://x.app"], output: "ok", ranIn: "repo", command: "vercel --prod" };
     throw new Error(command);
   });
-  await approveRemoteDeploy(context, request);
+  const progress: { stage: string; runId?: string }[] = [];
+  await approveRemoteDeploy(context, request, (next) => progress.push(next));
   const run = calls.invoke.mock.calls.find((call) => call[0] === "remote_deploy_run")![1];
   // The Mac gets a target and the exact commit, never a command.
   expect(run).toMatchObject({ localPath: "/Users/me/app", target: "prod", branch: "feature", commit: "abc1234" });
   expect(run).not.toHaveProperty("command");
+  // The card can cancel this exact run on the Mac.
+  expect(progress.find((entry) => entry.runId)?.runId).toBe(run.runId);
   const resolved = calls.remote.mock.calls.filter((call) => call[1] === "deploy.resolve").map((call) => call[2]);
   expect(resolved[0]).toMatchObject({ sessionId: "h1", requestId: "r1", status: "syncing" });
   expect(resolved.at(-1)).toMatchObject({ status: "succeeded", exitCode: 0, urls: ["https://x.app"], output: "ok" });

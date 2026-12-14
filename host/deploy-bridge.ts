@@ -120,6 +120,7 @@ export class DeployBridge {
           .slice(0, 10)
       : undefined;
     let updated: DeployRequest | undefined;
+    let changed = false;
     this.engine.mutate(
       sessionId,
       (current) => {
@@ -141,13 +142,15 @@ export class DeployBridge {
             ? { output: params.output.slice(-MAX_DEPLOY_OUTPUT) }
             : {}),
         };
+        changed = true;
         const next = [...list];
         next[index] = updated;
         return { ...current, session: { ...current.session, deployRequests: next } };
       },
       { type: "deploy.resolve", requestId: id, status },
     );
-    if (updated && deployFinished(updated.status) && params.notify !== false)
+    // Only the report that finished the request tells the agent; a retry does not.
+    if (changed && updated && deployFinished(updated.status) && params.notify !== false)
       // Delivered as a follow-up: right away when idle, after the turn otherwise.
       this.engine.command({
         type: "queue",

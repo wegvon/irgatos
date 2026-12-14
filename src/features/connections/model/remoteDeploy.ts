@@ -12,7 +12,8 @@ export type RemoteDeployContext = {
   remote: RemoteProject;
 };
 
-export type DeployProgress = { stage: "syncing" | "running"; output?: string };
+/** `runId` arrives once the Mac starts; it is what "Cancel on Mac" stops. */
+export type DeployProgress = { stage: "syncing" | "running"; output?: string; runId?: string };
 
 const contexts = new Map<string, RemoteDeployContext>();
 const inFlight = new Set<string>();
@@ -70,11 +71,12 @@ export async function deployFromRemote(
   if (!localPath)
     throw new Error("No Mac repo is linked to this project. Open the local copy here or link it in Deploy & Sync…");
   const runId = `deploy-${Date.now()}-${++runSequence}`;
+  onProgress?.({ stage: "syncing", runId });
   const unlisten = await listen<{ runId: string; stage: DeployProgress["stage"]; output?: string }>(
     "irgat:remote-deploy-progress",
     (event) => {
       if (event.payload.runId === runId)
-        onProgress?.({ stage: event.payload.stage, output: event.payload.output ?? undefined });
+        onProgress?.({ stage: event.payload.stage, output: event.payload.output ?? undefined, runId });
     },
   );
   try {

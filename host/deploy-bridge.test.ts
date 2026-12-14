@@ -87,6 +87,10 @@ it("lets a local agent request a named deploy and the Mac resolve it", async () 
   expect(await status.json()).toMatchObject({ status: "failed", exitCode: 1 });
   // The agent hears the result in its chat.
   await vi.waitFor(() => expect(s.send).toHaveBeenCalled());
+  // Only once: the repeated report above queued nothing more.
+  const session = s.store.session(s.sessionId).session;
+  expect(session.blocks.filter((block) => block.role === "user" && block.text.includes("[Mac deploy]"))).toHaveLength(1);
+  expect(session.queuedMessages ?? []).toHaveLength(0);
   const user = s.store.session(s.sessionId).session.blocks.find((block) => block.role === "user");
   expect(user?.text).toContain("[Mac deploy] Production deploy");
   expect(user?.text).toContain("failed (exit 1)");
