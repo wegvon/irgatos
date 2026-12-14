@@ -56,6 +56,23 @@ The same block works for Claude Desktop, Cursor and others.
 | `irgatos_irgats` | Irgats with their main chat and topic chats (titles and state); filter by id or name |
 | `irgatos_irgat_open` | Open an Irgat's main chat or one of its topic chats (by Irgat id or name) → `sessionId` |
 | `irgatos_irgat_new_chat` | Start a new titled topic chat under an Irgat, optionally on a `model`/`effort` and with a first `prompt` |
+| `irgatos_irgat_manage` | Full Irgat personnel management: read/update profile & settings, create/delete, read/write `SOUL.md`/`STATE.md`/`PLAYBOOK.md`/`MEMORY.md` & topic notes, pause/resume |
+| `irgatos_irgat_habits` | List, create, update, run, pause, resume, stop, approve/skip, toggle Free hand, or delete an Irgat's 24/7 habits |
+| `irgatos_irgat_tasks` | List, add, mark done, snooze, or cancel an Irgat's persistent wake-up tasks (`tasks.json`) |
+| `irgatos_chat_manage` | Browse or search saved chat history across projects, open/restore, rename, or fork chats |
+| `irgatos_chat_permissions` | Change a chat's permission mode (`ask`/`auto`/`full`) or resolve secret-access approvals (destructive) |
+| `irgatos_board` | Full Kanban board control: list/filter cards, create, update, move columns, add comments, or delete cards |
+| `irgatos_notes` | List, read, create, update, or delete shared Notes |
+| `irgatos_ideas` | List, read, add, update, promote to Board/Irgat, or delete Ideas |
+| `irgatos_feed` | Browse Feed/Trending posts, mark read/saved/hidden, and manage Feed interests |
+| `irgatos_artifacts` | List and read artifacts (reports, documents, pages, images) produced in a project |
+| `irgatos_mail` | List accounts/messages, read threads, search mail, send/reply, and archive/mark messages |
+| `irgatos_inbox` | Read, search, and triage the unified Inbox |
+| `irgatos_automations` | List, inspect, create, update, run, pause/resume, or delete Automations |
+| `irgatos_goals` | List, create, update, complete, or archive Goals |
+| `irgatos_system` | Inspect system health: usage limits, local services (MemoryBear/Browser/etc.), and available models |
+| `irgatos_groups` | List, inspect, create, update members/settings, and post messages in Multi-Irgat Group Chats |
+| `irgatos_group_delete` | Permanently delete a Multi-Irgat Group Chat (destructive) |
 | `irgatos_worktrees` | List a project's git worktrees, local or remote |
 | `irgatos_remove_worktree` | Delete a linked worktree (branch kept; `force` discards changes) |
 

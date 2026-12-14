@@ -1479,16 +1479,18 @@ export function createContext(fetchImpl: Fetch = fetch): Context {
 }
 
 const INSTRUCTIONS =
-  'Irgatos runs coding agents (Claude Code, Codex, Gemini, …) on this Mac and on connected ' +
-  'remote hosts. Delegate with irgatos_projects -> irgatos_delegate, then loop irgatos_wait ' +
-  'until state is idle or needsInput (irgatos_wait also waits through active Auto Review ' +
-  'review/patch rounds by default); unblock with irgatos_respond / irgatos_answer, correct ' +
-  'with irgatos_send. irgatos_overview shows everything Irgatos is running, and ' +
-  'irgatos_auto_review / irgatos_set_auto_review inspect and control Auto Review & Code Pipeline. ' +
-  'To collaborate with a named Irgat (e.g. Infra, LocalAI, Asistan), call irgatos_irgats first ' +
-  'to see its main chat and topic chats with their titles; either open and continue the ' +
-  'matching topic chat (irgatos_irgat_open -> irgatos_send), or start a fresh titled topic chat ' +
-  '(irgatos_irgat_new_chat). Never send an unrelated topic into an arbitrary existing chat.';
+  'Irgatos runs coding agents (Claude Code, Antigravity, Mistral Vibe, …) and autonomous Irgats on ' +
+  'this Mac and connected remote hosts. Delegate with irgatos_projects -> irgatos_delegate, then ' +
+  'loop irgatos_wait until state is idle or needsInput (irgatos_wait also waits through active Auto ' +
+  'Review rounds by default); unblock with irgatos_respond / irgatos_answer, steer with irgatos_send. ' +
+  'irgatos_overview shows live runs, and irgatos_auto_review / irgatos_set_auto_review control Auto ' +
+  'Review & Code Pipeline. For named Irgats (e.g. Infra, LocalAI, Asistan), call irgatos_irgats ' +
+  'first to see main and topic chats, then irgatos_irgat_open or irgatos_irgat_new_chat; manage ' +
+  'their profiles/files, habits, tasks, chat history, and permissions with irgatos_irgat_manage, ' +
+  'irgatos_irgat_habits, irgatos_irgat_tasks, irgatos_chat_manage, and irgatos_chat_permissions. ' +
+  'Manage workspace surfaces with irgatos_board, irgatos_notes, irgatos_ideas, irgatos_feed, and ' +
+  'irgatos_artifacts, and operations/group rooms with irgatos_mail, irgatos_inbox, ' +
+  'irgatos_automations, irgatos_goals, irgatos_system, irgatos_groups, and irgatos_group_delete.';
 
 /** Handles one JSON-RPC message; returns the response, or null for notifications. */
 export async function handleMessage(message: JsonRpcRequest, ctx: Context): Promise<JsonRpcResponse | null> {

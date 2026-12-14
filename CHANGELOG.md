@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Full-control MCP orchestrator plane (36 tools total).** External MCP clients such as Google Antigravity can now manage every area of Irgatos from one screen:
+  - **Irgat personnel & chat management:** `irgatos_irgat_manage` (profiles, settings, `SOUL.md`/`STATE.md`/`PLAYBOOK.md`/`MEMORY.md` & topic notes, pause/resume, create/delete), `irgatos_irgat_habits` (24/7 habit lifecycle & Free hand), `irgatos_irgat_tasks` (persistent task ledger), `irgatos_chat_manage` (saved chat history, search, rename, fork), and `irgatos_chat_permissions` (permission modes & secret approvals).
+  - **Workspace surfaces:** `irgatos_board` (Kanban), `irgatos_notes`, `irgatos_ideas`, `irgatos_feed`, and `irgatos_artifacts`.
+  - **Operations, system health & multi-Irgat group chats:** `irgatos_mail`, `irgatos_inbox`, `irgatos_automations`, `irgatos_goals`, `irgatos_system` (usage, services, models), plus `irgatos_groups` and `irgatos_group_delete` backed by new browser-access group-chat endpoints.
+
 ## [2.14.0] - 2026-12-13
 
 ### Added
