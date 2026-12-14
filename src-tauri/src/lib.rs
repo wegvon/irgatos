@@ -653,7 +653,6 @@ pub fn run() {
             code_graph::code_graph_remove,
             code_graph::code_graph_mcp_spec,
             code_graph::code_graph_summary,
-            code_graph::code_graph_read_html,
             code_graph::code_graph_open_in_browser,
             chat_semantic::chat_semantic_warm,
             chat_semantic::chat_semantic_search,

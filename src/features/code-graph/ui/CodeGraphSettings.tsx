@@ -187,6 +187,19 @@ export function CodeGraphSettings({
                     {state === "ready" ? "Update" : "Build"}
                   </SecondaryButton>
                 )}
+                {state === "ready" || state === "error" ? (
+                  <SecondaryButton
+                    onClick={() =>
+                      run(() =>
+                        buildCodeGraph(root, true).then(notifyCodeGraphChanged),
+                      )
+                    }
+                    disabled={!enabled || !installed}
+                    title="Re-scan every file, dropping code that was deleted"
+                  >
+                    Rebuild
+                  </SecondaryButton>
+                ) : null}
                 {status?.hasHtml ? (
                   <SecondaryButton onClick={() => setViewing(root)}>
                     Open Graph

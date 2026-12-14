@@ -254,7 +254,12 @@ fn html_response(body: &str) -> tauri::http::Response<Vec<u8>> {
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .body(with_bootstrap(body).into_bytes())
-        .unwrap_or_default()
+        .unwrap_or_else(|_| {
+            tauri::http::Response::builder()
+                .status(404)
+                .body(Vec::new())
+                .unwrap_or_default()
+        })
 }
 
 /// Inserts the bootstrap at the start of `<head>`, else after `<html>` or the

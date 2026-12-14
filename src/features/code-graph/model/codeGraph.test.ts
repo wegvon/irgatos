@@ -13,6 +13,7 @@ import {
   runCodeGraphTickOnce,
   type CodeGraphStatus,
 } from "./codeGraph";
+import { sharedMcpLaunches } from "../../../integrations/harness/core/sharedMcp";
 
 const status = (
   root: string,
@@ -75,6 +76,38 @@ describe("code graph hint", () => {
     expect(text).toContain("`graphify` MCP server");
     expect(text).toContain("- 10 nodes");
     expect(text).toMatch(/<\/code_graph>$/);
+  });
+});
+
+describe("code graph hint and the live process", () => {
+  const graph = { name: "graphify", command: "/g", args: [], env: [] };
+
+  it("stays quiet while the session's process runs without the server", async () => {
+    // Launched before the graph existed: no graphify server.
+    invoke.mockImplementation(async (command: string) =>
+      command === "code_graph_mcp_spec" ? null : [],
+    );
+    await sharedMcpLaunches("/Users/me/app", "s3");
+    invoke.mockImplementation(async (command: string) =>
+      command === "code_graph_summary" ? "- 6 nodes" : [],
+    );
+    expect(
+      await claimCodeGraphHint("s3", "/Users/me/app", "claude"),
+    ).toBeNull();
+
+    // Relaunched once the graph is ready: the server is there, so is the hint.
+    invoke.mockImplementation(async (command: string) =>
+      command === "code_graph_mcp_spec"
+        ? graph
+        : command === "code_graph_summary"
+          ? "- 6 nodes"
+          : [],
+    );
+    await sharedMcpLaunches("/Users/me/app", "s3");
+    expect(await claimCodeGraphHint("s3", "/Users/me/app", "claude")).toBe(
+      "- 6 nodes",
+    );
+    forgetCodeGraphHint("s3");
   });
 });
 

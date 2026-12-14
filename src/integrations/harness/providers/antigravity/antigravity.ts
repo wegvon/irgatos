@@ -648,7 +648,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       throw antigravityError(error);
     }
 
-    const mcpServers = await acpSharedMcpServers(input.cwd);
+    const mcpServers = await acpSharedMcpServers(input.cwd, input.sessionId);
     let setup: SessionSetupResult | undefined;
     let acpSessionId: string | undefined;
     let didLoad = false;

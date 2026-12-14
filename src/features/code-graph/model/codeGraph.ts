@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
+import {
+  codeGraphAttached,
+  forgetCodeGraphLaunch,
+} from "../../../integrations/harness/core/sharedMcp";
 import { subscribeDutyTick } from "../../../platform/tauri/duty";
 import { isLocalProject as isLocalPath } from "../../projects/model/recents";
 import type { HarnessId } from "../../sessions/model/session";
@@ -101,7 +105,9 @@ const hinted = new Set<string>();
 /**
  * The report excerpt the first time a session of an MCP-attached provider
  * takes a turn in a project with a ready graph during this app run; null
- * otherwise, so the agent hears about the graph once.
+ * otherwise, so the agent hears about the graph once. A session whose live
+ * process started without the server hears nothing until it relaunches with
+ * it; one not launched yet will get it from the same check at launch.
  */
 export async function claimCodeGraphHint(
   sessionId: string,
@@ -110,6 +116,7 @@ export async function claimCodeGraphHint(
 ): Promise<string | null> {
   if (hinted.has(sessionId) || !CODE_GRAPH_HARNESSES.includes(harness))
     return null;
+  if (codeGraphAttached(sessionId) === false) return null;
   if (!isLocalProject(cwd)) return null;
   const summary = await codeGraphSummary(cwd);
   if (summary === null) return null;
@@ -119,6 +126,7 @@ export async function claimCodeGraphHint(
 
 export function forgetCodeGraphHint(sessionId: string): void {
   hinted.delete(sessionId);
+  forgetCodeGraphLaunch(sessionId);
 }
 
 export function codeGraphContext(summary: string) {

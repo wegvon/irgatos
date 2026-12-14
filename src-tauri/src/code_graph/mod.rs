@@ -211,7 +211,10 @@ pub fn code_graph_build(app: AppHandle, root: String, rebuild: bool) -> Result<(
                 ..config::read_meta(&out)
             },
         };
-        let _ = config::write_meta(&out, &meta);
+        // A cancelled build whose store was removed must not re-create it.
+        if !(cancel.load(Ordering::Acquire) && !out.exists()) {
+            let _ = config::write_meta(&out, &meta);
+        }
         if let Ok(mut jobs) = JOBS.lock() {
             if let Some(jobs) = jobs.as_mut() {
                 jobs.remove(&key);
@@ -271,12 +274,16 @@ pub fn code_graph_remove(app: AppHandle, root: String) -> Result<(), String> {
     let data = data_dir(&app)?;
     let key = config::root_key(&root)?;
     if let Some(cancel) = job(&key) {
+        // Cancel kills Graphify's process group within a poll, so this is short.
         cancel.store(true, Ordering::Release);
-        for _ in 0..300 {
+        for _ in 0..100 {
             if job(&key).is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+        if job(&key).is_some() {
+            return Err("The build is still stopping. Try again in a moment.".into());
         }
     }
     let out = config::project_dir(&data, &key);
@@ -322,11 +329,6 @@ fn read_html(html: &Path) -> Result<String, String> {
         return Err("The graph is too large to show here. Open it in the browser.".into());
     }
     std::fs::read_to_string(html).map_err(|e| e.to_string())
-}
-
-#[tauri::command(async)]
-pub fn code_graph_read_html(app: AppHandle, root: String) -> Result<String, String> {
-    read_html(&html_path(&app, &root)?)
 }
 
 /// The stored `graph.html` for a `graph_id`; anything but a hash is refused.

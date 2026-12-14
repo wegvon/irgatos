@@ -127,6 +127,11 @@ describe("CodeGraphSettings", () => {
       root: ROOT,
       rebuild: false,
     });
+    await act(async () => button("Rebuild")!.click());
+    expect(invoke).toHaveBeenCalledWith("code_graph_build", {
+      root: ROOT,
+      rebuild: true,
+    });
     await act(async () => button("1 saat")!.click());
     expect(invoke).toHaveBeenCalledWith("code_graph_save_settings", {
       settings: { enabled: true, autoRefreshMinutes: 60 },
