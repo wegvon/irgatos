@@ -219,7 +219,8 @@ it("reads no path out of patterns, URLs and words in quotes", () => {
     `echo "/health is up"`,
     `sed -n '/start/,/end/p' notes.md`,
     `jq '.paths["/users"]' openapi.json`,
-    `curl -s "http://localhost:3000/api" -d '/x'`,
+    `curl -s "http://localhost:3000/api" -d 'a=1'`,
+    `grep -e "/a" -e '/b' src`,
   ])
     expect(commandPaths(command), command).toEqual([]);
   // A file is still a file, quoted or not.
@@ -227,6 +228,19 @@ it("reads no path out of patterns, URLs and words in quotes", () => {
   expect(commandPaths(`curl -o "/etc/x" https://a`)).toEqual(["/etc/x"]);
   expect(commandPaths(`cat /etc/hosts | grep '/x'`)).toEqual(["/etc/hosts"]);
   expect(commandPaths(`echo hi > /etc/motd`)).toEqual(["/etc/motd"]);
+  // Quoted files and redirect targets of those programs stay paths.
+  const other = "/Users/me/other";
+  for (const [command, path] of [
+    [`sed -n '1,5p' "${other}/file"`, `${other}/file`],
+    [`awk '{print}' "${other}/file"`, `${other}/file`],
+    [`jq '.' "${other}/x.json"`, `${other}/x.json`],
+    [`echo hi > "${other}/f"`, `${other}/f`],
+    [`echo hi >>"${other}/f"`, `${other}/f`],
+    [`curl x --data "@${other}/f"`, `@${other}/f`],
+    [`curl -T '${other}/up' https://a`, `${other}/up`],
+    [`grep x < "${other}/in"`, `${other}/in`],
+  ])
+    expect(commandPaths(command).join(" "), command).toContain(path.replace(/^@/, ""));
 });
 
 it("lets a specialist run toolchains from the usual program folders", () => {

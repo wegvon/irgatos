@@ -868,6 +868,66 @@ it("keeps a run open while its relayed Vault card waits, then until its next tur
   vi.useRealTimers();
 });
 
+it("does not end a run whose resumed turn is slow to start", async () => {
+  vi.useFakeTimers();
+  const card = {
+    id: "secret-q2",
+    role: "system",
+    text: "",
+    secretApproval: { sessionId: "irgat-run-slow", secretId: "s", state: "pending" },
+  };
+  const chat = { id: "irgat", blocks: [card] } as unknown as Session;
+  const run = { id: "irgat-run-slow", blocks: [], busy: false } as unknown as Session;
+  const host = { sessions: () => [chat, run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  let ended = false;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "",
+  })).then((outcome) => ((ended = true), outcome));
+  await vi.advanceTimersByTimeAsync(4_000);
+  card.secretApproval.state = "once";
+  // The resumed turn takes 20 s to begin: the run stays.
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(ended).toBe(false);
+  (run as { busy?: boolean }).busy = true;
+  (run as { blocks: unknown[] }).blocks = [{ id: "a", role: "assistant", text: "Done with the key." }];
+  await vi.advanceTimersByTimeAsync(4_000);
+  (run as { busy?: boolean }).busy = false;
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(ended).toBe(false);
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(ended).toBe(true);
+  expect(await done).toEqual({ status: "completed", text: "Done with the key." });
+  vi.useRealTimers();
+});
+
+it("gives up on a resumed turn that never starts", async () => {
+  vi.useFakeTimers();
+  const card = {
+    id: "secret-q3",
+    role: "system",
+    text: "",
+    secretRequest: { sessionId: "irgat-run-never", name: "K", state: "declined" },
+  };
+  const chat = { id: "irgat", blocks: [card] } as unknown as Session;
+  const run = { id: "irgat-run-never", blocks: [], busy: false } as unknown as Session;
+  (card.secretRequest as { state: string }).state = "pending";
+  const host = { sessions: () => [chat, run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  let ended = false;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "",
+  })).then((outcome) => ((ended = true), outcome));
+  await vi.advanceTimersByTimeAsync(4_000);
+  (card.secretRequest as { state: string }).state = "declined";
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(ended).toBe(false);
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(ended).toBe(true);
+  await done;
+  vi.useRealTimers();
+});
+
 it("ends a run at once when no Vault card waits", async () => {
   const run = { id: "irgat-run-plain", blocks: [] } as unknown as Session;
   const host = { sessions: () => [run], respond: vi.fn(), askApproval: vi.fn() } as never;

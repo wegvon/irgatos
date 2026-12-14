@@ -20,7 +20,7 @@ import {
   habitReport,
   habitRunIrgat,
   markHabitRun,
-  readOnlyUnsupported,
+  hiddenRunMode,
 } from "../../features/irgats/model/irgatHabits";
 import {
   claimTaskWake,
@@ -43,11 +43,7 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
-import {
-  newSession,
-  type RuntimeMode,
-  type Session,
-} from "../../features/sessions/model/session";
+import { newSession, type Session } from "../../features/sessions/model/session";
 import {
   finalReply,
   watchRun,
@@ -70,17 +66,6 @@ type OwnedWindow = Window & { [OWNER]?: symbol };
 /** What a wake-up posts and asks under in the Irgat's chat. */
 function runSource(task: IrgatTask): HiddenRunSource {
   return { id: `task:${task.id}`, name: `Task · ${task.title}` };
-}
-
-/**
- * How a wake-up runs: the Irgat's own Permissions, never stricter than
- * editing freely, since nobody watches it step by step.
- */
-export function taskRunMode(choice: { harness: string; runtimeMode?: RuntimeMode }): RuntimeMode {
-  if (readOnlyUnsupported(choice.harness)) return "full-access";
-  return choice.runtimeMode === "full-access" || choice.runtimeMode === "auto"
-    ? choice.runtimeMode
-    : "auto-accept-edits";
 }
 
 /** Whether one of the Irgat's own habit or task runs is mid-turn. */
@@ -195,7 +180,7 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
           choice.harness,
           runCwd,
           choice.model,
-          taskRunMode(choice),
+          hiddenRunMode(choice),
           choice.modelSettings,
         ),
         ...(choice.providerAccountId ? { providerAccountId: choice.providerAccountId } : {}),

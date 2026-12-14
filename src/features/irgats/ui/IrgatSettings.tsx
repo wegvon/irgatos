@@ -118,6 +118,12 @@ export function IrgatSettings({
     subscribeIrgats,
     () => findIrgat(irgatId)?.allowFeed === true,
   );
+  // With its own default the picker sets that too; else new chats and runs
+  // follow the chat they start from (resolveIrgatChoice).
+  const hasDefault = useSyncExternalStore(
+    subscribeIrgats,
+    () => !!findIrgat(irgatId)?.defaultChoice,
+  );
   const reminders = useSyncExternalStore(
     subscribeIrgats,
     () => findIrgat(irgatId)?.allowReminders === true,
@@ -171,14 +177,18 @@ export function IrgatSettings({
         />
         <SettingRow
           label="Permissions"
-          description="What it may do without asking."
+          description={
+            hasDefault
+              ? "What it may do without asking, here and in its new chats, habits and task check-ins."
+              : "What it may do without asking in this chat. New chats, habits and task check-ins follow the chat they start from."
+          }
         >
           <AccessPicker
             value={runtimeMode}
             harness={harness}
             onChange={(mode) => {
               onRuntimeModeChange(mode);
-              // New chats, habits and task wake-ups start with it too.
+              // Its own default, when it has one: what it starts next uses it.
               saveIrgatRuntimeMode(irgatId, mode);
             }}
             busy={busy}

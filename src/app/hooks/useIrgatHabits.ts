@@ -47,6 +47,7 @@ import {
   readOnlyStepDecision,
   habitAppActions,
   habitStepDecision,
+  hiddenRunMode,
   readOnlyUnsupported,
   HABIT_APPROVAL_WAIT_MS,
   HABIT_RUN_TIMEOUT_MS,
@@ -169,10 +170,12 @@ export function resumedOutcome(run: Session | undefined): ControlOutcome {
 }
 
 /**
- * Polls the run stays idle after its Vault card is answered before it counts
- * as done; the answer starts its next turn at once (connectSecretRequests).
+ * Polls the run stays idle after its resumed turn before it counts as done;
+ * the answer starts that turn (connectSecretRequests).
  */
-const SECRET_RESUME_POLLS = 3;
+const SECRET_RESUME_POLLS = 5;
+/** Polls to wait for the resumed turn to show at all before giving up on it. */
+const SECRET_RESUME_START_POLLS = 30;
 
 /**
  * Sends the run's turn and waits for it, relaying any approval it asks for to
@@ -215,7 +218,12 @@ export async function watchRun(
     isChief: owner.id === mainIrgatId(),
   };
   let secretAsked = false;
-  let idleSinceSecret = 0;
+  // After an answered card: whether the run was seen working again, idle
+  // polls since, polls since the answer, and its blocks at the answer.
+  let resumed = false;
+  let idleSinceResume = 0;
+  let sinceAnswer = 0;
+  let blocksAtAnswer = -1;
   for (;;) {
     const poll = new Promise((r) => setTimeout(r, POLL_MS));
     // Once the turn is over only the poll waits, or this would spin.
@@ -225,11 +233,26 @@ export async function watchRun(
     const secretWaiting = waitingOnSecret(sessions, runId);
     if (secretWaiting) {
       secretAsked = true;
-      idleSinceSecret = 0;
-    } else if (secretAsked && !runSession?.busy) idleSinceSecret++;
-    else idleSinceSecret = 0;
+      resumed = false;
+      idleSinceResume = sinceAnswer = 0;
+      blocksAtAnswer = -1;
+    } else if (secretAsked) {
+      sinceAnswer++;
+      const blocks = runSession?.blocks.length ?? 0;
+      if (blocksAtAnswer < 0) blocksAtAnswer = blocks;
+      // A turn quicker than one poll still leaves new blocks behind.
+      if (runSession?.busy || blocks > blocksAtAnswer) resumed = true;
+      if (runSession?.busy) idleSinceResume = 0;
+      else if (resumed) idleSinceResume++;
+    }
     if (settled && !secretWaiting && !secretAsked) break;
-    if (settled && !secretWaiting && (!runSession || idleSinceSecret >= SECRET_RESUME_POLLS))
+    if (
+      settled &&
+      !secretWaiting &&
+      (!runSession ||
+        (resumed && idleSinceResume >= SECRET_RESUME_POLLS) ||
+        (!resumed && sinceAnswer >= SECRET_RESUME_START_POLLS))
+    )
       return resumedOutcome(runSession);
     if (habitStopRequested(habit.id))
       return { status: "cancelled", text: "", error: HABIT_STOPPED_REASON };
@@ -501,18 +524,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
           choice.harness,
           runCwd,
           choice.model,
-          // A look-only run asks before each step so the app can refuse
-          // what is not reading. Others edit freely and ask before commands,
-          // which go ahead unless costly (see habitStepDecision); a habit
-          // given a free hand, or an agent that answers itself, has full access.
-          habit.readOnly
-            ? "supervised"
-            : habit.freeHand ||
-                readOnlyUnsupported(choice.harness) ||
-                // Its Permissions set to Full access in Settings.
-                choice.runtimeMode === "full-access"
-              ? "full-access"
-              : "auto-accept-edits",
+          hiddenRunMode(choice, habit),
           choice.modelSettings,
         ),
         ...(choice.providerAccountId

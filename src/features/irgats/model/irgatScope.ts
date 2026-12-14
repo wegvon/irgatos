@@ -310,30 +310,42 @@ function programRoots(homeDir = cachedHomeDir()): string[] {
   ];
 }
 
-/** Programs whose quoted arguments are patterns, URLs or words, not files. */
-const PATTERN_PROGRAMS = /^(?:echo|printf|awk|gawk|sed|jq|grep|egrep|fgrep|rg|curl)$/;
-/** Options whose quoted value is a file even for those programs. */
-const FILE_OPTION = /(?:^|\s)(?:-[oTKf]|--(?:output|upload-file|config|file))\s*=?\s*$/;
+/** Programs whose first quoted argument is a pattern or script, not a file. */
+const SCRIPT_PROGRAMS = /^(?:grep|egrep|fgrep|rg|awk|gawk|sed|jq)$/;
+/** Programs that only print their words: they open no file they are given. */
+const WORD_PROGRAMS = /^(?:echo|printf)$/;
+/** An option whose value is another pattern or script. */
+const SCRIPT_OPTION = /^(?:-e|--expression|--regexp)$/;
+/** Options whose quoted value is a file even for curl. */
+const FILE_OPTION = /^(?:-[oTK]|--(?:output|upload-file|config))$/;
+/** A redirect: what follows it is a file whatever the program. */
+const REDIRECT = /^\d*(?:[<>]+|>&)$/;
 
 /**
- * The command with the quoted patterns of grep, rg, awk, sed and jq, the
- * words of echo and printf, curl's quoted URLs and data, and any
- * `--grep="…"` blanked: `awk '/error/'` or `grep "/api/v1"` name no file.
+ * The command with the quoted patterns and scripts of grep, rg, awk, sed and
+ * jq (the first one, and any after `-e`), the words of echo and printf,
+ * curl's quoted URLs and data, and any `--grep="…"` blanked: `awk '/error/'`
+ * or `grep "/api/v1"` name no file. A quoted redirect target, any later
+ * quoted argument of those programs, and a curl value that is a path
+ * (`/…`, `~…`, `@…`) are kept, since those are files.
  */
 function patternsBlanked(command: string): string {
   let program: string | undefined;
   let expectProgram = true;
-  let grepPatternSeen = false;
+  let scriptSeen = false;
+  let previous = "";
   let out = "";
   const token = /'[^']*'|"(?:[^"\\]|\\.)*"|[;&|\n()]+|\s+|[^\s'";&|\n()]+/g;
   for (const [text] of command.matchAll(token)) {
-    if (/^[;&|\n()]+$/.test(text)) {
-      expectProgram = true;
-      program = undefined;
+    if (/^\s+$/.test(text)) {
       out += text;
       continue;
     }
-    if (/^\s+$/.test(text)) {
+    const after = previous;
+    previous = text;
+    if (/^[;&|\n()]+$/.test(text)) {
+      expectProgram = true;
+      program = undefined;
       out += text;
       continue;
     }
@@ -346,23 +358,27 @@ function patternsBlanked(command: string): string {
       }
       program = text.split("/").pop()!.toLowerCase();
       expectProgram = false;
-      grepPatternSeen = false;
+      scriptSeen = false;
       out += text;
       continue;
     }
     expectProgram = false;
-    const afterGrepFlag = /--grep=$/.test(out) || /--grep\s+$/.test(out);
-    if (quoted && (afterGrepFlag || (program && PATTERN_PROGRAMS.test(program)))) {
-      const isGrep = /^(?:grep|egrep|fgrep|rg)$/.test(program ?? "");
-      const blank =
-        afterGrepFlag ||
-        (!FILE_OPTION.test(out) && (!isGrep || !grepPatternSeen));
-      if (isGrep && !afterGrepFlag) grepPatternSeen = true;
-      out += blank ? `${text[0]}${text[0]}` : text;
+    if (!quoted) {
+      // `--grep="/fix"` written as one word.
+      out += text.replace(/^(--grep=)(['"]).*\2$/, "$1$2$2");
       continue;
     }
-    // `--grep="/fix"` written as one word.
-    out += text.replace(/^(--grep=)(['"]).*\2$/, "$1$2$2");
+    const blanked = `${text[0]}${text[0]}`;
+    const body = text.slice(1, -1);
+    let blank = false;
+    if (REDIRECT.test(after) || /[<>]$/.test(after)) blank = false;
+    else if (/--grep=?$/.test(after)) blank = true;
+    else if (program && SCRIPT_PROGRAMS.test(program)) {
+      blank = SCRIPT_OPTION.test(after) || !scriptSeen;
+      scriptSeen = true;
+    } else if (program && WORD_PROGRAMS.test(program)) blank = true;
+    else if (program === "curl") blank = !FILE_OPTION.test(after) && !/^[/~@]/.test(body);
+    out += blank ? blanked : text;
   }
   return out;
 }
@@ -375,7 +391,8 @@ function patternsBlanked(command: string): string {
  */
 export function commandPaths(command: string): string[] {
   const found: string[] = [];
-  const pattern = /(?:^|[\s'"=(<>|;&])(~(?=[/\s'"]|$)[^\s'"`;|&<>()]*|\/[^\s'"`;|&<>()]+)/g;
+  // `@/file` is curl's data file.
+  const pattern = /(?:^|[\s'"=(<>|;&@])(~(?=[/\s'"]|$)[^\s'"`;|&<>()]*|\/[^\s'"`;|&<>()]+)/g;
   for (const match of patternsBlanked(command).matchAll(pattern)) found.push(match[1]);
   return found;
 }

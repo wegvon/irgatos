@@ -335,11 +335,25 @@ it("holds a wake-up only for its own chat or another run of the Irgat", async ()
   }
 });
 
-it("wakes a task with the Irgat's own Permissions, never stricter than free edits", async () => {
-  const { taskRunMode } = await import("./useIrgatTasks");
-  expect(taskRunMode({ harness: "claude", runtimeMode: "full-access" })).toBe("full-access");
-  expect(taskRunMode({ harness: "claude", runtimeMode: "auto" })).toBe("auto");
-  expect(taskRunMode({ harness: "claude", runtimeMode: "supervised" })).toBe("auto-accept-edits");
-  expect(taskRunMode({ harness: "claude" })).toBe("auto-accept-edits");
-  expect(taskRunMode({ harness: "fx", runtimeMode: "supervised" })).toBe("full-access");
+it("wakes tasks and runs habits in the same mode for the same Permissions", async () => {
+  const { hiddenRunMode } = await import("../../features/irgats/model/irgatHabits");
+  for (const [runtimeMode, expected] of [
+    ["full-access", "full-access"],
+    ["auto", "auto"],
+    ["auto-accept-edits", "auto-accept-edits"],
+    ["supervised", "auto-accept-edits"],
+    [undefined, "auto-accept-edits"],
+  ] as const) {
+    const choice = { harness: "claude", runtimeMode };
+    // A task wake-up, and a habit, see the same mode.
+    expect(hiddenRunMode(choice)).toBe(expected);
+    expect(hiddenRunMode(choice, { readOnly: false, freeHand: false })).toBe(expected);
+  }
+  expect(hiddenRunMode({ harness: "claude", runtimeMode: "full-access" }, { readOnly: true })).toBe(
+    "supervised",
+  );
+  expect(hiddenRunMode({ harness: "claude", runtimeMode: "supervised" }, { freeHand: true })).toBe(
+    "full-access",
+  );
+  expect(hiddenRunMode({ harness: "fx", runtimeMode: "supervised" })).toBe("full-access");
 });

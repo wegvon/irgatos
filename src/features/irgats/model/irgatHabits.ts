@@ -5,7 +5,7 @@ import {
   type AutomationScheduleKind,
 } from "../../automations/model/automations";
 import { sendsMessage } from "../../sessions/model/outboundSend";
-import type { Block } from "../../sessions/model/session";
+import type { Block, RuntimeMode } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
 import { isSilentAutoReview } from "../../code-pipeline/model/silentAutoReview";
 import { groupSeatOf } from "./irgatGroupSeats";
@@ -1043,6 +1043,25 @@ export function habitStepDecision(
     return "allow";
   }
   return "allow";
+}
+
+/**
+ * How a hidden habit or task run starts. A look-only habit asks before each
+ * step so the app can refuse what is not reading. Others follow the Irgat's
+ * Permissions, never stricter than editing freely since nobody watches them
+ * step by step: Ask (supervised) edits freely, Auto and Full access pass
+ * through. A habit given a free hand, or an agent that answers itself, has
+ * full access.
+ */
+export function hiddenRunMode(
+  choice: { harness: string; runtimeMode?: RuntimeMode },
+  habit: Partial<Pick<Habit, "readOnly" | "freeHand">> = {},
+): RuntimeMode {
+  if (habit.readOnly) return "supervised";
+  if (habit.freeHand || readOnlyUnsupported(choice.harness)) return "full-access";
+  return choice.runtimeMode === "full-access" || choice.runtimeMode === "auto"
+    ? choice.runtimeMode
+    : "auto-accept-edits";
 }
 
 /** fx answers its own permission requests, so nothing could be refused. */
