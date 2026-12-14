@@ -45,7 +45,37 @@ pub struct SessionIrgatScope {
     pub allow_reminders: bool,
     /// Its own `<app data>/irgats/<id>/workspace`, normalized; empty if unknown.
     pub own_workspace: String,
+    /// Which Vault secrets it may use; unset follows `allow_tools`.
+    #[serde(deserialize_with = "lenient_secret_access")]
+    pub secret_access: Option<SecretAccess>,
+    /// Whether it may fill the user's 1Password logins; unset follows `allow_tools`.
+    pub allow_one_password: Option<bool>,
     pub updated_at_ms: u64,
+}
+
+/// Vault access set in an Irgat's Settings: `"all"`, `"none"`, or the names
+/// of the secrets it may use (without case).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SecretAccess {
+    Mode(SecretAccessMode),
+    Names(Vec<String>),
+}
+
+/// An unknown value reads as unset (the old rule) rather than failing the
+/// whole sync, which would stop every Irgat turn.
+fn lenient_secret_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SecretAccess>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretAccessMode {
+    All,
+    None,
 }
 
 /// One Irgat's policy; every session it owns follows it.
@@ -58,6 +88,9 @@ pub struct IrgatScopePolicy {
     pub allow_feed: bool,
     pub allow_reminders: bool,
     pub own_workspace: String,
+    #[serde(deserialize_with = "lenient_secret_access")]
+    pub secret_access: Option<SecretAccess>,
+    pub allow_one_password: Option<bool>,
     /// The chats it owns as of the last sync. Resolved from here too, so a
     /// session entry that was evicted or never written still fails closed.
     pub session_ids: Vec<String>,
@@ -74,6 +107,9 @@ pub struct IrgatScopeEntry {
     pub allow_feed: bool,
     pub allow_reminders: bool,
     pub own_workspace: String,
+    #[serde(deserialize_with = "lenient_secret_access")]
+    pub secret_access: Option<SecretAccess>,
+    pub allow_one_password: Option<bool>,
     pub session_ids: Vec<String>,
 }
 
@@ -109,12 +145,41 @@ impl SessionIrgatScope {
         }
     }
 
+    /// Whether it may use the Vault secret `name`. Unset keeps the old rule:
+    /// the chief and Irgats with the server and account tools see the whole
+    /// Vault, others only what was saved in their own chat.
+    // Enforced by `secrets/agent.rs`, which lands in its own change.
+    #[allow(dead_code)]
+    pub fn allows_secret(&self, name: &str) -> bool {
+        if self.is_chief {
+            return true;
+        }
+        match &self.secret_access {
+            None => self.allow_tools,
+            Some(SecretAccess::Mode(SecretAccessMode::All)) => true,
+            Some(SecretAccess::Mode(SecretAccessMode::None)) => false,
+            Some(SecretAccess::Names(names)) => {
+                let name = name.trim();
+                !name.is_empty() && names.iter().any(|n| n.trim().eq_ignore_ascii_case(name))
+            }
+        }
+    }
+
+    /// Whether it may fill the user's 1Password logins; unset follows the
+    /// server and account tools switch.
+    #[allow(dead_code)]
+    pub fn allows_one_password(&self) -> bool {
+        self.is_chief || self.allow_one_password.unwrap_or(self.allow_tools)
+    }
+
     fn with_policy(mut self, policy: &IrgatScopePolicy) -> Self {
         self.is_chief = policy.is_chief;
         self.projects = policy.projects.clone();
         self.allow_tools = policy.allow_tools;
         self.allow_feed = policy.allow_feed;
         self.allow_reminders = policy.allow_reminders;
+        self.secret_access = policy.secret_access.clone();
+        self.allow_one_password = policy.allow_one_password;
         if !policy.own_workspace.is_empty() {
             self.own_workspace = policy.own_workspace.clone();
         }
@@ -180,7 +245,8 @@ fn normalize_projects(projects: &[String]) -> Vec<String> {
     out
 }
 
-/// `path` is `root` or inside it. Without case: macOS folders are
+/// `path` is `root` or inside it, or in its `<root>-worktrees` folder (as
+/// `worktrees.rs` names it). Without case: macOS folders are
 /// case-insensitive, so `/Code/App` and `/code/app` are one project.
 fn path_within(path: &str, root: &str) -> bool {
     if root.is_empty() || root == "/" {
@@ -188,7 +254,10 @@ fn path_within(path: &str, root: &str) -> bool {
     }
     let path = path.to_lowercase();
     let root = root.to_lowercase();
-    path == root || path.starts_with(&format!("{root}/"))
+    let worktrees = format!("{root}-worktrees");
+    [&root, &worktrees]
+        .iter()
+        .any(|base| path == **base || path.starts_with(&format!("{base}/")))
 }
 
 fn now_ms() -> u64 {
@@ -320,6 +389,8 @@ impl Store {
                 allow_feed: entry.allow_feed,
                 allow_reminders: entry.allow_reminders,
                 own_workspace: entry.own_workspace,
+                secret_access: entry.secret_access,
+                allow_one_password: entry.allow_one_password,
                 session_ids: session_ids.clone(),
             }
             .normalized();
@@ -705,6 +776,105 @@ mod tests {
         let old: SessionIrgatScope =
             serde_json::from_str(r#"{"irgatId":"a","allowFeed":true}"#).unwrap();
         assert!(!old.allow_reminders);
+    }
+
+    #[test]
+    fn a_projects_worktrees_folder_is_inside_it() {
+        let scope = SessionIrgatScope {
+            irgat_id: "a".into(),
+            projects: normalize_projects(&["/Code/App".into()]),
+            ..Default::default()
+        };
+        assert!(scope.allows_path("/code/app-worktrees"));
+        assert!(scope.allows_path("/Code/App-worktrees/irgat-1/src/main.rs"));
+        assert!(!scope.allows_path("/Code/App-worktreesX"));
+        assert!(!scope.allows_path("/Code/Other-worktrees/x"));
+    }
+
+    #[test]
+    fn secret_access_defaults_to_the_old_rule() {
+        // A file from before the fields existed.
+        let old: SessionIrgatScope =
+            serde_json::from_str(r#"{"irgatId":"a","allowTools":false}"#).unwrap();
+        assert_eq!(old.secret_access, None);
+        assert_eq!(old.allow_one_password, None);
+        assert!(!old.allows_secret("STRIPE_KEY"));
+        assert!(!old.allows_one_password());
+        let ops = SessionIrgatScope {
+            allow_tools: true,
+            ..Default::default()
+        };
+        assert!(ops.allows_secret("ANY") && ops.allows_one_password());
+        let chief = SessionIrgatScope {
+            is_chief: true,
+            secret_access: Some(SecretAccess::Mode(SecretAccessMode::None)),
+            allow_one_password: Some(false),
+            ..Default::default()
+        };
+        assert!(chief.allows_secret("ANY") && chief.allows_one_password());
+    }
+
+    #[test]
+    fn secret_access_lists_names_without_case() {
+        let scope: SessionIrgatScope = serde_json::from_str(
+            r#"{"irgatId":"infra","secretAccess":["OVH_TOKEN"," ssh_pass "],"allowOnePassword":true}"#,
+        )
+        .unwrap();
+        assert!(scope.allows_secret("ovh_token"));
+        assert!(scope.allows_secret("SSH_PASS"));
+        assert!(!scope.allows_secret("STRIPE_KEY"));
+        assert!(!scope.allows_secret(""));
+        assert!(scope.allows_one_password());
+        assert!(!scope.allow_tools);
+        let all: SessionIrgatScope = serde_json::from_str(
+            r#"{"secretAccess":"all","allowOnePassword":false,"allowTools":true}"#,
+        )
+        .unwrap();
+        assert!(all.allows_secret("X"));
+        assert!(!all.allows_one_password());
+        let none: SessionIrgatScope =
+            serde_json::from_str(r#"{"secretAccess":"none","allowTools":true}"#).unwrap();
+        assert!(!none.allows_secret("X"));
+        // Round-trips in the same shape.
+        let text = serde_json::to_string(&scope).unwrap();
+        assert!(text.contains(r#""secretAccess":["OVH_TOKEN"," ssh_pass "]"#));
+        assert_eq!(
+            serde_json::from_str::<SessionIrgatScope>(&text).unwrap(),
+            scope
+        );
+    }
+
+    #[test]
+    fn an_unknown_secret_access_reads_as_unset() {
+        let entries: Vec<IrgatScopeEntry> = serde_json::from_str(
+            r#"[{"irgatId":"a","secretAccess":"some"},{"irgatId":"b","secretAccess":[1,2]}]"#,
+        )
+        .unwrap();
+        assert!(entries.iter().all(|entry| entry.secret_access.is_none()));
+        let scope: SessionIrgatScope =
+            serde_json::from_str(r#"{"secretAccess":null,"allowTools":true}"#).unwrap();
+        assert!(scope.secret_access.is_none() && scope.allows_secret("X"));
+    }
+
+    #[test]
+    fn secret_access_follows_the_irgats_current_policy() {
+        let mut store = Store::default();
+        let mut infra = entry("infra", &["/code/infra"], &["s1"]);
+        store.sync(vec![infra.clone()], 1);
+        assert!(!store.resolve("app-s1-r1").unwrap().allows_secret("OVH"));
+        infra.secret_access = Some(SecretAccess::Names(vec!["OVH".into()]));
+        infra.allow_one_password = Some(true);
+        store.sync(vec![infra], 2);
+        let scope = store.resolve("app-s1-r1").unwrap();
+        assert!(scope.allows_secret("ovh") && scope.allows_one_password());
+        assert!(scope.require_tools().is_err());
+        // The page sends the entry as JSON.
+        let synced: IrgatScopeEntry =
+            serde_json::from_str(r#"{"irgatId":"b","secretAccess":"none"}"#).unwrap();
+        assert_eq!(
+            synced.secret_access,
+            Some(SecretAccess::Mode(SecretAccessMode::None))
+        );
     }
 
     #[test]

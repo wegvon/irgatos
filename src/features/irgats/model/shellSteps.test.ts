@@ -4,7 +4,14 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import type { Block } from "../../sessions/model/session";
 import { habitStepDecision } from "./irgatHabits";
 import { stepOutsideScope } from "./irgatScope";
-import { appCliChain, isReadOnlySshCommand } from "./shellSteps";
+import {
+  appCliChain,
+  chainsCommands,
+  HARMLESS_REDIRECT,
+  isReadOnlySshCommand,
+  rememberAppCliPath,
+  sshLocalText,
+} from "./shellSteps";
 
 const shell = (command: string): Block => ({
   id: "s",
@@ -121,4 +128,46 @@ it("trusts the CLI path the app reported, and no other", async () => {
   rememberAppCliPath("/Users/me/dev/target/debug/irgat");
   expect(appCliChain(`/Users/me/dev/target/debug/irgat app tasks.list`)).toEqual(["tasks.list"]);
   expect(appCliChain(`/Users/me/dev/target/irgat app tasks.list`)).toBeUndefined();
+});
+
+describe("shell normalization", () => {
+  it("takes quieted error output off right before ; | and &", () => {
+    expect(chainsCommands("irgat app projects.list 2>&1")).toBe(false);
+    expect(chainsCommands("ls 2>/dev/null; rm -rf x")).toBe(true);
+    expect("a 2>&1; b 2>/dev/null| c 2>&1&& d".replace(HARMLESS_REDIRECT, "")).toBe("a; b| c&& d");
+    // Single-quoted text is data, never a chain.
+    expect(chainsCommands("ovhctl note 'a; b | c'")).toBe(false);
+    expect(chainsCommands('ovhctl note "$(rm -rf x)"')).toBe(true);
+  });
+
+  it("reads app CLI chains with a leading cd, || true and a quoted path with spaces", () => {
+    rememberAppCliPath("/Users/me/Apps/Irgatos Beta.app/Contents/MacOS/irgat");
+    expect(appCliChain("Bash: cd /w/web && irgat app notes.list")).toEqual(["notes.list"]);
+    expect(appCliChain("irgat app notes.list 2>&1 || true")).toEqual(["notes.list"]);
+    expect(
+      appCliChain(`"/Users/me/Apps/Irgatos Beta.app/Contents/MacOS/irgat" app mail.list | head -20`),
+    ).toEqual(["mail.list"]);
+    expect(appCliChain(`"/tmp/evil dir/irgat" app mail.list`)).toBeUndefined();
+    expect(appCliChain("cd '/w/web' && irgat app notes.list")).toBeUndefined();
+    expect(appCliChain("irgat app notes.list || rm -rf x")).toBeUndefined();
+    expect(appCliChain("irgat app notes.list && cd /x")).toBeUndefined();
+    // The cd folder still counts for the scope check.
+    expect(stepOutsideScope(shell("cd /w/other && irgat app notes.list"), scope)).toBe(true);
+    expect(stepOutsideScope(shell("cd /w/web && irgat app notes.list"), scope)).toBe(false);
+  });
+
+  it("reads SSH checks with quoted options, a bare remote word and an expanded key", () => {
+    expect(isReadOnlySshCommand(`ssh -o "StrictHostKeyChecking=no" box 'uptime'`)).toBe(true);
+    expect(isReadOnlySshCommand(`ssh -o 'ProxyCommand=sh x' box 'uptime'`)).toBe(false);
+    expect(isReadOnlySshCommand("ssh box uptime")).toBe(true);
+    expect(isReadOnlySshCommand("Bash: ssh -i ~/.ssh/k -p 22 root@box df")).toBe(true);
+    expect(isReadOnlySshCommand("ssh box reboot")).toBe(false);
+    expect(isReadOnlySshCommand("ssh box")).toBe(false);
+    expect(isReadOnlySshCommand("ssh box ls -la")).toBe(false);
+    expect(isReadOnlySshCommand("ssh -oProxyCommand=x box uptime")).toBe(false);
+    const expanded = "ssh -i /Users/me/.ssh/id_ed25519 box 'df -h'";
+    expect(isReadOnlySshCommand(expanded)).toBe(true);
+    expect(sshLocalText(expanded)).not.toContain("/Users/me");
+    expect(stepOutsideScope(shell(expanded), scope)).toBe(false);
+  });
 });

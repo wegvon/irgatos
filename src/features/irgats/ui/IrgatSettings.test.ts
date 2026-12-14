@@ -231,3 +231,12 @@ it("edits what the Irgat can do, one per line, and follows its own updates", asy
   });
   expect(field.value).toBe("answer mail");
 });
+
+it("says where Permissions apply when the Irgat has no default of its own", async () => {
+  await render();
+  expect(container.textContent).toContain(
+    "habits and check-ins always edit files without asking",
+  );
+  // The Vault group stays off the page until Rust enforces it.
+  expect(container.textContent).not.toContain("Vault and 1Password");
+});

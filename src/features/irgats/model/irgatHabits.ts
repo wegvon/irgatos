@@ -5,7 +5,7 @@ import {
   type AutomationScheduleKind,
 } from "../../automations/model/automations";
 import { sendsMessage } from "../../sessions/model/outboundSend";
-import type { Block } from "../../sessions/model/session";
+import type { Block, RuntimeMode } from "../../sessions/model/session";
 import type { IrgatLook } from "./irgat";
 import { isSilentAutoReview } from "../../code-pipeline/model/silentAutoReview";
 import { groupSeatOf } from "./irgatGroupSeats";
@@ -13,10 +13,11 @@ import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 import {
   appCliAction,
   appCliChain,
+  chainsCommands,
   heredocAppCall,
-  HARMLESS_REDIRECT,
   isReadOnlySshCommand,
-  singleQuotesBlanked,
+  READ_ONLY_PIPE_FILTER,
+  shellStepText,
   SSH_COMMAND,
   unquoted,
 } from "./shellSteps";
@@ -938,9 +939,6 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
 
 export { appCliAction, appCliChain, heredocAppCall, isReadOnlySshCommand } from "./shellSteps";
 
-/** Anything that would let a second command ride along with the first. */
-const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
-
 /**
  * How a look-only run's step is answered: reading and searching go ahead,
  * a shell command only when it is nothing but one reading app CLI call, the
@@ -959,9 +957,14 @@ export function readOnlyStepDecision(
   if (kind === "execute" || kind === "shell") {
     const command = stepCommand(block);
     if (allowed === READ_ONLY_APP_ACTIONS && isReadOnlySshCommand(command)) return "allow";
+    // Reading calls, piped into filters such as `| head -20`, go ahead.
+    const chain = appCliChain(command, READ_ONLY_PIPE_FILTER);
+    if (chain)
+      return chain.every((action) => READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action))
+        ? "allow"
+        : "deny";
     const line = heredocAppCall(command) ?? command;
-    if (SHELL_CHAINING.test(singleQuotesBlanked(line).replace(HARMLESS_REDIRECT, "")))
-      return "deny";
+    if (chainsCommands(line)) return "deny";
     const action = appCliAction(line);
     return action && READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action)
       ? "allow"
@@ -1009,7 +1012,7 @@ function stepCommand(block: Block): string {
       ? preview.title
       : block.tool?.title?.trim() || block.text.trim();
   // The desktop labels a shell step "Bash: <command>" in its permission block.
-  return command.replace(/^Bash:\s*/i, "").trim();
+  return shellStepText(command);
 }
 
 /**
@@ -1041,6 +1044,25 @@ export function habitStepDecision(
     return "allow";
   }
   return "allow";
+}
+
+/**
+ * How a hidden habit or task run starts. A look-only habit asks before each
+ * step so the app can refuse what is not reading. Others follow the Irgat's
+ * Permissions, never stricter than editing freely since nobody watches them
+ * step by step: Ask (supervised) edits freely, Auto and Full access pass
+ * through. A habit given a free hand, or an agent that answers itself, has
+ * full access.
+ */
+export function hiddenRunMode(
+  choice: { harness: string; runtimeMode?: RuntimeMode },
+  habit: Partial<Pick<Habit, "readOnly" | "freeHand">> = {},
+): RuntimeMode {
+  if (habit.readOnly) return "supervised";
+  if (habit.freeHand || readOnlyUnsupported(choice.harness)) return "full-access";
+  return choice.runtimeMode === "full-access" || choice.runtimeMode === "auto"
+    ? choice.runtimeMode
+    : "auto-accept-edits";
 }
 
 /** fx answers its own permission requests, so nothing could be refused. */

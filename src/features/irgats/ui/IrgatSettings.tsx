@@ -28,6 +28,7 @@ import {
   saveIrgatDefaultChoice,
   saveIrgatMascot,
   saveIrgatName,
+  saveIrgatRuntimeMode,
   subscribeIrgats,
   updateIrgat,
   type IrgatChoice,
@@ -117,6 +118,12 @@ export function IrgatSettings({
     subscribeIrgats,
     () => findIrgat(irgatId)?.allowFeed === true,
   );
+  // With its own default the picker sets that too; else new chats and runs
+  // follow the chat they start from (resolveIrgatChoice).
+  const hasDefault = useSyncExternalStore(
+    subscribeIrgats,
+    () => !!findIrgat(irgatId)?.defaultChoice,
+  );
   const reminders = useSyncExternalStore(
     subscribeIrgats,
     () => findIrgat(irgatId)?.allowReminders === true,
@@ -170,12 +177,20 @@ export function IrgatSettings({
         />
         <SettingRow
           label="Permissions"
-          description="What it may do without asking."
+          description={
+            hasDefault
+              ? "What it may do without asking, here and in its new chats. Habits and task check-ins use it too, but always edit files without asking, since nobody watches them step by step."
+              : "What it may do without asking in this chat. New chats, habits and task check-ins follow the chat they start from; habits and check-ins always edit files without asking."
+          }
         >
           <AccessPicker
             value={runtimeMode}
             harness={harness}
-            onChange={onRuntimeModeChange}
+            onChange={(mode) => {
+              onRuntimeModeChange(mode);
+              // Its own default, when it has one: what it starts next uses it.
+              saveIrgatRuntimeMode(irgatId, mode);
+            }}
             busy={busy}
             side="bottom"
             variant="plain"
@@ -375,6 +390,7 @@ function DefaultModelGroup({
                     harness: fallback.harness,
                     model: fallback.model,
                     modelSettings: fallback.modelSettings,
+                    runtimeMode: fallback.runtimeMode,
                   },
             )
           }
@@ -394,6 +410,7 @@ function DefaultModelGroup({
                   saveIrgatDefaultChoice(irgatId, {
                     harness,
                     model,
+                    ...(choice.runtimeMode ? { runtimeMode: choice.runtimeMode } : {}),
                     // Effort belongs to one model; a new one starts fresh.
                     ...(harness === choice.harness && model === choice.model
                       ? { modelSettings: choice.modelSettings }

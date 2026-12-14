@@ -9,6 +9,7 @@ import {
   parseIrgatChoice,
   resolveIrgatChoice,
   saveIrgatDefaultChoice,
+  saveIrgatRuntimeMode,
   saveIrgatSessionId,
   unarchiveIrgatChildSession,
   updateIrgat,
@@ -219,5 +220,37 @@ describe("roster stays in step with the store", () => {
     const titles: Record<string, string> = { a: "Chat 1", b: "Chat 2" };
     const child = createIrgatChildSession(id, main(), (sessionId) => titles[sessionId]);
     expect(child.title).toBe("Chat 3");
+  });
+});
+
+describe("Permissions picked in Settings", () => {
+  it("keep in its default, so what it starts next inherits them", () => {
+    const irgat = createIrgat([]);
+    // Following its chat: the chat holds the mode, nothing is added.
+    expect(saveIrgatRuntimeMode(irgat.id, "full-access")).toBeUndefined();
+    expect(findIrgat(irgat.id)?.defaultChoice).toBeUndefined();
+    saveIrgatDefaultChoice(irgat.id, { harness: "claude", model: "opus" });
+    saveIrgatRuntimeMode(irgat.id, "full-access");
+    expect(findIrgat(irgat.id)?.defaultChoice).toEqual({
+      harness: "claude",
+      model: "opus",
+      runtimeMode: "full-access",
+    });
+    expect(resolveIrgatChoice(findIrgat(irgat.id), main()).runtimeMode).toBe("full-access");
+  });
+
+  it("stores Vault and 1Password access and reads entries from before them", () => {
+    const irgat = createIrgat(["/w/infra"]);
+    expect(findIrgat(irgat.id)).not.toHaveProperty("secretAccess");
+    expect(findIrgat(irgat.id)).not.toHaveProperty("allowOnePassword");
+    updateIrgat(irgat.id, (entry) => ({
+      ...entry,
+      secretAccess: ["OVH_TOKEN"],
+      allowOnePassword: true,
+    }));
+    expect(findIrgat(irgat.id)).toMatchObject({
+      secretAccess: ["OVH_TOKEN"],
+      allowOnePassword: true,
+    });
   });
 });

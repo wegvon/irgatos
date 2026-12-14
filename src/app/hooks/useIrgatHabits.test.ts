@@ -797,3 +797,155 @@ it("does not answer again what the user answered through the relay", async () =>
   expect(askApproval).not.toHaveBeenCalled();
   clearHabitRun(run.id);
 });
+
+it("answers a run's step with the Irgat's own rules: a listed command goes ahead", async () => {
+  vi.useFakeTimers();
+  const owner = IRGAT as typeof IRGAT & { rules?: unknown };
+  owner.rules = { execute: "preapproved", preapproved: ["ovhctl"] };
+  const run = {
+    id: "irgat-run-rules",
+    cwd: "/code/app",
+    blocks: [
+      {
+        id: "r1",
+        role: "approval",
+        text: "",
+        // Costly by the habit rule (a POST), but the user listed ovhctl.
+        tool: { title: "Bash: ovhctl ip move --data x 2>&1", kind: "execute" },
+        approval: { requestId: 1 },
+      },
+    ],
+  } as unknown as Session;
+  const respond = vi.fn();
+  const askApproval = vi.fn();
+  const host = { sessions: () => [run], respond, askApproval } as never;
+  let finish!: () => void;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, () =>
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "done", text: "" });
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(2_100);
+  finish();
+  await vi.advanceTimersByTimeAsync(10);
+  await done;
+  vi.useRealTimers();
+  delete owner.rules;
+  expect(respond).toHaveBeenCalledWith(run.id, 1, "allow");
+  expect(askApproval).not.toHaveBeenCalled();
+});
+
+it("keeps a run open while its relayed Vault card waits, then until its next turn ends", async () => {
+  vi.useFakeTimers();
+  const card = {
+    id: "secret-q1",
+    role: "system",
+    text: "Secret requested: OVH",
+    secretRequest: { sessionId: "irgat-run-secret", name: "OVH", state: "pending" },
+  };
+  const chat = { id: "irgat", blocks: [card] } as unknown as Session;
+  const run = { id: "irgat-run-secret", blocks: [], busy: false } as unknown as Session;
+  const host = { sessions: () => [chat, run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  let ended = false;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "waiting on the key",
+  })).then((outcome) => {
+    ended = true;
+    return outcome;
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(ended).toBe(false);
+  // The user saves it; the run goes on in a new turn.
+  card.secretRequest.state = "saved";
+  (run as { busy?: boolean }).busy = true;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(ended).toBe(false);
+  (run as { busy?: boolean }).busy = false;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(ended).toBe(true);
+  expect((await done).status).toBe("completed");
+  vi.useRealTimers();
+});
+
+it("does not end a run whose resumed turn is slow to start", async () => {
+  vi.useFakeTimers();
+  const card = {
+    id: "secret-q2",
+    role: "system",
+    text: "",
+    secretApproval: { sessionId: "irgat-run-slow", secretId: "s", state: "pending" },
+  };
+  const chat = { id: "irgat", blocks: [card] } as unknown as Session;
+  const run = { id: "irgat-run-slow", blocks: [], busy: false } as unknown as Session;
+  const host = { sessions: () => [chat, run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  let ended = false;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "",
+  })).then((outcome) => ((ended = true), outcome));
+  await vi.advanceTimersByTimeAsync(4_000);
+  card.secretApproval.state = "once";
+  // The resumed turn takes 20 s to begin: the run stays.
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(ended).toBe(false);
+  (run as { busy?: boolean }).busy = true;
+  (run as { blocks: unknown[] }).blocks = [{ id: "a", role: "assistant", text: "Done with the key." }];
+  await vi.advanceTimersByTimeAsync(4_000);
+  (run as { busy?: boolean }).busy = false;
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(ended).toBe(false);
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(ended).toBe(true);
+  expect(await done).toEqual({ status: "completed", text: "Done with the key." });
+  vi.useRealTimers();
+});
+
+it("gives up on a resumed turn that never starts", async () => {
+  vi.useFakeTimers();
+  const card = {
+    id: "secret-q3",
+    role: "system",
+    text: "",
+    secretRequest: { sessionId: "irgat-run-never", name: "K", state: "declined" },
+  };
+  const chat = { id: "irgat", blocks: [card] } as unknown as Session;
+  const run = { id: "irgat-run-never", blocks: [], busy: false } as unknown as Session;
+  (card.secretRequest as { state: string }).state = "pending";
+  const host = { sessions: () => [chat, run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  let ended = false;
+  const done = watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "",
+  })).then((outcome) => ((ended = true), outcome));
+  await vi.advanceTimersByTimeAsync(4_000);
+  (card.secretRequest as { state: string }).state = "declined";
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(ended).toBe(false);
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(ended).toBe(true);
+  await done;
+  vi.useRealTimers();
+});
+
+it("ends a run at once when no Vault card waits", async () => {
+  const run = { id: "irgat-run-plain", blocks: [] } as unknown as Session;
+  const host = { sessions: () => [run], respond: vi.fn(), askApproval: vi.fn() } as never;
+  const outcome = await watchRun(host, "irgat-1", { id: "h", name: "h" } as never, run.id, async () => ({
+    status: "completed" as const,
+    text: "done",
+  }));
+  expect(outcome.text).toBe("done");
+});
+
+it("reports how the turn after a Vault card ended, not the turn that asked", async () => {
+  const { resumedOutcome } = await import("./useIrgatHabits");
+  expect(resumedOutcome(undefined).status).toBe("failed");
+  const limited = { id: "r", blocks: [], usageLimit: { resetsAt: 1 } } as unknown as Session;
+  expect(resumedOutcome(limited).status).toBe("failed");
+  const done = {
+    id: "r",
+    blocks: [{ id: "a", role: "assistant", text: "Rotated the key." }],
+  } as unknown as Session;
+  expect(resumedOutcome(done)).toEqual({ status: "completed", text: "Rotated the key." });
+});

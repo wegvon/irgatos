@@ -90,6 +90,13 @@ export type Irgat = {
   allowFeed?: boolean;
   /** May read and change the user's Apple Reminders (reminders.*); Asistan always may. */
   allowReminders?: boolean;
+  /**
+   * Which Vault secrets it may use: all, none, or these names (without
+   * case). Unset: the whole Vault only with the server and account tools.
+   */
+  secretAccess?: IrgatSecretAccess;
+  /** May fill the user's 1Password logins. Unset: follows the server and account tools. */
+  allowOnePassword?: boolean;
   /** Says hello in its chat once it is first open; cleared once it has. */
   introduce?: boolean;
   /** Superseded by SOUL.md; only read once, to seed it. */
@@ -268,6 +275,24 @@ function withMailAccess(
 
 export type IrgatToolsAccess = "all" | "none";
 
+export type IrgatSecretAccess = "all" | "none" | string[];
+
+/** Vault names kept on an Irgat, and the longest one. */
+const SECRET_NAMES_MAX = 100;
+const SECRET_NAME_MAX = 128;
+
+export function parseSecretAccess(value: unknown): { secretAccess?: IrgatSecretAccess } {
+  if (value === "all" || value === "none") return { secretAccess: value };
+  if (!Array.isArray(value)) return {};
+  const seen = new Map<string, string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const name = item.trim().slice(0, SECRET_NAME_MAX);
+    if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+  }
+  return { secretAccess: [...seen.values()].slice(0, SECRET_NAMES_MAX) };
+}
+
 function parseToolsAccess(value: unknown): { toolsAccess?: IrgatToolsAccess } {
   return value === "all" || value === "none" ? { toolsAccess: value } : {};
 }
@@ -317,6 +342,10 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...(typeof entry.allowTools === "boolean" ? { allowTools: entry.allowTools } : {}),
     ...(typeof entry.allowFeed === "boolean" ? { allowFeed: entry.allowFeed } : {}),
     ...(typeof entry.allowReminders === "boolean" ? { allowReminders: entry.allowReminders } : {}),
+    ...parseSecretAccess(entry.secretAccess),
+    ...(typeof entry.allowOnePassword === "boolean"
+      ? { allowOnePassword: entry.allowOnePassword }
+      : {}),
     ...(entry.introduce === true ? { introduce: true } : {}),
     ...(instructions ? { instructions } : {}),
     ...(legacyProject ? { legacyProject } : {}),
@@ -924,6 +953,15 @@ export function saveIrgatDefaultChoice(
   return updateIrgat(irgatId, ({ defaultChoice: _, ...irgat }) =>
     parsed ? { ...irgat, defaultChoice: parsed } : irgat,
   );
+}
+
+/**
+ * Keeps the Permissions picked in its Settings for what it starts next: the
+ * default it has, if any. One that follows its chat already has it there.
+ */
+export function saveIrgatRuntimeMode(irgatId: string, runtimeMode: RuntimeMode): Irgat | undefined {
+  const choice = findIrgat(irgatId)?.defaultChoice;
+  return choice ? saveIrgatDefaultChoice(irgatId, { ...choice, runtimeMode }) : undefined;
 }
 
 /**

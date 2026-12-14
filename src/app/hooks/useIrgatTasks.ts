@@ -20,7 +20,7 @@ import {
   habitReport,
   habitRunIrgat,
   markHabitRun,
-  readOnlyUnsupported,
+  hiddenRunMode,
 } from "../../features/irgats/model/irgatHabits";
 import {
   claimTaskWake,
@@ -173,13 +173,14 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       }
       const choice = resolveIrgatChoice(latestRecord, irgatSession);
       const run: Session = {
-        // Unattended, like a habit's run: edits go ahead, costly steps are
-        // put to the user in the Irgat's chat (see watchRun).
+        // Unattended, like a habit's run: with the Permissions the Irgat was
+        // given, edits going ahead at least; what it still asks the Irgat's
+        // rules answer, or the user in its chat (see watchRun).
         ...newSession(
           choice.harness,
           runCwd,
           choice.model,
-          readOnlyUnsupported(choice.harness) ? "full-access" : "auto-accept-edits",
+          hiddenRunMode(choice),
           choice.modelSettings,
         ),
         ...(choice.providerAccountId ? { providerAccountId: choice.providerAccountId } : {}),

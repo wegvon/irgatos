@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Block } from "../../sessions/model/session";
-import { irgatSessionIds, type Irgat } from "./irgat";
+import { irgatSessionIds, type Irgat, type IrgatSecretAccess } from "./irgat";
 import {
   appCliChain,
   heredocAppCall,
@@ -28,14 +28,30 @@ export type IrgatScope = {
   allowReminders: boolean;
   /** Its own workspace folder, once known: inside its scope too. */
   ownWorkspace?: string;
+  /** Vault secrets it may use; unset follows `allowTools` (Rust decides). */
+  secretAccess?: IrgatSecretAccess;
+  /** May fill the user's 1Password logins; unset follows `allowTools`. */
+  allowOnePassword?: boolean;
 };
+
+type ScopedIrgat = Pick<
+  Irgat,
+  | "id"
+  | "projects"
+  | "allowTools"
+  | "toolsAccess"
+  | "allowFeed"
+  | "allowReminders"
+  | "secretAccess"
+  | "allowOnePassword"
+>;
 
 /**
  * The chief reaches everything. An ops Irgat with no projects keeps the
  * server tools it is for; a project specialist does without them.
  */
 export function irgatScopeOf(
-  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed" | "allowReminders">,
+  irgat: ScopedIrgat,
   chiefId: string | undefined,
 ): IrgatScope {
   const isChief = !!chiefId && irgat.id === chiefId;
@@ -48,6 +64,10 @@ export function irgatScopeOf(
     allowFeed: isChief || irgat.allowFeed === true,
     allowReminders: isChief || irgat.allowReminders === true,
     ...(ownWorkspace ? { ownWorkspace } : {}),
+    ...(irgat.secretAccess !== undefined ? { secretAccess: irgat.secretAccess } : {}),
+    ...(typeof irgat.allowOnePassword === "boolean"
+      ? { allowOnePassword: irgat.allowOnePassword }
+      : {}),
   };
 }
 
@@ -79,6 +99,24 @@ export function cachedIrgatWorkspaceDir(irgatId: string): string | undefined {
 
 export function clearCachedIrgatWorkspaceDirsForTest(): void {
   workspaceDirs.clear();
+  home = undefined;
+}
+
+/** The user's home folder, so `~/…` in a step can be checked. */
+let home: string | undefined;
+
+export function rememberHomeDir(dir: string | undefined): void {
+  home = dir?.trim().replace(/\/+$/, "") || undefined;
+}
+
+/** The home folder Rust named, else the one an Irgat workspace sits in. */
+export function cachedHomeDir(): string | undefined {
+  if (home) return home;
+  for (const dir of workspaceDirs.values()) {
+    const found = dir.match(/^\/Users\/[^/]+(?=\/)/)?.[0];
+    if (found) return found;
+  }
+  return undefined;
 }
 
 const comparable = (path: string | undefined) =>
@@ -112,6 +150,10 @@ export async function syncIrgatScopes(
   if (!inTauri()) return;
   const live = new Set(irgats.map((irgat) => irgat.id));
   for (const id of workspaceDirs.keys()) if (!live.has(id)) workspaceDirs.delete(id);
+  if (!home)
+    await invoke<string>("home_dir")
+      .then(rememberHomeDir)
+      .catch(() => undefined);
   // Known before the entries go out, so Rust scopes each workspace too.
   await Promise.all(
     irgats
@@ -146,7 +188,7 @@ export async function syncIrgatScopes(
  */
 export async function bindIrgatSessionScope(
   sessionId: string,
-  irgat: Pick<Irgat, "id" | "projects" | "allowTools" | "toolsAccess" | "allowFeed" | "allowReminders">,
+  irgat: ScopedIrgat,
   chiefId: string | undefined,
 ): Promise<void> {
   if (!inTauri()) return;
@@ -179,14 +221,27 @@ function normalizedPath(path: string): string {
   return `/${parts.join("/")}`.toLowerCase();
 }
 
-/** `path` is one of `roots` or inside one, without case (macOS folders). */
+/**
+ * `path` is one of `roots` or inside one, or in a root's `<root>-worktrees`
+ * folder (as `worktrees.rs` names it); without case (macOS folders).
+ */
 export function withinProjects(path: string, roots: readonly string[]): boolean {
   if (!path.trim()) return false;
   const key = normalizedPath(path);
   return roots.some((root) => {
     const base = normalizedPath(root);
-    return !!base && base !== "/" && (key === base || key.startsWith(`${base}/`));
+    if (!base || base === "/") return false;
+    return [base, `${base}-worktrees`].some(
+      (dir) => key === dir || key.startsWith(`${dir}/`),
+    );
   });
+}
+
+/** `~` and `~/…` under the home folder; unchanged when it is not known. */
+export function expandHome(path: string, homeDir = cachedHomeDir()): string {
+  const trimmed = path.trim();
+  if (!homeDir || !/^~(?:\/|$)/.test(trimmed)) return trimmed;
+  return `${homeDir}${trimmed.slice(1)}`;
 }
 
 /** Scratch folders any agent may use. */
@@ -202,6 +257,7 @@ export function outsideAssignedProjects(
   paths: readonly string[],
   assignedProjects: readonly string[],
   ownWorkspaceDir?: string,
+  homeDir = cachedHomeDir(),
 ): boolean {
   if (!assignedProjects.length) return false;
   const roots = [
@@ -210,7 +266,8 @@ export function outsideAssignedProjects(
     ...SCRATCH_ROOTS,
   ];
   return paths.some((path) => {
-    const trimmed = path.trim();
+    const trimmed = expandHome(path, homeDir);
+    // Another user's `~name`, or a home folder not known yet.
     if (trimmed.startsWith("~")) return true;
     return trimmed.startsWith("/") && !withinProjects(trimmed, roots);
   });
@@ -230,17 +287,120 @@ export function stepPaths(block: Block): string[] {
 }
 
 /** Where programs and the app's own CLI live: running them reads no project. */
-const PROGRAM_ROOTS = ["/usr", "/bin", "/sbin", "/opt/homebrew", "/Applications", "/System", "/dev"];
+const PROGRAM_ROOTS = [
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/opt/homebrew",
+  "/opt/local",
+  "/Applications",
+  // Not all of /Library: Keychains, Preferences and Application Support hold data.
+  "/Library/Frameworks",
+  "/Library/Developer",
+  "/System",
+  "/dev",
+];
+
+/** Toolchains under the home folder: running them reads no project either. */
+const HOME_PROGRAM_ROOTS = ["~/.cargo/bin", "~/.local/bin", "~/.bun/bin", "~/.nvm"];
+
+function programRoots(homeDir = cachedHomeDir()): string[] {
+  return [
+    ...PROGRAM_ROOTS,
+    ...HOME_PROGRAM_ROOTS,
+    ...(homeDir ? HOME_PROGRAM_ROOTS.map((root) => expandHome(root, homeDir)) : []),
+  ];
+}
+
+/** Programs whose first quoted argument is a pattern or script, not a file. */
+const SCRIPT_PROGRAMS = /^(?:grep|egrep|fgrep|rg|awk|gawk|sed|jq)$/;
+/** Programs that only print their words: they open no file they are given. */
+const WORD_PROGRAMS = /^(?:echo|printf)$/;
+/** An option whose value is another pattern or script. */
+const SCRIPT_OPTION = /^(?:-e|--expression|--regexp)$/;
+/** Options whose quoted value is a file even for curl. */
+const FILE_OPTION = /^(?:-[oTK]|--(?:output|upload-file|config))$/;
+/** A redirect: what follows it is a file whatever the program. */
+const REDIRECT = /^\d*(?:[<>]+|>&)$/;
 
 /**
- * Absolute and `~` paths written in a shell command, quoted or not.
+ * The command with the quoted patterns and scripts of grep, rg, awk, sed and
+ * jq (the first one, and any after `-e`), the words of echo and printf,
+ * curl's quoted URLs and data, and any `--grep="…"` blanked: `awk '/error/'`
+ * or `grep "/api/v1"` name no file. A quoted redirect target, any later
+ * quoted argument of those programs, and a curl value that is a path
+ * (`/…`, `~…`, `@…`) are kept, since those are files.
+ */
+function patternsBlanked(command: string): string {
+  let program: string | undefined;
+  let expectProgram = true;
+  let scriptSeen = false;
+  let previous = "";
+  let out = "";
+  const token = /'[^']*'|"(?:[^"\\]|\\.)*"|[;&|\n()]+|\s+|[^\s'";&|\n()]+/g;
+  for (const [text] of command.matchAll(token)) {
+    if (/^\s+$/.test(text)) {
+      out += text;
+      continue;
+    }
+    const after = previous;
+    previous = text;
+    if (/^[;&|\n()]+$/.test(text)) {
+      expectProgram = true;
+      program = undefined;
+      out += text;
+      continue;
+    }
+    const quoted = /^['"]/.test(text);
+    if (expectProgram && !quoted) {
+      // `VAR=x cmd`, `sudo cmd`, `env cmd` lead to the program itself.
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text) || /^(?:sudo|env|command|time)$/.test(text)) {
+        out += text;
+        continue;
+      }
+      program = text.split("/").pop()!.toLowerCase();
+      expectProgram = false;
+      scriptSeen = false;
+      out += text;
+      continue;
+    }
+    expectProgram = false;
+    if (!quoted) {
+      // `--grep="/fix"` written as one word.
+      out += text.replace(/^(--grep=)(['"]).*\2$/, "$1$2$2");
+      continue;
+    }
+    // Double quotes still run `$(…)` and backticks: what those read is real.
+    if (text[0] === '"' && /\$\(|`/.test(text)) {
+      out += text;
+      continue;
+    }
+    const blanked = `${text[0]}${text[0]}`;
+    const body = text.slice(1, -1);
+    let blank = false;
+    if (REDIRECT.test(after) || /[<>]$/.test(after)) blank = false;
+    else if (/--grep=?$/.test(after)) blank = true;
+    else if (program && SCRIPT_PROGRAMS.test(program)) {
+      blank = SCRIPT_OPTION.test(after) || !scriptSeen;
+      scriptSeen = true;
+    } else if (program && WORD_PROGRAMS.test(program)) blank = true;
+    else if (program === "curl") blank = !FILE_OPTION.test(after) && !/^[/~@]/.test(body);
+    out += blank ? blanked : text;
+  }
+  return out;
+}
+
+/**
+ * Absolute and `~` paths written in a shell command, quoted or not, leaving
+ * out the patterns and words in `patternsBlanked`.
  * shortcut: `$HOME/…` and relative `../` escapes are not read; a stricter
  * guard would need a shell parser.
  */
 export function commandPaths(command: string): string[] {
   const found: string[] = [];
-  const pattern = /(?:^|[\s'"=(<>|;&])(~(?=[/\s'"]|$)[^\s'"`;|&<>()]*|\/[^\s'"`;|&<>()]+)/g;
-  for (const match of command.matchAll(pattern)) found.push(match[1]);
+  // `@/file` is curl's data file.
+  const pattern = /(?:^|[\s'"=(<>|;&@])(~(?=[/\s'"]|$)[^\s'"`;|&<>()]*|\/[^\s'"`;|&<>()]+)/g;
+  for (const match of patternsBlanked(command).matchAll(pattern)) found.push(match[1]);
   return found;
 }
 
@@ -270,8 +430,9 @@ export function stepOutsideScope(block: Block, scope: IrgatPathScope | undefined
   if (outsideAssignedProjects(stepPaths(block), projects, scope.ownWorkspace)) return true;
   const command = shellCommand(block);
   if (!command || !projects.length) return false;
+  const roots = programRoots();
   const named = commandPaths(localText(command)).filter(
-    (path) => path.startsWith("~") || !withinProjects(path, PROGRAM_ROOTS),
+    (path) => !withinProjects(expandHome(path), roots),
   );
   return outsideAssignedProjects(named, projects, scope.ownWorkspace);
 }

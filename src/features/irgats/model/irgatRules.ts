@@ -11,9 +11,18 @@ import {
 import { groupSeatOf } from "./irgatGroupSeats";
 import {
   cachedIrgatWorkspaceDir,
+  expandHome,
   stepOutsideScope,
   type IrgatPathScope,
 } from "./irgatScope";
+import {
+  appCliChain,
+  chainsCommands,
+  heredocAppCall,
+  HARMLESS_REDIRECT,
+  shellStepText,
+  unquoted,
+} from "./shellSteps";
 
 /**
  * What an Irgat may do when its agent asks before a step, per kind of step:
@@ -122,14 +131,21 @@ export function ruleCategory(
   }
 }
 
-/** Anything that would let one listed command run another after it. */
-const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
-
-/** The command itself, not a readable label some agents show instead. */
+/**
+ * The command itself, not a readable label some agents show instead, nor
+ * the "Bash: " the desktop puts before it. Case as written: the app CLI's
+ * path is matched exactly.
+ */
 function rawCommand(block: Block): string {
   const preview = block.tool?.preview;
   const raw = preview?.kind === "shell" && preview.title ? preview.title : "";
-  return (raw || block.tool?.title || block.text).trim().toLowerCase();
+  return shellStepText(raw || block.tool?.title || block.text);
+}
+
+/** A listed entry, and the same with `~` as the home folder. */
+function entryForms(entry: string): string[] {
+  const expanded = expandHome(entry).toLowerCase();
+  return expanded === entry ? [entry] : [entry, expanded];
 }
 
 /**
@@ -139,9 +155,12 @@ function rawCommand(block: Block): string {
 export function preapprovedStep(block: Block, list: readonly string[]): boolean {
   if (!list.length) return false;
   if (ruleCategory(block.tool?.kind, block) === "execute") {
-    const command = rawCommand(block);
-    if (SHELL_CHAINING.test(command)) return false;
-    return list.some((entry) => command === entry || command.startsWith(`${entry} `));
+    const raw = rawCommand(block);
+    if (chainsCommands(raw)) return false;
+    const command = raw.replace(HARMLESS_REDIRECT, "").trim().toLowerCase();
+    return list.some((entry) =>
+      entryForms(entry).some((form) => command === form || command.startsWith(`${form} `)),
+    );
   }
   const paths = block.tool?.paths?.length
     ? block.tool.paths
@@ -149,9 +168,10 @@ export function preapprovedStep(block: Block, list: readonly string[]): boolean 
       ? [block.tool.preview.path]
       : [];
   if (paths.length)
-    return paths.every((path) =>
-      list.some((entry) => path.toLowerCase().includes(entry)),
-    );
+    return paths.every((path) => {
+      const key = expandHome(path).toLowerCase();
+      return list.some((entry) => entryForms(entry).some((form) => key.includes(form)));
+    });
   const title = (block.tool?.title || block.text).trim().toLowerCase();
   return list.some((entry) => title === entry || title.startsWith(`${entry} `));
 }
@@ -166,8 +186,11 @@ export function ruleDecision(
   scope?: IrgatPathScope,
 ): "allow" | "handoff" | "ask" {
   if (!rules) return "ask";
-  // No rule sends a message to other people on the user's behalf.
-  if (sendsMessage(rawCommand(block))) return "ask";
+  // No rule sends a message to other people on the user's behalf. An app
+  // CLI call's JSON is data: a note that says "send" sends nothing.
+  const command = rawCommand(block);
+  const appCall = appCliChain(command) && (heredocAppCall(command) ?? command);
+  if (sendsMessage(appCall ? unquoted(appCall) : command)) return "ask";
   // Nor lets a project specialist into files outside its projects.
   if (stepOutsideScope(block, scope)) return "ask";
   const level = rules[ruleCategory(block.tool?.kind, block)] ?? "ask";
