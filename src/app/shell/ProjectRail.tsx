@@ -123,6 +123,10 @@ import {
   projectsByMachine,
   remoteProjectFor,
 } from "../../features/connections/model/remoteProjects";
+import {
+  ProjectSyncBadge,
+  ProjectSyncProvider,
+} from "../../features/connections/ui/ProjectSyncBadge";
 import { useProjectMenu } from "./useProjectMenu";
 import { IrgatRailSection, type IrgatRailProps } from "./IrgatRailSection";
 import { useFeedUnread } from "../../features/feed/hooks/useFeedUnread";
@@ -327,7 +331,8 @@ export function ProjectRail({
     () => collectRailProjects(recents, cwd),
     [cwd, recents],
   );
-  const notificationProjects = useNotificationProjects([...allProjects.keys()]);
+  const railProjectPaths = useMemo(() => [...allProjects.keys()], [allProjects]);
+  const notificationProjects = useNotificationProjects(railProjectPaths);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const lockProjectsOverscroll = useLockOverscroll<HTMLDivElement>();
@@ -475,6 +480,7 @@ export function ProjectRail({
   );
   return (
     <ProjectAlertsContext.Provider value={projectAlerts}>
+    <ProjectSyncProvider paths={railProjectPaths}>
     <nav
       aria-label="Projects"
       data-shell-rail
@@ -899,6 +905,7 @@ export function ProjectRail({
         />
       ) : null}
     </nav>
+    </ProjectSyncProvider>
     </ProjectAlertsContext.Provider>
   );
 }
@@ -1437,6 +1444,7 @@ function ProjectCard({
           </span>
         ) : null}
       </button>
+      <ProjectSyncBadge path={item.path} />
       <button
         type="button"
         data-no-drag

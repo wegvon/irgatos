@@ -383,6 +383,7 @@ pub fn run() {
             remote_deploy::remote_deploy_link,
             remote_deploy::remote_deploy_link_save,
             remote_deploy::remote_sync_local_repo,
+            remote_deploy::local_status::remote_local_git_status,
             remote_deploy::remote_deploy_run,
             remote_deploy::remote_deploy_cancel,
             diagnostics::app_diagnostics,

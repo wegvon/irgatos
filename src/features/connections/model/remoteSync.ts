@@ -30,6 +30,10 @@ type PushResult = GitSyncStatus & {
 
 export type SyncSummary = { tone: "done" | "warn" | "error"; text: string };
 
+/** Fired after a manual sync or a copy, so the rail's sync badges re-check at once. */
+export const PROJECT_SYNC_CHANGED = "irgat:project-sync-changed";
+export const notifyProjectSyncChanged = () => window.dispatchEvent(new Event(PROJECT_SYNC_CHANGED));
+
 export const BEFORE_TURN_TIMEOUT_MS = 8_000;
 /** The longest a send waits on the pre-turn pull; the rest runs on behind it. */
 export const BEFORE_TURN_WAIT_MS = 2_500;
@@ -116,6 +120,19 @@ export async function syncRemoteProject(
   machineId: string,
   remote: RemoteProject,
   { auto = false }: { auto?: boolean } = {},
+): Promise<SyncSummary | undefined> {
+  if (auto) return syncRemoteProjectOnce(machineId, remote, true);
+  try {
+    return await syncRemoteProjectOnce(machineId, remote, false);
+  } finally {
+    notifyProjectSyncChanged();
+  }
+}
+
+async function syncRemoteProjectOnce(
+  machineId: string,
+  remote: RemoteProject,
+  auto: boolean,
 ): Promise<SyncSummary | undefined> {
   if (auto && autoSyncOff(remote)) return undefined;
   const status = await remoteGitStatus(machineId, remote.projectId);

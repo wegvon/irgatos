@@ -7,7 +7,12 @@ import { deployCommand, type DeployConfig } from "../model/deployConfig";
 import { DEPLOY_TARGET_LABELS, DEPLOY_TARGETS, type DeployTarget } from "../model/deployRequest";
 import { deployFromRemote } from "../model/remoteDeploy";
 import { remoteProjectFor } from "../model/remoteProjects";
-import { linkedConfig, remoteGitStatus, syncRemoteProject } from "../model/remoteSync";
+import {
+  linkedConfig,
+  notifyProjectSyncChanged,
+  remoteGitStatus,
+  syncRemoteProject,
+} from "../model/remoteSync";
 import { ProjectDeployDialog } from "./ProjectDeployDialog";
 import { useToasts } from "./useToasts";
 
@@ -121,7 +126,7 @@ export function useRemoteSyncMenu(menuPath: string | undefined) {
             outcome.status === "succeeded" ? "done" : "error",
           ),
         (reason: unknown) => toasts.update(id, `${label}: ${errorText(reason)}`, "error"),
-      );
+      ).finally(notifyProjectSyncChanged);
     }
     return true;
   };

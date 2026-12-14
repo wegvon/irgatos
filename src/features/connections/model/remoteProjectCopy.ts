@@ -5,6 +5,7 @@ import { remoteRequest } from "./connections";
 import { saveLocalLink } from "./deployConfig";
 import type { HostDirectory, HostProject, RemoteMachine } from "./protocol";
 import { rememberRemoteProject, remoteProjectsOn } from "./remoteProjects";
+import { notifyProjectSyncChanged } from "./remoteSync";
 
 /** What `remote_copy_inspect` finds in a local project (never file contents). */
 export type ProjectCopyInspection = {
@@ -122,9 +123,9 @@ export async function copyProjectToRemote({
     const { key } = rememberRemoteProject(machine.environmentId, result.project);
     addRailProject(key);
     // Later syncs and Mac deploys find this Mac copy through the link.
-    void saveLocalLink(key, path).catch((error: unknown) =>
-      console.debug("[irgat] could not save the project link", error),
-    );
+    void saveLocalLink(key, path)
+      .catch((error: unknown) => console.debug("[irgat] could not save the project link", error))
+      .finally(notifyProjectSyncChanged);
     return { result, key };
   } finally {
     unlisten();

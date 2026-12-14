@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+pub(crate) mod local_status;
+
 const FILE: &str = "deploy-configs.json";
 const MAX_COMMAND: usize = 2000;
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -146,6 +148,15 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// Runs git with no prompts (HTTPS or SSH), stopping it at `GIT_TIMEOUT` or
 /// as soon as `cancel` is set, so an unreachable remote never hangs a sync.
 fn git_until(dir: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String, String> {
+    git_within(dir, args, cancel, GIT_TIMEOUT)
+}
+
+fn git_within(
+    dir: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut command = Command::new(crate::harness::tool("git"));
     crate::hide_window_console(&mut command);
     let mut child = command
@@ -192,11 +203,11 @@ fn git_until(dir: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String, S
         if cancel.load(Ordering::SeqCst) {
             break Err("Cancelled on the Mac.".to_string());
         }
-        if started.elapsed() > GIT_TIMEOUT {
+        if started.elapsed() > timeout {
             break Err(format!(
                 "git {} took longer than {} seconds (remote unreachable?)",
                 args.first().unwrap_or(&""),
-                GIT_TIMEOUT.as_secs()
+                timeout.as_secs()
             ));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -785,7 +796,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn run(dir: &Path, args: &[&str]) -> String {
+    pub(super) fn run(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -801,14 +812,14 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    fn commit(dir: &Path, file: &str, text: &str) {
+    pub(super) fn commit(dir: &Path, file: &str, text: &str) {
         fs::write(dir.join(file), text).unwrap();
         run(dir, &["add", "."]);
         run(dir, &["commit", "-q", "-m", file]);
     }
 
     /// A bare origin, a "remote machine" clone and a "Mac" clone.
-    fn repos() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    pub(super) fn repos() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let origin = tmp.path().join("origin.git");
         fs::create_dir(&origin).unwrap();
