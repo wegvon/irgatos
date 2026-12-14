@@ -12,6 +12,8 @@ export type ProjectCopyInspection = {
   originUrl: string | null;
   branch: string | null;
   envFiles: string[];
+  /** More `.env` files exist than `envFiles` lists. */
+  envFilesTruncated: boolean;
 };
 
 export type RemoteCopyOutcome = "cloned" | "updated" | "uploaded" | "dirty";

@@ -71,6 +71,12 @@ it("extracts uploads, locks .env files and refuses escaping links", async () => 
   execFileSync("tar", ["-czf", archive, "-C", source, ".env"]);
   expect((await upload(new ProjectCopies(), archive, parentDir, "env")).outcome).toBe("updated");
   expect(statSync(join(parentDir, "app", ".env")).mode & 0o777).toBe(0o600);
+  // A second project upload never writes over the now non-empty folder.
+  execFileSync("tar", ["-czf", archive, "-C", source, "src"]);
+  writeFileSync(join(parentDir, "app", "src", "main.ts"), "theirs");
+  const again = await upload(new ProjectCopies(), archive, parentDir, "project");
+  expect(again.outcome).toBe("dirty");
+  expect(readFileSync(join(parentDir, "app", "src", "main.ts"), "utf8")).toBe("theirs");
 
   symlinkSync("/etc/hosts", join(source, "escape"));
   execFileSync("tar", ["-czf", archive, "-C", source, "escape"]);

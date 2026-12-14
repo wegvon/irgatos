@@ -225,6 +225,11 @@ export function CopyProjectToRemoteDialog({
               <span className="break-all font-mono text-[11px] text-content/50">
                 {inspection.envFiles.join(", ")}
               </span>
+              {inspection.envFilesTruncated ? (
+                <span className="text-[11px] text-content/50">
+                  More .env files exist; only these {inspection.envFiles.length} will be copied.
+                </span>
+              ) : null}
             </span>
           </label>
         ) : null}

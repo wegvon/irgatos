@@ -38,6 +38,8 @@ const GIT_ENV = {
 };
 
 export const DIRTY_MESSAGES = {
+  notEmpty:
+    "The folder already exists and is not empty, so nothing was copied over it.",
   notRepo:
     "The folder already exists and is not a Git repository, so it was left unchanged.",
   changes:
@@ -262,6 +264,14 @@ export class ProjectCopies {
         (await isDirtyRepo(dest).catch(() => false))
       )
         return { outcome: "dirty", message: DIRTY_MESSAGES.changes, project: await openProject(dest) };
+      // Never extract over someone's unrelated files.
+      if (
+        mode === "project" &&
+        existed &&
+        !(await exists(join(dest, ".git"))) &&
+        (await readdir(dest).catch(() => [])).length > 0
+      )
+        return { outcome: "dirty", message: DIRTY_MESSAGES.notEmpty, project: await openProject(dest) };
       const scratch = join(transfer.dir, "check");
       await mkdir(scratch);
       const members = await checkArchive(file, scratch);

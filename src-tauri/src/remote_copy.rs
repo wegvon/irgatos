@@ -41,6 +41,7 @@ const CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const PROGRESS: &str = "irgat:remote-copy-progress";
 const GIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const CHUNK_RETRIES: u32 = 2;
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -53,6 +54,8 @@ pub struct Inspection {
     branch: Option<String>,
     /// Relative paths of local `.env` / `.env.*` files (never their contents).
     env_files: Vec<String>,
+    /// More `.env` files exist than `env_files` lists.
+    env_files_truncated: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -118,7 +121,8 @@ fn find_env_files(root: &Path, rel: &Path, depth: usize, out: &mut Vec<String>) 
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        if out.len() >= MAX_ENV_FILES {
+        // One past the cap tells `inspect` the list was cut short.
+        if out.len() > MAX_ENV_FILES {
             return;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -157,12 +161,15 @@ fn inspect(root: &Path) -> Result<Inspection, String> {
     };
     let mut env_files = Vec::new();
     find_env_files(&root, Path::new(""), 0, &mut env_files);
+    let env_files_truncated = env_files.len() > MAX_ENV_FILES;
+    env_files.truncate(MAX_ENV_FILES);
     Ok(Inspection {
         name: path_name(&root),
         is_git,
         origin_url,
         branch,
         env_files,
+        env_files_truncated,
     })
 }
 
@@ -218,6 +225,8 @@ fn collect(
             out.push(rel_path.clone());
             collect(root, &rel_path, include_git, out)?;
         } else if kind.is_file()
+            // Sent only through `sanitized_git_config`.
+            && rel_path != Path::new(".git/config")
             && name != ".DS_Store"
             && !name.ends_with(".log")
             && !is_env_file(&name)
@@ -240,8 +249,70 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-/// Packs exactly `entries` (no recursion) into a temporary `.tar.gz`.
-fn pack(root: &Path, entries: &[PathBuf]) -> Result<tempfile::NamedTempFile, String> {
+fn run_tar(root: &Path, args: impl FnOnce(&mut Command)) -> Result<(), String> {
+    let mut command = Command::new("tar");
+    crate::hide_window_console(&mut command);
+    command.current_dir(root).env("COPYFILE_DISABLE", "1");
+    args(&mut command);
+    let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start tar: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not pack the project: {}",
+            tail(&output.stderr)
+        ))
+    }
+}
+
+/// A `.git/config` safe to copy: remote URLs lose embedded passwords and
+/// tokens, and `extraHeader` lines (often `Authorization: …`) are dropped.
+fn sanitized_git_config(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let (key, value) = trimmed.split_once('=').unwrap_or((trimmed, ""));
+        let key = key.trim().to_ascii_lowercase();
+        if key == "extraheader" {
+            continue;
+        }
+        if key == "url" || key == "pushurl" {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(&format!(
+                "{indent}{key} = {}\n",
+                public_remote_url(value.trim())
+            ));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// A scratch folder holding the sanitized `.git/config` of `root`.
+fn git_config_overlay(root: &Path) -> Result<Option<tempfile::TempDir>, String> {
+    let Ok(text) = std::fs::read_to_string(root.join(".git/config")) else {
+        return Ok(None);
+    };
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    std::fs::create_dir(dir.path().join(".git")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.path().join(".git/config"), sanitized_git_config(&text))
+        .map_err(|e| e.to_string())?;
+    Ok(Some(dir))
+}
+
+/// Packs exactly `entries` (no recursion) into a temporary `.tar.gz`, plus
+/// `.git/config` from `overlay` when given.
+fn pack(
+    root: &Path,
+    entries: &[PathBuf],
+    overlay: Option<&Path>,
+) -> Result<tempfile::NamedTempFile, String> {
     let mut list = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     for entry in entries {
         list.write_all(&path_bytes(entry))
@@ -254,24 +325,30 @@ fn pack(root: &Path, entries: &[PathBuf]) -> Result<tempfile::NamedTempFile, Str
         .suffix(".tar.gz")
         .tempfile()
         .map_err(|e| e.to_string())?;
-    let mut command = Command::new("tar");
-    crate::hide_window_console(&mut command);
-    let output = command
-        .current_dir(root)
-        .env("COPYFILE_DISABLE", "1")
-        .arg("-czf")
-        .arg(archive.path())
-        .args(["--no-recursion", "--no-xattrs", "--null", "-T"])
-        .arg(list.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-        .map_err(|e| format!("Could not start tar: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not pack the project: {}",
-            tail(&output.stderr)
-        ));
+    // bsdtar reads `-T` after every `-C`, so the sanitized `.git/config` is
+    // added in a second pass that takes the project from a plain tar (`@`).
+    let inner = match overlay {
+        Some(_) => Some(tempfile::NamedTempFile::new().map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let first = inner.as_ref().map_or(archive.path(), |inner| inner.path());
+    run_tar(root, |command| {
+        command
+            .arg(if inner.is_some() { "-cf" } else { "-czf" })
+            .arg(first)
+            .args(["--no-recursion", "--no-xattrs", "--null", "-T"])
+            .arg(list.path());
+    })?;
+    if let (Some(overlay), Some(inner)) = (overlay, &inner) {
+        run_tar(root, |command| {
+            command
+                .arg("-czf")
+                .arg(archive.path())
+                .args(["--no-xattrs", "-C"])
+                .arg(overlay)
+                .arg(".git/config")
+                .arg(format!("@{}", inner.path().display()));
+        })?;
     }
     let size = archive
         .as_file()
@@ -316,6 +393,7 @@ fn check_target(parent_dir: &str, name: &str) -> Result<String, String> {
 
 fn dirty_message(reason: &str) -> &'static str {
     match reason {
+        "notEmpty" => "The folder already exists and is not empty, so nothing was copied over it.",
         "notRepo" => "The folder already exists and is not a Git repository, so it was left unchanged.",
         "fetch" => "Could not fetch from the remote on this machine (no access?), so the folder was left unchanged.",
         "diverged" => "The folder's history has diverged and cannot fast-forward, so it was left unchanged.",
@@ -352,6 +430,9 @@ const ARCHIVE_SCRIPT: &str = r#"set -u
 parent=$1; name=$2; mode=$3; shift 3; dest="$parent/$name"
 if [ "$mode" = project ] && [ -e "$dest/.git" ] && [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
   cat >/dev/null; echo "IRGAT_OUTCOME dirty:changes"; exit 0
+fi
+if [ "$mode" = project ] && [ ! -e "$dest/.git" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
+  cat >/dev/null; echo "IRGAT_OUTCOME dirty:notEmpty"; exit 0
 fi
 existed=0; [ -e "$dest" ] && existed=1
 mkdir -p "$dest" || exit 1
@@ -524,11 +605,18 @@ impl Copy<'_> {
                 break;
             }
             let data = base64::engine::general_purpose::STANDARD.encode(&chunk);
-            self.call(
-                "projects.copyArchiveChunk",
-                json!({ "transfer": transfer, "offset": offset, "data": data }),
-                CHUNK_TIMEOUT,
-            )?;
+            let params = json!({ "transfer": transfer, "offset": offset, "data": data });
+            // The host accepts a repeated offset, so a lost response is safe to retry.
+            let mut attempt = 0;
+            while let Err(error) =
+                self.call("projects.copyArchiveChunk", params.clone(), CHUNK_TIMEOUT)
+            {
+                attempt += 1;
+                if attempt > CHUNK_RETRIES {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
             offset += chunk.len() as u64;
         }
         self.call(
@@ -557,6 +645,10 @@ fn copy_project(
 ) -> Result<CopyResult, String> {
     copy.stage("preparing");
     let describe = copy.call("environment.describe", json!({}), Duration::from_secs(30))?;
+    // shortcut: POSIX hosts only (macOS + Linux scope); a Windows copy path is out of scope.
+    if describe.get("platform").and_then(Value::as_str) == Some("win32") {
+        return Err("Copying projects to Windows machines is not supported.".into());
+    }
     let capable = describe
         .get("capabilities")
         .and_then(Value::as_array)
@@ -584,7 +676,12 @@ fn copy_project(
             copy.stage("transferring");
             let mut entries = Vec::new();
             collect(root, Path::new(""), info.is_git, &mut entries)?;
-            let archive = pack(root, &entries)?;
+            let overlay = if info.is_git {
+                git_config_overlay(root)?
+            } else {
+                None
+            };
+            let archive = pack(root, &entries, overlay.as_ref().map(|dir| dir.path()))?;
             copy.archive(&via, archive.path(), "project", &[])?
         }
     };
@@ -597,7 +694,7 @@ fn copy_project(
         } else {
             copy.stage("env");
             let entries: Vec<PathBuf> = env_files.iter().map(PathBuf::from).collect();
-            let archive = pack(root, &entries)?;
+            let archive = pack(root, &entries, None)?;
             let env = copy.archive(&via, archive.path(), "env", env_files)?;
             project = env.2.or(project);
         }
@@ -805,7 +902,7 @@ mod tests {
         ] {
             assert!(!names.contains(&absent.to_string()), "{absent}");
         }
-        let archive = pack(root, &entries).unwrap();
+        let archive = pack(root, &entries, None).unwrap();
         let listed = Command::new("tar")
             .arg("-tzf")
             .arg(archive.path())
@@ -817,7 +914,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn archive_script_merges_and_locks_env_files() {
+    fn archive_script_keeps_unrelated_folders_and_locks_env_files() {
         use std::os::unix::fs::PermissionsExt;
         let dir = project();
         let root = dir.path();
@@ -827,27 +924,94 @@ mod tests {
         fs::write(parent.path().join("app/keep.txt"), "mine").unwrap();
         let mut entries = Vec::new();
         collect(root, Path::new(""), false, &mut entries).unwrap();
-        let archive = pack(root, &entries).unwrap();
-        let (outcome, _) = local_script(
+        let archive = pack(root, &entries, None).unwrap();
+        // An existing, non-empty folder that is not a clone is never written over.
+        let (outcome, message) = local_script(
             ARCHIVE_SCRIPT,
             &[parent_path, "app", "project"],
             Some(archive.path()),
         );
-        assert_eq!(outcome, "updated");
-        assert!(parent.path().join("app/src/main.rs").exists());
-        assert!(parent.path().join("app/keep.txt").exists());
-        assert!(!parent.path().join("app/.env").exists());
+        assert_eq!(outcome, "dirty");
+        assert!(message.unwrap().contains("not empty"));
+        assert!(!parent.path().join("app/src/main.rs").exists());
+        assert_eq!(
+            fs::read_to_string(parent.path().join("app/keep.txt")).unwrap(),
+            "mine"
+        );
+        let (outcome, _) = local_script(
+            ARCHIVE_SCRIPT,
+            &[parent_path, "fresh", "project"],
+            Some(archive.path()),
+        );
+        assert_eq!(outcome, "uploaded");
+        assert!(parent.path().join("fresh/src/main.rs").exists());
+        assert!(!parent.path().join("fresh/.env").exists());
 
         let env = [".env".to_string(), "apps/web/.env.local".to_string()];
-        let env_archive = pack(root, &env.iter().map(PathBuf::from).collect::<Vec<_>>()).unwrap();
-        let mut args = vec![parent_path, "app", "env"];
+        let env_archive = pack(
+            root,
+            &env.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            None,
+        )
+        .unwrap();
+        let mut args = vec![parent_path, "fresh", "env"];
         args.extend(env.iter().map(String::as_str));
         local_script(ARCHIVE_SCRIPT, &args, Some(env_archive.path()));
-        let mode = fs::metadata(parent.path().join("app/apps/web/.env.local"))
+        let mode = fs::metadata(parent.path().join("fresh/apps/web/.env.local"))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn git_config_loses_tokens_before_packing() {
+        let config = "[remote \"origin\"]\n\turl = https://u:tok@github.com/o/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[http]\n\textraHeader = AUTHORIZATION: basic abc\n";
+        let clean = sanitized_git_config(config);
+        assert!(!clean.contains("tok") && !clean.contains("AUTHORIZATION"));
+        assert!(clean.contains("\turl = https://github.com/o/r.git"));
+        assert!(clean.contains("fetch = +refs/heads/*"));
+
+        let dir = project();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(
+            root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://u:tok@example.com/o/r.git",
+            ],
+        );
+        let mut entries = Vec::new();
+        collect(root, Path::new(""), true, &mut entries).unwrap();
+        assert!(!entries.contains(&PathBuf::from(".git/config")));
+        let overlay = git_config_overlay(root).unwrap().unwrap();
+        let archive = pack(root, &entries, Some(overlay.path())).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let status = Command::new("tar")
+            .arg("-xzf")
+            .arg(archive.path())
+            .arg("-C")
+            .arg(out.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let packed = fs::read_to_string(out.path().join(".git/config")).unwrap();
+        assert!(packed.contains("https://example.com/o/r.git") && !packed.contains("tok"));
+        assert!(out.path().join(".git/HEAD").exists());
+    }
+
+    #[test]
+    fn env_file_lists_report_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..=MAX_ENV_FILES {
+            fs::write(dir.path().join(format!(".env.{i:03}")), "").unwrap();
+        }
+        let info = inspect(dir.path()).unwrap();
+        assert_eq!(info.env_files.len(), MAX_ENV_FILES);
+        assert!(info.env_files_truncated);
     }
 
     #[test]
