@@ -617,15 +617,24 @@ describe("headless session ownership", () => {
   it("switches a running turn's access mode live when the provider can", async () => {
     const { engine, store, turns, provider, id } = setup("claude");
     provider.setRuntimeMode = vi.fn();
+    const model = store.session(id).session.model;
+    engine.command({
+      type: "configure",
+      commandId: "settings",
+      sessionId: id,
+      model,
+      modelSettings: { thinking: "true", effort: "high" },
+      runtimeMode: "supervised",
+    });
     engine.command({ type: "send", commandId: "turn", sessionId: id, text: "Go" });
     await vi.waitFor(() => expect(turns).toHaveLength(1));
-    const session = store.session(id).session;
+    // The same settings in another key order (as a Rust snapshot sends them).
     engine.command({
       type: "configure",
       commandId: "mode",
       sessionId: id,
-      model: session.model,
-      modelSettings: session.modelSettings ?? {},
+      model,
+      modelSettings: { effort: "high", thinking: "true" },
       runtimeMode: "full-access",
     });
     expect(store.session(id).session.runtimeMode).toBe("full-access");

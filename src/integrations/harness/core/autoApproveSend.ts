@@ -45,10 +45,14 @@ const LOCAL_APP =
   /^(?:\S*\/)?irgat\s+app\s+(?:notes|ideas|kanban|tasks|memory|reminders)\.[\w.-]+(?:\s|$)/;
 /** Command substitution runs whatever is inside, whatever command holds it. */
 const SUBSTITUTION = /\$\(|`|<\(|>\(/;
+/** Search flags that run a program: rg --pre, git grep -O, ag/ack --pager. */
+const RUNS_PROGRAM = /(?:^|\s)(?:--pre(?:-glob)?|-O\S*|--open-files-in-pager|--pager)(?:[=\s]|$)/;
 
 /** A piece that cannot send, however its arguments read. */
 function quiet(part: string): boolean {
-  return !SUBSTITUTION.test(part) && (SEARCH.test(part) || LOCAL_APP.test(part));
+  if (SUBSTITUTION.test(part)) return false;
+  if (LOCAL_APP.test(part)) return true;
+  return SEARCH.test(part) && !RUNS_PROGRAM.test(part);
 }
 
 /**

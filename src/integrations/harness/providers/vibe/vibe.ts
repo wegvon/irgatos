@@ -149,10 +149,11 @@ export function setVibeRuntimeMode(sessionId: string, mode: RuntimeMode): void {
   live.runtimeMode = mode;
   live.onEvent({ type: "session.configChanged", runtimeMode: mode });
   void applyRuntimeMode(live).catch(() => undefined);
-  for (const pending of live.approvals.values()) {
-    const automatic = vibeAutomaticOption({ ...pending.ask, runtimeMode: mode });
-    if (automatic && !live.planning) pending.answer("allow");
-  }
+  // A plan turn keeps its own rules; the new mode applies when it ends.
+  if (live.planning) return;
+  for (const pending of live.approvals.values())
+    if (vibeAutomaticOption({ ...pending.ask, runtimeMode: mode }))
+      pending.answer("allow");
 }
 
 export async function cancelVibeTurn(sessionId: string): Promise<void> {

@@ -264,8 +264,9 @@ export function setAntigravityRuntimeMode(
   if (!live || live.runtimeMode === mode) return;
   live.runtimeMode = mode;
   live.onEvent({ type: "session.configChanged", runtimeMode: mode });
-  if (!live.planning)
-    void applyRuntimeMode(live, mode).catch(() => undefined);
+  // A plan turn keeps its own rules; the new mode applies when it ends.
+  if (live.planning) return;
+  void applyRuntimeMode(live, mode).catch(() => undefined);
   for (const pending of live.approvals.values())
     if (autoAllows(mode, pending.kind, pending.sends)) pending.answer("allow");
 }

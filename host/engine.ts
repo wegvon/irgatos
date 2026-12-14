@@ -681,10 +681,12 @@ export class HostEngine {
         if (command.type === "configure") {
           // A running turn takes a new access mode live, if its provider can;
           // model and effort still wait for the turn to end.
+          // Key order differs between the Rust snapshot and the stored session.
+          const settings = (value: Record<string, string> = {}) =>
+            JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
           const modeOnly =
             command.model === value.session.model &&
-            JSON.stringify(command.modelSettings) ===
-              JSON.stringify(value.session.modelSettings ?? {});
+            settings(command.modelSettings) === settings(value.session.modelSettings);
           if (value.status === "running") {
             if (!modeOnly || !provider.setRuntimeMode)
               throw new Error(

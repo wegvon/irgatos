@@ -18,10 +18,6 @@ fn allow_all(
         json!({"type":"approve","commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,"runId":run_id,"requestId":request_id,"decision":"allow"}),
     )?;
     let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
-    let previous = snapshot
-        .pointer("/session/runtimeMode")
-        .cloned()
-        .unwrap_or(json!("supervised"));
     if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
         session.insert("runtimeMode".into(), json!("full-access"));
     }
@@ -30,10 +26,11 @@ fn allow_all(
     // reply says the chat kept its mode so the client can tell the user.
     match configure_session(engine, &snapshot) {
         Ok(_) => Ok(json!({"decided":"allow","mode":"full-access"})),
-        Err(_) if running => Ok(json!({
-            "decided":"allow","mode":previous,"modeApplied":false,
-            "note":"This request is allowed. This agent cannot change access mid-turn; switch the chat to full access when the turn ends.",
-        })),
+        // An error, so every client's existing error toast shows it rather
+        // than a "won't ask again" confirmation that would not be true.
+        Err(_) if running => {
+            Err("This request is allowed, but this agent cannot switch to full access mid-turn. It may ask again; switch the chat to full access when the turn ends.".into())
+        }
         Err(error) => Err(error),
     }
 }
@@ -856,17 +853,19 @@ mod allow_all_tests {
                 &mut engine,
                 "approval",
                 json!({"sessionId":"s1","requestId":7,"decision":"allowAll"}),
-            )
-            .unwrap();
-            assert_eq!(reply["decided"], "allow");
+            );
+            // The request is allowed either way.
             assert_eq!(engine.calls[0]["type"], "approve");
             assert_eq!(engine.calls[0]["decision"], "allow");
             assert_eq!(engine.calls[0]["requestId"], 7);
             if running {
-                assert_eq!(reply["mode"], "auto");
-                assert_eq!(reply["modeApplied"], false);
+                // Mode refused mid-turn: the client is told, not shown "done".
+                let note = reply.unwrap_err();
+                assert!(note.contains("cannot switch to full access mid-turn"));
                 assert_eq!(engine.calls.len(), 1);
             } else {
+                let reply = reply.unwrap();
+                assert_eq!(reply["decided"], "allow");
                 assert_eq!(reply["mode"], "full-access");
                 assert_eq!(engine.calls[1]["type"], "configure");
                 assert_eq!(engine.calls[1]["runtimeMode"], "full-access");
