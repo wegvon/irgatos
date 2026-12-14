@@ -89,7 +89,13 @@ struct Loaded {
     unreadable: HashSet<String>,
     /// Chats limited to the values saved for themselves (a narrow Irgat).
     narrow: HashSet<String>,
+    /// When each "for this chat" yes was given, by (program, grant): it
+    /// lapses after `CHAT_GRANT_TTL_MS`, in memory and in the file.
+    chat_since: HashMap<(bool, Grant), i64>,
 }
+
+/// A "for this chat" yes lasts as long as a value saved for one chat.
+const CHAT_GRANT_TTL_MS: i64 = DEFAULT_TTL_HOURS as i64 * 3_600_000;
 
 const KEPT_CALLS: usize = 256;
 
@@ -98,8 +104,8 @@ type Grant = (String, String, String);
 
 /// What a yes on an approval card covers, as digests of the action: `once`
 /// the exact action the card was shown for, `chat` the scope a "for this
-/// chat" answer allows (a request's method and host, a run's program and
-/// arguments, a login's site). The card carries both in its request id and
+/// chat" answer allows (a request's host and whether it reads or writes, a
+/// run's program and where it points, a login's site). The card carries both in its request id and
 /// hands them back with the answer, so a yes for one action can never be
 /// spent on another. Digests are keyed by a secret derived from the vault
 /// key: an agent cannot predict them, and they stay the same across
@@ -108,6 +114,9 @@ type Grant = (String, String, String);
 struct Binding {
     once: String,
     chat: String,
+    /// What a "for this chat" yes covers, in words for the card; empty for
+    /// a binding read back from a card.
+    scope: String,
 }
 
 const NONCE_HEX: usize = 8;
@@ -153,13 +162,22 @@ impl Binding {
         Self {
             once: digest("once", &once),
             chat: digest("chat", &chat),
+            scope: String::new(),
         }
+    }
+
+    fn described(mut self, scope: String) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// A request: all of it as written (method, host, URL with its query,
     /// headers and body, placeholders unfilled) and where each value goes;
-    /// for the chat, its host, whatever the method.
+    /// for the chat, its host and whether it only reads (GET, HEAD) or
+    /// changes something (any other method), so a yes to read never
+    /// allows a DELETE.
     fn http(template: &http::Template) -> Self {
+        let reads = matches!(template.method.as_str(), "GET" | "HEAD");
         let host = http::target_label(&template.target);
         let places: Vec<Value> = template
             .uses
@@ -177,20 +195,35 @@ impl Binding {
                 template.body_is_json,
                 places
             ]),
-            json!(["secrets.http", host]),
+            json!(["secrets.http", host, if reads { "read" } else { "write" }]),
         )
+        .described(if reads {
+            format!("reads (GET, HEAD) from {host}")
+        } else {
+            format!("changes (POST, PUT, PATCH, DELETE) to {host}")
+        })
     }
 
     /// A run: the resolved program, its exact arguments, which value goes
     /// into which variable and which one to stdin; for the chat, the program
-    /// whatever its arguments, but a shell or interpreter with its exact
-    /// arguments, since those arguments are the script it runs.
+    /// and where it points (its leading options and first other argument:
+    /// `ssh box` of `ssh box uptime`, `gh api` of `gh api user`), so a yes
+    /// for one host never covers another. A shell or interpreter keeps its
+    /// exact arguments, since those are the script it runs.
     fn run(program: &Path, template: &run::Template) -> Self {
         let path = program.to_string_lossy();
-        let chat = if run::interpreter(&template.program) {
-            json!(["secrets.run", path, template.args])
+        let kept: &[String] = if run::interpreter(&template.program) {
+            &template.args
         } else {
-            json!(["secrets.run", path])
+            run::destination(&template.args)
+        };
+        let chat = json!(["secrets.run", path, kept]);
+        let mut words = vec![template.program.clone()];
+        words.extend(kept.iter().cloned());
+        let scope = if kept.len() == template.args.len() {
+            format!("`{}` exactly", words.join(" "))
+        } else {
+            format!("`{} …` with any further arguments", words.join(" "))
         };
         Self::new(
             json!([
@@ -202,12 +235,14 @@ impl Binding {
             ]),
             chat,
         )
+        .described(scope)
     }
 
     /// A login: the site it is filled on.
     fn login(target: &http::Target) -> Self {
-        let site = json!(["secrets.login", http::target_label(target)]);
-        Self::new(site.clone(), site)
+        let label = http::target_label(target);
+        let site = json!(["secrets.login", label]);
+        Self::new(site.clone(), site).described(format!("sign-ins on {label}"))
     }
 
     /// The card's request id: a nonce, so every card differs, then both
@@ -222,6 +257,7 @@ impl Binding {
             || Self {
                 once: id[NONCE_HEX..NONCE_HEX + DIGEST_HEX].to_ascii_lowercase(),
                 chat: id[NONCE_HEX + DIGEST_HEX..].to_ascii_lowercase(),
+                scope: String::new(),
             },
         )
     }
@@ -261,10 +297,14 @@ impl Loaded {
             calls: VecDeque::new(),
             unreadable: HashSet::new(),
             narrow: HashSet::new(),
+            chat_since: HashMap::new(),
         };
-        for (kind, secret_id, chat, digest) in loaded.vault.grants()? {
+        let since = now.max(self::now()) - CHAT_GRANT_TTL_MS;
+        for (kind, secret_id, chat, digest, at) in loaded.vault.grants(since)? {
             let held = grant(&secret_id, &chat, &digest);
-            if kind == "program" {
+            let program = kind == "program";
+            loaded.chat_since.insert((program, held.clone()), at);
+            if program {
                 loaded.program_grants.insert(held);
             } else {
                 loaded.grants.insert(held);
@@ -295,7 +335,34 @@ impl Loaded {
         }
         self.values = values;
         self.unreadable = unreadable;
+        self.lapse_chat_grants(now);
         Ok(())
+    }
+
+    /// Drops "for this chat" yeses older than `CHAT_GRANT_TTL_MS`.
+    fn lapse_chat_grants(&mut self, now: i64) {
+        let since = now - CHAT_GRANT_TTL_MS;
+        let lapsed: Vec<(bool, Grant)> = self
+            .chat_since
+            .iter()
+            .filter(|(_, at)| **at < since)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if lapsed.is_empty() {
+            return;
+        }
+        for key in lapsed {
+            self.chat_since.remove(&key);
+            let (program, held) = key;
+            if program {
+                self.program_grants.remove(&held);
+            } else {
+                self.grants.remove(&held);
+            }
+        }
+        if let Err(error) = self.vault.drop_grants_before(since) {
+            eprintln!("secrets: could not drop lapsed approvals: {error}");
+        }
     }
 
     /// Limits `session_id` to the values saved for its own chat (a narrow
@@ -313,9 +380,11 @@ impl Loaded {
     fn allow(&mut self, program: bool, held: Grant, for_chat: bool, call: Option<&str>) {
         if for_chat {
             let kind = if program { "program" } else { "ask" };
-            if let Err(error) = self.vault.add_grant(kind, &held.0, &held.1, &held.2, now()) {
+            let at = now();
+            if let Err(error) = self.vault.add_grant(kind, &held.0, &held.1, &held.2, at) {
                 eprintln!("secrets: could not keep an approval: {error}");
             }
+            self.chat_since.insert((program, held.clone()), at);
         } else if let Some(call) = call {
             self.calls
                 .push_back((call.to_string(), Some((program, held.clone()))));
@@ -661,6 +730,9 @@ pub fn end_session(app: &AppHandle, session_id: &str) {
             .program_grants
             .retain(|(_, chat, _)| chat != session_id);
         loaded.narrow.remove(session_id);
+        loaded
+            .chat_since
+            .retain(|(_, (_, chat, _)), _| chat != session_id);
         let gone = loaded.vault.end_session(session_id)?;
         for meta in &gone {
             let _ = loaded

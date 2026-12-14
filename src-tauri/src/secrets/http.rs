@@ -216,6 +216,11 @@ fn after_scheme(url: &str) -> Option<(&str, bool)> {
     None
 }
 
+/// Whether a request URL goes out over plain http (to a private host only).
+pub fn is_plain(url: &str) -> bool {
+    after_scheme(url).is_some_and(|(_, secure)| !secure)
+}
+
 /// This Mac, a private network (RFC 1918, IPv6 unique-local) or Tailscale
 /// (100.64.0.0/10, `*.ts.net`): where plain http does not cross the
 /// public internet.
@@ -527,6 +532,7 @@ mod tests {
             assert!(target(bad).is_err(), "{bad}");
         }
         assert_eq!(path("http://10.0.0.5:3000/v1/x?y=1"), "/v1/x");
+        assert!(is_plain("http://10.0.0.5/") && !is_plain("https://10.0.0.5/"));
         assert_eq!(path("https://api.stripe.com"), "/");
         assert!(target("https://user:pw@api.stripe.com/").is_err());
         assert_eq!(

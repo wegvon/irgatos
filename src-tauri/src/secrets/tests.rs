@@ -716,19 +716,25 @@ fn a_yes_for_one_request_cannot_be_spent_on_another() {
     assert!(matches!(prepare(&mut loaded, &get_a), Checked::Ready(_)));
     assert!(waits(prepare(&mut loaded, &get_a)));
 
-    // For the chat: its host, any path and method; not another host.
+    // For the chat: reads from its host, any path; not a change, not
+    // another host.
     let request_id = http_card(&mut loaded, "chat-1", &get_a);
     approve(&mut loaded, &meta, request_id, "chat", None);
     for ok in [
         request("GET", "https://api.example.com/b"),
         get_a.clone(),
-        request("DELETE", "https://api.example.com/a"),
-        request("POST", "https://api.example.com/c"),
+        request("HEAD", "https://api.example.com/c"),
     ] {
         assert!(
             matches!(prepare(&mut loaded, &ok), Checked::Ready(_)),
             "{ok}"
         );
+    }
+    for asks in [
+        request("DELETE", "https://api.example.com/a"),
+        request("POST", "https://api.example.com/c"),
+    ] {
+        assert!(waits(prepare(&mut loaded, &asks)), "{asks}");
     }
     assert!(waits(prepare(
         &mut loaded,
@@ -882,9 +888,9 @@ fn a_yes_for_one_command_cannot_be_spent_on_another() {
         ssh(&["box", "uptime"])
     )));
 
-    // For the chat: this program with any arguments, so the next command
-    // in the same chat does not ask again; not a program found elsewhere,
-    // and not another chat.
+    // For the chat: this program on this host with any further arguments,
+    // so the next command there does not ask again; not another host, not a
+    // program found elsewhere, and not another chat.
     let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
     approve(&mut loaded, &meta, request_id, "chat", Some("ssh"));
     for args in [
@@ -912,6 +918,12 @@ fn a_yes_for_one_command_cannot_be_spent_on_another() {
         "chat-2",
         ssh(&["box", "df"])
     )));
+    for elsewhere in [&["attacker.com", "id"][..], &["-p", "22", "attacker.com"]] {
+        assert!(
+            waits(prepare_run(&mut loaded, "chat-1", ssh(elsewhere))),
+            "{elsewhere:?}"
+        );
+    }
 
     // An "ask" value for a listed program is bound the same way.
     let listed = save(
@@ -1012,9 +1024,17 @@ fn rows_another_key_cannot_open_are_kept() {
         json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
     );
     drop(loaded);
-    let wrong = Loaded::new(Vault::open(&path, &[9u8; 32]).unwrap(), 2_000).unwrap();
+    let mut wrong = Loaded::new(Vault::open(&path, &[9u8; 32]).unwrap(), 2_000).unwrap();
     assert!(wrong.values.is_empty());
     assert!(wrong.unreadable.contains(&meta.id));
+    // Settings lists it, marked, instead of showing an empty vault.
+    let listed = list_all(&mut wrong, 2_000).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].unreadable && listed[0].name == "GH_TOKEN");
+    assert_eq!(
+        serde_json::to_value(&listed[0]).unwrap()["unreadable"],
+        true
+    );
     drop(wrong);
     let right = Loaded::new(Vault::open(&path, &[3u8; 32]).unwrap(), 3_000).unwrap();
     assert_eq!(&*right.vault.reveal(&meta.id).unwrap(), "saved-FAKE-token");
@@ -1258,4 +1278,72 @@ fn a_value_within_an_env_text_is_filled_and_scrubbed() {
     };
     let report = run_finish(&mut loaded, running, Ok(finished)).unwrap();
     assert!(!report.to_string().contains("FAKE-db-pass-123"), "{report}");
+}
+
+#[test]
+fn a_chat_yes_lapses_after_a_day() {
+    let mut loaded = loaded();
+    let meta = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "API_TOKEN", "hosts": ["api.example.com"], "policy": "ask", "value": "saved-FAKE-token"}),
+    );
+    let request =
+        json!({"url": "https://api.example.com/a", "headers": {"X": "{{secret:API_TOKEN}}"}});
+    let request_id = http_card(&mut loaded, "chat-1", &request);
+    answer_card(&mut loaded, &meta, "chat-1", request_id, "chat", None, None).unwrap();
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-1", &request, 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    loaded.reload(now() + CHAT_GRANT_TTL_MS + 1).unwrap();
+    assert!(loaded.grants.is_empty());
+    assert!(loaded.vault.grants(0).unwrap().is_empty());
+    assert!(waits(
+        http_prepare(&mut loaded, "chat-1", &request, 2_000).unwrap()
+    ));
+}
+
+#[test]
+fn a_chat_yes_keeps_reads_apart_from_changes_and_says_so() {
+    let mut loaded = loaded();
+    let meta = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "API_TOKEN", "hosts": ["api.example.com"], "policy": "ask", "value": "saved-FAKE-token"}),
+    );
+    let request = |method: &str| json!({"method": method, "url": "https://api.example.com/a", "headers": {"X": "{{secret:API_TOKEN}}"}});
+    let Checked::Approval { binding, .. } =
+        http_prepare(&mut loaded, "chat-1", &request("GET"), 2_000).unwrap()
+    else {
+        panic!("asks first")
+    };
+    assert_eq!(binding.scope, "reads (GET, HEAD) from api.example.com");
+    let card = approval_card(
+        "chat-1",
+        &meta,
+        "secrets.http",
+        "GET",
+        "api.example.com/a",
+        &binding,
+    );
+    assert_eq!(card["chatScope"], "reads (GET, HEAD) from api.example.com");
+    answer_card(
+        &mut loaded,
+        &meta,
+        "chat-1",
+        binding.request_id(),
+        "chat",
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-1", &request("HEAD"), 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    for write in ["POST", "PUT", "DELETE"] {
+        assert!(
+            waits(http_prepare(&mut loaded, "chat-1", &request(write), 2_000).unwrap()),
+            "{write}"
+        );
+    }
 }

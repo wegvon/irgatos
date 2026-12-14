@@ -116,6 +116,7 @@ export function SecretApprovalCard({
               ? ` ${approval.program} runs whatever script it is given, so check the command above. It can be allowed for this chat at most.`
               : ""}
           </p>
+          <ScopeNotes approval={approval} />
           {error && <p className="mt-1.5 text-[11px] text-red-500">{error}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             <button
@@ -219,6 +220,7 @@ export function SecretApprovalCard({
           {[approval.method, approval.target].filter(Boolean).join(" ") || approval.action}. Irgatos
           fills it in; the agent never sees it.
         </p>
+        <ScopeNotes approval={approval} />
         {error && <p className="mt-1.5 text-[11px] text-red-500">{error}</p>}
         <div className="mt-2 flex flex-wrap gap-2">
           <button
@@ -249,5 +251,26 @@ export function SecretApprovalCard({
         </div>
       </div>
     </div>
+  );
+}
+
+/** What "in this chat" covers, and a warning when the value travels unencrypted. */
+function ScopeNotes({ approval }: { approval: SecretApproval }) {
+  const plain = approval.target.startsWith("http://");
+  if (!approval.chatScope && !plain) return null;
+  return (
+    <>
+      {plain ? (
+        <p className="mt-1.5 text-xs text-amber-500">
+          Plain http: the value crosses your network unencrypted, and any program listening at that
+          address receives it.
+        </p>
+      ) : null}
+      {approval.chatScope ? (
+        <p className="mt-1.5 text-[11px] text-content/50">
+          “In this chat” covers {approval.chatScope}, for the next 24 hours.
+        </p>
+      ) : null}
+    </>
   );
 }

@@ -51,6 +51,10 @@ pub struct SecretMeta {
     /// Programs `secrets.run` may hand it to as an environment variable;
     /// empty for none.
     pub commands: Vec<String>,
+    /// The row is kept but this Mac's vault key cannot open it (a restored
+    /// file, another key): shown in Settings, never used or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
 }
 
 impl SecretMeta {
@@ -61,6 +65,9 @@ impl SecretMeta {
         self.expires_at.is_none_or(|at| at > now) && self.max_uses.is_none_or(|max| self.uses < max)
     }
 }
+
+/// (kind, secret id, chat, binding digest, given at).
+pub type StoredGrant = (String, String, String, String, i64);
 
 /// A new secret, minus its value.
 pub struct NewSecret {
@@ -353,18 +360,33 @@ impl Vault {
     }
 
     /// "For this chat" approvals, kept so a restart does not ask again:
-    /// (kind, secret id, chat, binding digest). `kind` is "ask" or "program".
-    pub fn grants(&self) -> Result<Vec<(String, String, String, String)>, String> {
+    /// (kind, secret id, chat, binding digest, given at). `kind` is "ask" or
+    /// "program". Ones given before `since` have lapsed and are deleted.
+    pub fn grants(&self, since: i64) -> Result<Vec<StoredGrant>, String> {
+        self.drop_grants_before(since)?;
         let mut stmt = self
             .conn
-            .prepare("SELECT kind, secret_id, session_id, digest FROM grants")
+            .prepare("SELECT kind, secret_id, session_id, digest, created_at FROM grants")
             .map_err(sql)?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })
             .map_err(sql)?;
         rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    pub fn drop_grants_before(&self, since: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM grants WHERE created_at < ?1", params![since])
+            .map_err(sql)?;
+        Ok(())
     }
 
     pub fn add_grant(
@@ -597,6 +619,7 @@ fn meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SecretMeta> {
         policy: row.get(14)?,
         updated_at: row.get::<_, Option<i64>>(15)?.unwrap_or_default(),
         commands: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+        unreadable: false,
     })
 }
 
@@ -828,14 +851,20 @@ mod tests {
             meta.id
         };
         let vault = Vault::open(&path, &KEY).unwrap();
-        assert_eq!(vault.grants().unwrap().len(), 2, "kept across a reopen");
+        assert_eq!(vault.grants(0).unwrap().len(), 2, "kept across a reopen");
         vault.end_session("s1").unwrap();
         assert_eq!(
-            vault.grants().unwrap(),
-            vec![("program".into(), id.clone(), "s2".into(), "d2".into())]
+            vault.grants(0).unwrap(),
+            vec![("program".into(), id.clone(), "s2".into(), "d2".into(), 1)]
+        );
+        vault.add_grant("ask", &id, "s3", "d3", 50).unwrap();
+        assert_eq!(
+            vault.grants(10).unwrap().len(),
+            1,
+            "a lapsed approval is dropped"
         );
         vault.delete(&id).unwrap();
-        assert!(vault.grants().unwrap().is_empty());
+        assert!(vault.grants(0).unwrap().is_empty());
     }
 
     #[test]

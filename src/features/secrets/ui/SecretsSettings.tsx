@@ -274,25 +274,25 @@ function SecretForm({
         />
       </label>
 
-      {login ? null : (
-        <>
-        <label className={caption}>
-          Programs it may be given to (optional)
-          <input
-            className={`${field} mt-0.5 block w-full font-mono`}
-            placeholder="gh, npm, psql"
-            value={draft.commands}
-            spellCheck={false}
-            autoCapitalize="off"
-            onChange={(event) => set({ commands: event.target.value })}
-          />
-          <span className="mt-0.5 block text-[11px] text-content/40">
-            {draft.commands.trim()
-              ? `An agent may run these with the value as ${draft.name || "the name"} in their environment. The program can do anything with it, so name only tools you trust. Shells and script runners are refused. While it runs, other programs of yours (an agent's too) could read its environment, so "Ask me each time" suits values that matter.`
-              : "Leave empty to keep it out of commands."}
-          </span>
-        </label>
+      <label className={caption}>
+        Programs it may be given to (optional)
+        <input
+          className={`${field} mt-0.5 block w-full font-mono`}
+          placeholder="gh, npm, psql"
+          value={draft.commands}
+          spellCheck={false}
+          autoCapitalize="off"
+          onChange={(event) => set({ commands: event.target.value })}
+        />
+        <span className="mt-0.5 block text-[11px] text-content/40">
+          {draft.commands.trim()
+            ? `An agent may run these with the value as ${draft.name || "the name"} in their environment. The program can do anything with it, so name only tools you trust. Shells and script runners are refused. While it runs, other programs of yours (an agent's too) could read its environment, so "Ask me each time" suits values that matter.`
+            : "Leave empty to keep it out of commands."}
+        </span>
+      </label>
 
+      {/* A login is filled into a sign-in page, never placed in a request. */}
+      {login ? null : (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-content/70">
           <span className={caption}>Placed in a request's</span>
           {SECRET_PLACES.map((place) => (
@@ -312,7 +312,6 @@ function SecretForm({
             </label>
           ))}
         </div>
-        </>
       )}
 
       <div className="flex flex-col gap-1">
@@ -412,6 +411,11 @@ function SecretRow({ secret, onEdit }: { secret: SecretMeta; onEdit?: () => void
           <code className="shrink-0 rounded bg-content/[0.06] px-1.5 py-px font-mono text-[11px] text-content/60">
             {secret.name}
           </code>
+          {secret.unreadable ? (
+            <span className="shrink-0 rounded bg-red-500/15 px-1.5 py-px text-[10px] text-red-400">
+              Can't be opened
+            </span>
+          ) : null}
           {secret.policy === "ask" && secret.sessionId === null ? (
             <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-500">
               Asks first
@@ -477,6 +481,7 @@ export function SecretsSettings() {
     () => (secrets ?? []).filter((secret) => secret.sessionId !== null && matchesSecret(secret, query)),
     [secrets, query],
   );
+  const unreadable = (secrets ?? []).filter((secret) => secret.unreadable).length;
   const editing = form && form !== "new" ? (secrets ?? []).find((s) => s.id === form) ?? null : null;
 
   const done = () => {
@@ -496,6 +501,15 @@ export function SecretsSettings() {
         never appears in a chat, a log or the agent's output. Values are
         encrypted, with the key in your Keychain.
       </p>
+
+      {unreadable ? (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/[0.06] px-3 py-2 text-[12px] text-content/80">
+          {unreadable === 1 ? "1 value" : `${unreadable} values`} can't be opened with the vault key
+          in this Mac's Keychain (a restored file, or a different key). They are kept untouched and
+          not used. Restore the original &quot;com.irgatos.desktop.secrets&quot; Keychain item to use
+          them again, or revoke them.
+        </div>
+      ) : null}
 
       <div className="flex items-center gap-2">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-stroke px-2.5 py-1.5">
@@ -535,7 +549,11 @@ export function SecretsSettings() {
                 />
               </div>
             ) : (
-              <SecretRow key={secret.id} secret={secret} onEdit={() => setForm(secret.id)} />
+              <SecretRow
+                key={secret.id}
+                secret={secret}
+                onEdit={secret.unreadable ? undefined : () => setForm(secret.id)}
+              />
             ),
           )
         )}

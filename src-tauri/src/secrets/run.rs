@@ -273,6 +273,23 @@ pub fn secret_names(template: &Template) -> Vec<String> {
     names
 }
 
+/// Where a command points: its leading options (an option without `=` takes
+/// the next word as its value) and the first other argument. `ssh -p 22 box
+/// uptime` gives `-p 22 box`. When unsure it keeps more, never less.
+pub fn destination(args: &[String]) -> &[String] {
+    let mut at = 0;
+    while at < args.len() {
+        let arg = &args[at];
+        if !arg.starts_with('-') {
+            return &args[..=at];
+        }
+        let takes_value =
+            !arg.contains('=') && args.get(at + 1).is_some_and(|next| !next.starts_with('-'));
+        at += if takes_value { 2 } else { 1 };
+    }
+    args
+}
+
 /// An env text with its placeholders filled in.
 pub fn fill(
     text: &str,
@@ -505,6 +522,17 @@ mod tests {
             "postgres://app:v-DB_PASS@db/app?x=v-DB_HOST"
         );
         assert!(fill("{{secret:NOPE}}", &values).is_err());
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        for (line, kept) in [
+            ("box uptime", "box"),
+            ("-p 22 box uptime", "-p 22 box"),
+            ("--port=22 box df -h", "--port=22 box"),
+            ("-v box uptime", "-v box uptime"),
+            ("api user", "api"),
+        ] {
+            assert_eq!(destination(&words(line)), words(kept).as_slice(), "{line}");
+        }
+        assert!(destination(&[]).is_empty());
         let piped = input(json!({"command": ["ssh", "hawk", "sudo", "-S", "poweroff"], "stdin": "{{secret:HAWK_SUDO}}"})).unwrap();
         assert_eq!(piped.stdin.as_deref(), Some("HAWK_SUDO"));
         assert!(piped.env.is_empty());

@@ -69,6 +69,8 @@ export type SecretMeta = {
   updatedAt: number;
   /** Programs `secrets.run` may hand it to as an environment variable. */
   commands: string[];
+  /** Kept on disk, but this Mac's vault key cannot open it. */
+  unreadable?: boolean;
 };
 
 export type SecretAudit = {
@@ -153,6 +155,8 @@ export type SecretApproval = {
   program?: string;
   /** The program runs any script it is given, so "always" is not offered. */
   interpreter?: boolean;
+  /** What a "for this chat" yes covers, in words (a host's reads, `ssh box …`). */
+  chatScope?: string;
   state: "pending" | SecretApprovalAnswerState;
 };
 
@@ -362,6 +366,9 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
     method: text(raw.method, 10),
     target: text(raw.target, 600),
     ...(typeof raw.callId === "string" && raw.callId ? { callId: raw.callId.slice(0, 64) } : {}),
+    ...(typeof raw.chatScope === "string" && raw.chatScope
+      ? { chatScope: raw.chatScope.slice(0, 200) }
+      : {}),
     ...(typeof raw.program === "string" && PROGRAM.test(raw.program)
       ? { program: raw.program, interpreter: raw.interpreter === true }
       : {}),
@@ -371,14 +378,26 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
   };
 }
 
-/** The newest card asked for each value, so an open card for something else is not reused. */
+/**
+ * The card just made for a value in a chat, read once by the next
+ * `pendingSecretApproval` for it, so an open card for something else is not
+ * reused. Keyed by chat and value; each entry is taken when read.
+ */
 const latestApproval = new Map<string, SecretApproval>();
+const approvalKey = (sessionId: string, secretId: string) => `${sessionId}:${secretId}`;
 
 /** The card an "ask" value puts in the chat when an agent wants it. */
 export function secretApprovalBlock(event: SecretApprovalEvent): Block | null {
   const approval = sanitizeSecretApproval({ ...event, state: "pending" });
   if (!approval) return null;
-  latestApproval.set(approval.secretId, approval);
+  const key = approvalKey(approval.sessionId, approval.secretId);
+  latestApproval.delete(key);
+  latestApproval.set(key, approval);
+  // Unread entries (a card with no open one beside it) stay few.
+  for (const old of latestApproval.keys()) {
+    if (latestApproval.size <= 64) break;
+    latestApproval.delete(old);
+  }
   return {
     id: `secret-approval-${approval.requestId}`,
     role: "system",
@@ -401,20 +420,24 @@ function sameAsk(a: SecretApproval, b: SecretApproval) {
  * A repeated ask for the same value and the same action while one is still
  * open reuses it. An open card for another action (another command or
  * request) is stale: it is not reused, so the new card is added instead of
- * dropped. `next` defaults to the newest card made for the value.
+ * dropped. `next` defaults to the card just made for the value in the open
+ * card's chat, taken on reading.
  */
-export function pendingSecretApproval(
-  blocks: Block[],
-  secretId: string,
-  next: SecretApproval | undefined = latestApproval.get(secretId),
-) {
-  return blocks.find(
+export function pendingSecretApproval(blocks: Block[], secretId: string, next?: SecretApproval) {
+  const open = blocks.filter(
     (block) =>
-      block.secretApproval?.secretId === secretId &&
-      block.secretApproval.state === "pending" &&
-      (!next || sameAsk(block.secretApproval, next)),
+      block.secretApproval?.secretId === secretId && block.secretApproval.state === "pending",
   );
+  const sessionId = open[0]?.secretApproval?.sessionId ?? next?.sessionId;
+  let wanted = next;
+  if (!wanted && sessionId) {
+    const key = approvalKey(sessionId, secretId);
+    wanted = latestApproval.get(key);
+    latestApproval.delete(key);
+  }
+  return open.find((block) => !wanted || sameAsk(block.secretApproval!, wanted));
 }
+
 
 /**
  * The cards of the same agent call as `approval`, once all are answered;

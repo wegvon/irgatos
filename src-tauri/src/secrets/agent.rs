@@ -87,8 +87,15 @@ pub(super) fn http_prepare(
         return Ok(Checked::Approval {
             waiting,
             method,
+            // Plain http is spelled out: the card must show the value
+            // crosses the network unencrypted.
             target: format!(
-                "{}{}",
+                "{}{}{}",
+                if http::is_plain(&template.url) {
+                    "http://"
+                } else {
+                    ""
+                },
                 http::target_label(&template.target),
                 http::path(&template.url)
             ),
@@ -941,6 +948,7 @@ pub(super) fn approval_card(
         "action": action,
         "method": method,
         "target": clip(target, 600),
+        "chatScope": binding.scope,
     })
 }
 

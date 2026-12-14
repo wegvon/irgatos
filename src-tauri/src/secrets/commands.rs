@@ -422,10 +422,24 @@ pub fn secrets_approve(app: AppHandle, input: ApprovalInput) -> Result<(), Strin
 #[tauri::command(async)]
 pub fn secrets_list(app: AppHandle) -> Result<Vec<SecretMeta>, String> {
     retry_keychain();
-    with_existing(&app, Vec::new(), |loaded| {
-        loaded.reload(now())?;
-        Ok(loaded.values.iter().map(|(meta, _)| meta.clone()).collect())
-    })
+    with_existing(&app, Vec::new(), |loaded| list_all(loaded, now()))
+}
+
+/// Every value for Settings, with the rows this key cannot open marked
+/// rather than hidden, so a restored or wrong key does not look like an
+/// empty vault.
+pub(super) fn list_all(loaded: &mut Loaded, at: i64) -> Result<Vec<SecretMeta>, String> {
+    loaded.reload(at)?;
+    let mut list: Vec<SecretMeta> = loaded.values.iter().map(|(meta, _)| meta.clone()).collect();
+    let mut unreadable: Vec<&String> = loaded.unreadable.iter().collect();
+    unreadable.sort();
+    for id in unreadable {
+        if let Some(mut meta) = loaded.vault.get(id)? {
+            meta.unreadable = true;
+            list.push(meta);
+        }
+    }
+    Ok(list)
 }
 
 #[tauri::command(async)]

@@ -3,6 +3,7 @@ import type { FleetRequest } from "../../../fleet/model/fleet";
 import type { WebBlock } from "../../model/protocol";
 import type { UserQuestion } from "../../../sessions/model/userQuestion";
 import { write } from "../client";
+import { runsAnyScript } from "../../../secrets/model/interpreters";
 import {
   decisionUrgency,
   urgencyLine,
@@ -209,6 +210,9 @@ export function SecretApprovalBody({
           </div>
           <div className="text-[13px] text-(--ink-3)">
             From your vault. The agent never sees the value.
+            {approval.target.startsWith("http://")
+              ? " Plain http: it crosses your network unencrypted."
+              : ""}
           </div>
         </>
       )}
@@ -237,7 +241,7 @@ export function SecretApprovalBody({
           {busy === "chat" ? <Spinner /> : null}
           Allow in this chat
         </button>
-        {approval.program ? (
+        {approval.program && !runsAnyScript(approval.program) ? (
           <button
             className={`${secondaryButton} col-span-2`}
             disabled={busy !== null}
