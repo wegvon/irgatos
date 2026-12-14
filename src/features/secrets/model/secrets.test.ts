@@ -17,6 +17,9 @@ import {
   secretRequestBlock,
   secretScopeLabel,
   secretsContext,
+  settleSecretApproval,
+  SECRET_APPROVED_EVENT,
+  type SecretApproval,
 } from "./secrets";
 import { runsAnyScript } from "./interpreters";
 
@@ -229,6 +232,26 @@ describe("answerSecretApproval", () => {
     expect(invoke).toHaveBeenCalledWith("secrets_approve", {
       input: { secretId: "s2", sessionId: "chat-1", requestId: "r1", answer: "deny", callId: "call-9" },
     });
+  });
+});
+
+describe("settleSecretApproval", () => {
+  it("closes an expired card as denied instead of leaving it open", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("window", new EventTarget());
+    window.addEventListener(SECRET_APPROVED_EVENT, (e) =>
+      seen.push((e as CustomEvent).detail.approval.state),
+    );
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "This approval card has expired (it is from an earlier version of Irgatos).",
+    );
+    const card = { ...event, secretId: "s1", requestId: "old" } as unknown as SecretApproval;
+    await expect(settleSecretApproval("b1", card, "once")).rejects.toMatch("expired");
+    expect(seen).toEqual(["deny"]);
+    vi.mocked(invoke).mockRejectedValueOnce("Keychain busy");
+    await expect(settleSecretApproval("b1", card, "once")).rejects.toMatch("busy");
+    expect(seen).toEqual(["deny"]);
+    vi.unstubAllGlobals();
   });
 });
 

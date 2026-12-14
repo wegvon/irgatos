@@ -89,6 +89,11 @@ it("switches modes and ticks Vault secrets without case", async () => {
   expect(switchFor("GONE")?.getAttribute("aria-checked")).toBe("true");
   await act(async () => switchFor("OVH_TOKEN")!.click());
   expect(findIrgat(irgatId)?.secretAccess).toEqual(["GONE"]);
+  // Leaving "Selected" and coming back keeps the ticks.
+  await act(async () => mode("Whole Vault").click());
+  expect(findIrgat(irgatId)?.secretAccess).toBe("all");
+  await act(async () => mode("Selected secrets").click());
+  expect(findIrgat(irgatId)?.secretAccess).toEqual(["GONE"]);
   await act(async () => mode("Same as server tools").click());
   expect(findIrgat(irgatId)).not.toHaveProperty("secretAccess");
 });

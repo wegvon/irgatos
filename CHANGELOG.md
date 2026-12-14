@@ -17,13 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Vault data safety.** A Keychain miss no longer looks like an empty Vault: rows the key cannot open are kept and marked, never deleted automatically, and Irgatos backs off from the Keychain after a refusal or a locked Keychain instead of prompting again for every chat.
 - **"For this chat" Vault approvals** are saved across restarts and lapse after 24 hours; their HTTP scope (host plus reads or writes) and run scope (program and where it points) are narrower.
-- **1Password readiness** is checked honestly (installed, signed in, app integration), item lists are cached briefly, slow reads time out after 90 seconds, and every 1Password use is written to the Vault audit log.
+- **1Password readiness** is checked honestly (the CLI is installed and has a signed-in account, a service account or a Connect token), item lists are cached briefly, slow reads time out after 90 seconds, and every 1Password use is written to the Vault audit log.
 - **Access-mode switches apply live mid-turn** for Claude Code, Antigravity and Mistral Vibe; Antigravity and Vibe now have the same `auto` mode as Claude Code, and iPhone chats start in the default mode or the one you pick.
+- **Plain http for secrets** goes only to a private host bound with its port (`10.0.0.5:80`); a binding without a port means https, and a "for this chat" yes over https no longer covers the same host over http.
 - **Look-only habit runs** (and the local side of a read-only SSH check) may pipe output only into filters that read what is piped in: `| head ~/.ssh/id_rsa`, `| grep -f file`, `| rg --files` and similar are refused.
 
 ### Fixed
 
 - **Vault cards from hidden habit and task runs** show up in Fleet, on the iPhone and in the Irgat's chat; a value you save there now stays with that chat when the run ends, and a stopped or timed-out run's unanswered Vault cards are withdrawn.
+- **An expired Vault approval card** now closes as denied instead of staying open with an error.
+- **Per-Irgat "Selected secrets"** keeps its ticks when you switch to another mode and back.
 - **Claude Code remembers "always allow" rules** (`updatedPermissions`) for the rest of the session instead of asking again.
 - **Antigravity in the Local Engine** (`#0`) can run `irgat app` calls again.
 - **Irgat rules keep auto-approving** after the harness respawns or the chat rotates, and project scope now includes the `<repo>-worktrees` folder and resolves `~/` paths correctly.

@@ -288,10 +288,18 @@ pub fn target(url: &str) -> Result<Target, String> {
                 .into(),
         );
     }
-    Ok(Target {
-        host,
-        port: parsed.port(),
-    })
+    // Plain http always names its port (80 when unwritten), so only a value
+    // bound to `host:port` may go out in the clear: a binding without a port
+    // means https, and 443 is never spent over http.
+    let port = if secure {
+        parsed.port()
+    } else {
+        match parsed.port_or_known_default() {
+            Some(443) | None => return Err("Plain http to port 443 is refused".into()),
+            port => port,
+        }
+    };
+    Ok(Target { host, port })
 }
 
 /// The host a request goes to, with its port when one is written.

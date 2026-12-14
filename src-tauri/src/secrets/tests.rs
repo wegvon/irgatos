@@ -1537,3 +1537,60 @@ fn a_hidden_runs_saved_value_outlives_the_run_in_its_irgats_chat() {
     );
     assert_eq!(keep_core(&mut loaded, "same", "same", 2_000).unwrap(), 0);
 }
+
+#[test]
+fn plain_http_needs_a_binding_that_names_the_port() {
+    let mut loaded = loaded();
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "NAS_KEY", "hosts": ["10.0.0.5"], "value": "nas-FAKE-key"}),
+    );
+    let request =
+        |url: &str| json!({"url": url, "headers": {"Authorization": "token {{secret:NAS_KEY}}"}});
+    // Bound without a port means https: never sent in the clear.
+    let error = http_core(
+        &mut loaded,
+        "chat-1",
+        &request("http://10.0.0.5/"),
+        2_000,
+        &never,
+    )
+    .unwrap_err();
+    assert!(error.contains("may only be sent to"), "{error}");
+    assert!(http::target("http://10.0.0.5:443/").is_err());
+    let sent = RefCell::new(Vec::new());
+    http_core(
+        &mut loaded,
+        "chat-1",
+        &request("https://10.0.0.5/"),
+        2_000,
+        &echo(&sent),
+    )
+    .unwrap();
+    // Bound to host:80, plain http goes.
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "LAN_KEY", "hosts": ["10.0.0.6:80"], "value": "lan-FAKE-key"}),
+    );
+    let lan = json!({"url": "http://10.0.0.6/", "headers": {"Authorization": "token {{secret:LAN_KEY}}"}});
+    http_core(&mut loaded, "chat-1", &lan, 2_000, &echo(&sent)).unwrap();
+}
+
+#[test]
+fn a_chat_yes_over_https_does_not_cover_plain_http() {
+    let binding = |url: &str| {
+        Binding::http(
+            &http::template(
+                serde_json::from_value(
+                    json!({"url": url, "headers": {"Authorization": "token {{secret:K}}"}}),
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    let secure = binding("https://10.0.0.5:8080/a");
+    let plain = binding("http://10.0.0.5:8080/a");
+    assert_ne!(secure.chat, plain.chat);
+    assert_eq!(secure.chat, binding("https://10.0.0.5:8080/b").chat);
+}

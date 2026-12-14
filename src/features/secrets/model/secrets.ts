@@ -217,13 +217,25 @@ export async function settleSecretApproval(
   approval: SecretApproval,
   answer: SecretApprovalAnswerState,
 ) {
-  await answerSecretApproval(approval, answer);
-  window.dispatchEvent(
-    new CustomEvent<SecretApprovalAnswer>(SECRET_APPROVED_EVENT, {
-      detail: { blockId, approval: { ...approval, state: answer } },
-    }),
-  );
+  const settle = (state: SecretApprovalAnswerState) =>
+    window.dispatchEvent(
+      new CustomEvent<SecretApprovalAnswer>(SECRET_APPROVED_EVENT, {
+        detail: { blockId, approval: { ...approval, state } },
+      }),
+    );
+  try {
+    await answerSecretApproval(approval, answer);
+  } catch (error) {
+    // A card from an earlier version allows nothing: settle it as denied so
+    // it does not stay open, and the agent asks again.
+    if (String(error).includes(EXPIRED_CARD_TEXT)) settle("deny");
+    throw error;
+  }
+  settle(answer);
 }
+
+/** Start of `EXPIRED_CARD` in `secrets.rs`. */
+const EXPIRED_CARD_TEXT = "This approval card has expired";
 
 export function listSecrets() {
   return invoke<SecretMeta[]>("secrets_list");

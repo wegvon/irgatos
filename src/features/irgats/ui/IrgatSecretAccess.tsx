@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listSecrets } from "../../secrets/model/secrets";
 import {
   findIrgat,
@@ -63,6 +63,9 @@ export function IrgatSecretAccess({ irgatId }: { irgatId: string }) {
   };
   const mode = modeOf(access ?? undefined);
   const chosen = Array.isArray(access) ? access : [];
+  // The last ticked names, so selected -> all -> selected gets them back.
+  const lastChosen = useRef<string[]>(chosen);
+  if (Array.isArray(access)) lastChosen.current = access;
   const [names, setNames] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -97,7 +100,10 @@ export function IrgatSecretAccess({ irgatId }: { irgatId: string }) {
             type="button"
             role="radio"
             aria-checked={mode === entry.mode}
-            onClick={() => mode !== entry.mode && saveAccess(irgatId, secretAccessFor(entry.mode, chosen))}
+            onClick={() =>
+              mode !== entry.mode &&
+              saveAccess(irgatId, secretAccessFor(entry.mode, lastChosen.current))
+            }
             className="flex min-h-12 items-start gap-3 px-3 py-2 text-left hover:bg-content/5"
           >
             <span

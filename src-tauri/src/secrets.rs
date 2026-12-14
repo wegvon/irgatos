@@ -201,7 +201,12 @@ impl Binding {
                 template.body_is_json,
                 places
             ]),
-            json!(["secrets.http", host, group]),
+            // A yes over https never covers the same host in the clear.
+            if http::is_plain(&template.url) {
+                json!(["secrets.http", host, group, "http"])
+            } else {
+                json!(["secrets.http", host, group])
+            },
         )
         .described(format!("{words} {host}"))
     }
