@@ -223,6 +223,12 @@ pub fn serve_html<R: tauri::Runtime>(
         return not_found();
     }
     let id = request.uri().path().trim_start_matches('/');
+    if let Some(graph) = id.strip_prefix(crate::code_graph::FRAME_PREFIX) {
+        let data = app.path().app_data_dir().ok();
+        return data
+            .and_then(|dir| crate::code_graph::stored_html(&dir, graph))
+            .map_or_else(not_found, |body| html_response(&body));
+    }
     if validate_id(id, "artifact").is_err() {
         return not_found();
     }
@@ -236,14 +242,24 @@ pub fn serve_html<R: tauri::Runtime>(
     let Some(artifact) = artifact.filter(|a| a.kind == ArtifactKind::Html) else {
         return not_found();
     };
+    html_response(&artifact.body)
+}
+
+/// A page under the sandbox CSP, with the bootstrap.
+fn html_response(body: &str) -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(200)
         .header("Content-Type", "text/html; charset=utf-8")
         .header("Content-Security-Policy", HTML_CSP)
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .body(with_bootstrap(&artifact.body).into_bytes())
-        .unwrap_or_else(|_| not_found())
+        .body(with_bootstrap(body).into_bytes())
+        .unwrap_or_else(|_| {
+            tauri::http::Response::builder()
+                .status(404)
+                .body(Vec::new())
+                .unwrap_or_default()
+        })
 }
 
 /// Inserts the bootstrap at the start of `<head>`, else after `<html>` or the

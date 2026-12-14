@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Code graph (Graphify) for local projects.** Settings → Semantic Search can install Graphify in one click (`uv tool install "graphifyy[mcp]"`) and build an offline map of each local project's symbols, calls and imports (tree-sitter only: no LLM, no API key). Graphs are stored in Irgatos's app data, never inside the project, and refresh every 30 minutes by default. Claude Code, Antigravity and Mistral Vibe sessions in a project with a graph get it as the `graphify` MCP server plus a one-time summary, and a title bar button opens the interactive graph.
+
 ### Changed
 
 - MCP `irgatos_delegate` now starts on the latest Opus (`claude:opus`, currently Opus 5.5) when the caller names no model or harness, with effort defaulting to `medium` on that model; a machine whose catalog lacks it keeps the app's own default.

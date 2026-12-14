@@ -12,6 +12,7 @@ mod chat_background;
 mod chat_semantic;
 mod check_command;
 mod checkpoint;
+mod code_graph;
 mod codex_irgat_store;
 mod commit_guard;
 mod computer_use;
@@ -642,6 +643,17 @@ pub fn run() {
             semantic_index::semantic_index_remove,
             semantic_index::semantic_index_available,
             semantic_index::semantic_code_search,
+            code_graph::code_graph_env_status,
+            code_graph::code_graph_install,
+            code_graph::code_graph_settings,
+            code_graph::code_graph_save_settings,
+            code_graph::code_graph_status,
+            code_graph::code_graph_build,
+            code_graph::code_graph_cancel,
+            code_graph::code_graph_remove,
+            code_graph::code_graph_mcp_spec,
+            code_graph::code_graph_summary,
+            code_graph::code_graph_open_in_browser,
             chat_semantic::chat_semantic_warm,
             chat_semantic::chat_semantic_search,
             feed::feed_overview,

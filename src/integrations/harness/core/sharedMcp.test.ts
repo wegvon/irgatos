@@ -80,3 +80,41 @@ describe("shared MCP servers", () => {
     ]);
   });
 });
+
+describe("project code graph", () => {
+  const graph: SharedMcpLaunch = {
+    name: "graphify",
+    command: "/Users/me/.local/bin/graphify-mcp",
+    args: ["/data/code-graph/abc/graph.json"],
+    env: [["GRAPHIFY_OUT", "/data/code-graph/abc"]],
+  };
+
+  it("joins the shared servers for a session with a cwd", async () => {
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "code_graph_mcp_spec" ? graph : [launch]),
+    );
+    expect(await sharedMcpLaunches("/Users/me/app")).toEqual([launch, graph]);
+    expect(invoke).toHaveBeenCalledWith("code_graph_mcp_spec", {
+      cwd: "/Users/me/app",
+    });
+    expect(
+      (await acpSharedMcpServers("/Users/me/app")).map((s) => s.name),
+    ).toEqual(["executor", "graphify"]);
+    invoke.mockReset();
+  });
+
+  it("never blocks a launch and yields to a shared server of the same name", async () => {
+    invoke.mockImplementation((command: string) =>
+      command === "code_graph_mcp_spec"
+        ? Promise.reject(new Error("missing"))
+        : Promise.resolve([launch]),
+    );
+    expect(await sharedMcpLaunches("/Users/me/app")).toEqual([launch]);
+    const mine = { ...launch, name: "graphify" };
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "code_graph_mcp_spec" ? graph : [mine]),
+    );
+    expect(await sharedMcpLaunches("/Users/me/app")).toEqual([mine]);
+    invoke.mockReset();
+  });
+});

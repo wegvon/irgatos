@@ -76,6 +76,7 @@ import { GradientBlurBackground } from "./GradientBlurBackground";
 import { McpSettings } from "./McpSettings";
 import { SecretsSettings } from "../../secrets/ui/SecretsSettings";
 import { SemanticSearchPage } from "./SemanticSearchPage";
+import { CodeGraphSettings } from "../../code-graph/ui/CodeGraphSettings";
 import { AgentBrowserSettings } from "./AgentBrowserSettings";
 import { MacToolsSettings } from "./MacToolsSettings";
 import { LightpandaSettings } from "./LightpandaSettings";
@@ -663,7 +664,12 @@ export function SettingsView({
                 <CodePipelineSettings cwd={cwd} recents={recents} />
               ) : null}
               {section === "semantic-search" ? (
-                <SemanticSearchPage cwd={cwd} recents={recents} />
+                <>
+                  <SemanticSearchPage cwd={cwd} recents={recents} />
+                  <div className="pt-8">
+                    <CodeGraphSettings cwd={cwd} recents={recents} />
+                  </div>
+                </>
               ) : null}
               {section === "mcp" ? (
                 <McpSettings cwd={cwd} recents={recents} />

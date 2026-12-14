@@ -1,4 +1,4 @@
-import { sharedMcpSpecs } from "./child";
+import { codeGraphMcpSpec, sharedMcpSpecs } from "./child";
 
 /** One MCP server the user shares with every agent (Settings > MCP). Agents
  * start it as a local stdio command, the Irgatos bridge, which reaches the
@@ -10,20 +10,53 @@ export type SharedMcpLaunch = {
   env: [string, string][];
 };
 
-/** The shared servers for a new agent session. A remote host has no bridge
- * and gets none; the desktop's local engine gets the desktop's. A failure
- * here never stops a session from starting. */
-export async function sharedMcpLaunches(): Promise<SharedMcpLaunch[]> {
+async function settle<T>(load: () => Promise<T>): Promise<T | undefined> {
   try {
-    const launches = await sharedMcpSpecs<SharedMcpLaunch[]>();
-    return Array.isArray(launches) ? launches : [];
+    return await load();
   } catch {
-    return [];
+    return undefined;
   }
 }
 
+/** Per session: whether its live process was started with the project's
+ * `graphify` server. MCP servers are fixed at process start, so a graph
+ * built later only reaches the session after its next launch. */
+const codeGraphLaunched = new Map<string, boolean>();
+
+/** True or false once the session has launched, undefined before. */
+export function codeGraphAttached(sessionId: string): boolean | undefined {
+  return codeGraphLaunched.get(sessionId);
+}
+
+export function forgetCodeGraphLaunch(sessionId: string): void {
+  codeGraphLaunched.delete(sessionId);
+}
+
+/** The shared servers for a new agent session, plus the project's
+ * `graphify` code graph when `cwd` has one. A remote host has no bridge
+ * and gets none; the desktop's local engine gets the desktop's. A failure
+ * here never stops a session from starting. */
+export async function sharedMcpLaunches(
+  cwd?: string,
+  sessionId?: string,
+): Promise<SharedMcpLaunch[]> {
+  const [shared, graph] = await Promise.all([
+    settle(() => sharedMcpSpecs<SharedMcpLaunch[]>()),
+    cwd ? settle(() => codeGraphMcpSpec<SharedMcpLaunch | null>(cwd)) : null,
+  ]);
+  const launches = Array.isArray(shared) ? shared : [];
+  // A server the user shares under the same name wins.
+  const withGraph =
+    !!graph?.name && !launches.some((launch) => launch.name === graph.name);
+  if (sessionId) codeGraphLaunched.set(sessionId, withGraph);
+  return withGraph && graph ? [...launches, graph] : launches;
+}
+
 /** ACP `session/new` and `session/load` stdio entries. */
-export async function acpSharedMcpServers(): Promise<
+export async function acpSharedMcpServers(
+  cwd?: string,
+  sessionId?: string,
+): Promise<
   {
     name: string;
     command: string;
@@ -31,7 +64,7 @@ export async function acpSharedMcpServers(): Promise<
     env: { name: string; value: string }[];
   }[]
 > {
-  return (await sharedMcpLaunches()).map((launch) => ({
+  return (await sharedMcpLaunches(cwd, sessionId)).map((launch) => ({
     name: launch.name,
     command: launch.command,
     args: launch.args,

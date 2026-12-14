@@ -41,6 +41,7 @@ import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { TabLabel } from "../../shared/ui/TabLabel";
 import { ConfirmConversationReset } from "../../features/irgats/ui/ConfirmReset";
 import { WindowControls } from "./WindowControls";
+import { CodeGraphHeaderButton } from "../../features/code-graph/ui/CodeGraphHeaderButton";
 import { PixelMascot } from "../../features/projects/ui/PixelMascot";
 import {
   IRGAT_STATUS_LABEL,
@@ -916,12 +917,19 @@ function TitleBarComponent({
     projectless &&
     railClosed &&
     Boolean(onOpenInbox || onOpenNotes || onOpenSettings);
+  const showCodeGraph = !irgat && showCurrentProject;
   const trailingControls =
+    showCodeGraph ||
     reviewBadge ||
     showTrailingActions ||
     (irgat && onToggleIrgatOverview) ||
     (!IS_MAC && !hideWindowControls) ? (
       <div className="flex h-full shrink-0 items-stretch">
+        {showCodeGraph ? (
+          <div className="flex items-center pl-2 empty:hidden">
+            <CodeGraphHeaderButton cwd={cwd} />
+          </div>
+        ) : null}
         {reviewBadge ? (
           <div className="flex items-center pl-2 empty:hidden">
             {reviewBadge}

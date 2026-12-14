@@ -33,6 +33,11 @@ export function sharedMcpSpecs<T>(): Promise<T> {
   return invoke<T>("shared_mcp_specs");
 }
 
+/** The project's `graphify` code-graph MCP server for `cwd`, or null. */
+export function codeGraphMcpSpec<T>(cwd: string): Promise<T> {
+  return invoke<T>("code_graph_mcp_spec", { cwd });
+}
+
 /** Provider-owned transcript files are read on the machine running the child. */
 export function readHarnessTextFile(path: string): Promise<string> {
   return invoke<string>(backend ? "harness_read_text_file" : "read_text_file", {
