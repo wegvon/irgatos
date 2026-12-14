@@ -1,3 +1,4 @@
+import type { DeployRequest } from "../../connections/model/deployRequest";
 import { dropContextWindow, type ContextUsage } from "./contextUsage";
 import type { UserQuestionPrompt } from "./userQuestion";
 import type { HandoffComposerCard } from "./handoff";
@@ -618,6 +619,8 @@ export type Session = {
    * In-memory; request ids do not survive restarts.
    */
   pendingQuestion?: UserQuestionPrompt;
+  /** A remote agent's Mac deploy requests (set by its host). */
+  deployRequests?: DeployRequest[];
 };
 
 export type PendingHarnessSwitch = {

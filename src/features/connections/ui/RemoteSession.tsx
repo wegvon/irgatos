@@ -28,6 +28,7 @@ import { notifyGitChanged } from "../../../platform/tauri/fs";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
+import { useRemoteSessionSync } from "./useRemoteSessionSync";
 import {
   noteAutoReviewUserTurn,
   triggerAutoReviewAfterTurn,
@@ -355,6 +356,14 @@ function ConnectedRemoteSession({
     !hasHostBlock(pending.commandId);
   const busy =
     !!hostSession?.busy || unseenActive || (startingActive && !starting?.draft) || pendingSendActive;
+  const sync = useRemoteSessionSync({
+    shellId: shell.id,
+    machineId: machine.id,
+    remote: project,
+    hostSessionId: hostSession?.id,
+    busy: !!hostSession?.busy,
+    deployRequests: hostSession?.deployRequests,
+  });
   // An accepted turn stays on screen until a sync shows the host's copy, so
   // the transcript never drops it for a moment in between.
   useEffect(() => {
@@ -896,6 +905,7 @@ function ConnectedRemoteSession({
     uploaded?: RemoteAttachment[],
   ) => {
     const version = bindingVersion.current;
+    if (!turn.draft) await sync.beforeTurn();
     const refs = turn.draftBlockId
       ? []
       : (uploaded ??
@@ -926,6 +936,7 @@ function ConnectedRemoteSession({
   const startSession = async (turn: OptimisticTurn) => {
     const version = bindingVersion.current;
     try {
+      if (!turn.draft) await sync.beforeTurn();
       const uploaded = await uploadRemoteAttachments(
         machine.id,
         turn.attachments,
@@ -982,7 +993,14 @@ function ConnectedRemoteSession({
         return;
       }
       if (version !== bindingVersion.current) return;
-      const sent = await run({ ...followup, sessionId: receipt.sessionId }, turn);
+      const deploy = followup.type === "send" ? await sync.deployContext(receipt.sessionId) : undefined;
+      const sent = await run({
+        ...followup,
+        sessionId: receipt.sessionId,
+        ...(deploy && followup.type === "send"
+          ? { context: [followup.context, deploy].filter(Boolean).join("\n\n") }
+          : {}),
+      }, turn);
       if (alive.current && version === bindingVersion.current)
         if (!sent) setStarting({ ...turn, failed: true });
     } catch (reason) {
@@ -1531,6 +1549,7 @@ function ConnectedRemoteSession({
             ) : null}
           </div>
         ) : null}
+        {sync.element}
         <div className="min-h-0 flex-1">{render(overrides)}</div>
       </div>
     </ModelSourceContext.Provider>

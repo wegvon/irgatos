@@ -123,7 +123,7 @@ const READ_ACTIONS: [&str; 28] = [
     "irgatGroups",
     "irgatGroup",
 ];
-const WRITE_ACTIONS: [&str; 47] = [
+const WRITE_ACTIONS: [&str; 48] = [
     "upload",
     "send",
     "approval",
@@ -162,6 +162,8 @@ const WRITE_ACTIONS: [&str; 47] = [
     "setEffort",
     "setMode",
     "secretApproval",
+    // A remote agent's Mac deploy request: deploy or deny.
+    "deploy",
     // A Live voice call the phone runs with a one-use Gemini token.
     "live",
     "goalDone",

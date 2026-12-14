@@ -1,3 +1,4 @@
+import { FleetDeployCard } from "../../connections/ui/FleetDeployCard";
 import {
   useCallback,
   useEffect,
@@ -993,6 +994,9 @@ function FleetRow({
           onQuestionReply={onQuestionReply}
           onQuestionInteraction={onQuestionInteraction}
         />
+      ))}
+      {entry.deploys?.map((request) => (
+        <FleetDeployCard key={request.id} sessionId={entry.sessionId} request={request} />
       ))}
       {entry.secrets?.map((item) => (
         <div key={item.blockId} data-fleet-request={item.kind} className="border-t border-stroke px-3">

@@ -1,5 +1,9 @@
 import { useState } from "react";
 import type { FleetRequest } from "../../../fleet/model/fleet";
+import {
+  DEPLOY_TARGET_LABELS,
+  type DeployRequest,
+} from "../../../connections/model/deployRequest";
 import type { WebBlock } from "../../model/protocol";
 import type { UserQuestion } from "../../../sessions/model/userQuestion";
 import { write } from "../client";
@@ -376,6 +380,48 @@ function QuestionForm({
         >
           {busy === "send" ? <Spinner /> : null}
           Send answer
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A remote agent's Mac deploy request: one tap runs the Mac's saved command. */
+export function DeployRequestBody({
+  sessionId,
+  request,
+}: {
+  sessionId: string;
+  request: DeployRequest;
+}) {
+  const { busy, run } = useAction();
+  const decide = (decision: "deploy" | "deny") =>
+    run(
+      decision,
+      () => write("deploy", { sessionId, requestId: request.id, decision }),
+      decision === "deploy" ? "Deploying on the Mac" : "Denied",
+    );
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="text-[15px] leading-snug">
+        <span className="text-(--ink-2)">Wants a </span>
+        <span className="font-semibold text-(--ink)">
+          {DEPLOY_TARGET_LABELS[request.target].toLowerCase()} deploy
+        </span>
+        <span className="text-(--ink-2)">
+          {" "}
+          of {request.branch ?? "a detached commit"} @ {request.commit?.slice(0, 7) ?? "?"}
+        </span>
+      </div>
+      {request.note ? <div className="text-[13.5px] italic text-(--ink-2)">“{request.note}”</div> : null}
+      <div className="grid grid-cols-2 gap-2">
+        <button className={secondaryButton} disabled={busy !== null} onClick={() => void decide("deny")}>
+          {busy === "deny" ? <Spinner /> : <X className="size-4" />}
+          Deny
+        </button>
+        <button className={primaryButton} disabled={busy !== null} onClick={() => void decide("deploy")}>
+          {busy === "deploy" ? <Spinner /> : <Check className="size-4" />}
+          Deploy on Mac
         </button>
       </div>
     </div>

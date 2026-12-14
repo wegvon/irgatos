@@ -1291,7 +1291,7 @@ export class HostEngine {
   }
 
   /** Applies a host-side change to the latest state of a session. */
-  private mutate(
+  mutate(
     id: string,
     change: (value: HostSession) => HostSession | undefined,
     event: unknown,

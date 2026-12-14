@@ -163,10 +163,7 @@ fn inspect(root: &Path) -> Result<Inspection, String> {
     } else {
         (None, None)
     };
-    let unsynced_changes = is_git
-        && (git_output(&root, &["status", "--porcelain"]).is_some()
-            || git_output(&root, &["rev-list", "--count", "@{upstream}..HEAD"])
-                .is_some_and(|ahead| ahead != "0"));
+    let unsynced_changes = is_git && has_unsynced_work(&root, branch.as_deref());
     let mut env_files = Vec::new();
     find_env_files(&root, Path::new(""), 0, &mut env_files);
     let env_files_truncated = env_files.len() > MAX_ENV_FILES;
@@ -179,6 +176,32 @@ fn inspect(root: &Path) -> Result<Inspection, String> {
         env_files,
         env_files_truncated,
         unsynced_changes,
+    })
+}
+
+/// Uncommitted files, commits on no remote-tracking branch (with or without
+/// an upstream), or a branch `origin` does not have.
+fn has_unsynced_work(root: &Path, branch: Option<&str>) -> bool {
+    if git_output(root, &["status", "--porcelain"]).is_some() {
+        return true;
+    }
+    if git_output(root, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+        .is_some_and(|ahead| ahead != "0")
+    {
+        return true;
+    }
+    branch.is_some_and(|branch| {
+        git_output(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some()
+            && git_output(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("refs/remotes/origin/{branch}"),
+                ],
+            )
+            .is_none()
     })
 }
 
@@ -245,6 +268,8 @@ fn collect(
             && name != ".DS_Store"
             && !name.ends_with(".log")
             && !is_env_file(&name)
+            // direnv files usually export secrets too.
+            && name != ".envrc"
         {
             out.push(rel_path);
         }
@@ -296,6 +321,14 @@ fn sanitized_git_config(text: &str) -> String {
             continue;
         }
         let trimmed = line.trim_start();
+        // `[url "https://user:tok@host/"]` sections (insteadOf rewrites).
+        if let Some(header) = url_section_header(trimmed) {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(indent);
+            out.push_str(&header);
+            out.push('\n');
+            continue;
+        }
         let (key, value) = trimmed.split_once('=').unwrap_or((trimmed, ""));
         let key = key.trim().to_ascii_lowercase();
         if key == "extraheader" {
@@ -314,6 +347,19 @@ fn sanitized_git_config(text: &str) -> String {
         }
     }
     out
+}
+
+/// A `[url "…"]` / `[pushurl "…"]` section header with its URL cleaned.
+fn url_section_header(trimmed: &str) -> Option<String> {
+    let inner = trimmed.strip_prefix('[')?;
+    let (name, rest) = inner.split_once(char::is_whitespace)?;
+    let name_lower = name.to_ascii_lowercase();
+    if name_lower != "url" && name_lower != "pushurl" {
+        return None;
+    }
+    let rest = rest.trim_start().strip_prefix('"')?;
+    let (url, after) = rest.split_once('"')?;
+    Some(format!("[{name} \"{}\"{after}", public_remote_url(url)))
 }
 
 /// A scratch folder holding the sanitized `.git/config` of `root`.
@@ -1071,6 +1117,52 @@ mod tests {
         let packed = fs::read_to_string(out.path().join(".git/config")).unwrap();
         assert!(packed.contains("https://example.com/o/r.git") && !packed.contains("tok"));
         assert!(out.path().join(".git/HEAD").exists());
+    }
+
+    #[test]
+    fn url_section_headers_lose_credentials() {
+        let config = "[url \"https://user:tok@github.com/\"]\n\tinsteadOf = https://github.com/\n[pushurl \"https://a:b@x.com/\"]\n[core]\n\tbare = false\n";
+        let clean = sanitized_git_config(config);
+        assert!(!clean.contains("tok") && !clean.contains("a:b"), "{clean}");
+        assert!(clean.contains("[url \"https://github.com/\"]"));
+        assert!(clean.contains("[pushurl \"https://x.com/\"]"));
+        assert!(clean.contains("insteadOf = https://github.com/") && clean.contains("[core]"));
+    }
+
+    #[test]
+    fn branches_without_upstream_count_as_unsynced() {
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "-b", "main"]);
+        fs::write(origin.path().join("a.txt"), "1").unwrap();
+        git(origin.path(), &["add", "."]);
+        git(origin.path(), &["commit", "-q", "-m", "one"]);
+        let parent = tempfile::tempdir().unwrap();
+        let clone = parent.path().join("c");
+        git(
+            parent.path(),
+            &["clone", "-q", origin.path().to_str().unwrap(), "c"],
+        );
+        assert!(!inspect(&clone).unwrap().unsynced_changes);
+        // A new branch with no upstream and no new commits: origin lacks it.
+        git(&clone, &["checkout", "-q", "-b", "feature"]);
+        assert!(inspect(&clone).unwrap().unsynced_changes);
+        // A local commit on it is unsynced too.
+        fs::write(clone.join("b.txt"), "2").unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-q", "-m", "two"]);
+        assert!(inspect(&clone).unwrap().unsynced_changes);
+        // Back on a synced branch, what a clone would get is up to date.
+        git(&clone, &["checkout", "-q", "main"]);
+        assert!(!inspect(&clone).unwrap().unsynced_changes);
+    }
+
+    #[test]
+    fn envrc_is_never_uploaded() {
+        let dir = project();
+        fs::write(dir.path().join(".envrc"), "export TOKEN=x").unwrap();
+        let mut entries = Vec::new();
+        collect(dir.path(), Path::new(""), false, &mut entries).unwrap();
+        assert!(!entries.contains(&PathBuf::from(".envrc")));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { pendingDeploys, type DeployRequest } from "../../connections/model/deployRequest";
 import {
   sessionApprovalBrief,
   type ApprovalBrief,
@@ -109,6 +110,8 @@ export type FleetEntry = {
   requests: FleetRequest[];
   /** Vault cards the agent waits on, answered where they are listed. */
   secrets?: FleetSecretRequest[];
+  /** A remote agent's Mac deploy requests waiting for a click. */
+  deploys?: DeployRequest[];
   /** Running: what the agent is doing now. */
   activity?: string;
   /** Review: files the last turn edited and artifacts it saved. */
@@ -468,7 +471,8 @@ export function fleetEntry(
 ): FleetEntry | null {
   const requests = fleetRequests(session);
   const secrets = fleetSecretRequests(session);
-  const waits = requests.length + secrets.length;
+  const deploys = session.worktreeRemoved ? [] : pendingDeploys(session.deployRequests);
+  const waits = requests.length + secrets.length + deploys.length;
   // A worker answers to its lead; list it only while it waits on the user.
   if (session.orchestrationLeadId && waits === 0) return null;
   if (!waits && !listed(session)) return null;
@@ -510,7 +514,7 @@ export function fleetEntry(
           ? "review"
           : "idle";
   const snoozed =
-    bucket === "needsYou"
+    bucket === "needsYou" && !deploys.length
       ? snoozedRequests(session.id, requests, options.deferrals, now)
       : undefined;
   const workCwd = sessionWorkCwd(session);
@@ -537,6 +541,7 @@ export function fleetEntry(
       : {}),
     requests,
     ...(secrets.length ? { secrets } : {}),
+    ...(deploys.length ? { deploys } : {}),
     ...(bucket === "running"
       ? {
           activity: session.busy
@@ -629,6 +634,7 @@ export function countNeedsYou(
     const requests = fleetRequests(session);
     if (
       fleetSecretRequests(session).length ||
+      pendingDeploys(session.deployRequests).length ||
       (requests.length && !snoozedRequests(session.id, requests, deferrals, now))
     )
       count += 1;

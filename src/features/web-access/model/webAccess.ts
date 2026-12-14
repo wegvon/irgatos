@@ -1,3 +1,5 @@
+import { pendingDeploys } from "../../connections/model/deployRequest";
+import { decideRemoteDeploy, remoteDeployContext } from "../../connections/model/remoteDeploy";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { ApprovalAnswer } from "../../../integrations/harness";
@@ -1365,6 +1367,27 @@ export async function handleWebAccess(
         );
       await deps.answerSecretApproval(blockId, approval, answer);
       return { answered: answer };
+    }
+    case "deploy": {
+      const session = await findSession(deps, input);
+      const decision = input.decision;
+      if (decision !== "deploy" && decision !== "deny")
+        throw new Error("Decision must be deploy or deny");
+      const request = pendingDeploys(session.deployRequests).find(
+        (entry) => entry.id === input.requestId,
+      );
+      if (!request) throw new Error("This deploy request was already answered.");
+      if (!remoteDeployContext(session.id))
+        throw new Error("Open this chat on the Mac to answer its deploy request.");
+      if (decision === "deny") {
+        await decideRemoteDeploy(session.id, request, "deny");
+        return { decided: "deny" };
+      }
+      // A deploy can take minutes; its progress and result show in the chat.
+      void decideRemoteDeploy(session.id, request, "deploy").catch((error: unknown) =>
+        console.warn("[irgat] Mac deploy from the phone failed", error),
+      );
+      return { decided: "deploy" };
     }
     case "answer": {
       const session = await findSession(deps, input);

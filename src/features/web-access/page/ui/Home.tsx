@@ -6,7 +6,7 @@ import { ago } from "../format";
 import { navigate } from "../route";
 import { ChatRow, place } from "./ChatRow";
 import { NewChat } from "./NewChat";
-import { RequestBody } from "./Requests";
+import { DeployRequestBody, RequestBody } from "./Requests";
 import { Harness, Pill, primaryButton, secondaryButton, useAction } from "./parts";
 import { CheckCircle, ChevronRight } from "../../../../shared/ui/icons";
 
@@ -60,6 +60,24 @@ export function Home({
                     request={request}
                     now={now}
                   />
+                )),
+              )}
+              {needsYou.flatMap((entry) =>
+                (entry.deploys ?? []).map((request) => (
+                  <article
+                    key={`${entry.sessionId}:deploy:${request.id}`}
+                    className="attention web-rise flex flex-col gap-3 rounded-[22px] p-4"
+                  >
+                    <button
+                      className="flex w-full items-center gap-2 text-left text-[13.5px] text-(--ink-2)"
+                      onClick={() => navigate({ name: "chat", id: entry.sessionId })}
+                    >
+                      <Pill tone="amber">Mac deploy</Pill>
+                      <span className="min-w-0 truncate font-medium">{entry.title}</span>
+                      <ChevronRight className="ml-auto size-4 shrink-0 text-(--ink-3)" />
+                    </button>
+                    <DeployRequestBody sessionId={entry.sessionId} request={request} />
+                  </article>
                 )),
               )}
             </section>

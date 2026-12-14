@@ -25,6 +25,8 @@ import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWo
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
 import { copyGitProject, ProjectCopies } from "./project-copy";
+import { gitSync } from "./project-sync";
+import { DeployBridge } from "./deploy-bridge";
 import {
   createHostBranch,
   hostBranches,
@@ -373,6 +375,7 @@ export function createHostServer(
   >();
   const transfers = new SyncTransfers();
   const projectCopies = new ProjectCopies();
+  const deploys = new DeployBridge(engine);
   const openCopiedProject = (cwd: string) => engine.openProject(cwd);
   const serialized = new WeakMap<HostLiveEvent, string>();
   const workspace = new WorkspaceCommands(
@@ -430,6 +433,11 @@ export function createHostServer(
     async (request, response) => {
       if (request.url === "/lifecycle" && lifecycle) {
         lifecycle(request, response);
+        return;
+      }
+      // Agents on this host ask for a Mac deploy here (loopback + session token).
+      if (request.url?.startsWith("/deploy/")) {
+        await deploys.handle(request, response);
         return;
       }
       if (request.url?.split("?")[0] === "/events") {
@@ -500,6 +508,10 @@ export function createHostServer(
                 "projects.browse",
                 // `projects.copyGit` and `projects.copyArchive{Begin,Chunk,Finish}`.
                 "projects.copy",
+                // `projects.gitSync` (status / pull --ff-only / push, never forced).
+                "projects.gitSync",
+                // `deploy.instructions` / `deploy.resolve` and the agents' `/deploy/*` endpoint.
+                "deploy.bridge",
                 "models.list",
                 "providers.refresh",
                 "approvals",
@@ -568,6 +580,20 @@ export function createHostServer(
             break;
           case "projects.copyArchiveFinish":
             result = await projectCopies.finish(params, openCopiedProject);
+            break;
+          case "projects.gitSync": {
+            const project = engine.store.project(String(params.projectId ?? ""));
+            result = await gitSync(project.cwd, params.direction);
+            break;
+          }
+          case "deploy.instructions":
+            engine.store.session(String(params.sessionId ?? ""));
+            result = {
+              text: deploys.instructions(String(params.sessionId), request.socket.localPort ?? 0),
+            };
+            break;
+          case "deploy.resolve":
+            result = deploys.resolve(params);
             break;
           case "models.list":
             result = await models(params.projectId);
