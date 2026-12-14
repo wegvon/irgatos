@@ -13,6 +13,12 @@ vi.mock(
   }),
 );
 
+const harness = vi.hoisted(() => ({ setHarnessRuntimeMode: vi.fn() }));
+vi.mock("../../../integrations/harness", async (original) => ({
+  ...(await original<object>()),
+  setHarnessRuntimeMode: harness.setHarnessRuntimeMode,
+}));
+
 const grant = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../../../features/irgats/model/irgatHabits", async (original) => ({
   ...(await original<object>()),
@@ -44,6 +50,7 @@ function context(sessions: Session[]) {
 
 beforeEach(() => {
   engine.respondSessionApproval.mockReset();
+  harness.setHarnessRuntimeMode.mockReset();
   grant.mockClear();
 });
 
@@ -56,7 +63,9 @@ describe("answerApproval", () => {
       "s",
       7,
       "allow",
+      false,
     );
+    expect(harness.setHarnessRuntimeMode).not.toHaveBeenCalled();
   });
 
   it("ignores a session whose worktree was removed, or one not open", () => {
@@ -126,10 +135,19 @@ describe("allowing a hidden run for good", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("allows just the one request anywhere else", () => {
+  it("gives any other chat full access, live", () => {
     const session = { ...newSession("claude", "/repo"), id: "plain" };
     answerApproval(context([session]), "plain", 7, "allowAll");
-    expect(engine.respondSessionApproval).toHaveBeenCalledWith("claude", "plain", 7, "allow");
+    expect(engine.respondSessionApproval).toHaveBeenCalledWith("claude", "plain", 7, "allow", true);
+    expect(harness.setHarnessRuntimeMode).toHaveBeenCalledWith("claude", "plain", "full-access");
     expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("saves full access on the chat when the app can, so the next turn keeps it", () => {
+    const session = { ...newSession("claude", "/repo"), id: "plain" };
+    const setRuntimeMode = vi.fn();
+    answerApproval({ ...context([session]), setRuntimeMode }, "plain", 7, "allowAll");
+    expect(setRuntimeMode).toHaveBeenCalledWith("plain", "full-access");
+    expect(engine.respondSessionApproval).toHaveBeenCalledWith("claude", "plain", 7, "allow", true);
   });
 });

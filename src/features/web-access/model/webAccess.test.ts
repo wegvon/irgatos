@@ -873,6 +873,8 @@ describe("handleWebAccess", () => {
       label: "GitHub token",
       target: "api.github.com",
       action: "secrets.http",
+      method: "GET",
+      kind: "key",
       state: "pending",
     });
     expect(
@@ -907,6 +909,68 @@ describe("handleWebAccess", () => {
     await expect(
       handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "missing", answer: "once" }),
     ).rejects.toThrow("already answered");
+  });
+
+  it("lets a program card be always allowed, but not an interpreter", async () => {
+    const program = {
+      requestId: "r2",
+      sessionId: "a",
+      secretId: "s2",
+      name: "NPM_TOKEN",
+      label: "npm token",
+      kind: "key" as const,
+      action: "secrets.run",
+      method: "",
+      target: "npm publish",
+      program: "npm",
+      state: "pending" as const,
+    };
+    const shell = { ...program, requestId: "r3", program: "python3", interpreter: true };
+    const cards: Block[] = [
+      { id: "b-npm", role: "system", text: "", secretApproval: program },
+      { id: "b-py", role: "system", text: "", secretApproval: shell },
+    ];
+    const d = deps([chat("a", { blocks: [sent, ...cards] })]);
+    expect(webBlock(cards[1], "/").secretApproval).toMatchObject({
+      program: "python3",
+      interpreter: true,
+    });
+    expect(
+      await handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "b-npm", answer: "always" }),
+    ).toEqual({ answered: "always" });
+    expect(d.answerSecretApproval).toHaveBeenCalledWith("b-npm", program, "always");
+    await expect(
+      handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "b-py", answer: "always" }),
+    ).rejects.toThrow("once, chat or deny");
+  });
+
+  it("sends a pending secret request as a card, not plain text", () => {
+    const block: Block = {
+      id: "b-ask",
+      role: "system",
+      text: "",
+      secretRequest: {
+        requestId: "q1",
+        sessionId: "a",
+        name: "STRIPE_KEY",
+        label: "Stripe secret key",
+        description: "For the billing script",
+        hosts: ["api.stripe.com"],
+        allowIn: [],
+        purpose: null,
+        once: false,
+        state: "pending",
+      },
+    };
+    expect(webBlock(block, "/").secretRequest).toEqual({
+      requestId: "q1",
+      name: "STRIPE_KEY",
+      label: "Stripe secret key",
+      description: "For the billing script",
+      hosts: ["api.stripe.com"],
+      once: false,
+      state: "pending",
+    });
   });
 
   it("answers the open question", async () => {

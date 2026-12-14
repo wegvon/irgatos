@@ -176,6 +176,19 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     expect(events).toContainEqual({ type: "message.completed" });
   });
 
+  it("switches mode live: sends set_mode and allows what full access now covers", async () => {
+    const turn = provider.send(input);
+    await waitPrompt();
+    permission("edit", 100);
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
+    agy.setAntigravityRuntimeMode("thread", "full-access");
+    await vi.waitFor(() => expect(response(100)).toEqual({ outcome: { outcome: "selected", optionId: "yes" } }));
+    expect(mock.sent.filter((m) => m.method === "session/set_mode")).toHaveLength(2);
+    expect(events).toContainEqual({ type: "session.configChanged", runtimeMode: "full-access" });
+    finishPrompt();
+    await turn;
+  });
+
   it("denies edits in plan intent even with full access selected", async () => {
     const turn = provider.send({ ...input, runtimeMode: "full-access", intent: "plan" });
     await waitPrompt();

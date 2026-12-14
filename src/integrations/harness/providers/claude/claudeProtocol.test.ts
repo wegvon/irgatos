@@ -23,6 +23,8 @@ import {
   parseBackgroundTasks,
   parseClaudeVersion,
   parseControlRequest,
+  claudeSettingsKey,
+  withSettingsMode,
   parseControlResponse,
   parseTaskNotification,
   parseTaskProgress,
@@ -238,6 +240,16 @@ describe("buildClaudeUserMessage", () => {
   });
 });
 
+describe("settings key", () => {
+  it("swaps only the access mode, matching a key built with that mode", () => {
+    const base = { model: "m", effort: "high", fast: "true", thinking: "true", context: "1m" };
+    const auto = `acct:${claudeSettingsKey({ ...base, runtimeMode: "auto" })}`;
+    expect(withSettingsMode(auto, "full-access")).toBe(
+      `acct:${claudeSettingsKey({ ...base, runtimeMode: "full-access" })}`,
+    );
+  });
+});
+
 describe("control protocol", () => {
   it("parses can_use_tool requests", () => {
     const parsed = parseControlRequest({
@@ -265,6 +277,48 @@ describe("control protocol", () => {
     expect(toClaudePermissionResult("deny", {})).toMatchObject({
       behavior: "deny",
     });
+  });
+
+  it("keeps Claude's permission suggestions and sends them back on allow-always", () => {
+    const rule = {
+      type: "addRules",
+      rules: [{ toolName: "Bash", ruleContent: "ls" }],
+      behavior: "allow",
+      destination: "localSettings",
+    };
+    const parsed = parseControlRequest({
+      type: "control_request",
+      request_id: "req_2",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: "ls" },
+        permission_suggestions: [rule],
+      },
+    });
+    expect(parsed?.permissionSuggestions).toEqual([rule]);
+    // Kept for this chat only, and never a mode change.
+    expect(
+      toClaudePermissionResult("allow", { command: "ls" }, [
+        rule,
+        { type: "setMode", mode: "acceptEdits", destination: "session" },
+      ]),
+    ).toEqual({
+      behavior: "allow",
+      updatedInput: { command: "ls" },
+      updatedPermissions: [{ ...rule, destination: "session" }],
+    });
+    expect(toClaudePermissionResult("deny", {}, [rule])).not.toHaveProperty("updatedPermissions");
+  });
+
+  it("full access does not mistake a search or an app payload for a send", () => {
+    expect(claudeAutoApproveFullAccess("Bash", { command: "rg smtplib" })).toBe(true);
+    expect(
+      claudeAutoApproveFullAccess("Bash", {
+        command: `irgat app notes.write '{"body":"see hooks.slack.com"}'`,
+      }),
+    ).toBe(true);
+    expect(claudeAutoApproveFullAccess("Bash", { command: "gog gmail send --to a@b.c" })).toBe(false);
   });
 });
 

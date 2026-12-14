@@ -26,7 +26,7 @@ import {
   isAgentToolName,
   titleFromToolInput,
 } from "../../core/preview";
-import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
+import { autoApproveSends } from "../../core/autoApproveSend";
 import { streamTextDelta } from "../../core/streamText";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 
@@ -56,6 +56,8 @@ export type ClaudeControlRequest = {
   toolName?: string;
   input?: Record<string, unknown>;
   toolUseId?: string;
+  /** Rules Claude offers to remember when the user allows this for good. */
+  permissionSuggestions?: unknown[];
 };
 
 export type ClaudeMappedLine = {
@@ -377,12 +379,27 @@ export function isClaudeInitMessage(rec: Record<string, unknown>): boolean {
   return type === "system" && (subtype === "init" || subtype === "initialized");
 }
 
+/**
+ * `remember`: Claude's suggested rules, so it stops asking for the same
+ * thing. They are kept for this chat's session only, never written to the
+ * user's or the project's settings; a suggested mode change is left out, the
+ * chat's mode is Irgatos's to set.
+ */
 export function toClaudePermissionResult(
   decision: ApprovalDecision,
   input: Record<string, unknown>,
+  remember?: unknown[],
 ): Record<string, unknown> {
   if (decision === "allow") {
-    return { behavior: "allow", updatedInput: input };
+    const rules = (remember ?? [])
+      .map(asRecord)
+      .filter((rule): rule is Record<string, unknown> => !!rule && rule.type !== "setMode")
+      .map((rule) => ({ ...rule, destination: "session" }));
+    return {
+      behavior: "allow",
+      updatedInput: input,
+      ...(rules.length ? { updatedPermissions: rules } : {}),
+    };
   }
   return {
     behavior: "deny",
@@ -408,9 +425,13 @@ export function parseControlRequest(
     asRecord(nested?.tool_input) ??
     asRecord(rec.input) ??
     {};
+  const suggestions = nested?.permission_suggestions ?? rec.permission_suggestions;
   return {
     requestId,
     subtype,
+    ...(Array.isArray(suggestions) && suggestions.length > 0
+      ? { permissionSuggestions: suggestions }
+      : {}),
     toolName: stringField(nested, "tool_name") ?? stringField(rec, "tool_name"),
     input,
     toolUseId:
@@ -1124,7 +1145,7 @@ export function claudeAutoApproveFullAccess(
   toolName: string,
   input: Record<string, unknown>,
 ): boolean {
-  return !sendsMessage(claudeToolCommand(toolName, input));
+  return !autoApproveSends(claudeToolCommand(toolName, input));
 }
 
 export function summarizeToolRequest(
@@ -1143,6 +1164,16 @@ export function summarizeToolRequest(
     return toolName;
   }
 }
+
+/** The same settings key with another access mode (the key's mode part). */
+export function withSettingsMode(key: string, mode: RuntimeMode): string {
+  const parts = key.split("|");
+  parts[parts.length - 1 - SETTINGS_KEY_PARTS_AFTER_MODE] = mode;
+  return parts.join("|");
+}
+
+/** claudeSettingsKey fields after runtimeMode; keep in step with it. */
+const SETTINGS_KEY_PARTS_AFTER_MODE = 1;
 
 export function claudeSettingsKey(input: {
   model: string;

@@ -153,6 +153,18 @@ pub(super) fn publish(
     Ok(())
 }
 
+/// The access mode a chat started from the phone runs in: the one picked on
+/// the phone when it is a valid mode, "auto" otherwise (a phone user cannot
+/// sit at the Mac to answer every read, so "supervised" would stall it).
+pub(super) fn new_chat_mode(body: &Value) -> &'static str {
+    match body.get("mode").and_then(Value::as_str) {
+        Some("supervised") => "supervised",
+        Some("auto-accept-edits") => "auto-accept-edits",
+        Some("full-access") => "full-access",
+        _ => "auto",
+    }
+}
+
 pub(super) fn session_for_bot(state: &PhoneState, bot_id: &str) -> Result<String, ApiError> {
     if let Some(session) = bot_id.strip_prefix("s-") {
         return Ok(session.to_string());
@@ -343,6 +355,7 @@ pub(super) fn phone_call(
                         "text":text,"cwd":chat.get("cwd").and_then(Value::as_str).unwrap_or_default(),
                         "harness":chat.get("backend").and_then(Value::as_str).unwrap_or("claude"),
                         "model":chat.get("model").cloned().unwrap_or(Value::Null),
+                        "mode":new_chat_mode(&chat),
                         "files":files,"_native":true,
                     }),
                 )?;
@@ -546,6 +559,7 @@ pub(super) fn phone_call(
             if let Some(model) = body.get("model") {
                 bot["model"] = model.clone();
             }
+            bot["mode"] = json!(new_chat_mode(&body));
             lock(&host.engine.state).new_chats.insert(id.clone(), bot);
             publish(host, actions)?;
             Ok(
@@ -569,6 +583,9 @@ pub(super) fn phone_call(
                 }
                 if let Some(model) = body.get("model").and_then(Value::as_str) {
                     chat["model"] = json!(model);
+                }
+                if body.get("mode").is_some() {
+                    chat["mode"] = json!(new_chat_mode(&body));
                 }
                 drop(state);
             } else {
@@ -718,5 +735,19 @@ pub(super) fn engine_request(
             503,
             "Pairing needs the Irgatos window on the Mac.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::new_chat_mode;
+    use serde_json::json;
+
+    #[test]
+    fn phone_new_chats_default_to_auto_and_keep_a_picked_mode() {
+        assert_eq!(new_chat_mode(&json!({})), "auto");
+        assert_eq!(new_chat_mode(&json!({"mode":"bogus"})), "auto");
+        assert_eq!(new_chat_mode(&json!({"mode":"full-access"})), "full-access");
+        assert_eq!(new_chat_mode(&json!({"mode":"supervised"})), "supervised");
     }
 }

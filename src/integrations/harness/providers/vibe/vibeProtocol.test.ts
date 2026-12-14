@@ -147,6 +147,33 @@ describe("vibe protocol", () => {
     expect(vibeDecisionOption("deny", OPTIONS)).toBe("reject_once");
   });
 
+  it("reads opaque option ids by kind and can allow for good", () => {
+    const ids = ["o1", "o2", "o3"];
+    const kinds = { o1: "allow_once", o2: "allow_always", o3: "reject_once" };
+    expect(vibeDecisionOption("allow", ids, kinds)).toBe("o1");
+    expect(vibeDecisionOption("allow", ids, kinds, true)).toBe("o2");
+    expect(vibeDecisionOption("deny", ids, kinds)).toBe("o3");
+  });
+
+  it("auto lets reads and edits through and still asks for commands", () => {
+    const base = { runtimeMode: "auto" as const, planning: false, optionIds: OPTIONS };
+    expect(vibeAutomaticOption({ ...base, kind: "read" })).toEqual({ optionId: "allow_once" });
+    expect(vibeAutomaticOption({ ...base, kind: "edit" })).toEqual({ optionId: "allow_once" });
+    expect(vibeAutomaticOption({ ...base, kind: "execute" })).toBeNull();
+  });
+
+  it("does not take a search for a mail word as a send", () => {
+    expect(
+      vibeAutomaticOption({
+        runtimeMode: "full-access",
+        planning: false,
+        kind: "execute",
+        command: "rg smtplib src",
+        optionIds: OPTIONS,
+      }),
+    ).toEqual({ optionId: "allow_once" });
+  });
+
   it("surfaces only real sign-in failures from stderr", () => {
     expect(
       vibeStderrAuthError("WARNING:urllib3.connectionpool:Retrying after connection broken"),

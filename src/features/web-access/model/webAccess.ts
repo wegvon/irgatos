@@ -749,7 +749,29 @@ function imageSources(block: Block): ImageSource[] {
   ];
 }
 
-export function webBlock(block: Block, cwd: string): WebBlock {
+/**
+ * The wire block with the vault cards in full: what an HTTP or program
+ * approval does, and a value an agent asked the user to type in.
+ */
+export type WebSecretBlock = WebBlock & {
+  secretApproval?: NonNullable<WebBlock["secretApproval"]> & {
+    method?: string;
+    kind?: string;
+    interpreter?: boolean;
+  };
+  secretRequest?: {
+    requestId: string;
+    name: string;
+    label: string;
+    description: string;
+    hosts: string[];
+    purpose?: string;
+    once: boolean;
+    state: "pending" | "saved" | "declined";
+  };
+};
+
+export function webBlock(block: Block, cwd: string): WebSecretBlock {
   const detail = block.tool ? toolDetail(block) : undefined;
   const output = block.tool ? toolOutput(block) : undefined;
   const images = imageSources(block);
@@ -790,8 +812,25 @@ export function webBlock(block: Block, cwd: string): WebBlock {
             label: block.secretApproval.label,
             target: block.secretApproval.target,
             action: block.secretApproval.action,
+            ...(block.secretApproval.method ? { method: block.secretApproval.method } : {}),
+            ...(block.secretApproval.kind ? { kind: block.secretApproval.kind } : {}),
             ...(block.secretApproval.program ? { program: block.secretApproval.program } : {}),
+            ...(block.secretApproval.interpreter ? { interpreter: true } : {}),
             state: block.secretApproval.state,
+          },
+        }
+      : {}),
+    ...(block.secretRequest
+      ? {
+          secretRequest: {
+            requestId: block.secretRequest.requestId,
+            name: block.secretRequest.name,
+            label: block.secretRequest.label,
+            description: block.secretRequest.description,
+            hosts: block.secretRequest.hosts,
+            ...(block.secretRequest.purpose ? { purpose: block.secretRequest.purpose } : {}),
+            once: block.secretRequest.once,
+            state: block.secretRequest.state,
           },
         }
       : {}),
@@ -1321,7 +1360,9 @@ export async function handleWebAccess(
         throw new Error("This approval was already answered.");
       // "Always" lists a program for the value; a shell runs any script, so never.
       if (answer === "always" && (!approval.program || approval.interpreter))
-        throw new Error("Always only answers a card giving a value to a program that is not a shell.");
+        throw new Error(
+          "Always only answers a card giving a value to a program that is not a shell (use once, chat or deny).",
+        );
       await deps.answerSecretApproval(blockId, approval, answer);
       return { answered: answer };
     }

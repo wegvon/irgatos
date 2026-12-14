@@ -51,5 +51,12 @@ it("offers to trust a habit, or one task run, only on their relayed approvals", 
     "Allow this run",
     "Deny",
   ]);
+  // A request from a harness that can switch live can give the chat full access;
+  // anywhere else the button would change nothing, so it is not offered.
+  expect(render(ask({ approval: { requestId: 9, allowAllChat: true } })).labels).toEqual([
+    "Allow",
+    "Allow all in this chat",
+    "Deny",
+  ]);
   expect(render(ask()).labels).toEqual(["Allow", "Deny"]);
 });

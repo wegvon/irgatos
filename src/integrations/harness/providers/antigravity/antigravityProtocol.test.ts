@@ -6,7 +6,7 @@ import * as antigravity from "./antigravityProtocol";
 const providers = [
   { id: "antigravity", protocol: antigravity, mode: antigravity.antigravityModeId,
     blocks: antigravity.antigravityPromptBlocks,
-    modes: ["default", "auto_edit", "default", "default"], plan: "default" },
+    modes: ["default", "auto_edit", "auto_edit", "default"], plan: "default" },
 ] as const;
 
 describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, modes, plan }) => {
@@ -158,5 +158,21 @@ describe("antigravity permission fallbacks", () => {
     expect(antigravity.autoPermissionOption("auto", "search", ids, kinds)).toBe("y");
     expect(antigravity.autoPermissionOption("auto", "execute", ids, kinds)).toBeNull();
     expect(antigravity.autoPermissionOption("supervised", "read", ids, kinds)).toBeNull();
+  });
+
+  it("auto edits as freely as auto-accept-edits", () => {
+    const ids = ["y", "n"];
+    const kinds = { y: "allow_once", n: "reject_once" };
+    for (const mode of ["auto", "auto-accept-edits"] as const)
+      for (const kind of ["read", "search", "edit", "delete", "move"])
+        expect(antigravity.autoPermissionOption(mode, kind, ids, kinds), `${mode} ${kind}`).toBe("y");
+    expect(antigravity.autoAllows("full-access", "execute", true)).toBe(false);
+  });
+
+  it("picks the always option when the user allows for good", () => {
+    const ids = ["once", "always", "no"];
+    const kinds = { once: "allow_once", always: "allow_always", no: "reject_once" };
+    expect(antigravity.permissionOptionId("allow", ids, kinds)).toBe("once");
+    expect(antigravity.permissionOptionId("allow", ids, kinds, true)).toBe("always");
   });
 });

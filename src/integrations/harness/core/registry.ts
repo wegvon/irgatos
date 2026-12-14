@@ -1,6 +1,7 @@
 import type {
   Block,
   HarnessId,
+  RuntimeMode,
   TaskListMeta,
   TurnIntent,
 } from "../../../features/sessions/model/session";
@@ -77,11 +78,18 @@ export type HarnessAdapter = {
   cancelTurn(sessionId: string): Promise<void>;
   /** Leave a running turn in a state the provider can resume, before a quit kills it. */
   settleBeforeQuit?(sessionId: string): Promise<void>;
+  /** `always`: the user allowed this kind of request for the rest of the chat. */
   respondApproval(
     sessionId: string,
     requestId: number,
     decision: ApprovalDecision,
+    always?: boolean,
   ): void;
+  /**
+   * Apply a new access mode to the running session now, not on the next
+   * turn. Full access also settles what is already waiting and may run.
+   */
+  setRuntimeMode?(sessionId: string, mode: RuntimeMode): void;
   respondQuestion?(
     sessionId: string,
     requestId: number,
@@ -301,6 +309,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     try {
       await adapter.sendTurn({
         ...input,
+        onEvent: markAllowAll(adapter, input.onEvent),
         onAccepted: () => {
           input.onEvent({ type: "turn.ready" });
           input.onAccepted?.();
@@ -313,6 +322,23 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
       scheduleIdlePark(input.harness, input.sessionId);
     }
   });
+}
+
+/**
+ * Approvals from a harness that can change mode live may offer "Allow all in
+ * this chat". Only turns run here pass this way; the local engine's do not.
+ */
+function markAllowAll(
+  adapter: HarnessAdapter,
+  onEvent: (event: HarnessEvent) => void,
+): (event: HarnessEvent) => void {
+  if (!adapter.setRuntimeMode) return onEvent;
+  return (event) =>
+    onEvent(
+      event.type === "approval.requested"
+        ? { ...event, allowAllChat: true }
+        : event,
+    );
 }
 
 /** Take over a turn a previous app left running (see `attachTurn`). */
@@ -334,7 +360,10 @@ export function attachHarnessTurn(
       });
     activeTurnSessions.add(input.sessionId);
     try {
-      await adapter.attachTurn(input);
+      await adapter.attachTurn({
+        ...input,
+        onEvent: markAllowAll(adapter, input.onEvent),
+      });
     } finally {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)
@@ -461,8 +490,17 @@ export function respondHarnessApproval(
   sessionId: string,
   requestId: number,
   decision: ApprovalDecision,
+  always?: boolean,
 ): void {
-  getHarness(harness)?.respondApproval(sessionId, requestId, decision);
+  getHarness(harness)?.respondApproval(sessionId, requestId, decision, always);
+}
+
+export function setHarnessRuntimeMode(
+  harness: HarnessId,
+  sessionId: string,
+  mode: RuntimeMode,
+): void {
+  getHarness(harness)?.setRuntimeMode?.(sessionId, mode);
 }
 
 export function respondHarnessQuestion(

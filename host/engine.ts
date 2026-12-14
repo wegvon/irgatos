@@ -679,10 +679,22 @@ export class HostEngine {
         const provider = this.provider(value.session.harness);
         const sessionId = value.session.id;
         if (command.type === "configure") {
-          if (value.status === "running")
-            throw new Error(
-              "Wait for the current turn before changing settings",
-            );
+          // A running turn takes a new access mode live, if its provider can;
+          // model and effort still wait for the turn to end.
+          // Key order differs between the Rust snapshot and the stored session.
+          const settings = (value: Record<string, string> = {}) =>
+            JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+          const modeOnly =
+            command.model === value.session.model &&
+            settings(command.modelSettings) === settings(value.session.modelSettings);
+          if (value.status === "running") {
+            if (!modeOnly || !provider.setRuntimeMode)
+              throw new Error(
+                "Wait for the current turn before changing settings",
+              );
+            const setMode = provider.setRuntimeMode;
+            effect = () => setMode(sessionId, command.runtimeMode);
+          }
           value = {
             ...value,
             session: {

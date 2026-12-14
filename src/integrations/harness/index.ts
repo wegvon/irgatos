@@ -189,6 +189,7 @@ export {
   forkHarnessSession,
   cancelHarnessTurn,
   respondHarnessApproval,
+  setHarnessRuntimeMode,
   respondHarnessQuestion,
   keepHarnessQuestionOpen,
   stopHarnessSession,

@@ -1,5 +1,41 @@
 use super::*;
 
+/// "Allow all in this chat" from the phone or the web: allow this request and
+/// give the chat full access. Only the answered request is allowed here; when
+/// the mode switches live, the provider settles its other waiting requests
+/// itself, except messages to other people.
+fn allow_all(
+    engine: &mut dyn EngineRpc,
+    mut snapshot: Value,
+    run_id: Value,
+    request_id: u64,
+) -> Result<Value, String> {
+    let session_id = snapshot
+        .pointer("/session/id")
+        .cloned()
+        .ok_or("Invalid session")?;
+    command(
+        engine,
+        json!({"type":"approve","commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,"runId":run_id,"requestId":request_id,"decision":"allow"}),
+    )?;
+    let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
+    if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
+        session.insert("runtimeMode".into(), json!("full-access"));
+    }
+    // The host switches a running Claude, Antigravity or Mistral Vibe live;
+    // other providers refuse mid-turn. The allow above still stands, and the
+    // reply says the chat kept its mode so the client can tell the user.
+    match configure_session(engine, &snapshot) {
+        Ok(_) => Ok(json!({"decided":"allow","mode":"full-access"})),
+        // An error, so every client's existing error toast shows it rather
+        // than a "won't ask again" confirmation that would not be true.
+        Err(_) if running => {
+            Err("This request is allowed, but this agent cannot switch to full access mid-turn. It may ask again; switch the chat to full access when the turn ends.".into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn engine_action(
     engine: &mut dyn EngineRpc,
     action: &str,
@@ -272,9 +308,7 @@ pub(crate) fn engine_action(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if decision == "allowAll" {
-                    return Err(
-                        "Allow this request, then change its access when the turn ends.".into(),
-                    );
+                    return allow_all(engine, snapshot, run_id, request_id);
                 }
                 if !matches!(decision, "allow" | "deny") {
                     return Err("Decision must be allow or deny".into());
@@ -771,4 +805,72 @@ pub(super) fn hybrid_upload(app: &AppHandle, inner: &Arc<Mutex<Inner>>, input: V
         state.native_attachments.insert(id, attachment);
     }
     reply
+}
+
+#[cfg(test)]
+mod allow_all_tests {
+    use super::*;
+
+    struct Engine {
+        running: bool,
+        calls: Vec<Value>,
+    }
+
+    impl EngineRpc for Engine {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "sessions.sync" => Ok(json!({"kind":"snapshot","value":{
+                    "projectId":"p1","revision":1,"runId":"run-1",
+                    "status":if self.running { "running" } else { "idle" },
+                    "session":{"id":"s1","cwd":"/repo","harness":"claude","model":"m","runtimeMode":"auto",
+                        "blocks":[{"id":"a1","role":"tool","approval":{"requestId":7}}]},
+                }})),
+                "commands.dispatch" => {
+                    if self.running && params["type"] == "configure" {
+                        return Err("Wait for the current turn before changing settings".into());
+                    }
+                    self.calls.push(params.clone());
+                    Ok(json!({"commandId":params["commandId"],"revision":2}))
+                }
+                _ => Err(format!("unexpected {method}")),
+            }
+        }
+        fn free_chat_dir(&mut self) -> Result<String, String> {
+            Ok("/repo".into())
+        }
+        fn attachments(&mut self, _: &Value) -> Result<Vec<Value>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn allow_all_allows_the_request_and_switches_to_full_access() {
+        for running in [false, true] {
+            let mut engine = Engine {
+                running,
+                calls: Vec::new(),
+            };
+            let reply = engine_action(
+                &mut engine,
+                "approval",
+                json!({"sessionId":"s1","requestId":7,"decision":"allowAll"}),
+            );
+            // The request is allowed either way.
+            assert_eq!(engine.calls[0]["type"], "approve");
+            assert_eq!(engine.calls[0]["decision"], "allow");
+            assert_eq!(engine.calls[0]["requestId"], 7);
+            if running {
+                // Mode refused mid-turn: the client is told, not shown "done".
+                let note = reply.unwrap_err();
+                assert!(note.contains("cannot switch to full access mid-turn"));
+                assert_eq!(engine.calls.len(), 1);
+            } else {
+                let reply = reply.unwrap();
+                assert_eq!(reply["decided"], "allow");
+                assert_eq!(reply["mode"], "full-access");
+                assert_eq!(engine.calls[1]["type"], "configure");
+                assert_eq!(engine.calls[1]["runtimeMode"], "full-access");
+            }
+        }
+    }
 }

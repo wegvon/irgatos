@@ -12,6 +12,7 @@ import {
   watchChild,
 } from "../../core/child";
 import {
+  autoAllows,
   autoPermissionOption,
   asRecord,
   eventsFromAcpUpdate,
@@ -32,7 +33,7 @@ import type {
   UserQuestion,
   UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
-import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
+import { autoApproveSends } from "../../core/autoApproveSend";
 import type {
   ApprovalDecision,
   HarnessEvent,
@@ -75,7 +76,7 @@ type Live = {
   runtimeMode: RuntimeMode;
   planning: boolean;
   onEvent: (event: HarnessEvent) => void;
-  approvals: Map<number, (decision: ApprovalDecision) => void>;
+  approvals: Map<number, PendingApproval>;
   questions: Map<number, (reply: UserQuestionReply) => void>;
   promptInFlight: boolean;
   /** True while the owning turn may have state-changing requests in flight —
@@ -83,6 +84,12 @@ type Live = {
   turnActive: boolean;
   stallNotified: boolean;
   watchdog?: ReturnType<typeof setTimeout>;
+};
+
+type PendingApproval = {
+  answer: (decision: ApprovalDecision, always?: boolean) => void;
+  kind?: string;
+  sends: boolean;
 };
 
 type Resume = {
@@ -243,8 +250,25 @@ export function respondAntigravityApproval(
   sessionId: string,
   requestId: number,
   decision: ApprovalDecision,
+  always?: boolean,
 ) {
-  liveByThread.get(sessionId)?.approvals.get(requestId)?.(decision);
+  liveByThread.get(sessionId)?.approvals.get(requestId)?.answer(decision, always);
+}
+
+/** A new access mode for the running session, applied now. */
+export function setAntigravityRuntimeMode(
+  sessionId: string,
+  mode: RuntimeMode,
+): void {
+  const live = liveByThread.get(sessionId);
+  if (!live || live.runtimeMode === mode) return;
+  live.runtimeMode = mode;
+  live.onEvent({ type: "session.configChanged", runtimeMode: mode });
+  // A plan turn keeps its own rules; the new mode applies when it ends.
+  if (live.planning) return;
+  void applyRuntimeMode(live, mode).catch(() => undefined);
+  for (const pending of live.approvals.values())
+    if (autoAllows(mode, pending.kind, pending.sends)) pending.answer("allow");
 }
 
 export function respondAntigravityQuestion(
@@ -257,7 +281,7 @@ export function respondAntigravityQuestion(
 
 /** A retired or cancelled turn answers nothing: release every open card. */
 function releaseWaits(live: Live): void {
-  for (const resolve of live.approvals.values()) resolve("deny");
+  for (const pending of live.approvals.values()) pending.answer("deny");
   live.approvals.clear();
   for (const resolve of live.questions.values()) resolve({ kind: "skipped" });
   live.questions.clear();
@@ -1036,7 +1060,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       request.optionKinds,
     );
   } else {
-    const sends = sendsMessage(request.command ?? request.title);
+    const sends = autoApproveSends(request.command ?? request.title);
     optionId = autoPermissionOption(
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds, sends,
     );
@@ -1054,8 +1078,16 @@ async function handlePermission(live: Live, id: number, params: unknown) {
           ),
         });
       }
+      let always = false;
       const pending = new Promise<ApprovalDecision>((resolve) => {
-        live.approvals.set(id, resolve);
+        live.approvals.set(id, {
+          answer: (decision, allowAlways) => {
+            always = allowAlways === true && decision === "allow";
+            resolve(decision);
+          },
+          kind: request.kind,
+          sends,
+        });
       });
       live.onEvent({
         type: "approval.requested",
@@ -1073,7 +1105,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       // pending approval rendered as actionable.
       live.onEvent({ type: "approval.resolved", requestId: id, decision });
       optionId = live.cancelled ? null : permissionOptionId(
-        decision, request.optionIds, request.optionKinds,
+        decision, request.optionIds, request.optionKinds, always,
       );
     }
   }

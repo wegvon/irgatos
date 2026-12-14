@@ -99,11 +99,26 @@ export function applyHarnessEvent(
     case "approval.requested":
       return attachApproval(session, event);
     case "approval.resolved": {
-      const blocks = session.blocks.map((block) =>
-        block.approval?.requestId === event.requestId
+      // Only the request still waiting: an earlier process may have used the
+      // same id for a request that is long settled.
+      let index = session.blocks.length - 1;
+      for (; index >= 0; index--) {
+        const approval = session.blocks[index].approval;
+        if (approval?.requestId === event.requestId && !approval.decided)
+          break;
+      }
+      if (index < 0) return session;
+      // An older card still open under this id can never be answered now.
+      const blocks = session.blocks.map((block, at) =>
+        at <= index &&
+        block.approval?.requestId === event.requestId &&
+        !block.approval.decided
           ? {
               ...block,
-              approval: { ...block.approval, decided: event.decision },
+              approval: {
+                ...block.approval,
+                decided: at === index ? event.decision : ("cancelled" as const),
+              },
             }
           : block,
       );
@@ -202,6 +217,7 @@ export function applyHarnessEvent(
       return {
         ...session,
         ...(event.model ? { model: event.model } : {}),
+        ...(event.runtimeMode ? { runtimeMode: event.runtimeMode } : {}),
         ...(event.modelSettings
           ? {
               modelSettings: {
@@ -902,10 +918,7 @@ function attachApproval(
               ...(preview ? { preview } : {}),
             }
           : prev.tool,
-      approval: {
-        requestId: event.requestId,
-        ...(event.askedAt ? { askedAt: event.askedAt } : {}),
-      },
+      approval: approvalFrom(event),
     };
     return { ...session, blocks };
   }
@@ -923,11 +936,18 @@ function attachApproval(
       kind: event.kind,
       ...(preview ? { preview } : {}),
     },
-    approval: {
-      requestId: event.requestId,
-      ...(event.askedAt ? { askedAt: event.askedAt } : {}),
-    },
+    approval: approvalFrom(event),
   });
+}
+
+function approvalFrom(
+  event: Extract<HarnessEvent, { type: "approval.requested" }>,
+): NonNullable<Block["approval"]> {
+  return {
+    requestId: event.requestId,
+    ...(event.askedAt ? { askedAt: event.askedAt } : {}),
+    ...(event.allowAllChat ? { allowAllChat: true } : {}),
+  };
 }
 
 function findToolForApproval(

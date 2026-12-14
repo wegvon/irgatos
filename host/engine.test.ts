@@ -614,6 +614,47 @@ describe("headless session ownership", () => {
     );
     turns[0].finish();
   });
+  it("switches a running turn's access mode live when the provider can", async () => {
+    const { engine, store, turns, provider, id } = setup("claude");
+    provider.setRuntimeMode = vi.fn();
+    const model = store.session(id).session.model;
+    engine.command({
+      type: "configure",
+      commandId: "settings",
+      sessionId: id,
+      model,
+      modelSettings: { thinking: "true", effort: "high" },
+      runtimeMode: "supervised",
+    });
+    engine.command({ type: "send", commandId: "turn", sessionId: id, text: "Go" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    // The same settings in another key order (as a Rust snapshot sends them).
+    engine.command({
+      type: "configure",
+      commandId: "mode",
+      sessionId: id,
+      model,
+      modelSettings: { effort: "high", thinking: "true" },
+      runtimeMode: "full-access",
+    });
+    expect(store.session(id).session.runtimeMode).toBe("full-access");
+    await vi.waitFor(() =>
+      expect(provider.setRuntimeMode).toHaveBeenCalledWith(id, "full-access"),
+    );
+    // A model change still waits for the turn to end.
+    expect(() =>
+      engine.command({
+        type: "configure",
+        commandId: "model",
+        sessionId: id,
+        model: "claude:other",
+        modelSettings: {},
+        runtimeMode: "full-access",
+      }),
+    ).toThrow("current turn");
+    turns[0].finish();
+  });
+
   it("keeps working with no client, persists output, and deduplicates a lost acknowledgement", async () => {
     const { engine, store, turns, provider, id } = setup();
     const command = {

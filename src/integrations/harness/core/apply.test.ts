@@ -1640,3 +1640,45 @@ describe("subagent steps", () => {
     expect(session.blocks[0].agentRun?.steps).toHaveLength(1);
   });
 });
+
+describe("approval.resolved", () => {
+  it("settles only the request still waiting, not an older one with the same id", () => {
+    let session = newSession("claude", "/repo");
+    session = applyHarnessEvent(session, {
+      type: "approval.requested",
+      requestId: 1,
+      title: "old",
+      kind: "execute",
+    });
+    session = applyHarnessEvent(session, { type: "approval.resolved", requestId: 1, decision: "deny" });
+    session = applyHarnessEvent(session, {
+      type: "approval.requested",
+      requestId: 1,
+      title: "new",
+      kind: "execute",
+    });
+    session = applyHarnessEvent(session, { type: "approval.resolved", requestId: 1, decision: "allow" });
+    expect(session.blocks.map((block) => block.approval?.decided)).toEqual(["deny", "allow"]);
+  });
+
+  it("closes an older card still open under the same id", () => {
+    let session = newSession("claude", "/repo");
+    for (const title of ["old", "new"])
+      session = applyHarnessEvent(session, {
+        type: "approval.requested",
+        requestId: 1,
+        title,
+        kind: "execute",
+      });
+    session = applyHarnessEvent(session, { type: "approval.resolved", requestId: 1, decision: "allow" });
+    expect(session.blocks.map((block) => block.approval?.decided)).toEqual(["cancelled", "allow"]);
+  });
+
+  it("takes a live access change", () => {
+    const session = applyHarnessEvent(newSession("claude", "/repo"), {
+      type: "session.configChanged",
+      runtimeMode: "full-access",
+    });
+    expect(session.runtimeMode).toBe("full-access");
+  });
+});

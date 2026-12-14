@@ -25,7 +25,7 @@ import {
 } from "../../notifications/model/decisionDeferrals";
 import { retireDecisionNotification } from "../../notifications/model/notifications";
 import { LAYER } from "../../../shared/lib/layers";
-import { HARNESS_TITLE, type Session } from "../model/session";
+import { chatAllowAllChoice, HARNESS_TITLE, type Session } from "../model/session";
 import { sessionApprovalBrief } from "../model/approvalBrief";
 import { ApprovalExplainer } from "./ApprovalExplainer";
 import { HarnessIcon } from "./HarnessIcon";
@@ -205,7 +205,11 @@ function ApprovalToastCard({
       ? sessionApprovalBrief(session, notice.block)
       : undefined;
   const habit = notice.kind === "approval" ? notice.block?.irgatHabit : undefined;
-  const allowAll = habit ? allowAllChoice(habit.id) : undefined;
+  const allowAll = habit
+    ? allowAllChoice(habit.id)
+    : notice.kind === "approval" && notice.block
+      ? chatAllowAllChoice(notice.block)
+      : undefined;
   const [deferOpen, setDeferOpen] = useState(false);
 
   const openSession = () => onFocusSession(session.id);

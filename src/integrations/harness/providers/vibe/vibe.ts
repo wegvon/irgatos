@@ -4,6 +4,7 @@ import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
 import { AcpSubagents } from "../../core/acpSubagents";
+import { readPermissionOptions } from "../../core/acpPermissionOptions";
 import {
   killChild,
   resolveVibeBinary,
@@ -23,6 +24,7 @@ import {
   vibeStartupError,
   vibeStderrAuthError,
   vibeTurnError,
+  asRecord,
 } from "./vibeProtocol";
 import {
   eventsFromAcpUpdate,
@@ -39,6 +41,12 @@ import type { ToolPreview } from "../../../../features/sessions/model/session";
 
 type ToolInfo = { title?: string; kind?: string; preview?: ToolPreview };
 
+type PendingApproval = {
+  /** What vibeAutomaticOption needs to settle it under a new mode. */
+  ask: Omit<Parameters<typeof vibeAutomaticOption>[0], "runtimeMode">;
+  answer: (decision: ApprovalDecision, always?: boolean) => void;
+};
+
 type Live = {
   subagents: AcpSubagents;
   acp: AcpClient;
@@ -52,7 +60,7 @@ type Live = {
   runtimeMode: RuntimeMode;
   planning: boolean;
   onEvent: (event: HarnessEvent) => void;
-  approvals: Map<number, (decision: ApprovalDecision) => void>;
+  approvals: Map<number, PendingApproval>;
   /** Kind and title from each tool_call update, by call id. */
   tools: Map<string, ToolInfo>;
   turns: Promise<void>;
@@ -129,8 +137,23 @@ export function respondVibeApproval(
   sessionId: string,
   requestId: number,
   decision: ApprovalDecision,
+  always?: boolean,
 ): void {
-  liveByThread.get(sessionId)?.approvals.get(requestId)?.(decision);
+  liveByThread.get(sessionId)?.approvals.get(requestId)?.answer(decision, always);
+}
+
+/** A new access mode for the running session, applied now. */
+export function setVibeRuntimeMode(sessionId: string, mode: RuntimeMode): void {
+  const live = liveByThread.get(sessionId);
+  if (!live || live.runtimeMode === mode) return;
+  live.runtimeMode = mode;
+  live.onEvent({ type: "session.configChanged", runtimeMode: mode });
+  void applyRuntimeMode(live).catch(() => undefined);
+  // A plan turn keeps its own rules; the new mode applies when it ends.
+  if (live.planning) return;
+  for (const pending of live.approvals.values())
+    if (vibeAutomaticOption({ ...pending.ask, runtimeMode: mode }))
+      pending.answer("allow");
 }
 
 export async function cancelVibeTurn(sessionId: string): Promise<void> {
@@ -436,14 +459,16 @@ async function handlePermission(
       : request.title;
   const preview = request.preview ?? known?.preview;
 
-  const automatic = vibeAutomaticOption({
-    runtimeMode: live.runtimeMode,
+  const options = readPermissionOptions(asRecord(params)?.options);
+  const ask = {
     planning: live.planning,
     kind,
     // What the call would run; a send is never answered without the user.
     command: [title, preview?.title].filter(Boolean).join("\n"),
-    optionIds: request.optionIds,
-  });
+    optionIds: options.ids.length > 0 ? options.ids : request.optionIds,
+    optionKinds: options.kinds,
+  };
+  const automatic = vibeAutomaticOption({ ...ask, runtimeMode: live.runtimeMode });
   if (automatic) {
     await respondPermission(live, id, automatic.optionId);
     return;
@@ -457,15 +482,22 @@ async function handlePermission(
     callId: request.callId,
     preview,
   });
+  let always = false;
   const decision = await new Promise<ApprovalDecision>((resolve) => {
-    live.approvals.set(id, resolve);
+    live.approvals.set(id, {
+      ask,
+      answer: (answer, allowAlways) => {
+        always = allowAlways === true && answer === "allow";
+        resolve(answer);
+      },
+    });
   });
   live.approvals.delete(id);
   live.onEvent({ type: "approval.resolved", requestId: id, decision });
   await respondPermission(
     live,
     id,
-    vibeDecisionOption(decision === "allow" ? "allow" : "deny", request.optionIds),
+    vibeDecisionOption(decision, ask.optionIds, ask.optionKinds, always),
   );
 }
 
@@ -480,6 +512,6 @@ async function respondPermission(
 }
 
 function resolveApprovals(live: Live): void {
-  for (const resolve of live.approvals.values()) resolve("deny");
+  for (const pending of live.approvals.values()) pending.answer("deny");
   live.approvals.clear();
 }

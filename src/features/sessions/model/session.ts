@@ -385,6 +385,8 @@ export type Block = {
     decided?: "allow" | "deny" | "cancelled";
     /** Epoch ms the harness asked. Orders the Fleet queue by how long it waited. */
     askedAt?: number;
+    /** Asked by an in-window harness that can switch to full access live. */
+    allowAllChat?: boolean;
   };
   /** Inner activity of a delegated run. Present on Agent/Task tool blocks. */
   agentRun?: AgentRunMeta;
@@ -488,7 +490,26 @@ export const RUNTIME_MODE_HINT: Record<RuntimeMode, string> = {
 const NO_REVIEWER_AUTO_HINT: Partial<Record<HarnessId, string>> = {
   cursor:
     "Cursor has no AI reviewer: reads and edits run, commands and other actions ask.",
+  antigravity:
+    "Antigravity has no AI reviewer: reads and edits run, commands and other actions ask.",
+  vibe:
+    "Mistral Vibe has no AI reviewer: reads and edits run, commands and other actions ask.",
 };
+
+/**
+ * The approval button that gives the whole chat full access (messages to
+ * other people still ask). A habit's hidden run has its own wording.
+ */
+export function chatAllowAllChoice(block: Block): { label: string; title: string } | undefined {
+  // Only where the mode really changes: not other providers, not a turn the
+  // local engine or another Mac runs.
+  if (!block.approval?.allowAllChat) return undefined;
+  if (block.irgatProjectAccess || block.irgatProposal) return undefined;
+  return {
+    label: "Allow all in this chat",
+    title: "Switch this chat to full access and allow what is waiting; messages to other people still ask",
+  };
+}
 
 /** The access hint, worded for what this provider actually does. */
 export function runtimeModeHint(mode: RuntimeMode, harness?: HarnessId): string {

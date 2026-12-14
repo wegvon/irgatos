@@ -50,6 +50,31 @@ describe("harness registry", () => {
     vi.useRealTimers();
   });
 
+  it("offers allow-all only on approvals from a harness that can switch mode live", async () => {
+    const asked = { type: "approval.requested", requestId: 1, title: "x" } as const;
+    const seen: unknown[] = [];
+    for (const live of [true, false]) {
+      registerHarness(
+        stub("pi", {
+          async sendTurn(input) {
+            input.onEvent(asked);
+          },
+          ...(live ? { setRuntimeMode() {} } : {}),
+        }),
+      );
+      await sendHarnessTurn({
+        harness: "pi",
+        sessionId: `mark-${live}`,
+        cwd: "/tmp",
+        model: "pi:x",
+        runtimeMode: "supervised",
+        text: "hi",
+        onEvent: (event) => seen.push(event),
+      });
+    }
+    expect(seen).toEqual([{ ...asked, allowAllChat: true }, asked]);
+  });
+
   it("tracks live adapters", () => {
     registerHarness(stub("cursor"));
     registerHarness(stub("codex"));
