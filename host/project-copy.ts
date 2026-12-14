@@ -7,12 +7,11 @@ import {
   mkdtemp,
   open,
   readdir,
-  readlink,
   rm,
   stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, posix } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -121,6 +120,8 @@ export async function copyGitProject<P>(
   const branch = typeof params.branch === "string" ? params.branch : "";
   if (branch && (branch.startsWith("-") || /[\0-\x20\x7f~^:?*[\\]/.test(branch)))
     throw new Error("Invalid branch name");
+  // An empty folder is free to clone into.
+  if ((await readdir(dest).catch(() => null))?.length === 0) await rm(dest, { recursive: true });
   if (await exists(dest)) {
     const result = await updateClone(dest);
     return { ...result, project: await openProject(dest) };
@@ -151,29 +152,44 @@ type Transfer = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-/** Validates every member path, then extracts into a scratch folder to catch
- * symlinks that leave the project before anything reaches the destination. */
-async function checkArchive(file: string, scratch: string): Promise<string[]> {
-  const { stdout } = await exec("tar", ["-tzf", file], { maxBuffer: 64 * 1024 * 1024 });
-  const members = stdout.split("\n").filter(Boolean);
-  for (const member of members) {
-    if (isAbsolute(member) || member.includes("\0") || member.split(/[\\/]/).includes(".."))
-      throw new Error("The archive contains a path outside the project");
-  }
-  await exec("tar", ["-xzf", file, "--no-same-owner", "-C", scratch]);
-  const root = resolve(scratch);
-  const walk = async (dir: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isSymbolicLink()) {
-        const target = resolve(dirname(path), await readlink(path));
-        if (target !== root && !target.startsWith(root + sep))
-          throw new Error("The archive contains a link outside the project");
-      } else if (entry.isDirectory()) await walk(path);
+/** Inside the project: relative, no `..` segment, no NUL. */
+const inside = (path: string) =>
+  path !== "" && !isAbsolute(path) && !path.includes("\0") && !path.split(/[\\/]/).includes("..");
+
+/** Validates every member from the archive's listing before anything is
+ * extracted: paths stay inside, links point inside, and no member is written
+ * through a link. Returns the member names. */
+async function checkArchive(file: string): Promise<string[]> {
+  const big = { maxBuffer: 64 * 1024 * 1024 };
+  const names = (await exec("tar", ["-tzf", file], big)).stdout.split("\n").filter(Boolean);
+  const verbose = (await exec("tar", ["-tvzf", file], big)).stdout.split("\n").filter(Boolean);
+  if (names.length !== verbose.length) throw new Error("The archive listing could not be read");
+  const links = new Set<string>();
+  names.forEach((name, index) => {
+    if (!inside(name)) throw new Error("The archive contains a path outside the project");
+    const line = verbose[index];
+    const type = line[0];
+    if (type === "l" || type === "h") {
+      const marker = type === "l" ? ` ${name} -> ` : ` ${name} link to `;
+      const at = line.lastIndexOf(marker);
+      if (at < 0) throw new Error("The archive listing could not be read");
+      const target = line.slice(at + marker.length);
+      // Symlinks resolve from their own folder; hard links name another member.
+      const resolved = type === "l" ? posix.normalize(posix.join(posix.dirname(name), target)) : target;
+      if (isAbsolute(target) || !inside(resolved))
+        throw new Error("The archive contains a link outside the project");
+      if (type === "l") links.add(name.replace(/\/+$/, ""));
+    } else if (type !== "-" && type !== "d") {
+      throw new Error("The archive contains an unsupported file type");
     }
-  };
-  await walk(root);
-  return members;
+  });
+  for (const name of names) {
+    const parts = name.replace(/\/+$/, "").split("/");
+    for (let i = 1; i < parts.length; i++)
+      if (links.has(parts.slice(0, i).join("/")))
+        throw new Error("The archive writes through a link");
+  }
+  return names;
 }
 
 export class ProjectCopies {
@@ -272,9 +288,7 @@ export class ProjectCopies {
         (await readdir(dest).catch(() => [])).length > 0
       )
         return { outcome: "dirty", message: DIRTY_MESSAGES.notEmpty, project: await openProject(dest) };
-      const scratch = join(transfer.dir, "check");
-      await mkdir(scratch);
-      const members = await checkArchive(file, scratch);
+      const members = await checkArchive(file);
       await mkdir(dest, { recursive: true });
       await exec("tar", ["-xzf", file, "--no-same-owner", "-C", dest]);
       if (mode === "env") {

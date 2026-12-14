@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -44,6 +44,8 @@ it("clones, fast-forwards, and leaves a dirty clone alone", async () => {
   git(origin, "commit", "-q", "-m", "one");
   const parentDir = join(temp(), "nested");
   const params = { parentDir, name: "app", remoteUrl: origin, branch: "main" };
+  // An empty, pre-made folder is cloned into rather than reported.
+  mkdirSync(join(parentDir, "app"), { recursive: true });
   expect((await copyGitProject(params, open)).outcome).toBe("cloned");
   writeFileSync(join(origin, "b.txt"), "2");
   git(origin, "add", ".");
@@ -81,4 +83,21 @@ it("extracts uploads, locks .env files and refuses escaping links", async () => 
   symlinkSync("/etc/hosts", join(source, "escape"));
   execFileSync("tar", ["-czf", archive, "-C", source, "escape"]);
   await expect(upload(new ProjectCopies(), archive, temp(), "project")).rejects.toThrow("outside");
+
+  // A member written through an (inside-pointing) link is refused before extraction.
+  const first = temp();
+  const second = temp();
+  mkdirSync(join(first, "real"));
+  symlinkSync("real", join(first, "lnk"));
+  mkdirSync(join(second, "lnk"));
+  writeFileSync(join(second, "lnk", "f"), "x");
+  const plain = join(temp(), "a.tar");
+  execFileSync("tar", ["-cf", plain, "-C", first, "real", "lnk"]);
+  execFileSync("tar", ["-rf", plain, "-C", second, "lnk/f"]);
+  execFileSync("gzip", ["-f", plain]);
+  const target = temp();
+  await expect(upload(new ProjectCopies(), `${plain}.gz`, target, "project")).rejects.toThrow(
+    "through a link",
+  );
+  expect(existsSync(join(target, "app"))).toBe(false);
 });

@@ -92,20 +92,22 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Drops a password or token embedded in an HTTP(S) remote, so it is never
-/// copied onto another machine.
+/// Drops a password or token embedded in a remote URL (any scheme), and the
+/// user name of an HTTP(S) one, so neither is copied onto another machine.
+/// `ssh://git@host/…` keeps its user, which is not a secret.
 fn public_remote_url(url: &str) -> String {
-    match url::Url::parse(url) {
-        Ok(mut parsed)
-            if parsed.scheme().starts_with("http")
-                && (parsed.password().is_some() || !parsed.username().is_empty()) =>
-        {
-            let _ = parsed.set_password(None);
-            let _ = parsed.set_username("");
-            parsed.to_string()
-        }
-        _ => url.to_string(),
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    let http = parsed.scheme().starts_with("http");
+    if parsed.password().is_none() && !(http && !parsed.username().is_empty()) {
+        return url.to_string();
     }
+    let _ = parsed.set_password(None);
+    if http {
+        let _ = parsed.set_username("");
+    }
+    parsed.to_string()
 }
 
 fn path_name(path: &Path) -> String {
@@ -273,11 +275,18 @@ fn run_tar(root: &Path, args: impl FnOnce(&mut Command)) -> Result<(), String> {
 /// tokens, and `extraHeader` lines (often `Authorization: …`) are dropped.
 fn sanitized_git_config(text: &str) -> String {
     let mut out = String::new();
+    // Git continues a value onto the next line after a trailing backslash.
+    let mut dropping = false;
     for line in text.lines() {
+        if dropping {
+            dropping = line.trim_end().ends_with('\\');
+            continue;
+        }
         let trimmed = line.trim_start();
         let (key, value) = trimmed.split_once('=').unwrap_or((trimmed, ""));
         let key = key.trim().to_ascii_lowercase();
         if key == "extraheader" {
+            dropping = line.trim_end().ends_with('\\');
             continue;
         }
         if key == "url" || key == "pushurl" {
@@ -407,6 +416,8 @@ const GIT_SCRIPT: &str = r#"set -u
 parent=$1; name=$2; url=$3; branch=$4; dest="$parent/$name"
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}"
+# An empty folder is free to clone into.
+[ -d "$dest" ] && [ -z "$(ls -A "$dest" 2>/dev/null)" ] && rmdir "$dest" 2>/dev/null
 if [ -e "$dest" ]; then
   git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "IRGAT_OUTCOME dirty:notRepo"; exit 0; }
   [ -z "$(git -C "$dest" status --porcelain 2>/dev/null)" ] || { echo "IRGAT_OUTCOME dirty:changes"; exit 0; }
@@ -694,9 +705,19 @@ fn copy_project(
         } else {
             copy.stage("env");
             let entries: Vec<PathBuf> = env_files.iter().map(PathBuf::from).collect();
-            let archive = pack(root, &entries, None)?;
-            let env = copy.archive(&via, archive.path(), "env", env_files)?;
-            project = env.2.or(project);
+            // The project is already there: a failed .env step is reported, not fatal.
+            match pack(root, &entries, None)
+                .and_then(|archive| copy.archive(&via, archive.path(), "env", env_files))
+            {
+                Ok(env) => project = env.2.or(project),
+                Err(error) => {
+                    let note = format!("The .env files were not copied: {error}");
+                    message = Some(match message {
+                        Some(message) => format!("{message} {note}"),
+                        None => note,
+                    });
+                }
+            }
         }
     }
     copy.stage("opening");
@@ -849,6 +870,14 @@ mod tests {
             public_remote_url("git@github.com:o/r.git"),
             "git@github.com:o/r.git"
         );
+        assert_eq!(
+            public_remote_url("ssh://git:tok@host/o/r.git"),
+            "ssh://git@host/o/r.git"
+        );
+        assert_eq!(
+            public_remote_url("ssh://git@host/o/r.git"),
+            "ssh://git@host/o/r.git"
+        );
     }
 
     #[test]
@@ -966,11 +995,12 @@ mod tests {
 
     #[test]
     fn git_config_loses_tokens_before_packing() {
-        let config = "[remote \"origin\"]\n\turl = https://u:tok@github.com/o/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[http]\n\textraHeader = AUTHORIZATION: basic abc\n";
+        let config = "[remote \"origin\"]\n\turl = https://u:tok@github.com/o/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[http]\n\textraHeader = AUTHORIZATION: \\\nbasic abc\n\tsslVerify = true\n";
         let clean = sanitized_git_config(config);
         assert!(!clean.contains("tok") && !clean.contains("AUTHORIZATION"));
         assert!(clean.contains("\turl = https://github.com/o/r.git"));
         assert!(clean.contains("fetch = +refs/heads/*"));
+        assert!(!clean.contains("basic abc") && clean.contains("sslVerify = true"));
 
         let dir = project();
         let root = dir.path();
@@ -1026,6 +1056,8 @@ mod tests {
         let parent_path = parent.path().join("nested");
         let parent_path = parent_path.to_str().unwrap();
         let run = || local_script(GIT_SCRIPT, &[parent_path, "repo", url, "main"], None);
+        // An empty, pre-made folder is cloned into rather than reported.
+        fs::create_dir_all(Path::new(parent_path).join("repo")).unwrap();
         assert_eq!(run().0, "cloned");
         fs::write(origin.path().join("b.txt"), "2").unwrap();
         git(origin.path(), &["add", "."]);
