@@ -64,13 +64,81 @@ export function chainsCommands(command: string): boolean {
 export const SAFE_PIPE_FILTER =
   /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
 
+const READ_ONLY_PIPE_NAME = /^(?:head|tail|grep|egrep|fgrep|wc|cut|tr|jq)\b|^rg\b(?!.*--pre\b)/i;
+
+/**
+ * Per filter: how many words it takes that are not files, its flags that
+ * take a value, and its flags that read files or the disk.
+ */
+type PipeOperands = { words: number; valued: RegExp; reads?: RegExp };
+const GREP: PipeOperands = {
+  words: 1,
+  valued: /^-[eABCmd]$|^--(?:regexp|max-count|context|after-context|before-context|label|color|colour)$/,
+  reads: /^-[A-Za-z]*[frR]|^--(?:file|recursive|dereference-recursive|directories)\b/,
+};
+const PIPE_OPERANDS: Record<string, PipeOperands> = {
+  head: { words: 0, valued: /^-[nc]$|^--(?:lines|bytes)$/ },
+  tail: { words: 0, valued: /^-[nc]$|^--(?:lines|bytes)$/, reads: /^-[A-Za-z]*[fF]|^--follow\b/ },
+  wc: { words: 0, valued: /^$/, reads: /^--files0-from\b/ },
+  cut: { words: 0, valued: /^-[bcdf]$|^--(?:bytes|characters|delimiter|fields|output-delimiter)$/ },
+  // Two character sets, never files.
+  tr: { words: 2, valued: /^$/ },
+  grep: GREP,
+  egrep: GREP,
+  fgrep: GREP,
+  rg: {
+    words: 1,
+    valued: /^-[eABCmMgtTrj]$|^--(?:regexp|max-count|context|after-context|before-context|glob|iglob|type|type-not|replace|max-columns|color|colors|threads)$/,
+    reads: /^-[A-Za-z]*f|^--(?:file|files|ignore-file|pre|follow)\b/,
+  },
+  jq: {
+    words: 1,
+    valued: /^--(?:arg|argjson|indent)$/,
+    reads: /^-[A-Za-z]*[fL]|^--(?:from-file|slurpfile|rawfile|args|jsonargs)\b/,
+  },
+};
+
+/**
+ * Whether a filter reads only what is piped in: no file operands
+ * (`head ~/.ssh/id_rsa`, `grep x /etc/passwd`) and no flag that reads one.
+ */
+function readsOnlyStdin(segment: string): boolean {
+  const words = segment.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+  const spec = PIPE_OPERANDS[(words[0] ?? "").toLowerCase()];
+  if (!spec) return false;
+  let operands = 0;
+  let patternGiven = false;
+  let options = true;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i];
+    if (options && word === "--") {
+      options = false;
+      continue;
+    }
+    if (options && /^-./.test(word)) {
+      if (spec.reads?.test(word)) return false;
+      if (/^-e$|^--regexp$/.test(word.split("=")[0])) patternGiven = true;
+      // `-n 5` takes the next word; `-n5` and `--lines=5` carry their own.
+      if (spec.valued.test(word)) i++;
+      // jq's `--arg name value` takes two.
+      if (/^--arg(?:json)?$/.test(word)) i++;
+      continue;
+    }
+    operands++;
+  }
+  return operands <= spec.words - (patternGiven ? 1 : 0);
+}
+
 /**
  * Filters that can only read what is piped in: no awk or sed (`system()`,
  * `w file`), no sort or uniq (`-o file`, an output file), no rg `--pre`
- * (runs a program). Look-only runs and an SSH check's local side use these.
+ * (runs a program), and no file to read (`| head ~/.ssh/id_rsa`). Look-only
+ * runs and an SSH check's local side use these.
  */
-export const READ_ONLY_PIPE_FILTER =
-  /^(?:head|tail|grep|egrep|fgrep|wc|cut|tr|jq)\b|^rg\b(?!.*--pre\b)/i;
+export const READ_ONLY_PIPE_FILTER = {
+  test: (segment: string) =>
+    READ_ONLY_PIPE_NAME.test(segment.trim()) && readsOnlyStdin(segment.trim()),
+};
 
 /**
  * The command with its quoted text blanked out. Quoted arguments are data —
@@ -301,7 +369,7 @@ function isAppCliProgram(word: string): boolean {
 export function appCliChain(
   command: string,
   /** What its output may be piped into; look-only runs pass READ_ONLY_PIPE_FILTER. */
-  pipeFilter: RegExp = SAFE_PIPE_FILTER,
+  pipeFilter: { test(segment: string): boolean } = SAFE_PIPE_FILTER,
 ): string[] | undefined {
   const bare = shellStepText(command);
   const heredoc = heredocAppCall(bare);

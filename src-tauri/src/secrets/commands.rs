@@ -419,6 +419,23 @@ pub fn secrets_approve(app: AppHandle, input: ApprovalInput) -> Result<(), Strin
     Ok(())
 }
 
+/// A hidden habit or task run ends: what the user saved on its cards in
+/// the Irgat's chat stays with that chat instead of ending with the run.
+#[tauri::command(async)]
+pub fn secrets_keep_for_chat(
+    app: AppHandle,
+    run_id: String,
+    chat_id: String,
+) -> Result<(), String> {
+    if with_existing(&app, 0, |loaded| {
+        keep_core(loaded, &run_id, &chat_id, now())
+    })? > 0
+    {
+        changed(&app);
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn secrets_list(app: AppHandle) -> Result<Vec<SecretMeta>, String> {
     retry_keychain();

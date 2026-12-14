@@ -1777,8 +1777,10 @@ pub(super) fn apply_grok_env(cmd: &mut Command) {
 pub(super) static LOGIN_SHELL_ENV: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 /// Keys worth keeping out of `printenv`. PATH is the important one: a
-/// Finder-launched app inherits only launchd's bare PATH.
-pub(super) const LOGIN_SHELL_KEYS: [&str; 12] = [
+/// Finder-launched app inherits only launchd's bare PATH. Every key a tool's
+/// terminal sign-in forwards (`mac_tools::process::terminal_sign_in`) must
+/// be here, or it is never read.
+pub(crate) const LOGIN_SHELL_KEYS: [&str; 18] = [
     "PATH",
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
@@ -1791,6 +1793,13 @@ pub(super) const LOGIN_SHELL_KEYS: [&str; 12] = [
     "GROK_CODE_XAI_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    // 1Password CLI (`op`) sign-in, set in ~/.zshrc.
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_ACCOUNT",
+    "OP_VAULT",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+    "OP_CONFIG_DIR",
 ];
 
 pub(super) fn login_shell_path() -> Option<String> {

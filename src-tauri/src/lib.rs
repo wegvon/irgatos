@@ -636,6 +636,7 @@ pub fn run() {
             secrets::browser_fill_one_password,
             secrets::secrets_save,
             secrets::secrets_list,
+            secrets::secrets_keep_for_chat,
             secrets::secrets_revoke,
             secrets::secrets_update,
             secrets::secrets_approve,

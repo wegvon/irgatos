@@ -24,6 +24,7 @@ pub(super) fn terminal_sign_in(program: &str) -> &'static [&'static str] {
         "op" => &[
             "OP_SERVICE_ACCOUNT_TOKEN",
             "OP_ACCOUNT",
+            "OP_VAULT",
             "OP_CONNECT_HOST",
             "OP_CONNECT_TOKEN",
             "OP_CONFIG_DIR",
@@ -172,11 +173,24 @@ mod tests {
         for key in [
             "OP_SERVICE_ACCOUNT_TOKEN",
             "OP_ACCOUNT",
+            "OP_VAULT",
             "OP_CONNECT_HOST",
             "OP_CONNECT_TOKEN",
             "OP_CONFIG_DIR",
         ] {
             assert!(terminal_sign_in("op").contains(&key), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_forwarded_sign_in_is_read_from_the_login_shell() {
+        for program in ["op", "wrangler", "cloudflared", "cf"] {
+            for key in terminal_sign_in(program) {
+                assert!(
+                    crate::harness::LOGIN_SHELL_KEYS.contains(key),
+                    "{program}: {key} is never read from ~/.zshrc"
+                );
+            }
         }
     }
 }

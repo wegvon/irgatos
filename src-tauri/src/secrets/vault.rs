@@ -359,6 +359,24 @@ impl Vault {
         Ok(gone)
     }
 
+    /// Moves the values bound to chat `from` to chat `to`, replacing ones
+    /// of the same name there. Returns the values moved.
+    pub fn move_session(&self, from: &str, to: &str) -> Result<Vec<SecretMeta>, String> {
+        let moved = self.by_session(from)?;
+        for old in self.by_session(to)? {
+            if moved.iter().any(|m| m.name.eq_ignore_ascii_case(&old.name)) {
+                self.delete(&old.id)?;
+            }
+        }
+        self.conn
+            .execute(
+                "UPDATE secrets SET session_id = ?2 WHERE session_id = ?1",
+                params![from, to],
+            )
+            .map_err(sql)?;
+        Ok(moved)
+    }
+
     /// "For this chat" approvals, kept so a restart does not ask again:
     /// (kind, secret id, chat, binding digest, given at). `kind` is "ask" or
     /// "program". Ones given before `since` have lapsed and are deleted.

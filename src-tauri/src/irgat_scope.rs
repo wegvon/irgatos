@@ -62,13 +62,19 @@ pub enum SecretAccess {
     Names(Vec<String>),
 }
 
-/// An unknown value reads as unset (the old rule) rather than failing the
-/// whole sync, which would stop every Irgat turn.
+/// A value it cannot read fails closed (`"none"`) rather than failing the
+/// whole sync, which would stop every Irgat turn, or opening the Vault.
+/// Only an absent or null field keeps the old rule (`allow_tools`).
 fn lenient_secret_access<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<SecretAccess>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::from_value(value).unwrap_or(SecretAccess::Mode(SecretAccessMode::None)),
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,8 +154,6 @@ impl SessionIrgatScope {
     /// Whether it may use the Vault secret `name`. Unset keeps the old rule:
     /// the chief and Irgats with the server and account tools see the whole
     /// Vault, others only what was saved in their own chat.
-    // Enforced by `secrets/agent.rs`, which lands in its own change.
-    #[allow(dead_code)]
     pub fn allows_secret(&self, name: &str) -> bool {
         if self.is_chief {
             return true;
@@ -167,7 +171,6 @@ impl SessionIrgatScope {
 
     /// Whether it may fill the user's 1Password logins; unset follows the
     /// server and account tools switch.
-    #[allow(dead_code)]
     pub fn allows_one_password(&self) -> bool {
         self.is_chief || self.allow_one_password.unwrap_or(self.allow_tools)
     }
@@ -845,12 +848,23 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_secret_access_reads_as_unset() {
+    fn a_malformed_secret_access_fails_closed() {
         let entries: Vec<IrgatScopeEntry> = serde_json::from_str(
-            r#"[{"irgatId":"a","secretAccess":"some"},{"irgatId":"b","secretAccess":[1,2]}]"#,
+            r#"[{"irgatId":"a","secretAccess":"some","allowTools":true},{"irgatId":"b","secretAccess":[1,2]},{"irgatId":"c","secretAccess":"invalid"},{"irgatId":"d","secretAccess":"NONE"}]"#,
         )
         .unwrap();
-        assert!(entries.iter().all(|entry| entry.secret_access.is_none()));
+        let closed = Some(SecretAccess::Mode(SecretAccessMode::None));
+        assert!(entries.iter().all(|entry| entry.secret_access == closed));
+        // Even with the tools switch on, a garbled value opens nothing.
+        let scope: SessionIrgatScope =
+            serde_json::from_str(r#"{"secretAccess":"invalid","allowTools":true}"#).unwrap();
+        assert!(!scope.allows_secret("X"));
+        let scope: SessionIrgatScope =
+            serde_json::from_str(r#"{"secretAccess":"none","allowTools":true}"#).unwrap();
+        assert!(!scope.allows_secret("X"));
+        // Absent or null keeps the old rule.
+        let scope: SessionIrgatScope = serde_json::from_str(r#"{"allowTools":true}"#).unwrap();
+        assert!(scope.secret_access.is_none() && scope.allows_secret("X"));
         let scope: SessionIrgatScope =
             serde_json::from_str(r#"{"secretAccess":null,"allowTools":true}"#).unwrap();
         assert!(scope.secret_access.is_none() && scope.allows_secret("X"));

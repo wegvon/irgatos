@@ -45,6 +45,13 @@ afterEach(() => {
 const render = () =>
   act(async () => root.render(createElement(IrgatSecretAccess, { irgatId })));
 
+/** Updates the Irgat and lets `listSecrets` settle, both inside act. */
+const update = (change: Parameters<typeof updateIrgat>[1]) =>
+  act(async () => {
+    updateIrgat(irgatId, change);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 const mode = (label: string) =>
   [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((entry) =>
     entry.textContent?.startsWith(label),
@@ -65,7 +72,10 @@ it("switches modes and ticks Vault secrets without case", async () => {
   expect(mode("Same as server tools").getAttribute("aria-checked")).toBe("true");
   await act(async () => mode("No Vault secrets").click());
   expect(findIrgat(irgatId)?.secretAccess).toBe("none");
-  await act(async () => mode("Selected secrets").click());
+  await act(async () => {
+    mode("Selected secrets").click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   expect(findIrgat(irgatId)?.secretAccess).toEqual([]);
   // Only the Vault's own secrets, not one saved in a chat.
   expect(switchFor("OVH_TOKEN")).not.toBeNull();
@@ -73,8 +83,7 @@ it("switches modes and ticks Vault secrets without case", async () => {
   await act(async () => switchFor("OVH_TOKEN")!.click());
   expect(findIrgat(irgatId)?.secretAccess).toEqual(["OVH_TOKEN"]);
   // A name stored in another case is the same secret.
-  updateIrgat(irgatId, (irgat) => ({ ...irgat, secretAccess: ["ovh_token", "GONE"] }));
-  await render();
+  await update((irgat) => ({ ...irgat, secretAccess: ["ovh_token", "GONE"] }));
   expect(switchFor("OVH_TOKEN")?.getAttribute("aria-checked")).toBe("true");
   // Gone from the Vault, still listed so it can be unticked.
   expect(switchFor("GONE")?.getAttribute("aria-checked")).toBe("true");
@@ -88,8 +97,7 @@ it("defaults 1Password to the server tools switch until it is set", async () => 
   await render();
   // A project specialist has no server tools, so no 1Password either.
   expect(switchFor("1Password logins")?.getAttribute("aria-checked")).toBe("false");
-  updateIrgat(irgatId, (irgat) => ({ ...irgat, allowTools: true }));
-  await render();
+  await update((irgat) => ({ ...irgat, allowTools: true }));
   expect(switchFor("1Password logins")?.getAttribute("aria-checked")).toBe("true");
   await act(async () => switchFor("1Password logins")!.click());
   expect(findIrgat(irgatId)?.allowOnePassword).toBe(false);

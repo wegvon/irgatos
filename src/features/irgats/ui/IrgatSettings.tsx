@@ -50,6 +50,7 @@ import { irgatToolsAllowed } from "../model/irgatScope";
 import { ConfirmConversationReset } from "./ConfirmReset";
 import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
+import { IrgatSecretAccess } from "./IrgatSecretAccess";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
 
 /** The pages its settings open over themselves in the overview. */
@@ -290,6 +291,14 @@ export function IrgatSettings({
             )
           }
         />
+      </SettingGroup>
+
+      <GroupHeading
+        title="Vault & 1Password"
+        description="Which saved secrets it may use and whether it may fill your 1Password logins. Values it asks for in its own chats always work."
+      />
+      <SettingGroup>
+        <IrgatSecretAccess irgatId={irgatId} />
       </SettingGroup>
 
       <GroupHeading title="Sessions it starts" />

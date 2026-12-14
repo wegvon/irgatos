@@ -175,12 +175,7 @@ pub(super) fn http_core(
     http_finish(loaded, outgoing, sent)
 }
 
-/// Whether a narrow project Irgat runs this turn: it uses only the values
-/// saved for its own chat, and not the user's 1Password.
-fn own_values_only(app: &AppHandle, session_id: &str) -> bool {
-    crate::irgat_scope::restricted_scope(app, session_id)
-        .is_some_and(|scope| scope.require_tools().is_err())
-}
+const NO_ONE_PASSWORD: &str = "This Irgat may not use the user's 1Password. Ask the user to sign in themselves, or to allow 1Password under Vault access in its Settings.";
 
 /// The window a login is filled through. A turn without one (headless, the
 /// local engine) can still fill Irgatos Chrome, which needs no window of its
@@ -206,7 +201,11 @@ pub(crate) fn agent_action(
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
-    let own_only = own_values_only(app, session_id);
+    // An Irgat turn: its Settings decide which Vault values and whether
+    // 1Password it may use (`allows_secret`, `allows_one_password`).
+    let limit = crate::irgat_scope::restricted_scope(app, session_id);
+    let limit = limit.as_ref();
+    let one_password_ok = limit.is_none_or(|scope| scope.allows_one_password());
     match action {
         "secrets.request" => {
             let card = request_card(session_id, input)?;
@@ -214,7 +213,7 @@ pub(crate) fn agent_action(
             let wanted: Vec<String> =
                 serde_json::from_value(card["hosts"].clone()).unwrap_or_default();
             let ready = with_existing(app, None, |loaded| {
-                loaded.scope_to(session_id, own_only);
+                loaded.scope_to(session_id, limit);
                 Ok(loaded
                     .visible(session_id, &name)
                     .filter(|(meta, _)| wanted.iter().all(|h| meta.hosts.contains(h)))
@@ -237,10 +236,10 @@ pub(crate) fn agent_action(
         }
         "secrets.list" => {
             let mut listed = with_existing(app, list_core_empty(), |loaded| {
-                loaded.scope_to(session_id, own_only);
-                Ok(list_scoped(loaded, session_id, own_only))
+                loaded.scope_to(session_id, limit);
+                Ok(list_core(loaded, session_id))
             })?;
-            if !own_only && one_password::installed() {
+            if one_password_ok && one_password::installed() {
                 listed["onePassword"] = json!({
                     "available": true,
                     "note": "The user's 1Password logins can be filled too: open the site's sign-in page, then secrets.login {\"onePassword\":true}. 1Password asks the user to allow it; you never see the values. A one-time code saved in the item is filled too, on the page that asks for it.",
@@ -250,7 +249,7 @@ pub(crate) fn agent_action(
         }
         "secrets.http" => {
             let checked = with_existing(app, None, |loaded| {
-                loaded.scope_to(session_id, own_only);
+                loaded.scope_to(session_id, limit);
                 http_prepare(loaded, session_id, input, now()).map(Some)
             })?
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
@@ -302,7 +301,7 @@ pub(crate) fn agent_action(
                     )
                 })?;
             let checked = with_existing(app, None, |loaded| {
-                loaded.scope_to(session_id, own_only);
+                loaded.scope_to(session_id, limit);
                 run_prepare(loaded, session_id, &program, template, now()).map(Some)
             })?
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
@@ -348,8 +347,8 @@ pub(crate) fn agent_action(
             let url = crate::browser_agent::page_url(app, window, false)?;
             let target = page_target(&url)?;
             if let Some(choice) = &input.one_password {
-                if own_only {
-                    return Err("This Irgat may only use secrets saved for its own chat, not the user's 1Password. Ask the user to sign in themselves, or to give this Irgat tools access.".into());
+                if !one_password_ok {
+                    return Err(NO_ONE_PASSWORD.into());
                 }
                 let choice = match choice {
                     Value::Bool(true) => None,
@@ -367,7 +366,7 @@ pub(crate) fn agent_action(
                 .filter(|n| !n.trim().is_empty())
                 .ok_or("secrets.login takes the vault login's \"name\", or \"onePassword\":true for the user's 1Password login for this page")?;
             let checked = with_existing(app, None, |loaded| {
-                loaded.scope_to(session_id, own_only);
+                loaded.scope_to(session_id, limit);
                 login_prepare(
                     loaded,
                     session_id,

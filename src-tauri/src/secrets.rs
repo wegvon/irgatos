@@ -87,8 +87,9 @@ struct Loaded {
     calls: VecDeque<(String, Option<(bool, Grant)>)>,
     /// Rows this key cannot open, kept on disk (never deleted) and logged once.
     unreadable: HashSet<String>,
-    /// Chats limited to the values saved for themselves (a narrow Irgat).
-    narrow: HashSet<String>,
+    /// Irgat chats and the Vault access their Irgat's Settings give them;
+    /// a chat not here (a normal chat, the chief) sees every value.
+    limits: HashMap<String, crate::irgat_scope::SessionIrgatScope>,
     /// When each "for this chat" yes was given, by (program, grant): it
     /// lapses after `CHAT_GRANT_TTL_MS`, in memory and in the file.
     chat_since: HashMap<(bool, Grant), i64>,
@@ -304,7 +305,7 @@ impl Loaded {
             program_grants: HashSet::new(),
             calls: VecDeque::new(),
             unreadable: HashSet::new(),
-            narrow: HashSet::new(),
+            limits: HashMap::new(),
             chat_since: HashMap::new(),
         };
         let since = now.max(self::now()) - CHAT_GRANT_TTL_MS;
@@ -373,14 +374,22 @@ impl Loaded {
         }
     }
 
-    /// Limits `session_id` to the values saved for its own chat (a narrow
-    /// Irgat), or lifts that limit.
-    fn scope_to(&mut self, session_id: &str, own_only: bool) {
+    /// Holds `session_id` to its Irgat's Vault access (`None` lifts it):
+    /// values saved for its own chat, the saved ones `allows_secret` names,
+    /// and `op://` references only with 1Password access.
+    fn scope_to(
+        &mut self,
+        session_id: &str,
+        scope: Option<&crate::irgat_scope::SessionIrgatScope>,
+    ) {
         let chat = owning_chat(session_id).to_string();
-        if own_only {
-            self.narrow.insert(chat);
-        } else {
-            self.narrow.remove(&chat);
+        match scope {
+            Some(scope) => {
+                self.limits.insert(chat, scope.clone());
+            }
+            None => {
+                self.limits.remove(&chat);
+            }
         }
     }
 
@@ -486,11 +495,15 @@ impl Loaded {
         let own = all
             .iter()
             .find(|(meta, _)| meta.session_id.as_deref().map(owning_chat) == Some(chat));
-        if self.narrow.contains(chat) {
-            return own.copied();
-        }
-        own.or_else(|| all.iter().find(|(meta, _)| meta.persistent()))
-            .copied()
+        let found = own
+            .or_else(|| all.iter().find(|(meta, _)| meta.persistent()))
+            .copied()?;
+        let Some(limit) = self.limits.get(chat) else {
+            return Some(found);
+        };
+        let allowed = (own.is_some() || limit.allows_secret(&found.0.name))
+            && (limit.allows_one_password() || !one_password::is_reference(&found.1));
+        allowed.then_some(found)
     }
 }
 
@@ -730,6 +743,28 @@ pub fn init(app: &AppHandle) {
     });
 }
 
+/// Moves the values typed into a hidden run's relayed cards to the chat
+/// the cards were shown in (its Irgat's), so they outlive the run.
+fn keep_core(loaded: &mut Loaded, run_id: &str, chat_id: &str, at: i64) -> Result<usize, String> {
+    let (run_id, chat_id) = (run_id.trim(), chat_id.trim());
+    if run_id.is_empty() || chat_id.is_empty() || run_id == chat_id {
+        return Ok(0);
+    }
+    let moved = loaded.vault.move_session(run_id, chat_id)?;
+    for meta in &moved {
+        let _ = loaded.vault.audit(&audit(
+            meta,
+            "kept",
+            "",
+            "",
+            "",
+            "hidden run ended; kept for its Irgat's chat",
+        ));
+    }
+    loaded.reload(at)?;
+    Ok(moved.len())
+}
+
 /// A chat was archived or deleted: its values end with it.
 pub fn end_session(app: &AppHandle, session_id: &str) {
     let result = with_existing(app, false, |loaded| {
@@ -737,7 +772,7 @@ pub fn end_session(app: &AppHandle, session_id: &str) {
         loaded
             .program_grants
             .retain(|(_, chat, _)| chat != session_id);
-        loaded.narrow.remove(session_id);
+        loaded.limits.remove(session_id);
         loaded
             .chat_since
             .retain(|(_, (_, chat, _)), _| chat != session_id);
@@ -922,14 +957,9 @@ fn meta_for_agent(meta: &SecretMeta) -> Value {
 }
 
 /// `secrets.list` for one chat: names only, never values.
-#[cfg(test)]
+/// An Irgat chat sees only what its Vault access allows (`scope_to`), never
+/// the inventory of every company's vault.
 fn list_core(loaded: &Loaded, session_id: &str) -> Value {
-    list_scoped(loaded, session_id, false)
-}
-
-/// `session_only`: a narrow project Irgat sees only what was saved for its
-/// own chat, never the inventory of every company's vault.
-fn list_scoped(loaded: &Loaded, session_id: &str, session_only: bool) -> Value {
     let mut names: Vec<String> = loaded
         .values
         .iter()
@@ -940,10 +970,6 @@ fn list_scoped(loaded: &Loaded, session_id: &str, session_only: bool) -> Value {
     let secrets: Vec<Value> = names
         .into_iter()
         .filter_map(|name| loaded.visible(session_id, &name))
-        .filter(|(meta, _)| {
-            !session_only
-                || meta.session_id.as_deref().map(owning_chat) == Some(owning_chat(session_id))
-        })
         .map(|(meta, _)| meta_for_agent(meta))
         .collect();
     json!({

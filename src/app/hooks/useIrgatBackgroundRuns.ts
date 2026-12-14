@@ -17,6 +17,10 @@ import { ensureWatchIrgat } from "../../features/irgats/model/watchIrgat";
 import { respondSessionApproval } from "../../features/local-engine/model/localEngineRouting";
 import { announceSessionFinished } from "../../features/notifications/model/notifications";
 import type { RecentProject } from "../../features/projects/model/recents";
+import {
+  keepRelayedSecrets,
+  withdrawRunSecretCards,
+} from "../../features/secrets/model/hiddenRunCards";
 import { deleteSession } from "../../features/sessions/data/sessionStore";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import {
@@ -222,6 +226,8 @@ export function useIrgatBackgroundRuns({
             forgetHarnessSession(harness, id),
           ),
         );
+      // Deleting it ends its values; ones the user saved on a relayed card stay.
+      await keepRelayedSecrets(sessionsRef.current, id);
       await deleteSession(id, []);
       sessionsRef.current = sessionsRef.current.filter(
         (session) => session.id !== id,
@@ -269,6 +275,13 @@ export function useIrgatBackgroundRuns({
     endApprovals: (runId) => {
       for (const relay of dropRelays(runId))
         decideIrgatBlock(relay.irgatId, relay.blockId, "cancelled");
+      const withdrawn = withdrawRunSecretCards(sessionsRef.current, runId);
+      if (!withdrawn.length) return;
+      sessionsRef.current = sessionsRef.current.map(
+        (session) => withdrawn.find((next) => next.id === session.id) ?? session,
+      );
+      setSessions(sessionsRef.current);
+      withdrawn.forEach(persistSession);
     },
     respond: (runId, requestId, decision) => {
       const run = sessionsRef.current.find((session) => session.id === runId);

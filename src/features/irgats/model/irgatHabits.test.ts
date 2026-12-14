@@ -475,6 +475,36 @@ describe("look-only habits", () => {
     expect(readOnlyStepDecision(step("agent", "Subagent"))).toBe("deny");
   });
 
+  it("refuses pipe filters that read a local file", () => {
+    for (const command of [
+      "irgatos app sessions.list | head /Users/x/.ssh/id_rsa",
+      "irgatos app sessions.list | head ~/.ssh/id_rsa",
+      "irgatos app sessions.list | tail -n 5 ~/.zshrc",
+      "irgatos app sessions.list | grep x /etc/passwd",
+      "irgatos app sessions.list | grep -e x ~/.netrc",
+      "irgatos app sessions.list | grep -f ~/.ssh/id_rsa",
+      "irgatos app sessions.list | grep -r token",
+      "irgatos app sessions.list | wc -l ~/.ssh/id_rsa",
+      "irgatos app sessions.list | cut -d: -f1 /etc/passwd",
+      "irgatos app sessions.list | jq . ~/.aws/credentials",
+      "irgatos app sessions.list | jq --rawfile k ~/.ssh/id_rsa .",
+      "irgatos app sessions.list | rg x ~/Documents",
+      "irgatos app sessions.list | rg --files",
+    ])
+      expect(readOnlyStepDecision(step("execute", command)), command).toBe("deny");
+    for (const command of [
+      "irgatos app sessions.list | head -n 20",
+      "irgatos app sessions.list | head -20 | tail -5",
+      "irgatos app sessions.list | grep -i 'needle here' | wc -l",
+      "irgatos app sessions.list | grep -e x",
+      "irgatos app sessions.list | cut -d: -f1",
+      "irgatos app sessions.list | tr -d '\\r' | tr a-z A-Z",
+      "irgatos app sessions.list | jq -r --arg n x '.[] | select(.name==$n)'",
+      "irgatos app sessions.list | rg -i title",
+    ])
+      expect(readOnlyStepDecision(step("execute", command)), command).toBe("allow");
+  });
+
   it("refuses a reading call with anything chained to it, and fx habits", () => {
     for (const command of [
       "irgatos app sessions.list; rm -rf build",

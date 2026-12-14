@@ -253,6 +253,21 @@ fn saved_values_serve_every_chat_but_a_chats_own_comes_first() {
     );
 }
 
+/// An Irgat's Vault access as its Settings give it.
+fn irgat(
+    access: Option<Value>,
+    one_password: Option<bool>,
+) -> crate::irgat_scope::SessionIrgatScope {
+    let mut scope = json!({"irgatId": "infra"});
+    if let Some(access) = access {
+        scope["secretAccess"] = access;
+    }
+    if let Some(one_password) = one_password {
+        scope["allowOnePassword"] = json!(one_password);
+    }
+    serde_json::from_value(scope).unwrap()
+}
+
 #[test]
 fn a_narrow_irgat_lists_only_its_own_chats_secrets() {
     let mut loaded = loaded();
@@ -261,14 +276,106 @@ fn a_narrow_irgat_lists_only_its_own_chats_secrets() {
         &mut loaded,
         json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
     );
-    let all = list_scoped(&loaded, "chat-1", false).to_string();
+    let all = list_core(&loaded, "chat-1").to_string();
     assert!(all.contains("GH_TOKEN") && all.contains("STRIPE_KEY"));
-    let narrow = list_scoped(&loaded, "chat-1", true).to_string();
-    assert!(narrow.contains("STRIPE_KEY"));
-    assert!(!narrow.contains("GH_TOKEN"));
-    assert!(!list_scoped(&loaded, "chat-2", true)
+    // No tools and no Vault access set: the old narrow rule.
+    let narrow = irgat(None, None);
+    loaded.scope_to("chat-1", Some(&narrow));
+    loaded.scope_to("chat-2", Some(&narrow));
+    let listed = list_core(&loaded, "chat-1").to_string();
+    assert!(listed.contains("STRIPE_KEY"));
+    assert!(!listed.contains("GH_TOKEN"));
+    assert!(!list_core(&loaded, "chat-2")
         .to_string()
         .contains("STRIPE_KEY"));
+}
+
+#[test]
+fn an_irgats_vault_access_holds_across_list_http_and_run() {
+    let mut loaded = loaded();
+    for (name, host) in [("GH_TOKEN", "api.github.com"), ("OVH_TOKEN", "api.ovh.com")] {
+        save(
+            &mut loaded,
+            json!({"persistent": true, "name": name, "hosts": [host], "value": format!("{name}-FAKE")}),
+        );
+    }
+    let gh = json!({"url": "https://api.github.com/user", "headers": {"Authorization": "token {{secret:GH_TOKEN}}"}});
+    let ovh = json!({"url": "https://api.ovh.com/1.0/me", "headers": {"Authorization": "token {{secret:OVH_TOKEN}}"}});
+    let gh_run = || {
+        run::template(
+            serde_json::from_value(json!({"command": ["gh", "api", "user"], "env": {"GH_TOKEN": "{{secret:GH_TOKEN}}"}}))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let sent = RefCell::new(Vec::new());
+
+    // "all": everything, even with the tools switch off.
+    loaded.scope_to("chat-a", Some(&irgat(Some(json!("all")), None)));
+    let listed = list_core(&loaded, "chat-a").to_string();
+    assert!(listed.contains("GH_TOKEN") && listed.contains("OVH_TOKEN"));
+    http_core(&mut loaded, "chat-a", &gh, 2_000, &echo(&sent)).unwrap();
+    assert!(run_prepare(&mut loaded, "chat-a", &bin("gh"), gh_run(), 2_000).is_ok());
+
+    // "none": nothing saved, though its own chat's values still work.
+    loaded.scope_to("chat-n", Some(&irgat(Some(json!("none")), Some(true))));
+    assert!(!list_core(&loaded, "chat-n").to_string().contains("_TOKEN"));
+    let error = http_core(&mut loaded, "chat-n", &gh, 2_000, &never).unwrap_err();
+    assert!(error.contains("not available"), "{error}");
+    let error = run_prepare(&mut loaded, "chat-n", &bin("gh"), gh_run(), 2_000)
+        .err()
+        .unwrap();
+    assert!(error.contains("not available"), "{error}");
+    save(
+        &mut loaded,
+        json!({"sessionId": "chat-n", "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "own-FAKE"}),
+    );
+    sent.borrow_mut().clear();
+    http_core(&mut loaded, "chat-n", &gh, 2_000, &echo(&sent)).unwrap();
+    assert!(sent.borrow()[0].contains("own-FAKE"));
+
+    // A list: only the names on it.
+    loaded.scope_to("chat-l", Some(&irgat(Some(json!(["ovh_token"])), None)));
+    let listed = list_core(&loaded, "chat-l").to_string();
+    assert!(listed.contains("OVH_TOKEN") && !listed.contains("GH_TOKEN"));
+    http_core(&mut loaded, "chat-l", &ovh, 2_000, &echo(&sent)).unwrap();
+    assert!(http_core(&mut loaded, "chat-l", &gh, 2_000, &never).is_err());
+    assert!(run_prepare(&mut loaded, "chat-l", &bin("gh"), gh_run(), 2_000).is_err());
+
+    // Lifting the limit restores the whole vault.
+    loaded.scope_to("chat-l", None);
+    assert!(list_core(&loaded, "chat-l")
+        .to_string()
+        .contains("GH_TOKEN"));
+}
+
+#[test]
+fn an_op_reference_needs_one_password_access() {
+    let mut loaded = loaded();
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "STRIPE_KEY", "hosts": ["api.stripe.com"], "value": "op://Private/Stripe/credential"}),
+    );
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "plain-FAKE"}),
+    );
+    let blocked = irgat(Some(json!("all")), Some(false));
+    assert!(!blocked.allows_one_password());
+    loaded.scope_to("chat-1", Some(&blocked));
+    let listed = list_core(&loaded, "chat-1").to_string();
+    assert!(!listed.contains("STRIPE_KEY") && listed.contains("GH_TOKEN"));
+    let request = json!({"url": "https://api.stripe.com/v1/charges", "headers": {"Authorization": "Bearer {{secret:STRIPE_KEY}}"}});
+    let error = http_core(&mut loaded, "chat-1", &request, 2_000, &never).unwrap_err();
+    assert!(error.contains("not available"), "{error}");
+    let allowed = irgat(Some(json!("all")), Some(true));
+    assert!(allowed.allows_one_password());
+    loaded.scope_to("chat-1", Some(&allowed));
+    assert!(list_core(&loaded, "chat-1")
+        .to_string()
+        .contains("STRIPE_KEY"));
+    // Unset follows the tools switch, as before.
+    assert!(!irgat(None, None).allows_one_password());
 }
 
 #[test]
@@ -1259,7 +1366,7 @@ fn names_match_in_any_case_and_narrow_chats_see_only_their_own() {
     .unwrap();
     assert_eq!(card["name"], "STRIPE_KEY");
 
-    loaded.scope_to("chat-9#1", true);
+    loaded.scope_to("chat-9#1", Some(&irgat(None, None)));
     let error = http_core(&mut loaded, "chat-9", &request, 2_000, &never).unwrap_err();
     assert!(error.contains("not available"), "{error}");
     save(
@@ -1269,7 +1376,7 @@ fn names_match_in_any_case_and_narrow_chats_see_only_their_own() {
     sent.borrow_mut().clear();
     http_core(&mut loaded, "chat-9", &request, 2_000, &echo(&sent)).unwrap();
     assert!(sent.borrow()[0].contains("own-FAKE-token"));
-    loaded.scope_to("chat-9", false);
+    loaded.scope_to("chat-9", None);
     assert!(loaded.visible("chat-1", "GH_TOKEN").is_some());
 }
 
@@ -1394,4 +1501,39 @@ fn a_chat_yes_keeps_reads_apart_from_changes_and_says_so() {
             "{apart}"
         );
     }
+}
+
+#[test]
+fn a_hidden_runs_saved_value_outlives_the_run_in_its_irgats_chat() {
+    let mut loaded = loaded();
+    // The run asked; the user answered the card relayed to the Irgat's chat.
+    save(
+        &mut loaded,
+        json!({"sessionId": "run-1", "name": "OVH_TOKEN", "hosts": ["api.ovh.com"], "value": "new-FAKE"}),
+    );
+    save(
+        &mut loaded,
+        json!({"sessionId": "irgat-chat", "name": "OVH_TOKEN", "hosts": ["api.ovh.com"], "value": "old-FAKE"}),
+    );
+    assert!(loaded.visible("run-1", "OVH_TOKEN").is_some());
+    assert_eq!(
+        keep_core(&mut loaded, "run-1", "irgat-chat", 2_000).unwrap(),
+        1
+    );
+    // The run ends (end_session deletes what is bound to it): nothing left.
+    assert!(loaded.vault.end_session("run-1").unwrap().is_empty());
+    loaded.reload(3_000).unwrap();
+    let (meta, value) = loaded.visible("irgat-chat", "OVH_TOKEN").unwrap();
+    assert_eq!(meta.session_id.as_deref(), Some("irgat-chat"));
+    assert_eq!(value.as_str(), "new-FAKE");
+    assert_eq!(
+        loaded
+            .values
+            .iter()
+            .filter(|(m, _)| m.name == "OVH_TOKEN")
+            .count(),
+        1,
+        "the newer value replaces the chat's older one"
+    );
+    assert_eq!(keep_core(&mut loaded, "same", "same", 2_000).unwrap(), 0);
 }

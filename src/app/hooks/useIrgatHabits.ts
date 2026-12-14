@@ -273,7 +273,12 @@ export async function watchRun(
         );
         continue;
       }
-      // The Irgat's own rules hold in its runs as in its chats.
+      // The Irgat's own rules hold in its runs as in its chats where they
+      // decide: "allow" goes ahead, "handoff" is refused. "ask" is also what
+      // ruleDecision says when no rule covers the step, so it does not decide
+      // here: an unattended run's own baseline (habitStepDecision, unless the
+      // habit is free-hand) still lets cheap steps through, and the rest are
+      // put to the user in the Irgat's chat below.
       const ruled = owner?.rules ? ruleDecision(owner.rules, block, scope) : "ask";
       if (
         isHiddenRunTrusted(runId) ||

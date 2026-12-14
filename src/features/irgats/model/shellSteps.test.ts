@@ -94,6 +94,10 @@ describe("read-only SSH checks", () => {
     expect(
       stepOutsideScope(shell(`ssh host 'uptime' | grep x ~/secret.txt`), scope),
     ).toBe(true);
+    // Even with no project list, a look-only check cannot read a file here.
+    expect(isReadOnlySshCommand(`ssh host 'uptime' | head ~/.ssh/id_rsa`)).toBe(false);
+    expect(isReadOnlySshCommand(`ssh host 'uptime' | grep -f ~/.ssh/id_rsa`)).toBe(false);
+    expect(isReadOnlySshCommand(`ssh host 'uptime' | grep load | head -1`)).toBe(true);
     // A key kept anywhere but ~/.ssh is still outside.
     expect(stepOutsideScope(shell(`ssh -i ~/keys/k host 'uptime'`), scope)).toBe(true);
   });
