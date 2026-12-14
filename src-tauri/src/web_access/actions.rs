@@ -1,5 +1,39 @@
 use super::*;
 
+/// "Allow all in this chat" from the phone or the web: allow this request and
+/// give the chat full access. Blocks carry no "sends a message" marker, so only
+/// the request the user answered is allowed now; the rest wait for the user.
+fn allow_all(
+    engine: &mut dyn EngineRpc,
+    mut snapshot: Value,
+    run_id: Value,
+    request_id: u64,
+) -> Result<Value, String> {
+    let session_id = snapshot
+        .pointer("/session/id")
+        .cloned()
+        .ok_or("Invalid session")?;
+    command(
+        engine,
+        json!({"type":"approve","commandId":uuid::Uuid::new_v4().to_string(),"sessionId":session_id,"runId":run_id,"requestId":request_id,"decision":"allow"}),
+    )?;
+    let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
+    let previous = snapshot
+        .pointer("/session/runtimeMode")
+        .cloned()
+        .unwrap_or(json!("supervised"));
+    if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
+        session.insert("runtimeMode".into(), json!("full-access"));
+    }
+    // The host engine refuses settings mid-turn; the allow above still stands.
+    let mode = match configure_session(engine, &snapshot) {
+        Ok(_) => json!("full-access"),
+        Err(_) if running => previous,
+        Err(error) => return Err(error),
+    };
+    Ok(json!({"decided":"allow","mode":mode}))
+}
+
 pub(crate) fn engine_action(
     engine: &mut dyn EngineRpc,
     action: &str,
@@ -272,9 +306,7 @@ pub(crate) fn engine_action(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if decision == "allowAll" {
-                    return Err(
-                        "Allow this request, then change its access when the turn ends.".into(),
-                    );
+                    return allow_all(engine, snapshot, run_id, request_id);
                 }
                 if !matches!(decision, "allow" | "deny") {
                     return Err("Decision must be allow or deny".into());
@@ -771,4 +803,69 @@ pub(super) fn hybrid_upload(app: &AppHandle, inner: &Arc<Mutex<Inner>>, input: V
         state.native_attachments.insert(id, attachment);
     }
     reply
+}
+
+#[cfg(test)]
+mod allow_all_tests {
+    use super::*;
+
+    struct Engine {
+        running: bool,
+        calls: Vec<Value>,
+    }
+
+    impl EngineRpc for Engine {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "sessions.sync" => Ok(json!({"kind":"snapshot","value":{
+                    "projectId":"p1","revision":1,"runId":"run-1",
+                    "status":if self.running { "running" } else { "idle" },
+                    "session":{"id":"s1","cwd":"/repo","harness":"claude","model":"m","runtimeMode":"auto",
+                        "blocks":[{"id":"a1","role":"tool","approval":{"requestId":7}}]},
+                }})),
+                "commands.dispatch" => {
+                    if self.running && params["type"] == "configure" {
+                        return Err("Wait for the current turn before changing settings".into());
+                    }
+                    self.calls.push(params.clone());
+                    Ok(json!({"commandId":params["commandId"],"revision":2}))
+                }
+                _ => Err(format!("unexpected {method}")),
+            }
+        }
+        fn free_chat_dir(&mut self) -> Result<String, String> {
+            Ok("/repo".into())
+        }
+        fn attachments(&mut self, _: &Value) -> Result<Vec<Value>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn allow_all_allows_the_request_and_switches_to_full_access() {
+        for running in [false, true] {
+            let mut engine = Engine {
+                running,
+                calls: Vec::new(),
+            };
+            let reply = engine_action(
+                &mut engine,
+                "approval",
+                json!({"sessionId":"s1","requestId":7,"decision":"allowAll"}),
+            )
+            .unwrap();
+            assert_eq!(reply["decided"], "allow");
+            assert_eq!(engine.calls[0]["type"], "approve");
+            assert_eq!(engine.calls[0]["decision"], "allow");
+            assert_eq!(engine.calls[0]["requestId"], 7);
+            if running {
+                assert_eq!(reply["mode"], "auto");
+                assert_eq!(engine.calls.len(), 1);
+            } else {
+                assert_eq!(reply["mode"], "full-access");
+                assert_eq!(engine.calls[1]["type"], "configure");
+                assert_eq!(engine.calls[1]["runtimeMode"], "full-access");
+            }
+        }
+    }
 }

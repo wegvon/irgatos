@@ -16,6 +16,7 @@ import {
   type SaveSessionDraftContext,
 } from "../controllers/sessionController";
 import { type MoveProjectLocationContext } from "../controllers/workspaceLayoutController";
+import { setHarnessRuntimeMode } from "../../integrations/harness";
 
 type Options = SaveSessionDraftContext &
   Pick<
@@ -63,8 +64,11 @@ export function useComposerSessionActions({
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, runtimeMode } : s)),
       );
+      // A running turn takes the new mode now, not on the next message.
+      const harness = sessionsRef.current.find((s) => s.id === sessionId)?.harness;
+      if (harness) setHarnessRuntimeMode(harness, sessionId, runtimeMode);
     },
-    [setSessions],
+    [sessionsRef, setSessions],
   );
 
   const onSaveDraft = useCallback(

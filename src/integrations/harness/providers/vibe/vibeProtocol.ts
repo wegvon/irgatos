@@ -1,6 +1,7 @@
 import { promptBlocks, type PromptContentBlock } from "../../../../features/sessions/model/attachments";
 import type { AgentModel } from "../../../../features/sessions/model/models";
-import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
+import { autoApproveSends } from "../../core/autoApproveSend";
+import { choosePermissionOption } from "../../core/acpPermissionOptions";
 import type { Attachment, RuntimeMode } from "../../../../features/sessions/model/session";
 
 export const VIBE_AUTH_HELP =
@@ -136,40 +137,46 @@ export function vibeAutomaticOption(input: {
   /** The tool call's command or title, when it has one. */
   command?: string;
   optionIds: string[];
+  /** Advertised kind per option id (`allow_once`, …). */
+  optionKinds?: Record<string, string>;
 }): { optionId: string } | null {
-  if (sendsMessage(input.command)) return null;
+  if (autoApproveSends(input.command)) return null;
   const kind = (input.kind ?? "").toLowerCase();
+  const answer = (decision: "allow" | "deny") => ({
+    optionId: vibeDecisionOption(decision, input.optionIds, input.optionKinds),
+  });
   if (input.planning) {
     const readOnly = kind === "read" || kind === "search";
-    return { optionId: pick(input.optionIds, readOnly ? ALLOW : REJECT) };
+    return answer(readOnly ? "allow" : "deny");
   }
-  if (input.runtimeMode === "full-access") {
-    return { optionId: pick(input.optionIds, ALLOW) };
-  }
+  if (input.runtimeMode === "full-access") return answer("allow");
   if (
-    input.runtimeMode === "auto-accept-edits" &&
-    (kind === "edit" || kind === "delete" || kind === "move" || kind === "read" || kind === "search")
+    (input.runtimeMode === "auto-accept-edits" || input.runtimeMode === "auto") &&
+    SAFE_KINDS.has(kind)
   ) {
-    return { optionId: pick(input.optionIds, ALLOW) };
+    return answer("allow");
   }
   // Supervised, and any edit-mode request whose kind is unknown or not an
   // edit (a shell command, a fetch): the user decides.
   return null;
 }
 
-const ALLOW = ["allow_once", "allow-once", "allow"];
-const REJECT = ["reject_once", "reject-once", "reject", "deny"];
+const SAFE_KINDS = new Set(["edit", "delete", "move", "read", "search"]);
 
+/** ACP option ids are opaque: pick by advertised kind, then by name. */
 export function vibeDecisionOption(
   decision: "allow" | "deny",
   optionIds: string[],
+  optionKinds: Record<string, string> = {},
+  preferAlways = false,
 ): string {
-  return pick(optionIds, decision === "allow" ? ALLOW : REJECT);
-}
-
-function pick(optionIds: string[], preferred: string[]): string {
-  for (const id of preferred) if (optionIds.includes(id)) return id;
-  return preferred[0];
+  return (
+    choosePermissionOption(
+      decision,
+      { ids: optionIds, kinds: optionKinds },
+      preferAlways,
+    ) ?? (decision === "allow" ? "allow_once" : "reject_once")
+  );
 }
 
 /** Only explicit sign-in failures on stderr reach the chat. */

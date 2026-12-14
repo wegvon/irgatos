@@ -26,7 +26,7 @@ import {
   isAgentToolName,
   titleFromToolInput,
 } from "../../core/preview";
-import { sendsMessage } from "../../../../features/sessions/model/outboundSend";
+import { autoApproveSends } from "../../core/autoApproveSend";
 import { streamTextDelta } from "../../core/streamText";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
 
@@ -56,6 +56,8 @@ export type ClaudeControlRequest = {
   toolName?: string;
   input?: Record<string, unknown>;
   toolUseId?: string;
+  /** Rules Claude offers to remember when the user allows this for good. */
+  permissionSuggestions?: unknown[];
 };
 
 export type ClaudeMappedLine = {
@@ -377,12 +379,18 @@ export function isClaudeInitMessage(rec: Record<string, unknown>): boolean {
   return type === "system" && (subtype === "init" || subtype === "initialized");
 }
 
+/** `remember`: Claude's suggested rules, so it stops asking for the same thing. */
 export function toClaudePermissionResult(
   decision: ApprovalDecision,
   input: Record<string, unknown>,
+  remember?: unknown[],
 ): Record<string, unknown> {
   if (decision === "allow") {
-    return { behavior: "allow", updatedInput: input };
+    return {
+      behavior: "allow",
+      updatedInput: input,
+      ...(remember?.length ? { updatedPermissions: remember } : {}),
+    };
   }
   return {
     behavior: "deny",
@@ -408,9 +416,13 @@ export function parseControlRequest(
     asRecord(nested?.tool_input) ??
     asRecord(rec.input) ??
     {};
+  const suggestions = nested?.permission_suggestions ?? rec.permission_suggestions;
   return {
     requestId,
     subtype,
+    ...(Array.isArray(suggestions) && suggestions.length > 0
+      ? { permissionSuggestions: suggestions }
+      : {}),
     toolName: stringField(nested, "tool_name") ?? stringField(rec, "tool_name"),
     input,
     toolUseId:
@@ -1124,7 +1136,7 @@ export function claudeAutoApproveFullAccess(
   toolName: string,
   input: Record<string, unknown>,
 ): boolean {
-  return !sendsMessage(claudeToolCommand(toolName, input));
+  return !autoApproveSends(claudeToolCommand(toolName, input));
 }
 
 export function summarizeToolRequest(

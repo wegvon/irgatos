@@ -26,7 +26,7 @@ export function steerSessionTurn(
 export function respondSessionApproval(
   ...args: Parameters<typeof respondHarnessApproval>
 ): void {
-  const [harness, sessionId, requestId, decision] = args;
+  const [harness, sessionId, requestId, decision, always] = args;
   if (
     !localEngineTransport().approve(
       sessionId,
@@ -34,7 +34,7 @@ export function respondSessionApproval(
       decision as ApprovalDecision,
     )
   )
-    respondHarnessApproval(harness, sessionId, requestId, decision);
+    respondHarnessApproval(harness, sessionId, requestId, decision, always);
 }
 
 export function respondSessionQuestion(

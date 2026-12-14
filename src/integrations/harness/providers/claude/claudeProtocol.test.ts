@@ -266,6 +266,37 @@ describe("control protocol", () => {
       behavior: "deny",
     });
   });
+
+  it("keeps Claude's permission suggestions and sends them back on allow-always", () => {
+    const rule = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }] };
+    const parsed = parseControlRequest({
+      type: "control_request",
+      request_id: "req_2",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: "ls" },
+        permission_suggestions: [rule],
+      },
+    });
+    expect(parsed?.permissionSuggestions).toEqual([rule]);
+    expect(toClaudePermissionResult("allow", { command: "ls" }, [rule])).toEqual({
+      behavior: "allow",
+      updatedInput: { command: "ls" },
+      updatedPermissions: [rule],
+    });
+    expect(toClaudePermissionResult("deny", {}, [rule])).not.toHaveProperty("updatedPermissions");
+  });
+
+  it("full access does not mistake a search or an app payload for a send", () => {
+    expect(claudeAutoApproveFullAccess("Bash", { command: "rg smtplib" })).toBe(true);
+    expect(
+      claudeAutoApproveFullAccess("Bash", {
+        command: `irgat app notes.write '{"body":"see hooks.slack.com"}'`,
+      }),
+    ).toBe(true);
+    expect(claudeAutoApproveFullAccess("Bash", { command: "gog gmail send --to a@b.c" })).toBe(false);
+  });
 });
 
 describe("stream mapping", () => {

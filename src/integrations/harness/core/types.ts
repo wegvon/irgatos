@@ -21,6 +21,8 @@ export type HarnessEvent =
       type: "session.configChanged";
       model?: string;
       modelSettings?: Record<string, string>;
+      /** The access mode the running harness now applies. */
+      runtimeMode?: RuntimeMode;
     }
   | { type: "status"; text: string; key?: string }
   /** The provider refused the turn until its usage window resets (epoch ms). */

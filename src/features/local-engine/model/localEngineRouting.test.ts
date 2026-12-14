@@ -38,7 +38,7 @@ const steer = {
 };
 
 it("keeps in-window chats on their adapters", async () => {
-  respondSessionApproval("claude", "chat", 1, "allow");
+  respondSessionApproval("claude", "chat", 1, "allow", true);
   respondSessionQuestion("antigravity", "chat", 2, { answers: {} } as never);
   await steerSessionTurn(steer);
   expect(harness.respondHarnessApproval).toHaveBeenCalledWith(
@@ -46,6 +46,7 @@ it("keeps in-window chats on their adapters", async () => {
     "chat",
     1,
     "allow",
+    true,
   );
   expect(harness.respondHarnessQuestion).toHaveBeenCalledOnce();
   expect(harness.steerHarnessTurn).toHaveBeenCalledWith(steer);

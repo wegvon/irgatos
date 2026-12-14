@@ -51,5 +51,6 @@ it("offers to trust a habit, or one task run, only on their relayed approvals", 
     "Allow this run",
     "Deny",
   ]);
-  expect(render(ask()).labels).toEqual(["Allow", "Deny"]);
+  // Any other agent request can give the whole chat full access.
+  expect(render(ask()).labels).toEqual(["Allow", "Allow all in this chat", "Deny"]);
 });

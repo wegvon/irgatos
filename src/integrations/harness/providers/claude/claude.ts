@@ -107,7 +107,10 @@ type ApprovalOutcome = ApprovalDecision | "cancelled";
 
 type PendingApproval = {
   requestId: string;
+  toolName: string;
   input: Record<string, unknown>;
+  /** Allowed for the rest of the chat: remember Claude's suggested rules. */
+  always?: boolean;
   resolve: (decision: ApprovalOutcome) => void;
 };
 
@@ -401,11 +404,44 @@ export function respondClaudeApproval(
   sessionId: string,
   requestId: number,
   decision: ApprovalDecision,
+  always?: boolean,
 ): void {
   const live = liveByThread.get(sessionId);
   const pending = live?.approvals.get(requestId);
   if (!pending) return;
+  pending.always = always === true && decision === "allow";
   pending.resolve(decision);
+}
+
+/**
+ * A new access mode for the running Claude: it applies to the requests
+ * still to come in this turn, and full access settles those already waiting
+ * except a message to other people.
+ */
+export function setClaudeRuntimeMode(
+  sessionId: string,
+  mode: RuntimeMode,
+): void {
+  const live = liveByThread.get(sessionId);
+  if (!live || live.runtimeMode === mode) return;
+  live.runtimeMode = mode;
+  // The next turn keeps this process: the mode is the key's next-to-last part.
+  const parts = live.settingsKey.split("|");
+  parts[parts.length - 2] = mode;
+  live.settingsKey = parts.join("|");
+  live.onEvent({ type: "session.configChanged", runtimeMode: mode });
+  if (!live.planning && live.initialized)
+    void writeJson(
+      sessionId,
+      buildControlRequest(nextControlId(live), {
+        subtype: "set_permission_mode",
+        mode: runtimeModeToPermission(mode),
+      }),
+    ).catch(() => undefined);
+  if (mode !== "full-access") return;
+  for (const [, pending] of live.approvals)
+    if (claudeAutoApproveFullAccess(pending.toolName, pending.input))
+      pending.resolve("allow");
 }
 
 export function respondClaudeQuestion(
@@ -596,7 +632,9 @@ async function ensureLive(
     approvals: new Map(),
     questions: new Map(),
     visibleQuestionId: null,
-    nextApprovalUiId: 1,
+    // A respawn (new settings) keeps counting: the chat still shows the
+    // earlier process's requests, settled under the same small ids.
+    nextApprovalUiId: existing?.nextApprovalUiId ?? 1,
     nextControlId: 1,
     toolsByIndex: new Map(),
     toolsById: new Map(),
@@ -1377,7 +1415,41 @@ async function handleControlRequest(
   }
 
   const uiId = live.nextApprovalUiId++;
-  const pending = waitApproval(live, uiId, control.requestId, input);
+  const { decision, always } = await askApproval(
+    live,
+    uiId,
+    toolName,
+    control,
+    input,
+  );
+  if (decision === "cancelled") return;
+  await writeJson(
+    sessionId,
+    buildControlResponse(
+      control.requestId,
+      toClaudePermissionResult(
+        decision,
+        input,
+        always ? control.permissionSuggestions : undefined,
+      ),
+    ),
+  );
+}
+
+async function askApproval(
+  live: Live,
+  uiId: number,
+  toolName: string,
+  control: ClaudeControlRequest,
+  input: Record<string, unknown>,
+): Promise<{ decision: ApprovalOutcome; always?: boolean }> {
+  const pending: PendingApproval = {
+    requestId: control.requestId,
+    toolName,
+    input,
+    resolve: () => undefined,
+  };
+  const waiting = waitApproval(live, uiId, pending);
   live.onEvent({
     type: "approval.requested",
     requestId: uiId,
@@ -1386,16 +1458,9 @@ async function handleControlRequest(
     callId: control.toolUseId,
     preview: previewFromTool(toolName, input),
   });
-  const decision = await pending;
+  const decision = await waiting;
   live.onEvent({ type: "approval.resolved", requestId: uiId, decision });
-  if (decision === "cancelled") return;
-  await writeJson(
-    sessionId,
-    buildControlResponse(
-      control.requestId,
-      toClaudePermissionResult(decision, input),
-    ),
-  );
+  return { decision, always: pending.always };
 }
 
 function applyKnownToolInput(
@@ -1423,11 +1488,11 @@ function applyKnownToolInput(
 function waitApproval(
   live: Live,
   uiId: number,
-  requestId: string,
-  input: Record<string, unknown>,
+  pending: PendingApproval,
 ): Promise<ApprovalOutcome> {
   return new Promise<ApprovalOutcome>((resolve) => {
-    live.approvals.set(uiId, { requestId, input, resolve });
+    pending.resolve = resolve;
+    live.approvals.set(uiId, pending);
   }).finally(() => {
     live.approvals.delete(uiId);
   });

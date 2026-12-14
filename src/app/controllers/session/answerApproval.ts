@@ -1,4 +1,5 @@
 import { respondSessionApproval } from "../../../features/local-engine/model/localEngineRouting";
+import { setHarnessRuntimeMode } from "../../../integrations/harness";
 import type { RefObject } from "react";
 import type { SubmissionAcceptance } from "../../model/submissionAcceptance";
 import type { ApprovalAnswer } from "../../../integrations/harness";
@@ -265,7 +266,17 @@ export function answerApproval(
     remoteSessionActions(sessionId)?.approve(requestId, decision);
     return;
   }
-  respondSessionApproval(session.harness, sessionId, requestId, decision);
+  respondSessionApproval(
+    session.harness,
+    sessionId,
+    requestId,
+    decision,
+    answer === "allowAll",
+  );
+  // "Allow all in this chat": the chat runs with full access from here on;
+  // the harness switches now and settles what else is waiting (not sends).
+  if (answer === "allowAll")
+    setHarnessRuntimeMode(session.harness, sessionId, "full-access");
 }
 
 /**

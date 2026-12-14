@@ -199,7 +199,8 @@ fn local_engine_grant_scope(
     token: &str,
     session_id: Option<&str>,
 ) -> Option<(Grant, bool)> {
-    let session_id = session_id?;
+    // An Antigravity child (`<id>#0`) runs the turn of its owning session.
+    let session_id = owning_session(session_id?);
     let grant = host.app_grants.get(session_id)?;
     if grant.token != token || !grant.window.is_empty() {
         return None;
@@ -511,6 +512,7 @@ fn issue_local_engine_grant(
         .session_id
         .as_deref()
         .filter(|id| !id.is_empty() && id.len() <= 256)
+        .map(owning_session)
         .ok_or("A session is required")?;
     let token = {
         let mut host = inner.lock().map_err(|_| "Control service unavailable")?;
@@ -1294,6 +1296,36 @@ mod tests {
         inner.active.remove("two");
         assert!(request_grant(&inner, "app", "two-token", Some("two")).is_err());
         assert!(request_grant(&inner, "control", "two-token", Some("two")).is_err());
+    }
+
+    #[test]
+    fn local_engine_child_keys_resolve_to_their_owning_turn() {
+        let mut inner = Inner::default();
+        inner.active.insert(
+            "agy".into(),
+            ActiveTurn {
+                window: String::new(),
+                cwd: "/agy".into(),
+                app_allowed: true,
+            },
+        );
+        let grant = Grant {
+            window: String::new(),
+            session: "agy".into(),
+            cwd: "/agy".into(),
+            token: "agy-token".into(),
+        };
+        inner.app_grants.insert("agy".into(), grant.clone());
+        inner.grants.insert("agy".into(), grant);
+        assert!(local_engine_grant_scope(&inner, "agy-token", Some("agy#0")).is_some());
+        assert!(request_grant(&inner, "app", "agy-token", Some("agy#0")).is_ok());
+        assert!(request_grant(&inner, "app", "agy-token", Some("agy#3")).is_ok());
+        assert_eq!(
+            turn_scope(&inner, "agy-token", Some("agy#0"), "code.search").unwrap(),
+            ("agy".into(), "/agy".into(), String::new())
+        );
+        // The suffix never lends another session's turn.
+        assert!(local_engine_grant_scope(&inner, "agy-token", Some("other#0")).is_none());
     }
 
     #[test]

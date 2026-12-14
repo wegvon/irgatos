@@ -78,9 +78,10 @@ export function antigravityModeId(
   // Full access stays in default too: in YOLO Antigravity asks for nothing, so
   // a command that mails people could not be put to the user. Irgatos allows
   // everything else itself (autoPermissionOption).
+  // Auto is never stricter than auto-accept-edits: both edit freely.
   const wanted: AntigravityModeId = planning || runtimeMode === "full-access"
     ? "default"
-    : runtimeMode === "auto-accept-edits"
+    : runtimeMode === "auto-accept-edits" || runtimeMode === "auto"
       ? "auto_edit"
       : "default";
   const candidates = MODE_CANDIDATES[wanted];
@@ -101,15 +102,25 @@ export function autoPermissionOption(
   /** The command sends a message to other people: always the user's call. */
   sends = false,
 ): string | null {
-  if (sends) return null;
-  const readOnly = kind === "read" || kind === "search";
-  if (
-    runtimeMode !== "full-access" &&
-    !(runtimeMode === "auto-accept-edits" && kind === "edit") &&
-    // Auto has no native Antigravity mode; reads never change anything.
-    !(runtimeMode === "auto" && readOnly)
-  ) return null;
+  if (!autoAllows(runtimeMode, kind, sends)) return null;
   return permissionOptionId("allow", optionIds, optionKinds);
+}
+
+const AUTO_KINDS = new Set(["read", "search", "edit", "delete", "move"]);
+
+/** Whether the access mode answers a request of this kind without the user. */
+export function autoAllows(
+  runtimeMode: RuntimeMode,
+  kind: string | undefined,
+  sends = false,
+): boolean {
+  if (sends) return false;
+  if (runtimeMode === "full-access") return true;
+  // Reading and changing files in the project; commands still ask.
+  return (
+    (runtimeMode === "auto" || runtimeMode === "auto-accept-edits") &&
+    AUTO_KINDS.has(kind ?? "")
+  );
 }
 
 /** ACP option IDs are opaque; see choosePermissionOption (shared with Cursor). */
@@ -117,8 +128,13 @@ export function permissionOptionId(
   decision: ApprovalDecision,
   optionIds: string[],
   optionKinds: Record<string, string> = {},
+  preferAlways = false,
 ): string | null {
-  return choosePermissionOption(decision, { ids: optionIds, kinds: optionKinds });
+  return choosePermissionOption(
+    decision,
+    { ids: optionIds, kinds: optionKinds },
+    preferAlways,
+  );
 }
 
 /** Antigravity names the command `CommandLine`, or `command_line` in YOLO. */

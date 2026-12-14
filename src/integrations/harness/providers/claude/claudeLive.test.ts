@@ -45,6 +45,7 @@ const {
   respondClaudeQuestion,
   restoreClaudeTaskLists,
   sendClaudeTurn,
+  setClaudeRuntimeMode,
   stopClaudeSession,
   __claudeTestReset,
 } = await import("./claude");
@@ -2346,5 +2347,60 @@ describe("claude questions asked with nothing visible", () => {
     ask("q4");
     await waitFor(() => asked(events).length === 1, "shown");
     await finish(events, turn, "q4");
+  });
+});
+
+describe("claude live access changes", () => {
+  const ask = (id: string, toolName: string, input: Record<string, unknown>, extra = {}) =>
+    emit({
+      type: "control_request",
+      request_id: id,
+      request: { subtype: "can_use_tool", tool_name: toolName, input, ...extra },
+    });
+  const reply = (id: string) =>
+    parse().find(
+      (m) =>
+        m.type === "control_response" &&
+        (m.response as Record<string, unknown>)?.request_id === id,
+    )?.response as { response?: Record<string, unknown> } | undefined;
+
+  it("remembers Claude's suggested rules when the user allows for good", async () => {
+    const { events } = await startTurn("live-always");
+    const rule = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test" }] };
+    ask("bash_1", "Bash", { command: "npm test" }, { permission_suggestions: [rule] });
+    await waitFor(() => events.some((e) => e.type === "approval.requested"), "approval");
+    const uiId = (events.find((e) => e.type === "approval.requested") as { requestId: number }).requestId;
+    respondClaudeApproval("live-always", uiId, "allow", true);
+    await waitFor(() => !!reply("bash_1"), "reply");
+    expect(reply("bash_1")?.response).toMatchObject({
+      behavior: "allow",
+      updatedPermissions: [rule],
+    });
+  });
+
+  it("switches mid-turn: tells Claude and settles what is waiting, except a send", async () => {
+    const { events } = await startTurn("live-mode");
+    ask("read_1", "Bash", { command: "rg smtplib src" });
+    ask("send_1", "Bash", { command: "gog gmail send --to a@b.c" });
+    await waitFor(
+      () => events.filter((e) => e.type === "approval.requested").length === 2,
+      "two approvals",
+    );
+    setClaudeRuntimeMode("live-mode", "full-access");
+    await waitFor(() => !!reply("read_1"), "auto allow");
+    expect(reply("read_1")?.response).toMatchObject({ behavior: "allow" });
+    expect(reply("send_1")).toBeUndefined();
+    expect(
+      parse().some(
+        (m) =>
+          (m.request as Record<string, unknown> | undefined)?.subtype ===
+            "set_permission_mode" &&
+          (m.request as Record<string, unknown>).mode === "bypassPermissions",
+      ),
+    ).toBe(true);
+    expect(events).toContainEqual({
+      type: "session.configChanged",
+      runtimeMode: "full-access",
+    });
   });
 });

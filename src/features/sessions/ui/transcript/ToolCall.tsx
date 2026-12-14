@@ -16,7 +16,7 @@ import {
   isSearchTool,
   stubFilePreview,
 } from "../../../../integrations/harness/core/preview";
-import type { Block, ToolPreview } from "../../model/session";
+import { chatAllowAllChoice, type Block, type ToolPreview } from "../../model/session";
 import {
   isIncompleteTool,
   needsApproval,
@@ -463,7 +463,9 @@ export function ApprovalControls({
   onApproval?: (requestId: number, decision: ApprovalAnswer) => void;
 }) {
   const approval = block.approval;
-  const allowAll = block.irgatHabit ? allowAllChoice(block.irgatHabit.id) : undefined;
+  const allowAll = block.irgatHabit
+    ? allowAllChoice(block.irgatHabit.id)
+    : chatAllowAllChoice(block);
   if (!approval || approval.decided || !onApproval) return null;
   const brief =
     explain && !block.irgatProjectAccess && !block.irgatProposal
