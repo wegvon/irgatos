@@ -118,6 +118,19 @@ describe("HostCodeGraph", () => {
     await expect(readdir(out)).rejects.toThrow();
   });
 
+  it("reads the desktop's own store and switch for its local engine", async () => {
+    const built = graph();
+    await built.build(project, false);
+    await until(async () => (await built.status([project]))[0].state === "ready");
+    // The desktop keeps code-graph/ and code-graph.json in its app data.
+    const local = new HostCodeGraph({ home, dataDir: join(home, ".irgatos"), searchPath: [bin] });
+    expect(await local.mcpSpec(project)).not.toBeNull();
+    await writeFile(join(home, ".irgatos", "code-graph.json"), '{"enabled":false,"autoRefreshMinutes":30}');
+    expect(await local.mcpSpec(project)).toBeNull();
+    const elsewhere = new HostCodeGraph({ home, dataDir: join(home, "app"), searchPath: [bin] });
+    expect(await elsewhere.mcpSpec(project)).toBeNull();
+  });
+
   it("reports a missing Graphify and refuses a build", async () => {
     await rm(join(bin, "graphify"));
     const codeGraph = new HostCodeGraph({ home, searchPath: [bin], platform: "win32" });

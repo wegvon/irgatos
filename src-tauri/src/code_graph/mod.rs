@@ -156,8 +156,10 @@ pub fn code_graph_env_status(app: AppHandle, host: Option<String>) -> EnvStatus 
 #[tauri::command(async)]
 pub fn code_graph_install(app: AppHandle, host: Option<String>) -> Result<(), String> {
     if let Some(host) = host {
-        remote::install(&app, &host)?;
-        let _ = app.emit(INSTALL_EVENT, json!({"state": "running", "host": host}));
+        // Already installing there: its running install reports on its own.
+        if remote::install(&app, &host)? {
+            let _ = app.emit(INSTALL_EVENT, json!({"state": "running", "host": host}));
+        }
         return Ok(());
     }
     let uv = runner::find("uv")
@@ -425,4 +427,11 @@ pub fn code_graph_prepare_view(app: AppHandle, root: String) -> Result<(), Strin
         remote::fetch_html(&app, &root)?;
     }
     Ok(())
+}
+
+/// Pushes the desktop's Code graph switch to every connected machine.
+pub fn sync_remote_enabled(app: &AppHandle) {
+    if let Ok(dir) = data_dir(app) {
+        remote::sync_enabled(app, config::load_settings(&dir).enabled);
+    }
 }

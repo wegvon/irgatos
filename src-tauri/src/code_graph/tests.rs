@@ -320,3 +320,33 @@ fn remote_host_statuses_map_calmly() {
         "hostUnsupported"
     );
 }
+
+#[test]
+fn remote_html_chunks_join_and_stay_capped() {
+    use base64::Engine as _;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+    let parts = [("<html>", false), ("graph</html>", true)];
+    let mut offsets = Vec::new();
+    let joined = remote::assemble_html(|offset| {
+        offsets.push(offset);
+        let (data, done) = parts[offsets.len() - 1];
+        Ok(serde_json::json!({"data": b64(data.as_bytes()), "done": done}))
+    })
+    .unwrap();
+    assert_eq!(joined, b"<html>graph</html>");
+    assert_eq!(offsets, vec![0, 6]);
+    // A host that never finishes or sends nothing is refused, not looped on.
+    let empty = remote::assemble_html(|_| Ok(serde_json::json!({"data": "", "done": false})));
+    assert!(empty.unwrap_err().contains("empty"));
+    let big = vec![b'x'; 4 * 1024 * 1024];
+    let endless =
+        remote::assemble_html(|_| Ok(serde_json::json!({"data": b64(&big), "done": false})));
+    assert!(endless.unwrap_err().contains("too large"));
+    let bad = remote::assemble_html(|_| Ok(serde_json::json!({"data": "%%", "done": true})));
+    assert!(bad.is_err());
+    // Host errors pass through.
+    assert_eq!(
+        remote::assemble_html(|_| Err("offline".into())),
+        Err("offline".into())
+    );
+}

@@ -34,8 +34,8 @@ export type HostChildOptions = {
   /** JSON file of the desktop's shared MCP bridge launches (Settings > MCP),
    * kept current by the desktop that started this host. */
   sharedMcpFile?: string;
-  /** This machine's code graphs; absent for the desktop's local engine,
-   * whose sessions use the desktop's own graphs. */
+  /** This machine's code graphs; for the desktop's local engine, the
+   * desktop's own store. */
   codeGraph?: Pick<HostCodeGraph, "mcpSpec" | "summary">;
 };
 
@@ -47,6 +47,7 @@ export const HOST_ONLY_ENV = [
   "IRGAT_HOST_APP_TOKEN",
   "IRGAT_HOST_COMMIT_GUARD_HOOKS",
   "IRGAT_HOST_SHARED_MCP_FILE",
+  "IRGAT_HOST_CODE_GRAPH_DIR",
 ] as const;
 
 function grant(endpoint?: string, token?: string): HostEndpointGrant | undefined {

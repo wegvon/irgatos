@@ -33,7 +33,8 @@ export function codeGraphHeaderAction(
     return "updateHost";
   if (status?.state === "hostOffline" || env?.hostState === "hostOffline")
     return status?.hasHtml ? "view" : "offline";
-  if (status?.state === "building" || env?.installing) return "wait";
+  // Not known yet: a click must never install over an existing Graphify.
+  if (!env || status?.state === "building" || env.installing) return "wait";
   if (status?.hasHtml) return "view";
   return env?.installed ? "build" : "install";
 }

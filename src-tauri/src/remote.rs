@@ -288,6 +288,8 @@ pub fn remote_connect(
     machines.retain(|m| m.id != id);
     machines.push(machine.clone());
     write(&path, &machines)?;
+    // A machine added after Code graph was turned off must follow it too.
+    crate::code_graph::sync_remote_enabled(&app);
     Ok(machine.public())
 }
 

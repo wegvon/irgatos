@@ -288,9 +288,18 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const localToken = localEngine ? await readLocalToken() : undefined;
   const releaseOwner = await acquireHostOwner(directory);
-  // The desktop's local engine uses the desktop's own code graphs.
+  // The desktop's local engine reads the desktop's own graphs, and the
+  // desktop builds them, serves them and adds the turn hint itself.
+  const localGraphDir = process.env.IRGAT_HOST_CODE_GRAPH_DIR;
   const codeGraph = localEngine ? undefined : new HostCodeGraph();
-  const childOptions = { ...hostChildOptionsFromEnv(), codeGraph };
+  const childOptions = {
+    ...hostChildOptionsFromEnv(),
+    codeGraph: localEngine
+      ? localGraphDir
+        ? new HostCodeGraph({ dataDir: localGraphDir })
+        : undefined
+      : codeGraph,
+  };
   // Grants reach provider children only through the backend, never through
   // the environment of Git, workspace commands or other host processes.
   for (const key of HOST_ONLY_ENV) delete process.env[key];

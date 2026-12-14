@@ -106,9 +106,10 @@ pub fn remove(app: &AppHandle, root: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(app: &AppHandle, environment: &str) -> Result<(), String> {
+/// Starts an install there; false when one is already running.
+pub fn install(app: &AppHandle, environment: &str) -> Result<bool, String> {
     call(app, environment, "codeGraph.install", json!({}))
-        .map(drop)
+        .map(|value| value["started"].as_bool().unwrap_or(false))
         .map_err(HostError::message)
 }
 
@@ -277,34 +278,45 @@ pub fn fetch_html(app: &AppHandle, root: &str) -> Result<PathBuf, String> {
         return Err("The graph is too large to show here.".into());
     }
     let hash = &graph_id[graph_id.len() - 64..];
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = call(
+    let bytes = assemble_html(|offset| {
+        call(
             app,
             &environment,
             "codeGraph.readHtml",
-            json!({ "graphId": hash, "offset": bytes.len() }),
+            json!({ "graphId": hash, "offset": offset }),
         )
-        .map_err(HostError::message)?;
+        .map_err(HostError::message)
+    })?;
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let file = cache_path(&data_dir, &graph_id).ok_or("Invalid graph")?;
+    std::fs::create_dir_all(file.parent().unwrap_or(Path::new("/"))).map_err(|e| e.to_string())?;
+    crate::state_file::write_atomic(&file, &bytes)?;
+    Ok(file)
+}
+
+/// Joins a host's base64 `graph.html` chunks, read from each next offset,
+/// refusing more than the viewer's cap or a chunk that makes no progress.
+pub fn assemble_html(
+    mut read: impl FnMut(usize) -> Result<Value, String>,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = read(bytes.len())?;
+        let done = chunk["done"].as_bool() == Some(true);
         let data = base64::engine::general_purpose::STANDARD
             .decode(chunk["data"].as_str().unwrap_or(""))
             .map_err(|_| "Invalid graph data from the host")?;
-        if data.is_empty() && chunk["done"].as_bool() != Some(true) {
+        if data.is_empty() && !done {
             return Err("The host sent an empty graph chunk".into());
         }
         bytes.extend_from_slice(&data);
         if bytes.len() as u64 > MAX_HTML_BYTES {
             return Err("The graph is too large to show here.".into());
         }
-        if chunk["done"].as_bool() == Some(true) {
-            break;
+        if done {
+            return Ok(bytes);
         }
     }
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let file = cache_path(&data_dir, &graph_id).ok_or("Invalid graph")?;
-    std::fs::create_dir_all(file.parent().unwrap_or(Path::new("/"))).map_err(|e| e.to_string())?;
-    crate::state_file::write_atomic(&file, &bytes)?;
-    Ok(file)
 }
 
 /// Tells every connected machine whether code graphs are on, so remote

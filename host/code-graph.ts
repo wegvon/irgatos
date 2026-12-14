@@ -94,6 +94,9 @@ export type McpLaunch = {
 export type CodeGraphOptions = {
   /** Defaults to the user's home; tests point it at a temporary folder. */
   home?: string;
+  /** A folder holding `code-graph/` and `code-graph.json` instead of
+   * `~/.irgatos` (the desktop's app data, for its local engine). */
+  dataDir?: string;
   /** Replaces every searched folder (tests). */
   searchPath?: string[];
   platform?: NodeJS.Platform;
@@ -175,8 +178,9 @@ export class HostCodeGraph {
 
   constructor(options: CodeGraphOptions = {}) {
     this.home = options.home ?? homedir();
-    this.store = join(this.home, ".irgatos", "code-graph");
-    this.settingsFile = join(this.home, ".irgatos", "code-graph.json");
+    const data = options.dataDir ?? join(this.home, ".irgatos");
+    this.store = join(data, "code-graph");
+    this.settingsFile = join(data, "code-graph.json");
     this.platform = options.platform ?? process.platform;
     this.fixedPath = options.searchPath;
   }
@@ -229,13 +233,16 @@ export class HostCodeGraph {
     return this.loginPath;
   }
 
-  /** Folders searched for `uv`, `graphify` and `curl`, login PATH first. */
+  /** Folders searched for `uv`, `graphify` and `curl`, login PATH first.
+   * shortcut: Windows hosts get only their PATH (no `.exe` or tool dirs);
+   * add them if a Windows host ever needs code graphs. */
   async searchPath(): Promise<string[]> {
     if (this.fixedPath) return this.fixedPath;
+    const separator = this.platform === "win32" ? ";" : ":";
     return [
       ...new Set([
         ...(await this.login()),
-        ...(process.env.PATH ?? "").split(":").filter(Boolean),
+        ...(process.env.PATH ?? "").split(separator).filter(Boolean),
         join(this.home, ".local/bin"),
         "/usr/local/bin",
         "/opt/homebrew/bin",

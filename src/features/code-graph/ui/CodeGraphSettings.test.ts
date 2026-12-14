@@ -243,6 +243,8 @@ describe("remote machines", () => {
     expect(codeGraphHeaderAction(remote, env({ hostState: "online" }))).toBe(
       "view",
     );
+    // A machine whose Graphify is not known yet never gets an install click.
+    expect(codeGraphHeaderAction(undefined, undefined)).toBe("wait");
   });
 });
 
