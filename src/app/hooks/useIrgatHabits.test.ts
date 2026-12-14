@@ -877,3 +877,15 @@ it("ends a run at once when no Vault card waits", async () => {
   }));
   expect(outcome.text).toBe("done");
 });
+
+it("reports how the turn after a Vault card ended, not the turn that asked", async () => {
+  const { resumedOutcome } = await import("./useIrgatHabits");
+  expect(resumedOutcome(undefined).status).toBe("failed");
+  const limited = { id: "r", blocks: [], usageLimit: { resetsAt: 1 } } as unknown as Session;
+  expect(resumedOutcome(limited).status).toBe("failed");
+  const done = {
+    id: "r",
+    blocks: [{ id: "a", role: "assistant", text: "Rotated the key." }],
+  } as unknown as Session;
+  expect(resumedOutcome(done)).toEqual({ status: "completed", text: "Rotated the key." });
+});

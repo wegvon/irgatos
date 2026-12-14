@@ -45,8 +45,10 @@ function saveAccess(irgatId: string, access: SecretAccess | undefined) {
 
 /**
  * Which Vault secrets an Irgat may use, and whether it may fill the user's
- * 1Password logins. Rust enforces both, so a project Irgat (Infra,
- * Serverhop) can get the one key it needs without every server tool.
+ * 1Password logins, so a project Irgat (Infra, Serverhop) can get the one
+ * key it needs without every server tool. Kept off the Settings page until
+ * `secrets/agent.rs` checks `allows_secret` / `allows_one_password`: a
+ * switch that changes nothing would mislead the user.
  */
 export function IrgatSecretAccess({ irgatId }: { irgatId: string }) {
   const stored = useSyncExternalStore(subscribeIrgats, () => {

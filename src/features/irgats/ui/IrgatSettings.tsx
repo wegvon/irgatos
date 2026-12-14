@@ -50,7 +50,6 @@ import { irgatToolsAllowed } from "../model/irgatScope";
 import { ConfirmConversationReset } from "./ConfirmReset";
 import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
-import { IrgatSecretAccess } from "./IrgatSecretAccess";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
 
 /** The pages its settings open over themselves in the overview. */
@@ -242,14 +241,6 @@ export function IrgatSettings({
       />
       <SettingGroup>
         <IrgatMailAccess irgatId={irgatId} />
-      </SettingGroup>
-
-      <GroupHeading
-        title="Vault and 1Password"
-        description="Which saved secrets it may use. It never sees their values."
-      />
-      <SettingGroup>
-        <IrgatSecretAccess irgatId={irgatId} />
       </SettingGroup>
 
       <GroupHeading

@@ -158,6 +158,17 @@ export function waitingOnSecret(sessions: readonly Session[], runId: string): bo
 }
 
 /**
+ * How a run that went on after its Vault card ended: the turn that asked
+ * for the card is over, so the last turn's state tells it.
+ */
+export function resumedOutcome(run: Session | undefined): ControlOutcome {
+  if (!run) return { status: "failed", text: "", error: "The run was closed." };
+  if (run.usageLimit)
+    return { status: "failed", text: "", error: "It ran into the usage limit." };
+  return { status: "completed", text: finalReply(run) };
+}
+
+/**
  * Polls the run stays idle after its Vault card is answered before it counts
  * as done; the answer starts its next turn at once (connectSecretRequests).
  */
@@ -217,12 +228,9 @@ export async function watchRun(
       idleSinceSecret = 0;
     } else if (secretAsked && !runSession?.busy) idleSinceSecret++;
     else idleSinceSecret = 0;
-    if (
-      settled &&
-      !secretWaiting &&
-      (!secretAsked || !runSession || idleSinceSecret >= SECRET_RESUME_POLLS)
-    )
-      break;
+    if (settled && !secretWaiting && !secretAsked) break;
+    if (settled && !secretWaiting && (!runSession || idleSinceSecret >= SECRET_RESUME_POLLS))
+      return resumedOutcome(runSession);
     if (habitStopRequested(habit.id))
       return { status: "cancelled", text: "", error: HABIT_STOPPED_REASON };
     const pending =

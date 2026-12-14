@@ -46,6 +46,7 @@ pub struct SessionIrgatScope {
     /// Its own `<app data>/irgats/<id>/workspace`, normalized; empty if unknown.
     pub own_workspace: String,
     /// Which Vault secrets it may use; unset follows `allow_tools`.
+    #[serde(deserialize_with = "lenient_secret_access")]
     pub secret_access: Option<SecretAccess>,
     /// Whether it may fill the user's 1Password logins; unset follows `allow_tools`.
     pub allow_one_password: Option<bool>,
@@ -59,6 +60,15 @@ pub struct SessionIrgatScope {
 pub enum SecretAccess {
     Mode(SecretAccessMode),
     Names(Vec<String>),
+}
+
+/// An unknown value reads as unset (the old rule) rather than failing the
+/// whole sync, which would stop every Irgat turn.
+fn lenient_secret_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SecretAccess>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +88,7 @@ pub struct IrgatScopePolicy {
     pub allow_feed: bool,
     pub allow_reminders: bool,
     pub own_workspace: String,
+    #[serde(deserialize_with = "lenient_secret_access")]
     pub secret_access: Option<SecretAccess>,
     pub allow_one_password: Option<bool>,
     /// The chats it owns as of the last sync. Resolved from here too, so a
@@ -96,6 +107,7 @@ pub struct IrgatScopeEntry {
     pub allow_feed: bool,
     pub allow_reminders: bool,
     pub own_workspace: String,
+    #[serde(deserialize_with = "lenient_secret_access")]
     pub secret_access: Option<SecretAccess>,
     pub allow_one_password: Option<bool>,
     pub session_ids: Vec<String>,
@@ -830,6 +842,18 @@ mod tests {
             serde_json::from_str::<SessionIrgatScope>(&text).unwrap(),
             scope
         );
+    }
+
+    #[test]
+    fn an_unknown_secret_access_reads_as_unset() {
+        let entries: Vec<IrgatScopeEntry> = serde_json::from_str(
+            r#"[{"irgatId":"a","secretAccess":"some"},{"irgatId":"b","secretAccess":[1,2]}]"#,
+        )
+        .unwrap();
+        assert!(entries.iter().all(|entry| entry.secret_access.is_none()));
+        let scope: SessionIrgatScope =
+            serde_json::from_str(r#"{"secretAccess":null,"allowTools":true}"#).unwrap();
+        assert!(scope.secret_access.is_none() && scope.allows_secret("X"));
     }
 
     #[test]

@@ -212,7 +212,8 @@ describe("connectControlRequests", () => {
 });
 
 describe("Vault cards of hidden habit and task runs", () => {
-  function setup() {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  function setup(open?: (id: string) => Promise<Session | null>, closed = false) {
     const stored = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => stored.get(key) ?? null,
@@ -229,14 +230,16 @@ describe("Vault cards of hidden habit and task runs", () => {
     const irgat = createIrgat([]);
     saveIrgatSessionId(irgat.id, "irgat-chat");
     markHabitRun("habit-run", irgat.id);
-    const sessionsRef = { current: [chat("irgat-chat"), chat("habit-run"), chat("plain")] };
+    const sessionsRef = {
+      current: [...(closed ? [] : [chat("irgat-chat")]), chat("habit-run"), chat("plain")],
+    };
     const submit = vi.fn(async () => true);
     const stop = connectSecretRequests({
       sessionsRef,
       setSessions: vi.fn(),
       persistSession: vi.fn(),
       submitSessionRef: { current: submit as never },
-    });
+    }, open);
     const blocksOf = (id: string) =>
       sessionsRef.current.find((session) => session.id === id)!.blocks;
     return { sessionsRef, submit, blocksOf, stop };
@@ -254,6 +257,7 @@ describe("Vault cards of hidden habit and task runs", () => {
       hosts: ["api.ovh.com"],
     };
     tauri.listeners.get("secrets:request")!({ payload: request });
+    await flush();
     expect(blocksOf("habit-run")).toEqual([]);
     const [card] = blocksOf("irgat-chat");
     // It keeps the run's session, so saving it authorizes the run.
@@ -274,6 +278,7 @@ describe("Vault cards of hidden habit and task runs", () => {
     tauri.listeners.get("secrets:approval")!({
       payload: { requestId: "a1", sessionId: "habit-run", secretId: "s1", name: "OVH_TOKEN" },
     });
+    await flush();
     const approval = blocksOf("irgat-chat").find((block) => block.secretApproval)!;
     expect(approval.secretApproval?.sessionId).toBe("habit-run");
     window.dispatchEvent(
@@ -294,9 +299,32 @@ describe("Vault cards of hidden habit and task runs", () => {
     tauri.listeners.get("secrets:request")!({
       payload: { requestId: "q2", sessionId: "plain", name: "KEY", hosts: ["a.com"] },
     });
+    await flush();
     expect(blocksOf("plain")).toHaveLength(1);
     expect(blocksOf("irgat-chat")).toHaveLength(0);
     stop();
+    clearHabitRun("habit-run");
+    vi.unstubAllGlobals();
+  });
+
+  it("opens its Irgat's chat when it is closed, instead of hiding the card", async () => {
+    let sessionsRef!: { current: Session[] };
+    const open = vi.fn(async (id: string) => {
+      const opened = chat(id);
+      sessionsRef.current = [...sessionsRef.current, opened];
+      return opened;
+    });
+    const setupResult = setup(open, true);
+    sessionsRef = setupResult.sessionsRef;
+    await Promise.resolve();
+    tauri.listeners.get("secrets:request")!({
+      payload: { requestId: "q3", sessionId: "habit-run", name: "OVH", hosts: ["a.com"] },
+    });
+    await flush();
+    expect(open).toHaveBeenCalledWith("irgat-chat");
+    expect(setupResult.blocksOf("irgat-chat")).toHaveLength(1);
+    expect(setupResult.blocksOf("habit-run")).toHaveLength(0);
+    setupResult.stop();
     clearHabitRun("habit-run");
     vi.unstubAllGlobals();
   });

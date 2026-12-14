@@ -467,8 +467,20 @@ export function secretCardChat(
  * An agent's secrets.request: a masked card in its chat. The card saves
  * the value to the vault itself; only its name and limits come back here.
  */
-export function connectSecretRequests(ctx: AgentRequestContext): () => void {
+export function connectSecretRequests(
+  ctx: AgentRequestContext,
+  /** Loads a closed chat, so a relayed card is never left out of sight. */
+  open?: (sessionId: string) => Promise<Session | null | undefined>,
+): () => void {
   const { sessionsRef, setSessions, persistSession, submitSessionRef } = ctx;
+  /** Where a card goes, opening its Irgat's chat when it is closed. */
+  const cardTarget = async (sessionId: string) => {
+    const irgatId = hiddenRunIrgat(sessionId);
+    const chat = irgatId ? findIrgat(irgatId)?.sessionId : undefined;
+    if (chat && open && !sessionsRef.current.some((item) => item.id === chat))
+      await open(chat).catch(() => undefined);
+    return secretCardChat(sessionsRef.current, sessionId);
+  };
   /** The chat holding a card: where it was relayed, else its agent's own. */
   const cardChat = (sessionId: string, blockId: string) =>
     sessionsRef.current.find(
@@ -496,12 +508,14 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
     ({ payload }) => {
       const block = secretRequestBlock(payload);
       if (!block) return;
-      replaceBlock(secretCardChat(sessionsRef.current, payload.sessionId), (session) =>
+      void cardTarget(payload.sessionId).then((target) =>
+        replaceBlock(target, (session) =>
         // Only the same agent's open ask: a relayed one shares the chat.
         pendingSecretRequest(session.blocks, block.secretRequest!.name)?.secretRequest
           ?.sessionId === payload.sessionId
           ? session
           : { ...session, blocks: [...session.blocks, block] },
+        ),
       );
     },
   );
@@ -541,11 +555,13 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
     ({ payload }) => {
       const block = secretApprovalBlock(payload);
       if (!block) return;
-      replaceBlock(secretCardChat(sessionsRef.current, payload.sessionId), (session) =>
+      void cardTarget(payload.sessionId).then((target) =>
+        replaceBlock(target, (session) =>
         pendingSecretApproval(session.blocks, block.secretApproval!.secretId)?.secretApproval
           ?.sessionId === payload.sessionId
           ? session
           : { ...session, blocks: [...session.blocks, block] },
+        ),
       );
     },
   );
@@ -2065,7 +2081,10 @@ export function useSurfaceBridge({
     [connected],
   );
   useEffect(
-    () => connectSecretRequests({ ...connected.agentRequests, persistSession }),
+    () =>
+      connectSecretRequests({ ...connected.agentRequests, persistSession }, (id) =>
+        connected.control.ensureOpenSessionRef.current(id),
+      ),
     [connected, persistSession],
   );
   useEffect(() => connectControlRequests(connected.control), [connected]);
