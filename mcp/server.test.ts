@@ -90,11 +90,15 @@ describe('protocol', () => {
       .map((tool) => tool.name)
       .sort();
     expect(destructive).toEqual([
+      'irgatos_board',
       'irgatos_chat_permissions',
       'irgatos_delete',
+      'irgatos_feed',
       'irgatos_group_delete',
+      'irgatos_ideas',
       'irgatos_irgat_habits',
       'irgatos_irgat_manage',
+      'irgatos_notes',
       'irgatos_remove_worktree',
     ]);
     expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, ctx)).toBeNull();

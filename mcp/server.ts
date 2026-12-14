@@ -60,6 +60,7 @@ import {
   type Tool,
   WRITE_ANNOTATIONS,
 } from './tools/shared';
+import { WORKSPACE_TOOLS } from './tools/workspace';
 
 export {
   DESTRUCTIVE_ANNOTATIONS,
@@ -1449,6 +1450,7 @@ export const TOOLS: Tool[] = [
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },
   ...IRGAT_MANAGEMENT_TOOLS,
+  ...WORKSPACE_TOOLS,
   ...OPERATIONS_TOOLS,
 ];
 
