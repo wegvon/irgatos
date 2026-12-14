@@ -49,7 +49,18 @@ fn status_of(path: &str) -> LocalGitStatus {
     status.is_git = true;
     status.branch = quick(&dir, &["symbolic-ref", "--short", "-q", "HEAD"]);
     status.head = quick(&dir, &["rev-parse", "HEAD"]);
-    status.dirty = quick(&dir, &["status", "--porcelain"]).is_some();
+    // `normal` lists an untracked folder once, not each file in it, so the
+    // output stays small even with `status.showUntrackedFiles=all` set.
+    status.dirty = quick(
+        &dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ],
+    )
+    .is_some();
     // Normalized (`host/owner/repo`): matches across schemes and never carries a token.
     status.remote_url =
         quick(&dir, &["remote", "get-url", "origin"]).map(|url| normalize_git_url(&url));
@@ -71,9 +82,10 @@ fn status_of(path: &str) -> LocalGitStatus {
 }
 
 /// One IPC call for every local project in the sidebar, one result per path
-/// in order. Plain (not `async`) so Tauri runs it on its blocking pool; paths
-/// run `PARALLEL` at a time so a slow repo never holds up the rest.
-#[tauri::command]
+/// in order. `async` on a sync fn makes Tauri run it on its blocking thread
+/// pool (a plain command would run on the main thread and freeze the window);
+/// paths run `PARALLEL` at a time so a slow repo never holds up the rest.
+#[tauri::command(async)]
 pub fn remote_local_git_status(local_paths: Vec<String>) -> Vec<LocalGitStatus> {
     local_paths
         .chunks(PARALLEL)

@@ -138,6 +138,11 @@ describe("buildSyncStatuses", () => {
 });
 
 describe("pairsToSync", () => {
+  it("never falls back to an unreachable copy", () => {
+    const offline = pair({ remotePath: "remote://off/kp", machineName: "off", remote: undefined });
+    expect(pairsToSync([pair(), offline], "/work/app", [mac()])).toEqual([pair()]);
+  });
+
   it("picks the out-of-sync remotes of a Mac row, else all of them", () => {
     const gulce = pair({ remotePath: "remote://gulce/kp", machineName: "claude-gulce" });
     const other = pair({ localPath: "/work/other", remotePath: "remote://boa/other" });

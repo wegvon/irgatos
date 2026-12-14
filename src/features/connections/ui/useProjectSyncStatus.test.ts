@@ -50,12 +50,16 @@ beforeEach(() => {
   rememberRemoteProject("env", { id: "p1", cwd: "/home/app" } as never);
   remote = status();
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockImplementation(async (command) => {
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "remote_machines") return [machine];
     if (command === "remote_request") {
       if (remote instanceof Error) throw remote;
-      return remote;
+      const { direction } = (args as { params: { direction: string } }).params;
+      return direction === "status" ? remote : { ...remote, outcome: "up_to_date" };
     }
+    if (command === "remote_deploy_config_get") return { autoSync: false, prodCommand: "" };
+    if (command === "remote_sync_local_repo")
+      return { outcome: "up_to_date", branch: "main", head: "a1b2c3d4", behind: 0, ahead: 0 };
     if (command === "remote_deploy_link") return "/work/app";
     if (command === "remote_local_git_status")
       return [{ path: "/work/app", isGit: true, ...status() }];
@@ -89,6 +93,26 @@ it("pairs rows and re-checks when a sync finishes", async () => {
   });
   expect(api?.statusFor(REMOTE)?.state).toBe("out_of_sync");
   expect(api?.statusFor("/work/app")?.title).toContain("uncommitted changes on remote");
+});
+
+it("re-checks exactly once after a badge click, then clears the spinner", async () => {
+  await render(["/work/app", REMOTE]);
+  const statusCalls = () =>
+    calls("remote_request").filter(([, a]) => (a as { params: { direction?: string } }).params.direction === "status")
+      .length;
+  const before = statusCalls();
+  let done: Promise<void> | undefined;
+  act(() => {
+    done = api?.syncNow(REMOTE);
+  });
+  expect(api?.statusFor(REMOTE)?.state).toBe("syncing");
+  await act(async () => {
+    await done;
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  // One status inside the sync itself, one for the badge re-check: no second round.
+  expect(statusCalls()).toBe(before + 2);
+  expect(api?.statusFor(REMOTE)?.state).toBe("synced");
 });
 
 it("says nothing for an offline or unsupported remote", async () => {

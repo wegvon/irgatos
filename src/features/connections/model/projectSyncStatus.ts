@@ -3,7 +3,12 @@ import { pathKey } from "../../../shared/lib/paths";
 import type { GitSyncStatus } from "./remoteSync";
 
 /** The Mac side, from `remote_local_git_status` (local refs only, no fetch). */
-export type LocalGitStatus = GitSyncStatus & { path: string; isGit: boolean };
+export type LocalGitStatus = Omit<GitSyncStatus, "remoteUrl"> & {
+  path: string;
+  isGit: boolean;
+  /** Normalized `host/owner/repo` (never a raw URL), unlike the host's `remoteUrl`. */
+  remoteUrl: string | null;
+};
 
 export const readLocalGitStatus = (localPaths: string[]) =>
   invoke<LocalGitStatus[]>("remote_local_git_status", { localPaths });
@@ -125,5 +130,6 @@ export function pairsToSync(
   const stale = linked.filter(
     (pair) => compareSync(local, pair.remote, pair.machineName)?.synced === false,
   );
-  return stale.length ? stale : linked;
+  // Nothing stale: sync every reachable copy, never an offline or unsupported one.
+  return stale.length ? stale : linked.filter((pair) => pair.remote);
 }

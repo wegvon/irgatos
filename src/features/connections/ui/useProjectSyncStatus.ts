@@ -92,12 +92,16 @@ export function useProjectSyncStatus(paths: readonly string[]) {
     const ids = key.split("\n");
     let alive = true;
     let running: Promise<void> | undefined;
-    let again = false;
+    let queued: Promise<void> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Resolves once a check that started after this call has landed. */
     const run = (): Promise<void> => {
       if (running) {
-        again = true;
-        return running;
+        queued ??= running.then(() => {
+          queued = undefined;
+          return alive ? run() : undefined;
+        });
+        return queued;
       }
       running = loadProjectSync(ids, machinesRef.current)
         .then((next) => {
@@ -106,14 +110,14 @@ export function useProjectSyncStatus(paths: readonly string[]) {
         .catch(() => undefined)
         .finally(() => {
           running = undefined;
-          if (again && alive) {
-            again = false;
-            void run();
-          }
         });
       return running;
     };
-    refreshRef.current = run;
+    // A badge click's own re-check replaces the debounced one its sync event queued.
+    refreshRef.current = () => {
+      clearTimeout(timer);
+      return run();
+    };
     const soon = () => {
       clearTimeout(timer);
       timer = setTimeout(() => void run(), DEBOUNCE_MS);
