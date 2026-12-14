@@ -3,22 +3,38 @@ import { projectName } from "../../../shared/lib/paths";
 import { GitFork } from "../../../shared/ui/icons";
 import {
   buildCodeGraph,
+  codeGraphHost,
   installCodeGraph,
-  isLocalProject,
+  isCodeGraphProject,
   type CodeGraphEnv,
   type CodeGraphStatus,
 } from "../model/codeGraph";
 import { useCodeGraphStatus } from "../model/useCodeGraphStatus";
 import { CodeGraphViewerModal } from "./CodeGraphViewerModal";
 
-export type HeaderAction = "view" | "build" | "install" | "wait";
+export type HeaderAction =
+  | "view"
+  | "build"
+  | "install"
+  | "wait"
+  | "updateHost"
+  | "offline";
 
-/** What one click on the header button does. */
+/** What one click on the header button does. `env` is Graphify where the
+ * project is built: this Mac, or its machine. */
 export function codeGraphHeaderAction(
   status: CodeGraphStatus | undefined,
-  env: CodeGraphEnv | null,
+  env: CodeGraphEnv | null | undefined,
 ): HeaderAction {
-  if (status?.state === "building" || env?.installing) return "wait";
+  if (
+    status?.state === "hostUnsupported" ||
+    env?.hostState === "hostUnsupported"
+  )
+    return "updateHost";
+  if (status?.state === "hostOffline" || env?.hostState === "hostOffline")
+    return status?.hasHtml ? "view" : "offline";
+  // Not known yet: a click must never install over an existing Graphify.
+  if (!env || status?.state === "building" || env.installing) return "wait";
   if (status?.hasHtml) return "view";
   return env?.installed ? "build" : "install";
 }
@@ -28,25 +44,36 @@ const TITLE: Record<HeaderAction, string> = {
   build: "Build code graph",
   install: "Install Graphify to build a code graph",
   wait: "Code graph is building…",
+  updateHost:
+    "Update Host gerekli: update this machine's Irgatos Host in Settings > Connections",
+  offline: "This project's machine is offline",
 };
 
-/** The active local project's code graph, one click away in the title bar. */
+/** The active project's code graph, on this Mac or on a connected machine,
+ * one click away in the title bar. */
 export function CodeGraphHeaderButton({ cwd }: { cwd: string }) {
-  const roots = useMemo(() => (isLocalProject(cwd) ? [cwd] : []), [cwd]);
-  const { settings, env, statuses } = useCodeGraphStatus(roots);
+  const host = codeGraphHost(cwd);
+  const roots = useMemo(() => (isCodeGraphProject(cwd) ? [cwd] : []), [cwd]);
+  const hosts = useMemo(() => (host ? [host] : []), [host]);
+  const { settings, env, hostEnvs, statuses } = useCodeGraphStatus(
+    roots,
+    hosts,
+  );
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = statuses[cwd];
   if (roots.length === 0 || !settings?.enabled) return null;
-  const action = codeGraphHeaderAction(status, env);
+  const action = codeGraphHeaderAction(status, host ? hostEnvs[host] : env);
   const onClick = () => {
     setError(null);
     if (action === "view") return setOpen(true);
+    if (action === "updateHost" || action === "offline")
+      return setError(TITLE[action]);
     const start =
       action === "build"
         ? buildCodeGraph(cwd)
         : action === "install"
-          ? installCodeGraph()
+          ? installCodeGraph(host ?? undefined)
           : null;
     start?.catch((reason: unknown) =>
       setError(reason instanceof Error ? reason.message : String(reason)),
@@ -59,7 +86,9 @@ export function CodeGraphHeaderButton({ cwd }: { cwd: string }) {
         ? "bg-emerald-500"
         : status?.state === "error"
           ? "bg-red-400"
-          : "";
+          : action === "updateHost" || action === "offline"
+            ? "bg-content/30"
+            : "";
   return (
     <>
       <button

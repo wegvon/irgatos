@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Code graphs for projects on connected machines.** Projects on a machine running an updated Irgatos Host now appear under Settings → Semantic Search → Code graph, labeled with the machine's name. Each machine shows its Graphify status and a one-click **Kur** (it installs uv first when needed). Graphify builds offline on that machine's own disk, outside the repo; only the graph's HTML (to view it) and its report excerpt reach the desktop, never the repository. Remote Claude Code, Antigravity and Mistral Vibe sessions get that machine's `graphify` MCP server and the one-time summary. The title bar graph button opens a remote project's graph too. **Uzak projeleri dahil et** (on by default) keeps built remote graphs fresh. Older hosts show "Update Host gerekli" and change nothing else.
+
 ## [2.20.0] - 2026-12-14
 
 ### Added

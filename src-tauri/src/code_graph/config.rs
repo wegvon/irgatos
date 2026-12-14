@@ -28,6 +28,8 @@ pub struct Settings {
     /// Also build the open project's first graph unasked. Off by default:
     /// refresh only touches graphs the user built.
     pub auto_build_active: bool,
+    /// Also refresh built graphs of projects on connected machines.
+    pub include_remote: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             enabled: true,
             auto_refresh_minutes: DEFAULT_REFRESH_MINUTES,
             auto_build_active: false,
+            include_remote: true,
         }
     }
 }
@@ -73,7 +76,7 @@ pub fn is_remote(path: &str) -> bool {
 /// longer exists keeps its expanded path, so its graph can still be removed.
 pub fn root_key(root: &str) -> Result<PathBuf, String> {
     if is_remote(root) {
-        return Err("Code graphs cover projects on this Mac only".into());
+        return Err("A project on a machine is stored by that machine".into());
     }
     let expanded = crate::fs::expand_home(root.trim());
     if expanded.as_os_str().is_empty() {

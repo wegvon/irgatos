@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::config::{self, Meta, Settings};
-use super::{mcp, runner};
+use super::{mcp, remote, runner};
 
 #[test]
 fn settings_default_on_with_30_minute_refresh_and_migrate() {
@@ -13,6 +13,7 @@ fn settings_default_on_with_30_minute_refresh_and_migrate() {
             enabled: true,
             auto_refresh_minutes: 30,
             auto_build_active: false,
+            include_remote: true,
         }
     );
     // An older or partial file keeps its values and fills the rest.
@@ -27,12 +28,14 @@ fn settings_default_on_with_30_minute_refresh_and_migrate() {
             enabled: false,
             auto_refresh_minutes: 30,
             auto_build_active: false,
+            include_remote: true,
         }
     );
     let saved = Settings {
         enabled: true,
         auto_refresh_minutes: 0,
         auto_build_active: true,
+        include_remote: false,
     };
     config::save_settings(dir.path(), &saved).unwrap();
     assert_eq!(config::load_settings(dir.path()), saved);
@@ -227,4 +230,123 @@ fn frame_serves_only_stored_graphs_by_hash() {
     );
     assert!(super::stored_html(data.path(), "../../etc").is_none());
     assert!(super::stored_html(data.path(), &"a".repeat(64)).is_none());
+}
+
+#[test]
+fn settings_written_before_include_remote_turn_it_on() {
+    let dir = tempfile::tempdir().unwrap();
+    // A v2.19 file: no includeRemote yet.
+    std::fs::write(
+        dir.path().join(config::CONFIG_FILE),
+        r#"{"enabled":true,"autoRefreshMinutes":15,"autoBuildActive":true}"#,
+    )
+    .unwrap();
+    let loaded = config::load_settings(dir.path());
+    assert!(loaded.include_remote);
+    assert_eq!(loaded.auto_refresh_minutes, 15);
+    config::save_settings(
+        dir.path(),
+        &Settings {
+            include_remote: false,
+            ..loaded
+        },
+    )
+    .unwrap();
+    let raw = std::fs::read_to_string(dir.path().join(config::CONFIG_FILE)).unwrap();
+    assert!(raw.contains(r#""includeRemote": false"#));
+    assert!(!config::load_settings(dir.path()).include_remote);
+}
+
+#[test]
+fn remote_graph_ids_are_strict() {
+    let hash = "a".repeat(64);
+    let env = "0b6f3c1e-7f43-4a55-9d0e-2a3f1c9b8e10";
+    let id = format!("remote-{env}-{hash}");
+    assert_eq!(remote::parse_graph_id(&id), Some((env, hash.as_str())));
+    let data = Path::new("/data");
+    assert_eq!(
+        remote::cache_path(data, &id).unwrap(),
+        PathBuf::from(format!("/data/code-graph/remote-cache/{env}/{hash}.html"))
+    );
+    for bad in [
+        format!("remote--{hash}"),
+        format!("remote-../x-{hash}"),
+        format!("remote-{env}-{}", "g".repeat(64)),
+        format!("remote-{env}{hash}"),
+        "remote-".to_string(),
+        hash.clone(),
+    ] {
+        assert_eq!(remote::cache_path(data, &bad), None, "{bad}");
+    }
+    // A bad id never reads the cache, and a local id never reads it either.
+    assert!(super::stored_html(data, "remote-x/../../etc").is_none());
+}
+
+#[test]
+fn remote_host_statuses_map_calmly() {
+    let hash = "b".repeat(64);
+    let item = serde_json::json!({
+        "root": "/srv/app", "state": "ready", "nodes": 4, "edges": 3,
+        "communities": 2, "updatedAt": 7, "lastError": null, "hasHtml": true,
+        "htmlTooLarge": false, "hasReport": true, "graphId": hash,
+    });
+    let status = remote::from_host("remote://env1/srv/app", "env1", &item);
+    assert_eq!(status.state, "ready");
+    assert_eq!(status.root, "remote://env1/srv/app");
+    assert_eq!(
+        status.graph_id.as_deref(),
+        Some(format!("remote-env1-{hash}").as_str())
+    );
+    assert_eq!(status.nodes, 4);
+    // Unknown states and ids from a host are never trusted.
+    let odd = serde_json::json!({"state": "weird", "graphId": "../x"});
+    let status = remote::from_host("remote://env1/srv/app", "env1", &odd);
+    assert_eq!(status.state, "none");
+    assert_eq!(status.graph_id, None);
+    assert_eq!(
+        remote::classify("Host rejected request: Unsupported host method".into()),
+        remote::HostError::Unsupported
+    );
+    assert_eq!(
+        remote::classify("Host returned HTTP 404".into()),
+        remote::HostError::Unsupported
+    );
+    assert!(matches!(
+        remote::classify("Machine is unreachable.".into()),
+        remote::HostError::Offline(_)
+    ));
+    assert_eq!(
+        remote::unavailable("remote://e/p", remote::HOST_UNSUPPORTED, None).state,
+        "hostUnsupported"
+    );
+}
+
+#[test]
+fn remote_html_chunks_join_and_stay_capped() {
+    use base64::Engine as _;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+    let parts = [("<html>", false), ("graph</html>", true)];
+    let mut offsets = Vec::new();
+    let joined = remote::assemble_html(|offset| {
+        offsets.push(offset);
+        let (data, done) = parts[offsets.len() - 1];
+        Ok(serde_json::json!({"data": b64(data.as_bytes()), "done": done}))
+    })
+    .unwrap();
+    assert_eq!(joined, b"<html>graph</html>");
+    assert_eq!(offsets, vec![0, 6]);
+    // A host that never finishes or sends nothing is refused, not looped on.
+    let empty = remote::assemble_html(|_| Ok(serde_json::json!({"data": "", "done": false})));
+    assert!(empty.unwrap_err().contains("empty"));
+    let big = vec![b'x'; 4 * 1024 * 1024];
+    let endless =
+        remote::assemble_html(|_| Ok(serde_json::json!({"data": b64(&big), "done": false})));
+    assert!(endless.unwrap_err().contains("too large"));
+    let bad = remote::assemble_html(|_| Ok(serde_json::json!({"data": "%%", "done": true})));
+    assert!(bad.is_err());
+    // Host errors pass through.
+    assert_eq!(
+        remote::assemble_html(|_| Err("offline".into())),
+        Err("offline".into())
+    );
 }

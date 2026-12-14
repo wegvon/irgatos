@@ -102,6 +102,13 @@ pub(super) fn launch(app: &AppHandle) -> Result<Launch, String> {
             file.to_string_lossy().into_owned(),
         ));
     }
+    // Local-engine sessions get the desktop's own code graphs (read only).
+    if let Ok(data) = app.path().app_data_dir() {
+        env.push((
+            "IRGAT_HOST_CODE_GRAPH_DIR".into(),
+            data.to_string_lossy().into_owned(),
+        ));
+    }
     if let Some(hooks) = crate::commit_guard::hooks_dir(app) {
         env.push((
             "IRGAT_HOST_COMMIT_GUARD_HOOKS".into(),

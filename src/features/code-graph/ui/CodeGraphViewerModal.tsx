@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import { ExternalLink, RefreshCw } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
@@ -7,14 +7,51 @@ import { htmlArtifactUrl } from "../../artifacts/artifacts";
 import {
   buildCodeGraph,
   codeGraphFrameId,
+  codeGraphHost,
   codeGraphStatusLine,
   openCodeGraphInBrowser,
+  prepareCodeGraphView,
   type CodeGraphStatus,
 } from "../model/codeGraph";
 
 /**
+ * Whether the frame can load: a graph on a machine is first copied into the
+ * local viewer cache, again whenever it is rebuilt. Null while copying.
+ */
+function useViewReady(status: CodeGraphStatus) {
+  const remote = !!codeGraphHost(status.root);
+  const wanted = remote && status.hasHtml && !status.htmlTooLarge;
+  const [ready, setReady] = useState<{
+    key: string;
+    error: string | null;
+  } | null>(null);
+  const key = `${status.root}\n${status.updatedAt ?? 0}`;
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    prepareCodeGraphView(status.root).then(
+      () => live && setReady({ key, error: null }),
+      (reason: unknown) =>
+        live &&
+        setReady({
+          key,
+          error: reason instanceof Error ? reason.message : String(reason),
+        }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [wanted, key, status.root]);
+  if (!wanted) return { loaded: true, error: null };
+  return ready?.key === key
+    ? { loaded: !ready.error, error: ready.error }
+    : { loaded: false, error: null };
+}
+
+/**
  * A project's interactive `graph.html`, served by the app's sandboxed HTML
  * scheme: it runs its own scripts but cannot reach the app or fetch data.
+ * A machine's graph is shown from a local copy of its `graph.html`.
  */
 export function CodeGraphViewerModal({
   status,
@@ -31,6 +68,7 @@ export function CodeGraphViewerModal({
     );
   };
   const building = status.state === "building";
+  const view = useViewReady(status);
   return (
     <Modal
       onClose={onClose}
@@ -65,6 +103,14 @@ export function CodeGraphViewerModal({
         {status.htmlTooLarge ? (
           <p className="grid flex-1 place-items-center text-[12px] text-content/45">
             This graph is too large to show here. Use Open in Browser.
+          </p>
+        ) : view.error ? (
+          <p className="grid flex-1 place-items-center text-[12px] text-red-400">
+            {view.error}
+          </p>
+        ) : status.hasHtml && status.graphId && !view.loaded ? (
+          <p className="grid flex-1 place-items-center text-[12px] text-content/45">
+            Loading the graph from its machine…
           </p>
         ) : status.hasHtml && status.graphId ? (
           <iframe

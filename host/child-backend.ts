@@ -19,6 +19,7 @@ import {
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
 import { claudeAccountEnv } from "./claude-accounts";
+import type { HostCodeGraph } from "./code-graph";
 
 export type HostEndpointGrant = { endpoint: string; token: string };
 
@@ -33,6 +34,9 @@ export type HostChildOptions = {
   /** JSON file of the desktop's shared MCP bridge launches (Settings > MCP),
    * kept current by the desktop that started this host. */
   sharedMcpFile?: string;
+  /** This machine's code graphs; for the desktop's local engine, the
+   * desktop's own store. */
+  codeGraph?: Pick<HostCodeGraph, "mcpSpec" | "summary">;
 };
 
 /** Variables only the host process reads; children never inherit them. */
@@ -43,6 +47,7 @@ export const HOST_ONLY_ENV = [
   "IRGAT_HOST_APP_TOKEN",
   "IRGAT_HOST_COMMIT_GUARD_HOOKS",
   "IRGAT_HOST_SHARED_MCP_FILE",
+  "IRGAT_HOST_CODE_GRAPH_DIR",
 ] as const;
 
 function grant(endpoint?: string, token?: string): HostEndpointGrant | undefined {
@@ -390,6 +395,11 @@ export class HostChildBackend implements ChildBackend {
         return (await this.start(id, args)) as T;
       case "shared_mcp_specs":
         return (await this.sharedMcp()) as T;
+      // A remote session gets this machine's `graphify` server and report.
+      case "code_graph_mcp_spec":
+        return ((await this.options.codeGraph?.mcpSpec(args.cwd).catch(() => null)) ?? null) as T;
+      case "code_graph_summary":
+        return ((await this.options.codeGraph?.summary(args.cwd).catch(() => null)) ?? null) as T;
       case "harness_write": {
         const child = this.children.get(id);
         if (!child || child.stdin.destroyed)

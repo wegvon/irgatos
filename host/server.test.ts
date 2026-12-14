@@ -16,6 +16,7 @@ import { request } from "node:http";
 import { HostEngine } from "./engine";
 import { HostStore } from "./store";
 import { createHostServer } from "./server";
+import { HostCodeGraph } from "./code-graph";
 import { HostChildBackend } from "./child-backend";
 import { configureChildBackend } from "../src/integrations/harness/core/child";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
@@ -34,7 +35,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(providers: RemoteProvider[] = ["codex"]) {
+async function setup(
+  providers: RemoteProvider[] = ["codex"],
+  serverOptions: Parameters<typeof createHostServer>[4] = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "irgat-server-test-"));
   const store = new HostStore(join(directory, "host.db"));
   let turn: SendTurnInput | undefined;
@@ -58,7 +62,7 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
   // Follow production's canonicalization, including Windows 8.3 paths such
   // as RUNNER~1 in the CI runner's temporary directory.
   const project = await engine.openProject(directory);
-  const server = createHostServer(engine, providers);
+  const server = createHostServer(engine, providers, undefined, undefined, serverOptions);
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -118,6 +122,43 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
 }
 
 describe("remote host API", () => {
+  it("offers code graphs only when the host has them, streams their events and hints turns", async () => {
+    const old = await setup();
+    const described = await old.call("environment.describe", {});
+    expect(described.value.result.capabilities).not.toContain("codeGraph");
+    expect((await old.call("codeGraph.env")).value.error).toBe("Unsupported host method");
+
+    const home = mkdtempSync(join(tmpdir(), "irgat-graph-home-"));
+    cleanups.push(async () => rmSync(home, { recursive: true, force: true }));
+    const graph = new HostCodeGraph({ home, searchPath: [] });
+    const s = await setup(["codex"], { codeGraph: graph });
+    const capabilities = (await s.call("environment.describe", {})).value.result.capabilities;
+    expect(capabilities).toContain("codeGraph");
+    expect((await s.call("codeGraph.settings")).value.result).toEqual({ enabled: true });
+    expect((await s.call("codeGraph.status", { roots: [s.directory] })).value.result[0].state).toBe("none");
+    expect((await s.call("codeGraph.readHtml", { graphId: "../x" })).value.error).toBe("Invalid graph");
+
+    const events = await fetch(s.url.replace(/\/rpc$/, "/events"), {
+      headers: { Authorization: `Bearer ${s.first.token}` },
+    });
+    const reader = events.body!.getReader();
+    let text = "";
+    while (!text.includes("event: ready")) text += new TextDecoder().decode((await reader.read()).value);
+    (graph as unknown as { emit: (event: object) => void }).emit({ kind: "build", state: "done" });
+    while (!text.includes("event: code-graph")) text += new TextDecoder().decode((await reader.read()).value);
+    expect(text).toContain('"kind":"build"');
+    await reader.cancel();
+
+    s.engine.turnHint = async () => "<code_graph>hint</code_graph>";
+    const created = await s.call("commands.dispatch", { type: "create", commandId: "graph-create",
+      projectId: s.project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    await s.call("commands.dispatch", { type: "send", commandId: "graph-send",
+      sessionId: created.value.result.sessionId, text: "Hi" });
+    await vi.waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    expect(s.turn().text).toBe("Hi\n\n<code_graph>hint</code_graph>");
+    s.finish();
+  });
+
   it("rejects a credential revoked while its request body is arriving", async () => {
     const s = await setup();
     const authenticated = vi.spyOn(s.store, "authenticated");

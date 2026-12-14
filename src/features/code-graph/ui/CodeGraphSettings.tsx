@@ -2,6 +2,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { useMemo, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
+import { useRemoteMachines } from "../../connections/model/connections";
 import type { RecentProject } from "../../projects/model/recents";
 import {
   Group,
@@ -13,6 +14,7 @@ import {
   CODE_GRAPH_REFRESH_PRESETS,
   buildCodeGraph,
   cancelCodeGraph,
+  codeGraphHost,
   codeGraphProjects,
   codeGraphStatusLine,
   installCodeGraph,
@@ -38,6 +40,35 @@ export function codeGraphEnvLine(env: CodeGraphEnv | null): string {
     : "Not installed, and uv is missing. Install uv first (`brew install uv`).";
 }
 
+/** The Graphify line for a connected machine. */
+export function codeGraphHostLine(env: CodeGraphEnv | undefined): string {
+  if (!env) return "Checking…";
+  if (env.hostState === "hostUnsupported")
+    return "Update Host gerekli: this machine's Irgatos Host predates code graphs. Update it in Settings > Connections.";
+  if (env.hostState === "hostOffline") return "Machine is offline.";
+  if (env.installing) return "Installing Graphify on this machine…";
+  if (env.installError) return `Install failed: ${env.installError}`;
+  if (env.installed)
+    return env.mcpPath
+      ? `Installed at ${env.graphifyPath}`
+      : `Installed at ${env.graphifyPath}, but its MCP server was not found. Reinstall to add it.`;
+  return env.uvPath
+    ? 'Not installed. Kur runs `uv tool install "graphifyy[mcp]"` there.'
+    : "Not installed. Kur installs uv (astral.sh) first, then Graphify.";
+}
+
+/** A project's name, with its machine's for one on a connected machine. */
+export function codeGraphProjectLabel(
+  root: string,
+  machines: readonly { environmentId: string; name: string }[],
+): string {
+  const host = codeGraphHost(root);
+  const machine = host
+    ? machines.find((entry) => entry.environmentId === host)
+    : undefined;
+  return machine ? `${machine.name} · ${projectName(root)}` : projectName(root);
+}
+
 /**
  * Settings for Graphify code graphs: an offline structural map of each local
  * project, shared with Claude Code, Antigravity and Mistral Vibe over MCP.
@@ -49,19 +80,25 @@ export function CodeGraphSettings({
   cwd?: string;
   recents?: RecentProject[];
 }) {
+  const { machines } = useRemoteMachines();
+  const hosts = useMemo(
+    () => machines.map((machine) => machine.environmentId),
+    [machines],
+  );
   const projects = useMemo(
-    () => codeGraphProjects(cwd, recents),
-    [cwd, recents],
+    () => codeGraphProjects(cwd, recents, hosts),
+    [cwd, recents, hosts],
   );
   const {
     settings,
     setSettings,
     env,
+    hostEnvs,
     statuses,
     installError,
     setInstallError,
     refresh,
-  } = useCodeGraphStatus(projects);
+  } = useCodeGraphStatus(projects, hosts);
   const [error, setError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
 
@@ -89,6 +126,11 @@ export function CodeGraphSettings({
 
   const enabled = !!settings?.enabled;
   const installed = !!env?.installed;
+  /** Whether Graphify is where `root` is built. */
+  const installedFor = (root: string) => {
+    const host = codeGraphHost(root);
+    return host ? !!hostEnvs[host]?.installed : installed;
+  };
   const viewed = viewing ? statuses[viewing] : undefined;
 
   return (
@@ -96,7 +138,7 @@ export function CodeGraphSettings({
       <Group
         id="code-graph"
         title="Code graph (Graphify)"
-        description="Builds an offline map of each local project's symbols, calls and imports with Graphify (tree-sitter, no LLM, no API key). Claude Code, Antigravity and Mistral Vibe sessions get it as the graphify MCP server. Graphs are stored in Irgatos's app data, never inside the project."
+        description="Builds an offline map of each project's symbols, calls and imports with Graphify (tree-sitter, no LLM, no API key). Claude Code, Antigravity and Mistral Vibe sessions get it as the graphify MCP server. Graphs are stored in Irgatos's app data, never inside the project; a connected machine builds its own projects on its own disk."
       >
         <Row label="Graphify" description={codeGraphEnvLine(env)}>
           {!installed || !env?.mcpPath ? (
@@ -115,6 +157,32 @@ export function CodeGraphSettings({
             </SecondaryButton>
           ) : null}
         </Row>
+        {machines.map((machine) => {
+          const hostEnv = hostEnvs[machine.environmentId];
+          const online = hostEnv?.hostState === "online";
+          return (
+            <Row
+              key={machine.id}
+              label={`Graphify · ${machine.name}`}
+              description={codeGraphHostLine(hostEnv)}
+            >
+              {online && (!hostEnv.installed || !hostEnv.mcpPath) ? (
+                <SecondaryButton
+                  onClick={() =>
+                    run(() => installCodeGraph(machine.environmentId))
+                  }
+                  disabled={hostEnv.installing}
+                >
+                  {hostEnv.installing
+                    ? "Kuruluyor…"
+                    : hostEnv.installed
+                      ? "Yeniden kur"
+                      : "Kur"}
+                </SecondaryButton>
+              ) : null}
+            </Row>
+          );
+        })}
         <Row
           label="Code graph"
           description="Off: no builds, no MCP server, no hint for agents."
@@ -151,6 +219,19 @@ export function CodeGraphSettings({
             onChange={(on) => save({ autoBuildActive: on })}
           />
         </Row>
+        {machines.length ? (
+          <Row
+            label="Uzak projeleri dahil et"
+            description="Bağlı makinelerdeki oluşturulmuş grafikleri de aynı aralıkla, o makinede günceller."
+          >
+            <Toggle
+              label="Include remote projects in auto refresh"
+              on={settings?.includeRemote !== false}
+              disabled={!settings || settings.autoRefreshMinutes === 0}
+              onChange={(on) => save({ includeRemote: on })}
+            />
+          </Row>
+        ) : null}
         {error || installError ? (
           <p className="px-4 pb-3 text-[12px] text-red-400/90">
             {error ?? installError}
@@ -161,21 +242,30 @@ export function CodeGraphSettings({
       <Group
         id="code-graph-projects"
         title="Code graphs"
-        description="Local projects only."
+        description="Projects on this Mac and on connected machines."
       >
         {projects.length === 0 ? (
           <Row
-            label="No local projects"
-            description="Open a project on this Mac to build its graph."
+            label="No projects"
+            description="Open a project on this Mac or on a connected machine to build its graph."
           />
         ) : (
           projects.map((root) => {
             const status = statuses[root];
             const state = status?.state ?? "none";
+            const canBuild =
+              enabled &&
+              installedFor(root) &&
+              state !== "hostOffline" &&
+              state !== "hostUnsupported";
             return (
               <Row
                 key={root}
-                label={<span title={root}>{projectName(root)}</span>}
+                label={
+                  <span title={root}>
+                    {codeGraphProjectLabel(root, machines)}
+                  </span>
+                }
                 description={status ? codeGraphStatusLine(status) : "Checking…"}
               >
                 {state === "building" ? (
@@ -193,7 +283,7 @@ export function CodeGraphSettings({
                         ),
                       )
                     }
-                    disabled={!enabled || !installed}
+                    disabled={!canBuild}
                   >
                     {state === "ready" ? "Update" : "Build"}
                   </SecondaryButton>
@@ -205,7 +295,7 @@ export function CodeGraphSettings({
                         buildCodeGraph(root, true).then(notifyCodeGraphChanged),
                       )
                     }
-                    disabled={!enabled || !installed}
+                    disabled={!canBuild}
                     title="Re-scan every file, dropping code that was deleted"
                   >
                     Rebuild
@@ -216,7 +306,7 @@ export function CodeGraphSettings({
                     Open Graph
                   </SecondaryButton>
                 ) : null}
-                {state !== "none" ? (
+                {state === "ready" || state === "error" || state === "building" ? (
                   <SecondaryButton
                     danger
                     onClick={() => void remove(root)}

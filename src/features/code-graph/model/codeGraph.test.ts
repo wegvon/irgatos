@@ -220,6 +220,54 @@ describe("auto refresh", () => {
     ).toBeNull();
   });
 
+  it("adds projects on connected machines only", () => {
+    expect(
+      codeGraphProjects(
+        "remote://box/srv/b",
+        [
+          { path: "/Users/me/a" },
+          { path: "remote://box/srv/b" },
+          { path: "remote://gone/srv/c" },
+        ],
+        ["box"],
+      ),
+    ).toEqual(["remote://box/srv/b", "/Users/me/a"]);
+  });
+
+  it("refreshes machines' graphs without Graphify here, unless turned off", async () => {
+    const build = vi.fn().mockResolvedValue(undefined);
+    const deps = (includeRemote: boolean) => ({
+      loadSettings: vi
+        .fn()
+        .mockResolvedValue({ enabled: true, autoRefreshMinutes: 30, includeRemote }),
+      loadEnv: vi.fn().mockResolvedValue({ installed: false }),
+      loadStatuses: vi.fn(async (roots: string[]) =>
+        roots.map((root) => status(root)),
+      ),
+      build,
+    });
+    const projects = ["/p", "remote://box/srv/q"];
+    const on = deps(true);
+    expect(
+      await runCodeGraphTickOnce({ projects, attemptedAt: new Map(), now: 60 * MIN, deps: on }),
+    ).toBe("remote://box/srv/q");
+    expect(on.loadStatuses).toHaveBeenCalledWith(["remote://box/srv/q"]);
+    const off = deps(false);
+    expect(
+      await runCodeGraphTickOnce({ projects, attemptedAt: new Map(), now: 60 * MIN, deps: off }),
+    ).toBeNull();
+    expect(off.loadStatuses).not.toHaveBeenCalled();
+  });
+
+  it("describes machines that cannot build", () => {
+    expect(codeGraphStatusLine(status("r", { state: "hostOffline" }))).toBe(
+      "Machine is offline",
+    );
+    expect(
+      codeGraphStatusLine(status("r", { state: "hostUnsupported" })),
+    ).toContain("Update Host gerekli");
+  });
+
   it("lists local projects only, active first, each once", () => {
     expect(
       codeGraphProjects("/Users/me/a", [

@@ -52,6 +52,7 @@ import {
   savePendingRemoteCommand,
   useRemoteMachines,
 } from "../model/connections";
+import { notifyCodeGraphChanged } from "../../code-graph/model/codeGraph";
 import { parseRemotePath, remotePath, remoteProjectFor, type RemoteProject } from "../model/remoteProjects";
 import {
   carryModelSettings,
@@ -448,6 +449,8 @@ function ConnectedRemoteSession({
         streamFailures = 0;
         return;
       }
+      // A code graph build or install on this machine started or ended.
+      if (event === "code-graph") return notifyCodeGraphChanged();
       if (event !== "session") return serially(poll);
       serially(async () => {
         if (stale()) return;

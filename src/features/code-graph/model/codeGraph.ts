@@ -5,20 +5,22 @@ import {
   forgetCodeGraphLaunch,
 } from "../../../integrations/harness/core/sharedMcp";
 import { subscribeDutyTick } from "../../../platform/tauri/duty";
-import { isLocalProject as isLocalPath } from "../../projects/model/recents";
+import { useRemoteMachines } from "../../connections/model/connections";
+import { parseRemotePath } from "../../connections/model/remoteProjects";
+import {
+  isLocalProject as isLocalPath,
+  isRemoteProjectPath,
+} from "../../projects/model/recents";
 import type { HarnessId } from "../../sessions/model/session";
+import { CODE_GRAPH_HARNESSES } from "./codeGraphHint";
+
+export { CODE_GRAPH_HARNESSES, codeGraphContext } from "./codeGraphHint";
 
 export const CODE_GRAPH_PROGRESS_EVENT = "code-graph:progress";
 export const CODE_GRAPH_INSTALL_EVENT = "code-graph:install";
 /** Window event fired after settings, builds or installs change. */
 export const CODE_GRAPH_CHANGED_EVENT = "irgat:code-graph-changed";
 
-/** Providers that get the `graphify` MCP server (and so the hint). */
-export const CODE_GRAPH_HARNESSES: readonly HarnessId[] = [
-  "claude",
-  "antigravity",
-  "vibe",
-];
 
 export const CODE_GRAPH_REFRESH_PRESETS = [
   { minutes: 0, label: "Kapalı" },
@@ -33,6 +35,8 @@ export type CodeGraphSettings = {
   autoRefreshMinutes: number;
   /** Build the open project's first graph unasked (off by default). */
   autoBuildActive?: boolean;
+  /** Also refresh built graphs on connected machines (on by default). */
+  includeRemote?: boolean;
 };
 
 export type CodeGraphEnv = {
@@ -41,9 +45,23 @@ export type CodeGraphEnv = {
   mcpPath: string | null;
   installed: boolean;
   installing: boolean;
+  /** Why the last install on a machine failed. */
+  installError?: string | null;
+  /** Set for a machine: whether its Irgatos Host could be asked. */
+  hostState?: CodeGraphHostState | null;
 };
 
-export type CodeGraphState = "none" | "building" | "ready" | "error";
+export type CodeGraphHostState = "online" | "hostOffline" | "hostUnsupported";
+
+export type CodeGraphState =
+  | "none"
+  | "building"
+  | "ready"
+  | "error"
+  /** The project's machine cannot be reached right now. */
+  | "hostOffline"
+  /** The project's machine runs an Irgatos Host without code graphs. */
+  | "hostUnsupported";
 
 export type CodeGraphStatus = {
   root: string;
@@ -71,9 +89,14 @@ export async function saveCodeGraphSettings(settings: CodeGraphSettings) {
   return saved;
 }
 
-export const loadCodeGraphEnv = () =>
-  invoke<CodeGraphEnv>("code_graph_env_status");
-export const installCodeGraph = () => invoke<void>("code_graph_install");
+/** Graphify on this Mac, or with `host` (an environment id) on that machine. */
+export const loadCodeGraphEnv = (host?: string) =>
+  invoke<CodeGraphEnv>("code_graph_env_status", { host: host ?? null });
+export const installCodeGraph = (host?: string) =>
+  invoke<void>("code_graph_install", { host: host ?? null });
+/** Copies a machine's graph into the viewer cache; a no-op on this Mac. */
+export const prepareCodeGraphView = (root: string) =>
+  invoke<void>("code_graph_prepare_view", { root });
 export const loadCodeGraphStatus = (roots: string[]) =>
   invoke<CodeGraphStatus[]>("code_graph_status", { roots });
 export const buildCodeGraph = (root: string, rebuild = false) =>
@@ -101,6 +124,17 @@ export function isLocalProject(path: string | undefined): path is string {
   return !!path && isLocalPath(path);
 }
 
+/** The machine (environment id) a `remote://` project is on, else null. */
+export function codeGraphHost(path: string | undefined): string | null {
+  return path ? (parseRemotePath(path)?.environmentId ?? null) : null;
+}
+
+/** A project that can have a code graph: on this Mac, or on a machine
+ * (built there by its Irgatos Host). */
+export function isCodeGraphProject(path: string | undefined): path is string {
+  return isLocalProject(path) || (!!path && isRemoteProjectPath(path) && !!codeGraphHost(path));
+}
+
 /** The frame id the artifact scheme serves a stored graph under. */
 export const codeGraphFrameId = (graphId: string) => `code-graph-${graphId}`;
 
@@ -121,6 +155,8 @@ export async function claimCodeGraphHint(
   if (hinted.has(sessionId) || !CODE_GRAPH_HARNESSES.includes(harness))
     return null;
   if (codeGraphAttached(sessionId) === false) return null;
+  // A remote session hears about its machine's graph from that machine's
+  // host (`host/code-graph.ts`), which knows whether its process got it.
   if (!isLocalProject(cwd)) return null;
   const summary = await codeGraphSummary(cwd);
   if (summary === null) return null;
@@ -133,9 +169,6 @@ export function forgetCodeGraphHint(sessionId: string): void {
   forgetCodeGraphLaunch(sessionId);
 }
 
-export function codeGraphContext(summary: string) {
-  return `<code_graph>\nThis project has a Graphify code graph, built offline from its syntax trees, and the \`graphify\` MCP server is attached to this session. Use its tools for structural questions (where a symbol is defined, who calls it, what a change affects, how two parts connect) before searching widely, then read the files it points to. Do not run the graphify CLI in this project: Irgatos keeps the graph current outside the repository.\n${summary.trim() ? `\nReport excerpt:\n${summary.trim()}\n` : ""}</code_graph>`;
-}
 
 const count = (n: number, one: string, many: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -162,6 +195,10 @@ export function codeGraphStatusLine(status: CodeGraphStatus, now = Date.now()) {
         : "Building…";
     case "error":
       return `Failed: ${status.lastError ?? "unknown error"}`;
+    case "hostOffline":
+      return "Machine is offline";
+    case "hostUnsupported":
+      return "Update Host gerekli: this machine's Irgatos Host predates code graphs";
     case "ready": {
       const stats = `${count(status.nodes, "node", "nodes")}, ${count(status.edges, "edge", "edges")}, ${count(status.communities, "community", "communities")}`;
       const tail = [
@@ -247,9 +284,15 @@ export async function runCodeGraphTickOnce(params: {
   try {
     const settings = await deps.loadSettings();
     if (!settings.enabled || settings.autoRefreshMinutes <= 0) return null;
-    if (!(await deps.loadEnv()).installed) return null;
+    // Local graphs need Graphify here; a machine's built graph shows its
+    // host has it, and a failed build there only cools down.
+    const localReady = (await deps.loadEnv()).installed;
+    const roots = projects.filter((root) =>
+      isLocalProject(root) ? localReady : settings.includeRemote !== false,
+    );
+    if (roots.length === 0) return null;
     const next = pickNextDueCodeGraph({
-      statuses: await deps.loadStatuses([...projects]),
+      statuses: await deps.loadStatuses(roots),
       intervalMinutes: settings.autoRefreshMinutes,
       // Only graphs the user built are refreshed unless they opted in.
       activeRoot: settings.autoBuildActive ? activeRoot : undefined,
@@ -266,15 +309,19 @@ export async function runCodeGraphTickOnce(params: {
   }
 }
 
-/** The active local project first, then local recents, each once. */
+/** The active project first, then recents, each once: local ones, and
+ * those on the `connected` machines (environment ids). */
 export function codeGraphProjects(
   cwd: string | undefined,
   recents: readonly { path: string }[] | undefined,
+  connected: readonly string[] = [],
 ): string[] {
   const seen = new Set<string>();
   return [cwd, ...(recents ?? []).map((entry) => entry.path)].filter(
     (path): path is string => {
-      if (!isLocalProject(path) || seen.has(path)) return false;
+      const host = codeGraphHost(path);
+      const usable = host ? connected.includes(host) : isLocalProject(path);
+      if (!path || !usable || seen.has(path)) return false;
       seen.add(path);
       return true;
     },
@@ -282,31 +329,44 @@ export function codeGraphProjects(
 }
 
 const OWNER = "__irgatCodeGraphScheduler";
+const REMOTE_CHECK_MS = 5 * 60_000;
 type OwnedWindow = Window & { [OWNER]?: symbol };
 
 /**
- * Keeps built graphs of local projects fresh on the native duty heartbeat,
- * and builds the active project's first graph once Graphify is installed.
+ * Keeps built graphs fresh on the native duty heartbeat (on connected
+ * machines too, unless turned off), and builds the active local project's
+ * first graph once Graphify is installed, when asked to.
  */
 export function useCodeGraphAutoRefresh(
   cwd: string | undefined,
   recents: readonly { path: string }[] | undefined,
 ) {
+  const { machines } = useRemoteMachines();
   const projectsRef = useRef<{ list: string[]; active?: string }>({ list: [] });
   projectsRef.current = {
-    list: codeGraphProjects(cwd, recents),
+    list: codeGraphProjects(
+      cwd,
+      recents,
+      machines.map((machine) => machine.environmentId),
+    ),
     active: isLocalProject(cwd) ? cwd : undefined,
   };
   useEffect(() => {
     const token = Symbol(OWNER);
     (window as OwnedWindow)[OWNER] = token;
     let inFlight = false;
+    let remoteAt = -Infinity;
     const attemptedAt = new Map<string, number>();
     const tick = () => {
       if ((window as OwnedWindow)[OWNER] !== token || inFlight) return;
       inFlight = true;
+      // Machines are asked every few minutes, not every 30 s heartbeat.
+      const remoteDue = Date.now() - remoteAt >= REMOTE_CHECK_MS;
+      if (remoteDue) remoteAt = Date.now();
       void runCodeGraphTickOnce({
-        projects: projectsRef.current.list,
+        projects: projectsRef.current.list.filter(
+          (root) => remoteDue || !codeGraphHost(root),
+        ),
         activeRoot: projectsRef.current.active,
         attemptedAt,
       }).finally(() => {

@@ -288,6 +288,8 @@ pub fn remote_connect(
     machines.retain(|m| m.id != id);
     machines.push(machine.clone());
     write(&path, &machines)?;
+    // A machine added after Code graph was turned off must follow it too.
+    crate::code_graph::sync_remote_enabled(&app);
     Ok(machine.public())
 }
 
@@ -436,6 +438,21 @@ fn stored_machine(
         .into_iter()
         .find(|m| m.id == machine_id)
         .ok_or_else(|| "Machine is no longer connected".into())
+}
+
+/// Connected machines as `(machine id, environment id, name)`, for work the
+/// desktop does on each of them (code graphs).
+pub(crate) fn connected_machines(app: &AppHandle) -> Vec<(String, String, String)> {
+    let state = app.state::<RemoteConnections>();
+    let Ok(_guard) = state.store.lock() else {
+        return Vec::new();
+    };
+    store_path(app)
+        .and_then(|path| read(&path))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.id, m.environment_id, m.name))
+        .collect()
 }
 
 /// Tauri event carrying every remote live-event stream's frames.

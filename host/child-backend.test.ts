@@ -278,3 +278,19 @@ setInterval(() => {}, 1000);
     });
   }
 }, 10_000);
+
+it("gives remote sessions this machine's graphify server, and none without it", async () => {
+  const spec = { name: "graphify", command: "/bin/graphify-mcp", args: ["/g/graph.json"], env: [] };
+  const codeGraph = {
+    mcpSpec: vi.fn(async (cwd: unknown) => (cwd === "/srv/app" ? spec : null)),
+    summary: vi.fn(async () => "## Summary"),
+  };
+  const backend = new HostChildBackend({}, { codeGraph });
+  expect(await backend.invoke("code_graph_mcp_spec", { cwd: "/srv/app" })).toEqual(spec);
+  expect(await backend.invoke("code_graph_mcp_spec", { cwd: "/elsewhere" })).toBeNull();
+  expect(await backend.invoke("code_graph_summary", { cwd: "/srv/app" })).toBe("## Summary");
+  codeGraph.mcpSpec.mockRejectedValueOnce(new Error("disk"));
+  expect(await backend.invoke("code_graph_mcp_spec", { cwd: "/srv/app" })).toBeNull();
+  // The desktop's local engine has no host graphs.
+  expect(await new HostChildBackend().invoke("code_graph_mcp_spec", { cwd: "/srv/app" })).toBeNull();
+});
