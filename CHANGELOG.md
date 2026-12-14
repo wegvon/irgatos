@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Antigravity quota now comes from the official CLI.** The usage panel runs `agy -p "/usage" --output-format json` instead of reading Antigravity's sign-in token from the Keychain and calling Google's undocumented quota endpoint, keeping Irgatos within Antigravity's terms. A missing `agy` now shows "not installed", and an unused 5-hour bucket no longer shows a 1970 reset time.
+
 ## [2.16.0] - 2026-12-14
 
 ### Added

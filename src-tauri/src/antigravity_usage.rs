@@ -1,35 +1,21 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use base64::Engine;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::dirs_home;
 
-/// The Cloud Code backend the Antigravity CLI reads its own quota from. Not a
-/// documented API: `agy /usage` is the documented way, and this is what it
-/// calls. Several open-source quota monitors use the same request.
-const API_BASE: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const PLAN_TIMEOUT: Duration = Duration::from_secs(6);
-/// `agy` keeps its login with go-keyring: service "gemini", account
-/// "antigravity", written through `/usr/bin/security`, so reading it back
-/// through the same tool normally needs no prompt.
-#[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "gemini";
-#[cfg(target_os = "macos")]
-const KEYCHAIN_ACCOUNT: &str = "antigravity";
-#[cfg(target_os = "macos")]
-const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// The backend answers only the CLI's User-Agent family; this is the newest
-/// version a monitor was verified against when the CLI's own is unknown.
-const FALLBACK_CLI_VERSION: &str = "1.5.3";
+/// Antigravity's terms allow its OAuth sign-in only inside the official
+/// runtime, so the quota comes from the unmodified `agy` CLI in headless mode:
+/// `/usage` answers locally with no conversation, turns or tokens.
+const USAGE_ARGS: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
+const CLI_TIMEOUT: Duration = Duration::from_secs(15);
+const NOT_INSTALLED_HINT: &str =
+    "Antigravity CLI (`agy`) not found. Install Antigravity, then run `agy` once in Terminal.";
 const SIGN_IN_HINT: &str = "Antigravity is not signed in. Run `agy` once in Terminal to sign in.";
-const EXPIRED_HINT: &str =
-    "Antigravity sign-in has expired. It renews the next time Antigravity runs.";
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -58,24 +44,23 @@ pub struct AntigravityUsage {
     pub groups: Vec<AntigravityGroup>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageFetch {
     pub status: String,
-    /// "not-signed-in" with `status: "unavailable"`.
+    /// "not-installed" or "not-signed-in" with `status: "unavailable"`.
     pub reason: Option<String>,
+    /// Kept for the frontend's shape; the CLI reports no HTTP status.
     pub http_status: Option<u16>,
     pub usage: Option<AntigravityUsage>,
     pub error: Option<String>,
 }
 
-/// Read the 5-hour and weekly quota of the account `agy` is signed in to.
-/// The token never leaves this process except to Google.
+/// Read the 5-hour and weekly quota of the account `agy` is signed in to,
+/// by asking `agy` itself.
 #[tauri::command]
-pub async fn fetch_antigravity_usage(
-    cli_version: Option<String>,
-) -> Result<AntigravityUsageFetch, String> {
-    tauri::async_runtime::spawn_blocking(move || fetch_sync(cli_version.as_deref()))
+pub async fn fetch_antigravity_usage() -> Result<AntigravityUsageFetch, String> {
+    tauri::async_runtime::spawn_blocking(fetch_sync)
         .await
         .map_err(|e| e.to_string())
 }
@@ -83,289 +68,136 @@ pub async fn fetch_antigravity_usage(
 fn outcome(
     status: &str,
     reason: Option<&str>,
-    http_status: Option<u16>,
     usage: Option<AntigravityUsage>,
     error: Option<&str>,
 ) -> AntigravityUsageFetch {
     AntigravityUsageFetch {
         status: status.into(),
         reason: reason.map(String::from),
-        http_status,
+        http_status: None,
         usage,
         error: error.map(String::from),
     }
 }
 
-// ureq::Error is large; the closure only forwards it.
-#[allow(clippy::result_large_err)]
-fn fetch_sync(cli_version: Option<&str>) -> AntigravityUsageFetch {
-    let Some(credential) = read_credential() else {
+fn fetch_sync() -> AntigravityUsageFetch {
+    let Some(binary) = resolve_agy() else {
         return outcome(
             "unavailable",
-            Some("not-signed-in"),
+            Some("not-installed"),
             None,
-            None,
-            Some(SIGN_IN_HINT),
+            Some(NOT_INSTALLED_HINT),
         );
     };
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    let user_agent = user_agent(cli_version);
-    let agent = ureq::AgentBuilder::new()
-        .timeout(HTTP_TIMEOUT)
-        .https_only(true)
-        .build();
-    let post = |method: &str, body: &Value, timeout: Duration| {
-        agent
-            .post(&format!("{API_BASE}:{method}"))
-            .timeout(timeout)
-            .set(
-                "Authorization",
-                &format!("Bearer {}", credential.access_token),
-            )
-            .set("Content-Type", "application/json")
-            .set("User-Agent", &user_agent)
-            .send_string(&body.to_string())
-    };
-
-    // The plan label and, when the CLI has not cached one, the project the
-    // quota belongs to. Neither is required for the quota itself.
-    let mut project = read_cached_project();
-    let mut plan = None;
-    if let Ok(response) = post(
-        "loadCodeAssist",
-        &json!({ "metadata": { "ideType": "ANTIGRAVITY" } }),
-        PLAN_TIMEOUT,
-    ) {
-        if let Some(value) = response
-            .into_string()
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        {
-            plan = plan_name(&value);
-            if project.is_none() {
-                project = project_id(&value);
-            }
-        }
-    }
-
-    let body = match &project {
-        Some(project) => json!({ "project": project }),
-        None => json!({}),
-    };
-    match post("retrieveUserQuotaSummary", &body, HTTP_TIMEOUT) {
-        Ok(response) => {
-            let http_status = response.status();
-            let text = response.into_string().unwrap_or_default();
-            match serde_json::from_str::<Value>(&text)
-                .ok()
-                .map(|value| parse_summary(&value))
-            {
-                Some(groups) if !groups.is_empty() => outcome(
-                    "ok",
-                    None,
-                    Some(http_status),
-                    Some(AntigravityUsage { plan, groups }),
-                    None,
-                ),
-                _ => outcome(
-                    "error",
-                    None,
-                    Some(http_status),
-                    None,
-                    Some("Antigravity usage response was unexpected"),
-                ),
-            }
-        }
-        Err(ureq::Error::Status(status, response)) => {
-            let _ = response.into_string();
-            let message = if status == 401 {
-                if credential.expires_at.is_some_and(|at| at <= now) {
-                    EXPIRED_HINT.to_string()
-                } else {
-                    "Antigravity rejected the saved sign-in. Run `agy` once in Terminal.".into()
-                }
-            } else {
-                format!("Antigravity usage request failed ({status})")
-            };
-            outcome("error", None, Some(status), None, Some(&message))
-        }
+    let args = USAGE_ARGS.map(String::from);
+    // exec_output closes stdin, so a prompt can never hold the call open.
+    match crate::harness::exec_output(&binary.to_string_lossy(), &args, None, CLI_TIMEOUT) {
+        Ok(output) => classify(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ),
         Err(error) => outcome(
             "error",
             None,
             None,
-            None,
-            Some(&format!("Antigravity usage request failed: {error}")),
+            Some(&format!("Antigravity usage check failed: {error}")),
         ),
     }
 }
 
-fn user_agent(cli_version: Option<&str>) -> String {
-    let version = cli_version
-        .map(str::trim)
-        .filter(|v| valid_version(v))
-        .unwrap_or(FALLBACK_CLI_VERSION);
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    };
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        "x86_64" => "amd64",
-        other => other,
-    };
-    format!("antigravity/cli/{version} (irgatos; os_type={os}; arch={arch}; auth_method=consumer)")
-}
-
-fn valid_version(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 40
-        && value.bytes().next().is_some_and(|b| b.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
-}
-
-#[derive(Debug, PartialEq)]
-struct Credential {
-    access_token: String,
-    expires_at: Option<i64>,
-}
-
-fn read_credential() -> Option<Credential> {
-    #[cfg(target_os = "macos")]
-    if let Some(credential) = read_keychain().as_deref().and_then(parse_credential) {
-        return Some(credential);
+/// The `agy` CLI, not the ACP server (`agy_acp_server.par`) the harness runs.
+fn resolve_agy() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = dirs_home().map(PathBuf::from) {
+        candidates.push(home.join(".local/bin/agy"));
     }
-    token_files()
-        .into_iter()
-        .find_map(|path| parse_credential(&std::fs::read_to_string(path).ok()?))
-}
-
-/// Where `agy` falls back to a file when no keyring is available.
-fn token_files() -> Vec<PathBuf> {
-    let Some(home) = dirs_home().map(PathBuf::from) else {
-        return Vec::new();
-    };
-    ["antigravity-cli", "antigravity-acp", "antigravity"]
-        .into_iter()
-        .map(|dir| {
-            home.join(".gemini")
-                .join(dir)
-                .join("antigravity-oauth-token")
-        })
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn read_keychain() -> Option<String> {
-    let args = [
-        "find-generic-password",
-        "-s",
-        KEYCHAIN_SERVICE,
-        "-a",
-        KEYCHAIN_ACCOUNT,
-        "-w",
-    ]
-    .map(String::from);
-    let output =
-        crate::harness::exec_output("/usr/bin/security", &args, None, KEYCHAIN_TIMEOUT).ok()?;
-    if !output.status.success() {
-        return None;
+    candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+    candidates.push(PathBuf::from("/usr/local/bin/agy"));
+    if let Some(from_shell) = crate::harness::which_via_login_shell("agy") {
+        candidates.push(from_shell);
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!text.is_empty()).then_some(text)
+    crate::harness::first_binary(candidates)
 }
 
-/// go-keyring stores values that are not plain ASCII behind a prefix.
-fn decode_keyring_value(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if let Some(encoded) = raw.strip_prefix("go-keyring-base64:") {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .ok()?;
-        return String::from_utf8(bytes).ok();
-    }
-    if let Some(encoded) = raw.strip_prefix("go-keyring-encoded:") {
-        let encoded = encoded.trim();
-        if encoded.len() % 2 != 0 {
-            return None;
+/// Turn one `agy -p /usage --output-format json` run into a fetch result.
+fn classify(exit_ok: bool, stdout: &str, stderr: &str) -> AntigravityUsageFetch {
+    let value = parse_json_output(stdout);
+    if let Some(value) = &value {
+        let succeeded = value
+            .get("status")
+            .and_then(Value::as_str)
+            .is_none_or(|status| status.eq_ignore_ascii_case("success"));
+        let data = value.pointer("/command/data");
+        let groups = data.map(parse_groups).unwrap_or_default();
+        if succeeded && !groups.is_empty() {
+            let plan = data.and_then(|data| text(data, "plan"));
+            return outcome("ok", None, Some(AntigravityUsage { plan, groups }), None);
         }
-        let bytes = (0..encoded.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(encoded.get(i..i + 2)?, 16).ok())
-            .collect::<Option<Vec<u8>>>()?;
-        return String::from_utf8(bytes).ok();
     }
-    Some(raw.to_string())
-}
-
-/// `{"token": {"access_token", "expiry", …}, "auth_method", "id_token"}`.
-fn parse_credential(raw: &str) -> Option<Credential> {
-    let text = decode_keyring_value(raw)?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let token = value.get("token").unwrap_or(&value);
-    let access_token = token
-        .get("access_token")
-        .or_else(|| token.get("accessToken"))
-        .and_then(Value::as_str)
+    let reported = value
+        .as_ref()
+        .and_then(|value| text(value, "error").or_else(|| text(value, "response")));
+    let detail = [reported.as_deref().unwrap_or(""), stderr.trim()].join("\n");
+    if mentions_sign_in(&detail) {
+        return outcome(
+            "unavailable",
+            Some("not-signed-in"),
+            None,
+            Some(SIGN_IN_HINT),
+        );
+    }
+    let first_line = detail
+        .lines()
         .map(str::trim)
-        .filter(|t| !t.is_empty())?
-        .to_string();
-    let expires_at = token.get("expiry").and_then(timestamp_seconds);
-    Some(Credential {
-        access_token,
-        expires_at,
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(200).collect::<String>());
+    let message = match (first_line, value.is_some(), exit_ok) {
+        (Some(line), _, _) => format!("Antigravity usage check failed: {line}"),
+        (None, true, _) => "Antigravity usage response was unexpected".into(),
+        (None, false, true) => "Antigravity usage output was not JSON".into(),
+        (None, false, false) => "Antigravity usage check failed".into(),
+    };
+    outcome("error", None, None, Some(&message))
+}
+
+/// The whole of stdout, or else its last line that is a JSON object, in case
+/// a log line leaks around it.
+fn parse_json_output(stdout: &str) -> Option<Value> {
+    let parsed = |text: &str| {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+    };
+    parsed(stdout.trim()).or_else(|| {
+        stdout
+            .lines()
+            .rev()
+            .map(str::trim)
+            .filter(|line| line.starts_with('{'))
+            .find_map(parsed)
     })
 }
 
-fn read_cached_project() -> Option<String> {
-    let home = PathBuf::from(dirs_home()?);
-    ["antigravity-cli", "antigravity-acp"]
-        .into_iter()
-        .find_map(|dir| {
-            let path = home
-                .join(".gemini")
-                .join(dir)
-                .join("cache")
-                .join("default_project_id.txt");
-            let text = std::fs::read_to_string(path).ok()?;
-            let id = text.trim();
-            valid_project(id).then(|| id.to_string())
-        })
-}
-
-fn valid_project(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 100
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-}
-
-fn project_id(value: &Value) -> Option<String> {
-    let project = value.get("cloudaicompanionProject")?;
-    let id = project
-        .as_str()
-        .or_else(|| project.get("id").and_then(Value::as_str))?
-        .trim();
-    valid_project(id).then(|| id.to_string())
-}
-
-fn plan_name(value: &Value) -> Option<String> {
-    ["paidTier", "currentTier"].into_iter().find_map(|key| {
-        let tier = value.get(key)?;
-        let name = tier.get("name").and_then(Value::as_str).map(str::trim);
-        let label = match tier.get("id").and_then(Value::as_str) {
-            Some("free-tier") => Some("Free"),
-            Some("standard-tier") => Some("Standard"),
-            Some("g1-pro-tier") => Some("Pro"),
-            Some("g1-ultra-tier") => Some("Ultra"),
-            _ => None,
-        };
-        label
-            .map(String::from)
-            .or_else(|| name.filter(|n| !n.is_empty()).map(String::from))
-    })
+fn mentions_sign_in(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "not signed in",
+        "sign in",
+        "sign-in",
+        "signed out",
+        "not logged in",
+        "log in",
+        "login",
+        "unauthenticated",
+        "not authenticated",
+        "authentication",
+        "oauth",
+        "credentials",
+        "401",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -377,6 +209,14 @@ fn text(value: &Value, key: &str) -> Option<String> {
         .map(String::from)
 }
 
+fn first_text(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| text(value, key))
+}
+
+fn first_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| value.get(key))
+}
+
 fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => n.as_f64(),
@@ -385,29 +225,30 @@ fn number(value: &Value) -> Option<f64> {
     }
 }
 
-/// RFC 3339, or epoch seconds / milliseconds (13+ digits).
+/// RFC 3339, or epoch seconds / milliseconds (13+ digits). The epoch itself
+/// (`1970-01-01T00:00:00Z`, sent for an unused bucket) is no reset time.
 fn timestamp_seconds(value: &Value) -> Option<i64> {
-    if let Some(text) = value.as_str() {
-        let text = text.trim();
-        if let Ok(parsed) = OffsetDateTime::parse(text, &Rfc3339) {
-            return Some(parsed.unix_timestamp());
+    let rfc3339 = value
+        .as_str()
+        .and_then(|text| OffsetDateTime::parse(text.trim(), &Rfc3339).ok());
+    let seconds = match rfc3339 {
+        Some(parsed) => parsed.unix_timestamp(),
+        None => {
+            let n = number(value).filter(|n| n.is_finite())?;
+            if n >= 1e12 {
+                (n / 1000.0) as i64
+            } else {
+                n as i64
+            }
         }
-    }
-    let n = number(value)?;
-    if !n.is_finite() || n <= 0.0 {
-        return None;
-    }
-    Some(if n >= 1e12 {
-        (n / 1000.0) as i64
-    } else {
-        n as i64
-    })
+    };
+    (seconds > 0).then_some(seconds)
 }
 
 /// "5h" / "18000s" / "weekly" / "604800s" and the like, read from the
 /// bucket's window, then its id and label.
 fn classify_window(bucket: &Value) -> &'static str {
-    let fields = ["window", "bucketId", "displayName"];
+    let fields = ["window", "id", "bucketId", "name", "displayName"];
     for key in fields {
         let Some(raw) = bucket.get(key) else { continue };
         if let Some(seconds) = raw
@@ -440,22 +281,19 @@ fn classify_window(bucket: &Value) -> &'static str {
     "other"
 }
 
-/// `{"groups": [{"displayName", "buckets": [{"bucketId", "displayName",
-/// "window", "remainingFraction", "resetTime"}]}]}`.
-fn parse_summary(value: &Value) -> Vec<AntigravityGroup> {
-    let Some(groups) = value.get("groups").and_then(Value::as_array) else {
+/// `command.data`: `{"groups": [{"name", "buckets": [{"id", "name", "window",
+/// "remaining_fraction", "reset_time"}]}]}`, camelCase accepted too.
+fn parse_groups(data: &Value) -> Vec<AntigravityGroup> {
+    let Some(groups) = data.get("groups").and_then(Value::as_array) else {
         return Vec::new();
     };
     groups
         .iter()
         .enumerate()
         .filter_map(|(index, group)| {
-            let label = text(group, "displayName")
-                .or_else(|| text(group, "groupId"))
+            let label = first_text(group, &["name", "displayName", "groupId", "id"])
                 .unwrap_or_else(|| format!("Group {}", index + 1));
-            let id = text(group, "groupId")
-                .or_else(|| text(group, "id"))
-                .unwrap_or_else(|| label.clone());
+            let id = first_text(group, &["id", "groupId"]).unwrap_or_else(|| label.clone());
             let buckets: Vec<AntigravityBucket> = group
                 .get("buckets")
                 .and_then(Value::as_array)
@@ -467,20 +305,20 @@ fn parse_summary(value: &Value) -> Vec<AntigravityGroup> {
 }
 
 fn parse_bucket(bucket: &Value) -> Option<AntigravityBucket> {
-    let resets_at = bucket
-        .get("resetTime")
+    let resets_at = first_field(bucket, &["reset_time", "resetTime"])
         .and_then(timestamp_seconds)
         .map(|seconds| seconds * 1000);
-    // Proto3 JSON omits zero values: a bucket that names its reset but no
-    // remaining share has none left. Without either it says nothing.
-    let remaining = match bucket.get("remainingFraction").and_then(number) {
-        Some(fraction) if fraction.is_finite() => fraction.clamp(0.0, 1.0),
-        Some(_) => return None,
-        None if resets_at.is_some() => 0.0,
-        None => return None,
-    };
-    let label = text(bucket, "displayName");
-    let id = text(bucket, "bucketId")
+    // A zero may be left out: a bucket that names its reset but no remaining
+    // share has none left. Without either it says nothing.
+    let remaining =
+        match first_field(bucket, &["remaining_fraction", "remainingFraction"]).and_then(number) {
+            Some(fraction) if fraction.is_finite() => fraction.clamp(0.0, 1.0),
+            Some(_) => return None,
+            None if resets_at.is_some() => 0.0,
+            None => return None,
+        };
+    let label = first_text(bucket, &["name", "displayName"]);
+    let id = first_text(bucket, &["id", "bucketId"])
         .or_else(|| label.clone())
         .unwrap_or_else(|| "bucket".into());
     Some(AntigravityBucket {
@@ -496,127 +334,178 @@ fn parse_bucket(bucket: &Value) -> Option<AntigravityBucket> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_the_keyring_json_plain_and_encoded() {
-        let json = r#"{"token":{"access_token":"ya29.x","token_type":"Bearer","refresh_token":"r","expiry":"2026-11-30T01:02:03.123456789Z"},"auth_method":"consumer"}"#;
-        let expected = Credential {
-            access_token: "ya29.x".into(),
-            expires_at: Some(
-                OffsetDateTime::parse("2026-11-30T01:02:03Z", &Rfc3339)
-                    .unwrap()
-                    .unix_timestamp(),
-            ),
-        };
-        assert_eq!(parse_credential(json), Some(expected));
-        let b64 = format!(
-            "go-keyring-base64:{}",
-            base64::engine::general_purpose::STANDARD.encode(json)
-        );
-        assert_eq!(parse_credential(&b64).unwrap().access_token, "ya29.x");
-        let hex: String = json.bytes().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            parse_credential(&format!("go-keyring-encoded:{hex}"))
+    /// What `agy -p "/usage" --output-format json` printed with agy 1.5.20.
+    const REAL_OUTPUT: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t95%\t2026-12-20T03:53:28Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group...","groups":[{"name":"Gemini Models","description":"Models within this group: ...","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"...","window":"weekly","remaining_fraction":0.9511546492576599,"reset_time":"2026-12-20T03:53:28Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.8191822171211243,"reset_time":"2026-12-14T03:08:33Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.6405401825904846,"reset_time":"2026-12-17T02:23:40Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+
+    fn ms(rfc3339: &str) -> Option<i64> {
+        Some(
+            OffsetDateTime::parse(rfc3339, &Rfc3339)
                 .unwrap()
-                .access_token,
-            "ya29.x"
-        );
-        assert_eq!(parse_credential(r#"{"token":{}}"#), None);
-        assert_eq!(parse_credential("not json"), None);
+                .unix_timestamp()
+                * 1000,
+        )
     }
 
     #[test]
-    fn parses_groups_and_windows() {
-        let value = json!({
-            "groups": [
-                {
-                    "displayName": "Gemini Models",
-                    "buckets": [
-                        {"bucketId": "gemini-5h", "displayName": "5-hour limit", "window": "18000s",
-                         "remainingFraction": 0.75, "resetTime": "2026-11-30T05:00:00Z"},
-                        {"bucketId": "gemini-weekly", "displayName": "Weekly", "window": "WEEKLY",
-                         "remainingFraction": "0.5", "resetTime": "2026-12-03T00:00:00Z"}
-                    ]
-                },
-                {
-                    "displayName": "Claude and GPT models",
-                    "buckets": [
-                        {"bucketId": "3p-5h", "resetTime": "2026-11-30T04:00:00Z"},
-                        {"bucketId": "3p-weekly", "remainingFraction": 1}
-                    ]
-                },
-                {"displayName": "Empty", "buckets": []}
-            ]
-        });
-        let groups = parse_summary(&value);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].label, "Gemini Models");
+    fn parses_the_real_usage_payload() {
+        let fetched = classify(true, REAL_OUTPUT, "");
+        assert_eq!(fetched.status, "ok");
+        assert_eq!(fetched.reason, None);
+        let usage = fetched.usage.unwrap();
+        assert_eq!(usage.plan, None);
+        assert_eq!(usage.groups.len(), 2);
+
+        let gemini = &usage.groups[0];
+        assert_eq!(gemini.label, "Gemini Models");
+        assert_eq!(gemini.id, "Gemini Models");
+        assert_eq!(gemini.buckets[0].id, "gemini-weekly");
+        assert_eq!(
+            gemini.buckets[0].label.as_deref(),
+            Some("Weekly Limit Remaining")
+        );
+        assert_eq!(gemini.buckets[0].window, "weekly");
+        assert!((gemini.buckets[0].remaining_fraction - 0.9511546).abs() < 1e-6);
+        assert_eq!(gemini.buckets[0].resets_at, ms("2026-12-20T03:53:28Z"));
+        assert_eq!(gemini.buckets[1].window, "session");
+        assert_eq!(gemini.buckets[1].resets_at, ms("2026-12-14T03:08:33Z"));
+
+        let third_party = &usage.groups[1];
+        assert_eq!(third_party.label, "Claude and GPT models");
+        assert_eq!(third_party.buckets[0].window, "weekly");
+        assert_eq!(third_party.buckets[1].id, "3p-5h");
+        assert_eq!(third_party.buckets[1].window, "session");
+        assert_eq!(third_party.buckets[1].remaining_fraction, 1.0);
+        // The epoch marks an unused bucket: no reset time, never Some(0).
+        assert_eq!(third_party.buckets[1].resets_at, None);
+    }
+
+    #[test]
+    fn accepts_camel_case_and_omitted_zero() {
+        let data = serde_json::json!({"groups": [{"displayName": "G", "groupId": "g", "buckets": [
+            {"bucketId": "b-5h", "displayName": "5-hour limit", "window": "18000s",
+             "remainingFraction": "0.25", "resetTime": "2026-12-14T05:00:00Z"},
+            {"bucketId": "b-week", "resetTime": "2026-12-20T00:00:00Z"},
+            {"bucketId": "nothing"}
+        ]}, {"name": "Empty", "buckets": []}]});
+        let groups = parse_groups(&data);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "g");
+        assert_eq!(groups[0].label, "G");
+        assert_eq!(groups[0].buckets.len(), 2);
         assert_eq!(groups[0].buckets[0].window, "session");
-        assert_eq!(groups[0].buckets[0].remaining_fraction, 0.75);
-        assert_eq!(
-            groups[0].buckets[0].resets_at,
-            Some(
-                OffsetDateTime::parse("2026-11-30T05:00:00Z", &Rfc3339)
-                    .unwrap()
-                    .unix_timestamp()
-                    * 1000
-            )
-        );
+        assert_eq!(groups[0].buckets[0].remaining_fraction, 0.25);
         assert_eq!(groups[0].buckets[1].window, "weekly");
-        assert_eq!(groups[0].buckets[1].remaining_fraction, 0.5);
-        // Omitted zero with a reset time: exhausted.
-        assert_eq!(groups[1].buckets[0].window, "session");
-        assert_eq!(groups[1].buckets[0].remaining_fraction, 0.0);
-        assert_eq!(groups[1].buckets[1].window, "weekly");
-        assert!(parse_summary(&json!({})).is_empty());
+        assert_eq!(groups[0].buckets[1].remaining_fraction, 0.0);
     }
 
     #[test]
-    fn plan_and_project_from_load_code_assist() {
-        let value = json!({
-            "currentTier": {"id": "standard-tier", "name": "Gemini Code Assist"},
-            "paidTier": {"id": "g1-pro-tier", "name": "Google AI Pro"},
-            "cloudaicompanionProject": "fine-thing-123"
-        });
-        assert_eq!(plan_name(&value).as_deref(), Some("Pro"));
-        assert_eq!(project_id(&value).as_deref(), Some("fine-thing-123"));
-        let nested =
-            json!({"cloudaicompanionProject": {"id": "p-1"}, "currentTier": {"name": "Odd"}});
-        assert_eq!(project_id(&nested).as_deref(), Some("p-1"));
-        assert_eq!(plan_name(&nested).as_deref(), Some("Odd"));
+    fn epoch_and_bad_times_are_no_reset() {
+        assert_eq!(timestamp_seconds(&"1970-01-01T00:00:00Z".into()), None);
+        assert_eq!(timestamp_seconds(&0.into()), None);
+        assert_eq!(timestamp_seconds(&"soon".into()), None);
         assert_eq!(
-            project_id(&json!({"cloudaicompanionProject": "bad id/../"})),
-            None
+            timestamp_seconds(&1_800_000_000_000_i64.into()),
+            Some(1_800_000_000)
         );
     }
 
-    /// Asks Google with this Mac's own `agy` sign-in and the fallback version.
+    #[test]
+    fn finds_json_among_leaked_log_lines() {
+        let noisy = format!("I1214 starting agy\n{REAL_OUTPUT}\n");
+        assert_eq!(classify(true, &noisy, "").status, "ok");
+    }
+
+    #[test]
+    fn sign_in_errors_are_not_signed_in() {
+        let from_stderr = classify(
+            false,
+            "",
+            "Error: you are not logged in. Run agy to sign in.",
+        );
+        assert_eq!(from_stderr.status, "unavailable");
+        assert_eq!(from_stderr.reason.as_deref(), Some("not-signed-in"));
+        assert_eq!(from_stderr.error.as_deref(), Some(SIGN_IN_HINT));
+
+        let from_json = classify(
+            false,
+            r#"{"status":"ERROR","response":"Authentication required: please sign in"}"#,
+            "",
+        );
+        assert_eq!(from_json.reason.as_deref(), Some("not-signed-in"));
+    }
+
+    #[test]
+    fn other_failures_stay_errors() {
+        let crashed = classify(false, "", "panic: something broke\nstack...");
+        assert_eq!(crashed.status, "error");
+        assert_eq!(crashed.reason, None);
+        assert_eq!(
+            crashed.error.as_deref(),
+            Some("Antigravity usage check failed: panic: something broke")
+        );
+
+        let garbage = classify(true, "not json at all", "");
+        assert_eq!(garbage.status, "error");
+        assert!(garbage.usage.is_none());
+
+        let empty = classify(
+            true,
+            r#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#,
+            "",
+        );
+        assert_eq!(empty.status, "error");
+        assert_eq!(
+            empty.error.as_deref(),
+            Some("Antigravity usage response was unexpected")
+        );
+
+        let failed = classify(
+            false,
+            r#"{"status":"ERROR","error":"quota service down"}"#,
+            "",
+        );
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("Antigravity usage check failed: quota service down")
+        );
+    }
+
+    #[test]
+    fn not_installed_shape() {
+        let fetched = outcome(
+            "unavailable",
+            Some("not-installed"),
+            None,
+            Some(NOT_INSTALLED_HINT),
+        );
+        let json = serde_json::to_value(&fetched).unwrap();
+        assert_eq!(json["status"], "unavailable");
+        assert_eq!(json["reason"], "not-installed");
+        assert_eq!(json["httpStatus"], Value::Null);
+    }
+
+    /// Runs this Mac's own `agy`.
     /// `cargo test --lib antigravity_usage -- --ignored --nocapture`
     #[test]
-    #[ignore = "live: needs agy signed in and the network"]
-    fn live_quota_accepts_the_fallback_user_agent() {
-        let fetched = fetch_sync(None);
+    #[ignore = "live: needs agy installed and signed in"]
+    fn live_agy_usage() {
+        let fetched = fetch_sync();
         println!(
-            "status={} http={:?} error={:?}",
-            fetched.status, fetched.http_status, fetched.error
+            "status={} reason={:?} error={:?}",
+            fetched.status, fetched.reason, fetched.error
         );
         for group in fetched.usage.iter().flat_map(|usage| &usage.groups) {
             for bucket in &group.buckets {
                 println!(
-                    "{} / {} [{}]: {:.0}% left",
+                    "{} / {} [{}]: {:.0}% left, resets {:?}",
                     group.label,
                     bucket.label.as_deref().unwrap_or(&bucket.id),
                     bucket.window,
-                    bucket.remaining_fraction * 100.0
+                    bucket.remaining_fraction * 100.0,
+                    bucket.resets_at
                 );
             }
         }
         assert_eq!(fetched.status, "ok");
-    }
-
-    #[test]
-    fn user_agent_uses_the_cli_family() {
-        assert!(user_agent(Some("1.6.0")).starts_with("antigravity/cli/1.6.0 (irgatos; os_type="));
-        assert!(user_agent(Some("evil; x")).starts_with("antigravity/cli/1.5.3 "));
-        assert!(user_agent(None).contains("auth_method=consumer"));
     }
 }
