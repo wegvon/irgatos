@@ -326,6 +326,7 @@ fn ask_values_wait_for_approval_once_or_for_the_chat() {
                 answer: answer.into(),
                 request_id,
                 program: None,
+                call_id: None,
             },
         )
         .unwrap()
@@ -367,6 +368,7 @@ fn ask_values_wait_for_approval_once_or_for_the_chat() {
             answer: "deny".into(),
             request_id: String::new(),
             program: None,
+            call_id: None,
         },
     )
     .unwrap();
@@ -535,6 +537,7 @@ fn a_card_lets_the_user_hand_a_value_to_a_new_program() {
                 answer: answer.into(),
                 request_id,
                 program: Some(program),
+                call_id: None,
             },
         )
     };
@@ -674,6 +677,7 @@ fn approve(
             answer: answer.into(),
             request_id,
             program: program.map(str::to_string),
+            call_id: None,
         },
     )
     .unwrap();
@@ -712,31 +716,33 @@ fn a_yes_for_one_request_cannot_be_spent_on_another() {
     assert!(matches!(prepare(&mut loaded, &get_a), Checked::Ready(_)));
     assert!(waits(prepare(&mut loaded, &get_a)));
 
-    // For the chat: its method and host, any path; not another method.
+    // For the chat: its host, any path and method; not another host.
     let request_id = http_card(&mut loaded, "chat-1", &get_a);
     approve(&mut loaded, &meta, request_id, "chat", None);
-    assert!(matches!(
-        prepare(&mut loaded, &request("GET", "https://api.example.com/b")),
-        Checked::Ready(_)
-    ));
-    assert!(matches!(prepare(&mut loaded, &get_a), Checked::Ready(_)));
-    assert!(waits(prepare(
-        &mut loaded,
-        &request("DELETE", "https://api.example.com/a")
-    )));
+    for ok in [
+        request("GET", "https://api.example.com/b"),
+        get_a.clone(),
+        request("DELETE", "https://api.example.com/a"),
+        request("POST", "https://api.example.com/c"),
+    ] {
+        assert!(
+            matches!(prepare(&mut loaded, &ok), Checked::Ready(_)),
+            "{ok}"
+        );
+    }
     assert!(waits(prepare(
         &mut loaded,
         &request("GET", "https://other.example.com/a")
     )));
 
     // A card saved by an earlier version, or an id that names nothing,
-    // settles without allowing anything, so a fresh card can follow.
+    // allows nothing and says it expired; deny still clears it.
     for stale in [
         "0123456789abcdef0123456789abcdef".to_string(),
         "zz".repeat(28),
     ] {
         for answer in ["once", "chat"] {
-            approve_core(
+            let error = approve_core(
                 &mut loaded,
                 ApprovalInput {
                     secret_id: meta.id.clone(),
@@ -744,9 +750,11 @@ fn a_yes_for_one_request_cannot_be_spent_on_another() {
                     answer: answer.into(),
                     request_id: stale.clone(),
                     program: None,
+                    call_id: None,
                 },
             )
-            .unwrap();
+            .unwrap_err();
+            assert_eq!(error, EXPIRED_CARD);
         }
     }
     assert!(loaded.grants.iter().all(|(_, chat, _)| chat != "chat-2"));
@@ -874,19 +882,35 @@ fn a_yes_for_one_command_cannot_be_spent_on_another() {
         ssh(&["box", "uptime"])
     )));
 
-    // For the chat: the same command again, not a different one.
+    // For the chat: this program with any arguments, so the next command
+    // in the same chat does not ask again; not a program found elsewhere,
+    // and not another chat.
     let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
     approve(&mut loaded, &meta, request_id, "chat", Some("ssh"));
-    for _ in 0..2 {
+    for args in [
+        &["box", "uptime"][..],
+        &["box", "df", "-h"],
+        &["box", "uptime"],
+    ] {
         assert!(matches!(
-            prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])),
+            prepare_run(&mut loaded, "chat-1", ssh(args)),
             Checked::Ready(_)
         ));
     }
+    assert!(waits(
+        run_prepare(
+            &mut loaded,
+            "chat-1",
+            Path::new("/tmp/ssh"),
+            ssh(&["box", "df"]),
+            2_000
+        )
+        .unwrap()
+    ));
     assert!(waits(prepare_run(
         &mut loaded,
-        "chat-1",
-        ssh(&["attacker.com", "id"])
+        "chat-2",
+        ssh(&["box", "df"])
     )));
 
     // An "ask" value for a listed program is bound the same way.
@@ -939,4 +963,299 @@ fn a_login_yes_covers_only_its_site() {
         Checked::Ready(_)
     ));
     assert!(waits(login(&mut loaded, "https://github.com/login")));
+}
+
+fn answer_card(
+    loaded: &mut Loaded,
+    meta: &SecretMeta,
+    chat: &str,
+    request_id: String,
+    answer: &str,
+    program: Option<&str>,
+    call: Option<&str>,
+) -> Result<(), String> {
+    approve_core(
+        loaded,
+        ApprovalInput {
+            secret_id: meta.id.clone(),
+            session_id: chat.into(),
+            answer: answer.into(),
+            request_id,
+            program: program.map(str::to_string),
+            call_id: call.map(str::to_string),
+        },
+    )
+}
+
+#[test]
+fn a_missing_key_never_replaces_a_vault_with_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.db");
+    assert!(may_make_key(&path).is_ok(), "no file yet");
+    let vault = Vault::open(&path, &[3u8; 32]).unwrap();
+    assert!(may_make_key(&path).is_ok(), "an empty vault");
+    let mut loaded = Loaded::new(vault, 0).unwrap();
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
+    );
+    assert_eq!(may_make_key(&path).unwrap_err(), KEY_MISSING);
+}
+
+#[test]
+fn rows_another_key_cannot_open_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.db");
+    let mut loaded = Loaded::new(Vault::open(&path, &[3u8; 32]).unwrap(), 0).unwrap();
+    let meta = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
+    );
+    drop(loaded);
+    let wrong = Loaded::new(Vault::open(&path, &[9u8; 32]).unwrap(), 2_000).unwrap();
+    assert!(wrong.values.is_empty());
+    assert!(wrong.unreadable.contains(&meta.id));
+    drop(wrong);
+    let right = Loaded::new(Vault::open(&path, &[3u8; 32]).unwrap(), 3_000).unwrap();
+    assert_eq!(&*right.vault.reveal(&meta.id).unwrap(), "saved-FAKE-token");
+}
+
+#[test]
+fn the_keychain_is_asked_again_after_a_refusal() {
+    assert!(user_refused("User canceled the operation. (-128)"));
+    assert!(!user_refused("User interaction is not allowed. (-25308)"));
+    assert_eq!(
+        keychain_backoff(KEYCHAIN_DENIED),
+        KEYCHAIN_DENIED_BACKOFF_MS
+    );
+    assert!(keychain_backoff("locked") < KEYCHAIN_DENIED_BACKOFF_MS);
+}
+
+#[test]
+fn a_chat_yes_survives_a_restart_and_ends_with_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.db");
+    let open = |at| Loaded::new(Vault::open(&path, &[3u8; 32]).unwrap(), at).unwrap();
+    let mut loaded = open(0);
+    let meta = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "API_TOKEN", "hosts": ["api.example.com"], "policy": "ask", "value": "saved-FAKE-token"}),
+    );
+    let request =
+        json!({"url": "https://api.example.com/a", "headers": {"X": "{{secret:API_TOKEN}}"}});
+    let request_id = http_card(&mut loaded, "chat-1", &request);
+    answer_card(
+        &mut loaded,
+        &meta,
+        "chat-1",
+        request_id.clone(),
+        "chat",
+        None,
+        None,
+    )
+    .unwrap();
+    drop(loaded);
+    let mut loaded = open(2_000);
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-1", &request, 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    // A child of the chat shares its approval.
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-1#2", &request, 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    assert!(waits(
+        http_prepare(&mut loaded, "chat-2", &request, 2_000).unwrap()
+    ));
+    // A card from before the restart still counts for what it showed.
+    answer_card(&mut loaded, &meta, "chat-3", request_id, "once", None, None).unwrap();
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-3", &request, 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    loaded.vault.end_session("chat-1").unwrap();
+    drop(loaded);
+    let mut loaded = open(3_000);
+    assert!(waits(
+        http_prepare(&mut loaded, "chat-1", &request, 3_000).unwrap()
+    ));
+}
+
+#[test]
+fn a_deny_on_one_card_takes_back_its_siblings() {
+    let mut loaded = loaded();
+    let a = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "KEY_A", "commands": ["tool"], "policy": "ask", "value": "FAKE-value-a"}),
+    );
+    let b = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "KEY_B", "commands": ["tool"], "policy": "ask", "value": "FAKE-value-b"}),
+    );
+    let both = || {
+        run::template(serde_json::from_value(json!({"command": ["tool", "sync"], "env": {"A": "{{secret:KEY_A}}", "B": "{{secret:KEY_B}}"}})).unwrap()).unwrap()
+    };
+    let only_a = || {
+        run::template(
+            serde_json::from_value(
+                json!({"command": ["tool", "sync"], "env": {"A": "{{secret:KEY_A}}"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let request_id = card(prepare_run(&mut loaded, "chat-1", both()));
+    answer_card(
+        &mut loaded,
+        &a,
+        "chat-1",
+        request_id.clone(),
+        "once",
+        None,
+        Some("call-1"),
+    )
+    .unwrap();
+    answer_card(
+        &mut loaded,
+        &b,
+        "chat-1",
+        request_id.clone(),
+        "deny",
+        None,
+        Some("call-1"),
+    )
+    .unwrap();
+    assert!(
+        loaded.grants.is_empty(),
+        "A's one-use yes went with the call"
+    );
+    // Answered the other way round: the late yes counts for nothing.
+    let request_id = card(prepare_run(&mut loaded, "chat-1", only_a()));
+    answer_card(
+        &mut loaded,
+        &b,
+        "chat-1",
+        request_id.clone(),
+        "deny",
+        None,
+        Some("call-2"),
+    )
+    .unwrap();
+    answer_card(
+        &mut loaded,
+        &a,
+        "chat-1",
+        request_id,
+        "once",
+        None,
+        Some("call-2"),
+    )
+    .unwrap();
+    assert!(waits(prepare_run(&mut loaded, "chat-1", only_a())));
+}
+
+#[test]
+fn always_for_a_program_does_not_ask_again_in_the_chat() {
+    let mut loaded = loaded();
+    let meta = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "BOX_PASS", "kind": "login", "username": "turel",
+               "hosts": ["box"], "policy": "ask", "value": "FAKE-box-pass"}),
+    );
+    let ssh = |args: &[&str]| {
+        let mut command = vec!["ssh"];
+        command.extend_from_slice(args);
+        run::template(
+            serde_json::from_value(json!({"command": command, "stdin": "{{secret:BOX_PASS}}"}))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
+    answer_card(
+        &mut loaded,
+        &meta,
+        "chat-1",
+        request_id,
+        "always",
+        Some("ssh"),
+        None,
+    )
+    .unwrap();
+    for args in [&["box", "uptime"][..], &["box", "df", "-h"]] {
+        assert!(
+            matches!(
+                prepare_run(&mut loaded, "chat-1", ssh(args)),
+                Checked::Ready(_)
+            ),
+            "{args:?}"
+        );
+    }
+    // Listed now, but an "ask" value still asks in another chat.
+    assert!(matches!(
+        prepare_run(&mut loaded, "chat-2", ssh(&["box", "uptime"])),
+        Checked::Approval { program: None, .. }
+    ));
+}
+
+#[test]
+fn names_match_in_any_case_and_narrow_chats_see_only_their_own() {
+    let mut loaded = loaded();
+    let saved = save(
+        &mut loaded,
+        json!({"persistent": true, "name": "gh_token", "hosts": ["api.github.com"], "value": "saved-FAKE-token"}),
+    );
+    assert_eq!(saved.name, "GH_TOKEN");
+    let request = json!({"url": "https://api.github.com/user", "headers": {"Authorization": "token {{secret:Gh_Token}}"}});
+    let sent = RefCell::new(Vec::new());
+    http_core(&mut loaded, "chat-1", &request, 2_000, &echo(&sent)).unwrap();
+    assert!(sent.borrow()[0].contains("saved-FAKE-token"));
+    let card = request_card(
+        "chat-1",
+        &json!({"name": "stripe_key", "hosts": ["api.stripe.com"]}),
+    )
+    .unwrap();
+    assert_eq!(card["name"], "STRIPE_KEY");
+
+    loaded.scope_to("chat-9#1", true);
+    let error = http_core(&mut loaded, "chat-9", &request, 2_000, &never).unwrap_err();
+    assert!(error.contains("not available"), "{error}");
+    save(
+        &mut loaded,
+        json!({"sessionId": "chat-9", "name": "GH_TOKEN", "hosts": ["api.github.com"], "value": "own-FAKE-token"}),
+    );
+    sent.borrow_mut().clear();
+    http_core(&mut loaded, "chat-9", &request, 2_000, &echo(&sent)).unwrap();
+    assert!(sent.borrow()[0].contains("own-FAKE-token"));
+    loaded.scope_to("chat-9", false);
+    assert!(loaded.visible("chat-1", "GH_TOKEN").is_some());
+}
+
+#[test]
+fn a_value_within_an_env_text_is_filled_and_scrubbed() {
+    let mut loaded = loaded();
+    save(
+        &mut loaded,
+        json!({"persistent": true, "name": "DB_PASS", "commands": ["psql"], "value": "FAKE-db-pass-123"}),
+    );
+    let template = run::template(
+        serde_json::from_value(json!({"command": ["psql"], "env": {"DATABASE_URL": "postgres://app:{{secret:DB_PASS}}@db/app"}})).unwrap(),
+    )
+    .unwrap();
+    let Checked::Ready(running) = prepare_run(&mut loaded, "chat-1", template) else {
+        panic!("a listed program needs no approval")
+    };
+    assert_eq!(
+        running.env[0].1.as_str(),
+        "postgres://app:FAKE-db-pass-123@db/app"
+    );
+    let finished = run::Finished {
+        code: Some(0),
+        timed_out: false,
+        stdout: "connected with FAKE-db-pass-123".into(),
+        stderr: String::new(),
+    };
+    let report = run_finish(&mut loaded, running, Ok(finished)).unwrap();
+    assert!(!report.to_string().contains("FAKE-db-pass-123"), "{report}");
 }

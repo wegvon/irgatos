@@ -135,10 +135,9 @@ function SecretForm({
     if (!editing && !value.trim()) return setError(login ? "Enter the password." : "Enter the value.");
     const hosts = parseHosts(draft.hosts);
     const commands = parseHosts(draft.commands);
+    if (login && !hosts.length) return setError("Name the site it is for.");
     if (!hosts.length && !commands.length)
-      return setError(
-        login ? "Name the site it is for." : "Name a host it may be sent to, or a program it may be given to.",
-      );
+      return setError("Name a host it may be sent to, or a program it may be given to.");
     const common = {
       name,
       label: draft.label.trim() || name,
@@ -249,11 +248,17 @@ function SecretForm({
               data-1p-ignore
               data-lpignore="true"
               className={`${field} flex-1 font-mono`}
-              placeholder={editing ? "Leave empty to keep the current one" : "Paste or type it"}
+              placeholder={
+                editing ? "Leave empty to keep the current one" : "Paste or type it, or op://vault/item/field"
+              }
             />
             <button type="button" className={quiet} onClick={() => setShown((value) => !value)}>
               {shown ? "Hide" : "Show"}
             </button>
+          </span>
+          <span className="mt-0.5 block text-[11px] text-content/40">
+            Or an op://vault/item/field reference: 1Password gives the value at each use, once the
+            limits below allow it.
           </span>
         </label>
       </div>
@@ -269,42 +274,46 @@ function SecretForm({
         />
       </label>
 
-      <label className={caption}>
-        Programs it may be given to (optional)
-        <input
-          className={`${field} mt-0.5 block w-full font-mono`}
-          placeholder="gh, npm, psql"
-          value={draft.commands}
-          spellCheck={false}
-          autoCapitalize="off"
-          onChange={(event) => set({ commands: event.target.value })}
-        />
-        <span className="mt-0.5 block text-[11px] text-content/40">
-          {draft.commands.trim()
-            ? `An agent may run these with the value as ${draft.name || "the name"} in their environment. The program can do anything with it, so name only tools you trust. Shells and script runners are refused. While it runs, other programs of yours (an agent's too) could read its environment, so "Ask me each time" suits values that matter.`
-            : "Leave empty to keep it out of commands."}
-        </span>
-      </label>
+      {login ? null : (
+        <>
+        <label className={caption}>
+          Programs it may be given to (optional)
+          <input
+            className={`${field} mt-0.5 block w-full font-mono`}
+            placeholder="gh, npm, psql"
+            value={draft.commands}
+            spellCheck={false}
+            autoCapitalize="off"
+            onChange={(event) => set({ commands: event.target.value })}
+          />
+          <span className="mt-0.5 block text-[11px] text-content/40">
+            {draft.commands.trim()
+              ? `An agent may run these with the value as ${draft.name || "the name"} in their environment. The program can do anything with it, so name only tools you trust. Shells and script runners are refused. While it runs, other programs of yours (an agent's too) could read its environment, so "Ask me each time" suits values that matter.`
+              : "Leave empty to keep it out of commands."}
+          </span>
+        </label>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-content/70">
-        <span className={caption}>Placed in a request's</span>
-        {SECRET_PLACES.map((place) => (
-          <label key={place} className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={draft.allowIn.includes(place)}
-              onChange={(event) =>
-                set({
-                  allowIn: event.target.checked
-                    ? [...draft.allowIn, place]
-                    : draft.allowIn.filter((item) => item !== place),
-                })
-              }
-            />
-            {place}
-          </label>
-        ))}
-      </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-content/70">
+          <span className={caption}>Placed in a request's</span>
+          {SECRET_PLACES.map((place) => (
+            <label key={place} className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={draft.allowIn.includes(place)}
+                onChange={(event) =>
+                  set({
+                    allowIn: event.target.checked
+                      ? [...draft.allowIn, place]
+                      : draft.allowIn.filter((item) => item !== place),
+                  })
+                }
+              />
+              {place}
+            </label>
+          ))}
+        </div>
+        </>
+      )}
 
       <div className="flex flex-col gap-1">
         <span className={caption}>When an agent wants it</span>

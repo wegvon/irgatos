@@ -28,9 +28,9 @@ mod run;
 mod tests;
 mod vault;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -75,13 +75,23 @@ struct Loaded {
     /// Approvals the user gave for "ask" values, by (secret id, chat,
     /// binding digest): a `Binding::once` digest for one use of exactly that
     /// action, a `Binding::chat` digest for its scope for the rest of the
-    /// chat. Kept in memory only, so a restart asks again.
+    /// chat. "For this chat" ones are also saved in the vault file, so a
+    /// restart does not ask again; one-use ones live in memory only.
     grants: HashSet<Grant>,
     /// Programs the user let `secrets.run` hand a value to from its card,
-    /// keyed the same way; the digest covers the program and its arguments.
-    /// "Always" goes into the secret's commands instead.
+    /// keyed the same way. "Always" goes into the secret's commands instead.
     program_grants: HashSet<Grant>,
+    /// One-use approvals by the agent call whose cards gave them, so a "deny"
+    /// on one card of a call takes back its siblings; `None` marks a call
+    /// already denied. Bounded: only the latest calls matter.
+    calls: VecDeque<(String, Option<(bool, Grant)>)>,
+    /// Rows this key cannot open, kept on disk (never deleted) and logged once.
+    unreadable: HashSet<String>,
+    /// Chats limited to the values saved for themselves (a narrow Irgat).
+    narrow: HashSet<String>,
 }
+
+const KEPT_CALLS: usize = 256;
 
 /// (secret id, chat, binding digest).
 type Grant = (String, String, String);
@@ -91,8 +101,9 @@ type Grant = (String, String, String);
 /// chat" answer allows (a request's method and host, a run's program and
 /// arguments, a login's site). The card carries both in its request id and
 /// hands them back with the answer, so a yes for one action can never be
-/// spent on another. Digests are keyed per launch: an agent cannot predict
-/// them, and a card left from an earlier launch allows nothing.
+/// spent on another. Digests are keyed by a secret derived from the vault
+/// key: an agent cannot predict them, and they stay the same across
+/// restarts, so a card answered after one still allows what it showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Binding {
     once: String,
@@ -102,10 +113,14 @@ struct Binding {
 const NONCE_HEX: usize = 8;
 const DIGEST_HEX: usize = 24;
 const STALE_CARD: &str = "card from an earlier version; nothing allowed";
+pub(super) const EXPIRED_CARD: &str = "This approval card has expired (it is from an earlier version of Irgatos). Nothing was allowed; deny it and let the agent ask again.";
 
-fn launch_key() -> &'static [u8; 32] {
-    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
-    KEY.get_or_init(|| {
+static BINDING_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+
+/// The key approval digests are made with: derived from the vault key once
+/// it is open, so it survives a restart; a random one until then (tests).
+fn binding_key() -> &'static [u8; 32] {
+    BINDING_KEY.get_or_init(|| {
         let mut key = [0u8; 32];
         key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -113,9 +128,17 @@ fn launch_key() -> &'static [u8; 32] {
     })
 }
 
+fn set_binding_key(vault_key: &[u8; 32]) {
+    let mut hasher = Sha256::new();
+    hasher.update(b"irgatos-approval-binding\0");
+    hasher.update(vault_key);
+    let derived: [u8; 32] = hasher.finalize().into();
+    let _ = BINDING_KEY.set(derived);
+}
+
 fn digest(scope: &str, action: &Value) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(launch_key());
+    hasher.update(binding_key());
     hasher.update(scope.as_bytes());
     hasher.update([0]);
     hasher.update(action.to_string().as_bytes());
@@ -135,7 +158,7 @@ impl Binding {
 
     /// A request: all of it as written (method, host, URL with its query,
     /// headers and body, placeholders unfilled) and where each value goes;
-    /// for the chat, its method and host.
+    /// for the chat, its host, whatever the method.
     fn http(template: &http::Template) -> Self {
         let host = http::target_label(&template.target);
         let places: Vec<Value> = template
@@ -154,24 +177,30 @@ impl Binding {
                 template.body_is_json,
                 places
             ]),
-            json!(["secrets.http", template.method, host]),
+            json!(["secrets.http", host]),
         )
     }
 
     /// A run: the resolved program, its exact arguments, which value goes
-    /// into which variable and which one to stdin; for the chat, the
-    /// program and its arguments.
+    /// into which variable and which one to stdin; for the chat, the program
+    /// whatever its arguments, but a shell or interpreter with its exact
+    /// arguments, since those arguments are the script it runs.
     fn run(program: &Path, template: &run::Template) -> Self {
-        let program = program.to_string_lossy();
+        let path = program.to_string_lossy();
+        let chat = if run::interpreter(&template.program) {
+            json!(["secrets.run", path, template.args])
+        } else {
+            json!(["secrets.run", path])
+        };
         Self::new(
             json!([
                 "secrets.run",
-                program,
+                path,
                 template.args,
                 template.env,
                 template.stdin
             ]),
-            json!(["secrets.run", program, template.args]),
+            chat,
         )
     }
 
@@ -198,10 +227,19 @@ impl Binding {
     }
 }
 
+/// The chat a session id belongs to: a provider's child (`chat#2`) shares
+/// its parent's values and approvals.
+fn owning_chat(session_id: &str) -> &str {
+    let session_id = session_id.trim();
+    session_id
+        .split_once('#')
+        .map_or(session_id, |(chat, _)| chat)
+}
+
 fn grant(secret_id: &str, session_id: &str, digest: &str) -> Grant {
     (
         secret_id.to_string(),
-        session_id.to_string(),
+        owning_chat(session_id).to_string(),
         digest.to_string(),
     )
 }
@@ -220,24 +258,107 @@ impl Loaded {
             values: Vec::new(),
             grants: HashSet::new(),
             program_grants: HashSet::new(),
+            calls: VecDeque::new(),
+            unreadable: HashSet::new(),
+            narrow: HashSet::new(),
         };
+        for (kind, secret_id, chat, digest) in loaded.vault.grants()? {
+            let held = grant(&secret_id, &chat, &digest);
+            if kind == "program" {
+                loaded.program_grants.insert(held);
+            } else {
+                loaded.grants.insert(held);
+            }
+        }
         loaded.reload(now)?;
         Ok(loaded)
     }
 
     fn reload(&mut self, now: i64) -> Result<(), String> {
         let mut values = Vec::new();
+        let mut unreadable = HashSet::new();
         for meta in self.vault.active(now)? {
             match self.vault.reveal(&meta.id) {
                 Ok(value) => values.push((meta, value)),
-                // A row this key cannot open is unusable; drop it.
-                Err(_) => {
-                    let _ = self.vault.delete(&meta.id);
+                // Never deleted: a busy file or another key may be why, and
+                // the user's value must outlive both. It is left out of use.
+                Err(error) => {
+                    if !self.unreadable.contains(&meta.id) {
+                        eprintln!(
+                            "secrets: {} could not be opened and is kept unused: {error}",
+                            meta.name
+                        );
+                    }
+                    unreadable.insert(meta.id);
                 }
             }
         }
         self.values = values;
+        self.unreadable = unreadable;
         Ok(())
+    }
+
+    /// Limits `session_id` to the values saved for its own chat (a narrow
+    /// Irgat), or lifts that limit.
+    fn scope_to(&mut self, session_id: &str, own_only: bool) {
+        let chat = owning_chat(session_id).to_string();
+        if own_only {
+            self.narrow.insert(chat);
+        } else {
+            self.narrow.remove(&chat);
+        }
+    }
+
+    /// Records a yes, saved in the vault file when it is for the chat.
+    fn allow(&mut self, program: bool, held: Grant, for_chat: bool, call: Option<&str>) {
+        if for_chat {
+            let kind = if program { "program" } else { "ask" };
+            if let Err(error) = self.vault.add_grant(kind, &held.0, &held.1, &held.2, now()) {
+                eprintln!("secrets: could not keep an approval: {error}");
+            }
+        } else if let Some(call) = call {
+            self.calls
+                .push_back((call.to_string(), Some((program, held.clone()))));
+            while self.calls.len() > KEPT_CALLS {
+                self.calls.pop_front();
+            }
+        }
+        if program {
+            self.program_grants.insert(held);
+        } else {
+            self.grants.insert(held);
+        }
+    }
+
+    /// Whether a card of this agent call was denied already.
+    fn call_denied(&self, call: Option<&str>) -> bool {
+        call.is_some_and(|call| {
+            self.calls
+                .iter()
+                .any(|(id, held)| id == call && held.is_none())
+        })
+    }
+
+    /// A card of a call was denied: its one-use siblings go too.
+    fn deny_call(&mut self, call: &str) {
+        let mut kept = VecDeque::new();
+        for (id, held) in std::mem::take(&mut self.calls) {
+            match held {
+                Some((program, held)) if id == call => {
+                    if program {
+                        self.program_grants.remove(&held);
+                    } else {
+                        self.grants.remove(&held);
+                    }
+                }
+                other => kept.push_back((id, other)),
+            }
+        }
+        kept.push_back((call.to_string(), None));
+        while kept.len() > KEPT_CALLS {
+            kept.pop_front();
+        }
+        self.calls = kept;
     }
 
     /// The saved values among `names` that wait for the user's approval
@@ -276,32 +397,60 @@ impl Loaded {
             .collect()
     }
 
-    /// The secret this chat means by `name`: its own first, then one saved
-    /// for every chat.
+    /// The secret this chat means by `name` (in any case): its own first,
+    /// then one saved for every chat unless the chat is limited to its own.
     fn visible(&self, session_id: &str, name: &str) -> Option<&(SecretMeta, Zeroizing<String>)> {
+        let chat = owning_chat(session_id);
         let all: Vec<_> = self
             .values
             .iter()
-            .filter(|(meta, _)| meta.name == name)
+            .filter(|(meta, _)| meta.name.eq_ignore_ascii_case(name))
             .collect();
-        all.iter()
-            .find(|(meta, _)| meta.session_id.as_deref() == Some(session_id))
-            .or_else(|| all.iter().find(|(meta, _)| meta.persistent()))
+        let own = all
+            .iter()
+            .find(|(meta, _)| meta.session_id.as_deref().map(owning_chat) == Some(chat));
+        if self.narrow.contains(chat) {
+            return own.copied();
+        }
+        own.or_else(|| all.iter().find(|(meta, _)| meta.persistent()))
             .copied()
     }
 }
 
 static STATE: Mutex<Option<Loaded>> = Mutex::new(None);
 static NOTHING_STORED: AtomicBool = AtomicBool::new(false);
-/// The Keychain turned the vault key down in this launch (the user chose
-/// Deny, say). Background work (scrubbing every chat save, agent actions)
-/// then stops asking, so one refusal is not followed by a prompt per chat;
-/// the user's own Vault actions in Settings ask again.
-static KEYCHAIN_REFUSED: AtomicBool = AtomicBool::new(false);
+/// Until when (epoch ms) background work (scrubbing every chat save, agent
+/// actions) leaves the Keychain alone after it did not hand over the vault
+/// key, so one refusal is not followed by a prompt per chat. Never for the
+/// rest of the launch: a locked Keychain (overnight, say) is tried again
+/// soon, an explicit Deny a little later, and the user's own Vault actions
+/// (Settings, an approval card) ask again at once.
+static KEYCHAIN_RETRY_AT: AtomicI64 = AtomicI64::new(0);
+/// After the user chose Deny or Cancel on the Keychain prompt.
+const KEYCHAIN_DENIED_BACKOFF_MS: i64 = 10 * 60_000;
+/// After a locked or busy Keychain.
+const KEYCHAIN_BUSY_BACKOFF_MS: i64 = 45_000;
+const KEYCHAIN_DENIED: &str = "The Keychain refused access to the vault key";
 
 /// The user acted in Settings > Vault: asking the Keychain again is theirs.
 fn retry_keychain() {
-    KEYCHAIN_REFUSED.store(false, Ordering::Release);
+    KEYCHAIN_RETRY_AT.store(0, Ordering::Release);
+}
+
+/// How long to leave the Keychain alone after `error`.
+fn keychain_backoff(error: &str) -> i64 {
+    if error == KEYCHAIN_DENIED {
+        KEYCHAIN_DENIED_BACKOFF_MS
+    } else {
+        KEYCHAIN_BUSY_BACKOFF_MS
+    }
+}
+
+/// Whether a Keychain error is the user saying no (Deny or Cancel on the
+/// prompt) rather than a locked or busy Keychain.
+fn user_refused(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("cancel") || lower.contains("-128") || lower.contains("denied")
 }
 
 fn now() -> i64 {
@@ -319,8 +468,12 @@ fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
         .join(DB_FILE))
 }
 
-/// The vault key, created on first use and kept only in the Keychain.
-fn keychain_key() -> Result<[u8; 32], String> {
+pub(super) const KEY_MISSING: &str = "Vault key missing from Keychain while secrets exist. Irgatos did not replace it, so your saved values are untouched: restore the \"com.irgatos.desktop.secrets\" item in Keychain Access (or from a backup) and try again.";
+
+/// The vault key, created on first use and kept only in the Keychain. A new
+/// one is made only for a vault with nothing in it: rows sealed with a key
+/// the Keychain no longer shows must never be overwritten or wiped.
+fn keychain_key(db: &Path) -> Result<[u8; 32], String> {
     use base64::Engine;
     let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
         .map_err(|_| "Could not open the Keychain")?;
@@ -338,6 +491,7 @@ fn keychain_key() -> Result<[u8; 32], String> {
             decode(&text).ok_or_else(|| "The Keychain holds a damaged vault key".into())
         }
         Err(keyring::Error::NoEntry) => {
+            may_make_key(db)?;
             use ring::rand::SecureRandom;
             let mut key = [0u8; 32];
             ring::rand::SystemRandom::new()
@@ -349,7 +503,21 @@ fn keychain_key() -> Result<[u8; 32], String> {
                 .map_err(|_| "Could not save the vault key in the Keychain")?;
             Ok(key)
         }
-        Err(_) => Err("The Keychain refused access to the vault key".into()),
+        Err(error) if user_refused(&error.to_string()) => Err(KEYCHAIN_DENIED.into()),
+        Err(error) => Err(format!(
+            "The Keychain could not give the vault key right now ({error}); Irgatos tries again shortly"
+        )),
+    }
+}
+
+/// Whether a new vault key may be made: only for a vault holding nothing.
+fn may_make_key(db: &Path) -> Result<(), String> {
+    match vault::stored_rows(db) {
+        Ok(0) => Ok(()),
+        Ok(_) => Err(KEY_MISSING.into()),
+        Err(error) => Err(format!(
+            "Could not check the vault before making a key ({error}); nothing was changed"
+        )),
     }
 }
 
@@ -361,17 +529,18 @@ fn with_loaded<T>(
 ) -> Result<T, String> {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if state.is_none() {
-        if KEYCHAIN_REFUSED.load(Ordering::Acquire) {
-            return Err("The Keychain refused access to the vault key".into());
+        if now() < KEYCHAIN_RETRY_AT.load(Ordering::Acquire) {
+            return Err("The Keychain did not give the vault key a moment ago; Irgatos tries again shortly, or at once from Settings > Vault".into());
         }
         let path = db_path(app)?;
-        let mut key = match keychain_key() {
+        let mut key = match keychain_key(&path) {
             Ok(key) => key,
             Err(error) => {
-                KEYCHAIN_REFUSED.store(true, Ordering::Release);
+                KEYCHAIN_RETRY_AT.store(now() + keychain_backoff(&error), Ordering::Release);
                 return Err(error);
             }
         };
+        set_binding_key(&key);
         let opened = Vault::open(&path, &key);
         zeroize::Zeroize::zeroize(&mut key);
         *state = Some(Loaded::new(opened?, now())?);
@@ -439,6 +608,21 @@ fn changed(app: &AppHandle) {
     let _ = app.emit(CHANGED_EVENT, ());
 }
 
+/// Puts a card in the chat's window, or in every window for a turn with
+/// none (a headless or local-engine run), so it is never dropped.
+pub(crate) fn emit_card(
+    app: &AppHandle,
+    window: &str,
+    event: &str,
+    card: &Value,
+) -> tauri::Result<()> {
+    if window.is_empty() {
+        app.emit(event, card)
+    } else {
+        app.emit_to(window, event, card)
+    }
+}
+
 /// Sweeps lapsed values every minute, without the key when the vault is not
 /// open yet.
 pub fn init(app: &AppHandle) {
@@ -476,6 +660,7 @@ pub fn end_session(app: &AppHandle, session_id: &str) {
         loaded
             .program_grants
             .retain(|(_, chat, _)| chat != session_id);
+        loaded.narrow.remove(session_id);
         let gone = loaded.vault.end_session(session_id)?;
         for meta in &gone {
             let _ = loaded
@@ -608,11 +793,12 @@ struct RequestInput {
 
 /// What a `secrets.request` asks the user, sent to the chat as a card.
 fn request_card(session_id: &str, input: &Value) -> Result<Value, String> {
-    let input: RequestInput =
+    let mut input: RequestInput =
         serde_json::from_value(input.clone()).map_err(|e| format!("secrets.request: {e}"))?;
     if !valid_name(&input.name) {
         return Err("name must look like STRIPE_KEY: letters, digits and _".into());
     }
+    input.name = input.name.to_ascii_uppercase();
     let label = input
         .label
         .as_deref()
@@ -664,13 +850,20 @@ fn list_core(loaded: &Loaded, session_id: &str) -> Value {
 /// `session_only`: a narrow project Irgat sees only what was saved for its
 /// own chat, never the inventory of every company's vault.
 fn list_scoped(loaded: &Loaded, session_id: &str, session_only: bool) -> Value {
-    let mut names: Vec<&str> = loaded.values.iter().map(|(m, _)| m.name.as_str()).collect();
+    let mut names: Vec<String> = loaded
+        .values
+        .iter()
+        .map(|(m, _)| m.name.to_ascii_uppercase())
+        .collect();
     names.sort();
     names.dedup();
     let secrets: Vec<Value> = names
         .into_iter()
-        .filter_map(|name| loaded.visible(session_id, name))
-        .filter(|(meta, _)| !session_only || meta.session_id.as_deref() == Some(session_id))
+        .filter_map(|name| loaded.visible(session_id, &name))
+        .filter(|(meta, _)| {
+            !session_only
+                || meta.session_id.as_deref().map(owning_chat) == Some(owning_chat(session_id))
+        })
         .map(|(meta, _)| meta_for_agent(meta))
         .collect();
     json!({

@@ -24,6 +24,7 @@ import {
   type WaitReason,
 } from "../../orchestration/model/orchestrationWaiting";
 import type { ReviewMarks } from "./reviewMarks";
+import type { SecretApproval, SecretRequest } from "../../secrets/model/secrets";
 import {
   isDecisionDeferred,
   type DecisionDeferral,
@@ -78,6 +79,15 @@ export type FleetRequest =
       at?: number;
     };
 
+/**
+ * A vault card an agent waits on: an approval to use a saved value (or a
+ * program, or a Cloudflare change), or a masked request for a new one. Kept
+ * apart from `FleetRequest`, whose ids are numeric decision keys.
+ */
+export type FleetSecretRequest =
+  | { kind: "secretApproval"; blockId: string; approval: SecretApproval }
+  | { kind: "secretRequest"; blockId: string; request: SecretRequest };
+
 export type FleetEntry = {
   sessionId: string;
   bucket: FleetBucket;
@@ -97,6 +107,8 @@ export type FleetEntry = {
   /** Orchestration lead an internal worker reports to. */
   leadId?: string;
   requests: FleetRequest[];
+  /** Vault cards the agent waits on, answered where they are listed. */
+  secrets?: FleetSecretRequest[];
   /** Running: what the agent is doing now. */
   activity?: string;
   /** Review: files the last turn edited and artifacts it saved. */
@@ -176,7 +188,8 @@ export function fleetTeam(
   };
   const members = run.tasks.map((task): FleetTeamMember => {
     const session = sessionOf(task.sessionId);
-    const needsInput = !!session && fleetRequests(session).length > 0;
+    const needsInput =
+      !!session && (fleetRequests(session).length > 0 || fleetSecretRequests(session).length > 0);
     const wait = taskWaitReason(run, task);
     if (needsInput) counts.needsInput += 1;
     else if (task.status === "running" || task.status === "cancelling")
@@ -334,6 +347,40 @@ export function fleetRequests(session: Session): FleetRequest[] {
   return requests;
 }
 
+/**
+ * Open vault cards of the latest turn, newest per value: a card left open
+ * before the user wrote again is moot, and a newer card for the same value
+ * replaces an older one.
+ */
+export function fleetSecretRequests(session: Session): FleetSecretRequest[] {
+  if (session.worktreeRemoved) return [];
+  let start = 0;
+  for (let index = session.blocks.length - 1; index >= 0; index--) {
+    const block = session.blocks[index];
+    if (block.role === "user" && !block.draft) {
+      start = index + 1;
+      break;
+    }
+  }
+  const approvals = new Map<string, FleetSecretRequest>();
+  const requests = new Map<string, FleetSecretRequest>();
+  for (const block of session.blocks.slice(start)) {
+    if (block.secretApproval?.state === "pending")
+      approvals.set(block.secretApproval.secretId, {
+        kind: "secretApproval",
+        blockId: block.id,
+        approval: block.secretApproval,
+      });
+    if (block.secretRequest?.state === "pending")
+      requests.set(block.secretRequest.name.toUpperCase(), {
+        kind: "secretRequest",
+        blockId: block.id,
+        request: block.secretRequest,
+      });
+  }
+  return [...approvals.values(), ...requests.values()];
+}
+
 const DONE_STATUSES = new Set([
   "completed",
   "success",
@@ -396,7 +443,7 @@ export function waitsInGroupRoom(session: Session): boolean {
   return (
     !!session.ephemeral &&
     isGroupSeat(session.id) &&
-    fleetRequests(session).length > 0
+    (fleetRequests(session).length > 0 || fleetSecretRequests(session).length > 0)
   );
 }
 
@@ -420,9 +467,11 @@ export function fleetEntry(
   options: FleetOptions = {},
 ): FleetEntry | null {
   const requests = fleetRequests(session);
+  const secrets = fleetSecretRequests(session);
+  const waits = requests.length + secrets.length;
   // A worker answers to its lead; list it only while it waits on the user.
-  if (session.orchestrationLeadId && requests.length === 0) return null;
-  if (!requests.length && !listed(session)) return null;
+  if (session.orchestrationLeadId && waits === 0) return null;
+  if (!waits && !listed(session)) return null;
   const now = options.now ?? Date.now();
   const turn = lastTurn(session.blocks);
   const unseen = !!options.unseenFinishedIds?.has(session.id);
@@ -451,7 +500,7 @@ export function fleetEntry(
     run && run.tasks.length
       ? fleetTeam(run, options.sessionOf ?? (() => undefined))
       : undefined;
-  const bucket: FleetBucket = requests.length
+  const bucket: FleetBucket = waits
     ? "needsYou"
     : session.busy || team?.active
       ? "running"
@@ -487,6 +536,7 @@ export function fleetEntry(
       ? { leadId: session.orchestrationLeadId }
       : {}),
     requests,
+    ...(secrets.length ? { secrets } : {}),
     ...(bucket === "running"
       ? {
           activity: session.busy
@@ -577,7 +627,11 @@ export function countNeedsYou(
   for (const session of sessions) {
     if (hiddenFromFleet(session)) continue;
     const requests = fleetRequests(session);
-    if (requests.length && !snoozedRequests(session.id, requests, deferrals, now)) count += 1;
+    if (
+      fleetSecretRequests(session).length ||
+      (requests.length && !snoozedRequests(session.id, requests, deferrals, now))
+    )
+      count += 1;
   }
   return count;
 }

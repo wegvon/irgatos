@@ -221,6 +221,44 @@ describe("answerSecretApproval", () => {
       input: { secretId: "s1", sessionId: "chat-1", requestId: card.requestId, answer: "once", program: "ssh" },
     });
   });
+
+  it("names the call, so a deny takes back the call's other one-use yes", async () => {
+    const card = { requestId: "r1", secretId: "s2", sessionId: "chat-1", action: "secrets.http", callId: "call-9" };
+    await answerSecretApproval(card, "deny");
+    expect(invoke).toHaveBeenCalledWith("secrets_approve", {
+      input: { secretId: "s2", sessionId: "chat-1", requestId: "r1", answer: "deny", callId: "call-9" },
+    });
+  });
+});
+
+describe("stale cards", () => {
+  const ask = (requestId: string, target: string) => ({
+    sessionId: "chat-1",
+    requestId,
+    secretId: "vault-1",
+    name: "GH_TOKEN",
+    label: "GitHub",
+    kind: "key" as const,
+    action: "secrets.http",
+    method: "GET",
+    target,
+  });
+
+  it("reuses an open card for the same action, not one for another", () => {
+    const first = secretApprovalBlock(ask("r1", "api.github.com/user"))!;
+    const blocks = [first];
+    // The same request again: the open card stands for it.
+    secretApprovalBlock(ask("r2", "api.github.com/user"));
+    expect(pendingSecretApproval(blocks, "vault-1")).toBe(first);
+    // Another request: the open card is stale and the new one is not dropped.
+    secretApprovalBlock(ask("r3", "api.github.com/repos"));
+    expect(pendingSecretApproval(blocks, "vault-1")).toBeUndefined();
+  });
+
+  it("matches a repeated request by name in any case", () => {
+    const block = secretRequestBlock(event)!;
+    expect(pendingSecretRequest([block], "stripe_key")).toBe(block);
+  });
 });
 
 describe("secretNameFrom", () => {

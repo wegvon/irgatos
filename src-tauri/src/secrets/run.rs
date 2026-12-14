@@ -88,7 +88,9 @@ pub struct RunInput {
 pub struct Template {
     pub program: String,
     pub args: Vec<String>,
-    /// (variable, secret name), sorted by variable.
+    /// (variable, its text with `{{secret:NAME}}` placeholders), sorted by
+    /// variable: one placeholder alone, or within other text such as
+    /// `postgres://app:{{secret:DB_PASS}}@db/app`.
     pub env: Vec<(String, String)>,
     /// The secret written to stdin, if any.
     pub stdin: Option<String>,
@@ -211,11 +213,23 @@ pub fn template(input: RunInput) -> Result<Template, String> {
         {
             return Err(format!("{var} cannot carry a secret"));
         }
-        let name = whole
-            .captures(value.trim())
-            .map(|c| c[1].to_string())
-            .ok_or_else(|| format!("{var} must be exactly one {{{{secret:NAME}}}}"))?;
-        env.push((var, name));
+        let text = match whole.captures(value.trim()) {
+            Some(c) => format!("{{{{secret:{}}}}}", &c[1]),
+            None => {
+                let rest = super::http::placeholder().replace_all(&value, "");
+                if super::http::names_in(&value).is_empty()
+                    || super::http::has_placeholder(&rest)
+                    || value.chars().count() > MAX_ARG_CHARS
+                    || value.contains('\0')
+                {
+                    return Err(format!(
+                        "{var} must hold a {{{{secret:NAME}}}}, alone or within its text, such as postgres://app:{{{{secret:DB_PASS}}}}@db/app"
+                    ));
+                }
+                value
+            }
+        };
+        env.push((var, text));
     }
     env.sort();
     Ok(Template {
@@ -245,11 +259,40 @@ pub fn program_allowed(meta: &SecretMeta, program: &str) -> bool {
 
 /// The secret names this run hands out: env first, then stdin.
 pub fn secret_names(template: &Template) -> Vec<String> {
-    let mut names: Vec<String> = template.env.iter().map(|(_, name)| name.clone()).collect();
-    if let Some(name) = &template.stdin {
-        names.push(name.clone());
+    let mut names: Vec<String> = Vec::new();
+    let found = template
+        .env
+        .iter()
+        .flat_map(|(_, text)| super::http::names_in(text))
+        .chain(template.stdin.iter().cloned());
+    for name in found {
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
     names
+}
+
+/// An env text with its placeholders filled in.
+pub fn fill(
+    text: &str,
+    value: &dyn Fn(&str) -> Option<Zeroizing<String>>,
+) -> Result<Zeroizing<String>, String> {
+    let mut missing = None;
+    let filled =
+        super::http::placeholder().replace_all(text, |c: &regex::Captures<'_>| {
+            match value(&c[1]) {
+                Some(found) => found.to_string(),
+                None => {
+                    missing = Some(c[1].to_string());
+                    String::new()
+                }
+            }
+        });
+    match missing {
+        Some(name) => Err(format!("{name} left the vault")),
+        None => Ok(Zeroizing::new(filled.into_owned())),
+    }
 }
 
 /// The command as the approval card shows it: env names, the program and
@@ -269,7 +312,7 @@ pub fn command_line(template: &Template) -> String {
     let mut parts: Vec<String> = template
         .env
         .iter()
-        .map(|(var, name)| format!("{var}={{{{secret:{name}}}}}"))
+        .map(|(var, text)| format!("{var}={text}"))
         .collect();
     parts.push(quote(&template.program));
     parts.extend(template.args.iter().map(|arg| quote(arg.as_str())));
@@ -446,7 +489,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok.program, "gh");
-        assert_eq!(ok.env, vec![("GH_TOKEN".into(), "GH_TOKEN".into())]);
+        assert_eq!(
+            ok.env,
+            vec![("GH_TOKEN".into(), "{{secret:GH_TOKEN}}".into())]
+        );
+        // A value may sit within other text, and still never in the command line.
+        let url = input(json!({"command": ["psql"], "env": {"DATABASE_URL": "postgres://app:{{secret:DB_PASS}}@db/app?x={{ secret:DB_HOST }}"}}))
+            .unwrap();
+        assert_eq!(secret_names(&url), vec!["DB_PASS", "DB_HOST"]);
+        let values = |name: &str| {
+            (name == "DB_PASS" || name == "DB_HOST").then(|| Zeroizing::new(format!("v-{name}")))
+        };
+        assert_eq!(
+            fill(&url.env[0].1, &values).unwrap().as_str(),
+            "postgres://app:v-DB_PASS@db/app?x=v-DB_HOST"
+        );
+        assert!(fill("{{secret:NOPE}}", &values).is_err());
         let piped = input(json!({"command": ["ssh", "hawk", "sudo", "-S", "poweroff"], "stdin": "{{secret:HAWK_SUDO}}"})).unwrap();
         assert_eq!(piped.stdin.as_deref(), Some("HAWK_SUDO"));
         assert!(piped.env.is_empty());
@@ -469,7 +527,9 @@ mod tests {
             json!({"command": ["gh"], "stdin": "x{{secret:A}}"}),
             json!({"command": ["gh"], "env": {"PATH": "{{secret:A}}"}}),
             json!({"command": ["gh"], "env": {"DYLD_INSERT_LIBRARIES": "{{secret:A}}"}}),
-            json!({"command": ["gh"], "env": {"A": "x{{secret:A}}"}}),
+            json!({"command": ["gh"], "env": {"A": "x{{secret:bad name}}"}}),
+            json!({"command": ["gh"], "env": {"A": "{{secret:A}} {{ secret: }}"}}),
+            json!({"command": ["gh"], "env": {"A": "no placeholder"}}),
             json!({"command": ["gh"], "env": {"lower": "{{secret:A}}"}}),
             json!({"command": [], "env": {"A": "{{secret:A}}"}}),
         ] {

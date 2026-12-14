@@ -211,6 +211,7 @@ describe('irgatos_chat_manage', () => {
     await call(ctx, 'irgatos_chat_manage', { action: 'fork', sessionId: s, blockId: 'b7' });
     await call(ctx, 'irgatos_chat_permissions', { action: 'set_mode', sessionId: s, mode: 'auto' });
     await call(ctx, 'irgatos_chat_permissions', { action: 'secret_approval', sessionId: s, blockId: 'b9', answer: 'once' });
+    await call(ctx, 'irgatos_chat_permissions', { action: 'secret_approval', sessionId: s, blockId: 'b10', answer: 'always' });
     await call(ctx, 'irgatos_chat_manage', { action: 'review_mark', sessionId: s, turnAt: 42, state: null });
     expect(made().map((entry) => [entry.method, entry.action, entry.query, entry.body])).toEqual([
       ['GET', 'history', '', undefined],
@@ -220,6 +221,7 @@ describe('irgatos_chat_manage', () => {
       ['POST', 'forkChat', '', { sessionId: s, blockId: 'b7' }],
       ['POST', 'setMode', '', { sessionId: s, mode: 'auto' }],
       ['POST', 'secretApproval', '', { sessionId: s, blockId: 'b9', answer: 'once' }],
+      ['POST', 'secretApproval', '', { sessionId: s, blockId: 'b10', answer: 'always' }],
       ['POST', 'reviewMark', '', { sessionId: s, turnAt: 42, state: null }],
     ]);
   });

@@ -8,13 +8,27 @@ use super::*;
 /// two calls racing each other.
 pub(super) struct Outgoing {
     prepared: http::Prepared,
+    template: http::Template,
     chosen: Vec<SecretMeta>,
-    /// The values sent, kept to scrub the answer even when a value just
-    /// used up its last use and left the vault.
-    sent_values: Vec<Zeroizing<String>>,
+    /// The values sent, by name, kept to scrub the answer even when a value
+    /// just used up its last use and left the vault. An `op://` reference
+    /// among them is read from 1Password by `resolve`.
+    values: HashMap<String, Zeroizing<String>>,
     method: String,
     host: String,
     max_chars: usize,
+}
+
+impl Outgoing {
+    /// Reads `op://` references from 1Password. Called with the vault
+    /// unlocked: 1Password may wait for the user.
+    pub(super) fn resolve(&mut self) -> Result<(), String> {
+        let mut values: Vec<&mut Zeroizing<String>> = self.values.values_mut().collect();
+        if one_password::resolve_references(&mut values)? {
+            self.prepared = http::prepare(&self.template, &self.values);
+        }
+        Ok(())
+    }
 }
 
 /// A checked agent call: ready to go out, or valid but waiting on the user
@@ -93,11 +107,12 @@ pub(super) fn http_prepare(
     }
     Ok(Checked::Ready(Outgoing {
         prepared,
+        max_chars: template.max_chars,
+        template,
         chosen,
-        sent_values: values.into_values().collect(),
+        values,
         method,
         host,
-        max_chars: template.max_chars,
     }))
 }
 
@@ -124,7 +139,7 @@ pub(super) fn http_finish(
         ));
     }
     let mut plain = loaded.plain_values();
-    plain.extend(outgoing.sent_values.iter().map(|value| value.as_str()));
+    plain.extend(outgoing.values.values().map(|value| value.as_str()));
     let scrub = |text: &str| redact::all(text, &plain);
     let mut response = sent.map_err(|error| scrub(&error))?;
     redact::json(&mut response, &scrub);
@@ -142,14 +157,37 @@ pub(super) fn http_core(
     at: i64,
     send: &dyn Fn(&http::Prepared) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let outgoing = match http_prepare(loaded, session_id, input, at)? {
+    let mut outgoing = match http_prepare(loaded, session_id, input, at)? {
         Checked::Ready(outgoing) => outgoing,
         Checked::Approval { waiting, .. } => {
             return Err(format!("{} waits for the user's approval", waiting[0].name))
         }
     };
+    outgoing.resolve()?;
     let sent = send(&outgoing.prepared);
     http_finish(loaded, outgoing, sent)
+}
+
+/// Whether a narrow project Irgat runs this turn: it uses only the values
+/// saved for its own chat, and not the user's 1Password.
+fn own_values_only(app: &AppHandle, session_id: &str) -> bool {
+    crate::irgat_scope::restricted_scope(app, session_id)
+        .is_some_and(|scope| scope.require_tools().is_err())
+}
+
+/// The window a login is filled through. A turn without one (headless, the
+/// local engine) can still fill Irgatos Chrome, which needs no window of its
+/// own; the Browser panel belongs to a chat's window.
+fn login_window<'a>(app: &AppHandle, window: &'a str) -> Result<&'a str, String> {
+    if !window.is_empty() {
+        return Ok(window);
+    }
+    if crate::browser_agent::chosen_surface(app) == "chrome"
+        && app.get_webview_window("main").is_some()
+    {
+        return Ok("main");
+    }
+    Err("This turn has no Irgatos window, and agents use the Browser panel; choose Irgatos Chrome in Settings to sign in from here".into())
 }
 
 /// `secrets.*` for any agent turn running in Irgatos.
@@ -161,6 +199,7 @@ pub(crate) fn agent_action(
     action: &str,
     input: &Value,
 ) -> Result<Value, String> {
+    let own_only = own_values_only(app, session_id);
     match action {
         "secrets.request" => {
             let card = request_card(session_id, input)?;
@@ -168,6 +207,7 @@ pub(crate) fn agent_action(
             let wanted: Vec<String> =
                 serde_json::from_value(card["hosts"].clone()).unwrap_or_default();
             let ready = with_existing(app, None, |loaded| {
+                loaded.scope_to(session_id, own_only);
                 Ok(loaded
                     .visible(session_id, &name)
                     .filter(|(meta, _)| wanted.iter().all(|h| meta.hosts.contains(h)))
@@ -180,7 +220,7 @@ pub(crate) fn agent_action(
                     "note": "It is already saved. Use the placeholder in app secrets.http.",
                 }));
             }
-            app.emit_to(window, REQUEST_EVENT, &card)
+            emit_card(app, window, REQUEST_EVENT, &card)
                 .map_err(|_| "Irgatos could not show the request")?;
             Ok(json!({
                 "status": "pending",
@@ -189,12 +229,11 @@ pub(crate) fn agent_action(
             }))
         }
         "secrets.list" => {
-            let session_only = crate::irgat_scope::restricted_scope(app, session_id)
-                .is_some_and(|scope| scope.require_tools().is_err());
             let mut listed = with_existing(app, list_core_empty(), |loaded| {
-                Ok(list_scoped(loaded, session_id, session_only))
+                loaded.scope_to(session_id, own_only);
+                Ok(list_scoped(loaded, session_id, own_only))
             })?;
-            if one_password::installed() {
+            if !own_only && one_password::installed() {
                 listed["onePassword"] = json!({
                     "available": true,
                     "note": "The user's 1Password logins can be filled too: open the site's sign-in page, then secrets.login {\"onePassword\":true}. 1Password asks the user to allow it; you never see the values. A one-time code saved in the item is filled too, on the page that asks for it.",
@@ -204,10 +243,11 @@ pub(crate) fn agent_action(
         }
         "secrets.http" => {
             let checked = with_existing(app, None, |loaded| {
+                loaded.scope_to(session_id, own_only);
                 http_prepare(loaded, session_id, input, now()).map(Some)
             })?
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
-            let outgoing = match checked {
+            let mut outgoing = match checked {
                 Checked::Ready(outgoing) => outgoing,
                 Checked::Approval {
                     waiting,
@@ -229,9 +269,12 @@ pub(crate) fn agent_action(
                     )
                 }
             };
-            // The vault stays unlocked while the request is out, so saving
-            // chats and other calls do not wait on a slow server.
-            let sent = http::send(&outgoing.prepared);
+            // The vault stays unlocked while 1Password is read and the
+            // request is out, so saving chats and other calls do not wait
+            // on the user or a slow server.
+            let sent = outgoing
+                .resolve()
+                .and_then(|()| http::send(&outgoing.prepared));
             let response = with_loaded(app, |loaded| http_finish(loaded, outgoing, sent));
             changed(app);
             response
@@ -252,10 +295,11 @@ pub(crate) fn agent_action(
                     )
                 })?;
             let checked = with_existing(app, None, |loaded| {
+                loaded.scope_to(session_id, own_only);
                 run_prepare(loaded, session_id, &program, template, now()).map(Some)
             })?
             .ok_or("No secrets are saved. Ask for one with secrets.request first.")?;
-            let outgoing = match checked {
+            let mut outgoing = match checked {
                 Checked::Ready(running) => running,
                 Checked::Approval {
                     waiting,
@@ -277,13 +321,15 @@ pub(crate) fn agent_action(
                     )
                 }
             };
-            let finished = run::run(
-                &program,
-                &outgoing.template,
-                &outgoing.env,
-                outgoing.stdin.as_ref(),
-                Path::new(cwd),
-            );
+            let finished = outgoing.resolve().and_then(|()| {
+                run::run(
+                    &program,
+                    &outgoing.template,
+                    &outgoing.env,
+                    outgoing.stdin.as_ref(),
+                    Path::new(cwd),
+                )
+            });
             let response = with_loaded(app, |loaded| run_finish(loaded, outgoing, finished));
             changed(app);
             response
@@ -291,9 +337,13 @@ pub(crate) fn agent_action(
         "secrets.login" => {
             let input: LoginInput =
                 serde_json::from_value(input.clone()).map_err(|e| format!("secrets.login: {e}"))?;
+            let window = login_window(app, window)?;
             let url = crate::browser_agent::page_url(app, window, false)?;
             let target = page_target(&url)?;
             if let Some(choice) = &input.one_password {
+                if own_only {
+                    return Err("This Irgat may only use secrets saved for its own chat, not the user's 1Password. Ask the user to sign in themselves, or to give this Irgat tools access.".into());
+                }
                 let choice = match choice {
                     Value::Bool(true) => None,
                     Value::String(text) if !text.trim().is_empty() => Some(text.as_str()),
@@ -310,6 +360,7 @@ pub(crate) fn agent_action(
                 .filter(|n| !n.trim().is_empty())
                 .ok_or("secrets.login takes the vault login's \"name\", or \"onePassword\":true for the user's 1Password login for this page")?;
             let checked = with_existing(app, None, |loaded| {
+                loaded.scope_to(session_id, own_only);
                 login_prepare(
                     loaded,
                     session_id,
@@ -321,7 +372,7 @@ pub(crate) fn agent_action(
                 .map(Some)
             })?
             .ok_or("No secrets are saved. The user can add a login in Settings > Vault.")?;
-            let login = match checked {
+            let mut login = match checked {
                 Checked::Ready(login) => login,
                 Checked::Approval {
                     waiting,
@@ -342,18 +393,21 @@ pub(crate) fn agent_action(
                     )
                 }
             };
-            let filled = crate::browser_agent::fill_login(
-                app,
-                window,
-                crate::browser_agent::LoginFill {
-                    username: &login.meta.username,
-                    password: &login.password,
-                    code: None,
-                    hosts: &login.meta.hosts,
-                    submit: input.submit.unwrap_or(true),
-                    panel: false,
-                },
-            );
+            let filled =
+                one_password::resolve_references(&mut [&mut login.password]).and_then(|_| {
+                    crate::browser_agent::fill_login(
+                        app,
+                        window,
+                        crate::browser_agent::LoginFill {
+                            username: &login.meta.username,
+                            password: &login.password,
+                            code: None,
+                            hosts: &login.meta.hosts,
+                            submit: input.submit.unwrap_or(true),
+                            panel: false,
+                        },
+                    )
+                });
             let response = with_loaded(app, |loaded| {
                 let detail = match &filled {
                     Ok(result) => result
@@ -431,6 +485,28 @@ pub(super) fn one_password_login(
             panel,
         },
     );
+    let entry = AuditEntry {
+        at: now(),
+        secret_id: format!("1password:{}", login.item.id),
+        name: "1PASSWORD".into(),
+        session_id: None,
+        outcome: if filled.is_ok() { "used" } else { "blocked" }.into(),
+        action: "secrets.login".into(),
+        method: String::new(),
+        host: target.host.clone(),
+        detail: clip(
+            &format!(
+                "1Password \"{}\" ({}){}",
+                login.item.title,
+                login.item.vault,
+                if filled.is_ok() { "" } else { ": not filled" }
+            ),
+            200,
+        ),
+    };
+    if let Err(error) = db_path(app).and_then(|path| vault::audit_file(&path, &entry)) {
+        eprintln!("secrets: could not log a 1Password login: {error}");
+    }
     let secret_values = scrub_values(app);
     let mut plain: Vec<&str> = secret_values.iter().map(|v| v.as_str()).collect();
     plain.push(login.password.as_str());
@@ -636,8 +712,39 @@ pub(super) fn login_prepare(
 pub(super) struct Running {
     pub(super) template: run::Template,
     chosen: Vec<SecretMeta>,
+    /// Each value by name, kept to fill `env` again once `op://`
+    /// references are read, and to scrub the output.
+    values: HashMap<String, Zeroizing<String>>,
     pub(super) env: Vec<(String, Zeroizing<String>)>,
     pub(super) stdin: Option<Zeroizing<String>>,
+}
+
+impl Running {
+    fn fill(&mut self) -> Result<(), String> {
+        let value = |name: &str| self.values.get(name).cloned();
+        let mut env = Vec::new();
+        for (var, text) in &self.template.env {
+            env.push((var.clone(), run::fill(text, &value)?));
+        }
+        let stdin = self
+            .template
+            .stdin
+            .as_deref()
+            .map(|name| value(name).ok_or_else(|| format!("{name} left the vault")))
+            .transpose()?;
+        self.env = env;
+        self.stdin = stdin;
+        Ok(())
+    }
+
+    /// Reads `op://` references from 1Password, with the vault unlocked.
+    pub(super) fn resolve(&mut self) -> Result<(), String> {
+        let mut values: Vec<&mut Zeroizing<String>> = self.values.values_mut().collect();
+        if one_password::resolve_references(&mut values)? {
+            self.fill()?;
+        }
+        Ok(())
+    }
 }
 
 /// `program_path` is the resolved program that will run, which a card's
@@ -706,17 +813,21 @@ pub(super) fn run_prepare(
             binding,
         });
     }
-    let value = |name: &str| {
-        loaded
+    let mut values = HashMap::new();
+    for name in &names {
+        let (_, value) = loaded
             .visible(session_id, name)
-            .map(|(_, value)| value.clone())
-            .ok_or_else(|| format!("{name} left the vault"))
-    };
-    let mut env = Vec::new();
-    for (var, name) in &template.env {
-        env.push((var.clone(), value(name)?));
+            .ok_or_else(|| format!("{name} left the vault"))?;
+        values.insert(name.clone(), value.clone());
     }
-    let stdin = template.stdin.as_deref().map(value).transpose()?;
+    let mut running = Running {
+        template,
+        chosen: Vec::new(),
+        values,
+        env: Vec::new(),
+        stdin: None,
+    };
+    running.fill()?;
     let mut spent = false;
     for meta in &chosen {
         spent |= loaded.vault.record_use(&meta.id)?;
@@ -730,12 +841,8 @@ pub(super) fn run_prepare(
     if spent {
         loaded.reload(at)?;
     }
-    Ok(Checked::Ready(Running {
-        template,
-        chosen,
-        env,
-        stdin,
-    }))
+    running.chosen = chosen;
+    Ok(Checked::Ready(running))
 }
 
 pub(super) fn run_finish(
@@ -761,6 +868,7 @@ pub(super) fn run_finish(
     let mut plain = loaded.plain_values();
     plain.extend(running.env.iter().map(|(_, value)| value.as_str()));
     plain.extend(running.stdin.iter().map(|value| value.as_str()));
+    plain.extend(running.values.values().map(|value| value.as_str()));
     let scrub = |text: &str| redact::all(text, &plain);
     // Scrubbed whole, before clipping, so a value cut at the edge cannot
     // slip through as a fragment.
@@ -796,7 +904,7 @@ pub(super) fn ask_approval(
             card["program"] = json!(program);
             card["interpreter"] = json!(run::interpreter(program));
         }
-        app.emit_to(window, APPROVAL_EVENT, &card)
+        emit_card(app, window, APPROVAL_EVENT, &card)
             .map_err(|_| "Irgatos could not show the approval")?;
     }
     let names: Vec<&str> = waiting.iter().map(|meta| meta.name.as_str()).collect();

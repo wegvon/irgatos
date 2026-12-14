@@ -78,13 +78,15 @@ pub(super) fn save_core(
     if !valid_name(&input.name) {
         return Err("The name must look like STRIPE_KEY".into());
     }
+    let mut input = input;
+    input.name = input.name.to_ascii_uppercase();
     let value = checked_value(&input.value)?;
     if input.create_only
         && input.persistent
         && loaded
             .values
             .iter()
-            .any(|(meta, _)| meta.persistent() && meta.name == input.name)
+            .any(|(meta, _)| meta.persistent() && meta.name.eq_ignore_ascii_case(&input.name))
     {
         return Err(format!(
             "{} is already in the vault. Edit it, or pick another name.",
@@ -93,7 +95,7 @@ pub(super) fn save_core(
     }
     let session_id = match (input.persistent, input.session_id) {
         (true, _) => None,
-        (false, Some(id)) if !id.trim().is_empty() => Some(id),
+        (false, Some(id)) if !id.trim().is_empty() => Some(owning_chat(&id).to_string()),
         (false, _) => return Err("A value not saved for every chat needs its chat".into()),
     };
     let commands = programs(&input.commands)?;
@@ -172,6 +174,8 @@ pub(super) fn update_core(
     if !valid_name(&input.name) {
         return Err("The name must look like STRIPE_KEY".into());
     }
+    let mut input = input;
+    input.name = input.name.to_ascii_uppercase();
     let current = loaded
         .vault
         .get(&input.id)?
@@ -239,6 +243,10 @@ pub struct ApprovalInput {
     /// Set when the card asked to hand the value to this program.
     #[serde(default)]
     pub(super) program: Option<String>,
+    /// The agent call the card belongs to; a "deny" on one of its cards
+    /// takes back the one-use yeses given on the others.
+    #[serde(default)]
+    pub(super) call_id: Option<String>,
 }
 
 pub(super) fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<(), String> {
@@ -246,9 +254,10 @@ pub(super) fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<
         .vault
         .get(&input.secret_id)?
         .ok_or("The secret is no longer in the vault")?;
-    // A card saved before approvals named their action allows nothing, but
-    // is settled rather than refused, so the agent's retry can put a fresh
-    // card in its place.
+    let mut input = input;
+    input.session_id = owning_chat(&input.session_id).to_string();
+    // A card saved before approvals named their action allows nothing: say
+    // so, rather than settle it as if the yes had counted. Deny still clears it.
     if ["once", "chat", "always"].contains(&input.answer.as_str())
         && Binding::from_request_id(&input.request_id).is_none()
     {
@@ -256,32 +265,30 @@ pub(super) fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<
         let mut entry = audit(&meta, "expired", "", "", target, STALE_CARD);
         entry.session_id = Some(input.session_id);
         let _ = loaded.vault.audit(&entry);
+        return Err(EXPIRED_CARD.into());
+    }
+    let call = input.call_id.as_deref().filter(|id| !id.is_empty());
+    if input.answer == "deny" {
+        if let Some(call) = call {
+            loaded.deny_call(call);
+        }
+    } else if loaded.call_denied(call) {
+        // Another card of the same call was denied: that call is off.
         return Ok(());
     }
-    if let Some(program) = &input.program {
-        return approve_program(
-            loaded,
-            meta,
-            input.session_id,
-            program,
-            &input.answer,
-            &input.request_id,
-        );
+    if let Some(program) = input.program.clone() {
+        return approve_program(loaded, meta, input, &program);
     }
     let binding = || Binding::from_request_id(&input.request_id).ok_or(STALE_CARD);
     let (outcome, detail) = match input.answer.as_str() {
         "once" => {
-            let digest = binding()?.once;
-            loaded
-                .grants
-                .insert(grant(&meta.id, &input.session_id, &digest));
+            let held = grant(&meta.id, &input.session_id, &binding()?.once);
+            loaded.allow(false, held, false, call);
             ("approved", "once")
         }
         "chat" => {
-            let digest = binding()?.chat;
-            loaded
-                .grants
-                .insert(grant(&meta.id, &input.session_id, &digest));
+            let held = grant(&meta.id, &input.session_id, &binding()?.chat);
+            loaded.allow(false, held, true, call);
             ("approved", "for this chat")
         }
         // Takes back everything this value was allowed in the chat.
@@ -289,6 +296,9 @@ pub(super) fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<
             loaded
                 .grants
                 .retain(|(id, chat, _)| !(id == &meta.id && chat == &input.session_id));
+            loaded
+                .vault
+                .remove_grants("ask", &meta.id, &input.session_id)?;
             ("denied", "")
         }
         _ => return Err("answer takes once, chat or deny".into()),
@@ -306,32 +316,28 @@ pub(super) fn approve_core(loaded: &mut Loaded, input: ApprovalInput) -> Result<
 pub(super) fn approve_program(
     loaded: &mut Loaded,
     meta: SecretMeta,
-    session_id: String,
+    input: ApprovalInput,
     program: &str,
-    answer: &str,
-    request_id: &str,
 ) -> Result<(), String> {
     if !run::valid_program(program) {
         return Err(format!("{program} is not a program name"));
     }
-    let binding = || Binding::from_request_id(request_id).ok_or(STALE_CARD);
-    let detail = match answer {
+    let session_id = input.session_id;
+    let call = input.call_id.as_deref().filter(|id| !id.is_empty());
+    let binding = || Binding::from_request_id(&input.request_id).ok_or(STALE_CARD);
+    let detail = match input.answer.as_str() {
         "once" => {
-            let digest = binding()?.once;
-            loaded
-                .program_grants
-                .insert(grant(&meta.id, &session_id, &digest));
+            let held = grant(&meta.id, &session_id, &binding()?.once);
+            loaded.allow(true, held, false, call);
             format!("{program} once")
         }
         "chat" => {
-            let digest = binding()?.chat;
-            loaded
-                .program_grants
-                .insert(grant(&meta.id, &session_id, &digest));
+            let held = grant(&meta.id, &session_id, &binding()?.chat);
+            loaded.allow(true, held, true, call);
             format!("{program} for this chat")
         }
         "always" => {
-            let digest = binding()?.once;
+            let binding = binding()?;
             if run::interpreter(program) {
                 return Err(format!(
                     "{program} runs any script it is given, so it can only be allowed once or for this chat"
@@ -367,16 +373,31 @@ pub(super) fn approve_program(
             for (held, _) in loaded.values.iter_mut().filter(|(m, _)| m.id == updated.id) {
                 *held = updated.clone();
             }
-            // This run goes ahead; an "ask" value still asks next time.
-            loaded
-                .program_grants
-                .insert(grant(&meta.id, &session_id, &digest));
+            // This run goes ahead, and an "ask" value does not ask again
+            // for this program in this chat; other chats still ask.
+            loaded.allow(
+                true,
+                grant(&meta.id, &session_id, &binding.once),
+                false,
+                call,
+            );
+            if meta.policy == "ask" {
+                loaded.allow(
+                    false,
+                    grant(&meta.id, &session_id, &binding.chat),
+                    true,
+                    call,
+                );
+            }
             format!("{program} always")
         }
         "deny" => {
             loaded
                 .program_grants
                 .retain(|(id, chat, _)| !(id == &meta.id && chat == &session_id));
+            loaded
+                .vault
+                .remove_grants("program", &meta.id, &session_id)?;
             let mut entry = audit(&meta, "denied", "secrets.run", "", program, "");
             entry.session_id = Some(session_id);
             let _ = loaded.vault.audit(&entry);

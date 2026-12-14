@@ -135,6 +135,9 @@ fn send(
         200
     } else if action.starts_with("mail.") {
         95
+    } else if action.starts_with("secrets.") {
+        // A 1Password sign-in or `op://` value waits on Touch ID.
+        90
     } else if action.starts_with("reminders.") {
         // EventKit can be slow right after iCloud wakes up.
         75
