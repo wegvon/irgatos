@@ -65,6 +65,14 @@ export const SAFE_PIPE_FILTER =
   /^(?:head|tail|grep|egrep|fgrep|rg|wc|sort|uniq|cut|tr|jq|awk|sed(?!\s+.*(?:-i\b|--in-place)))\b/i;
 
 /**
+ * Filters that can only read what is piped in: no awk or sed (`system()`,
+ * `w file`), no sort or uniq (`-o file`, an output file), no rg `--pre`
+ * (runs a program). Look-only runs and an SSH check's local side use these.
+ */
+export const READ_ONLY_PIPE_FILTER =
+  /^(?:head|tail|grep|egrep|fgrep|wc|cut|tr|jq)\b|^rg\b(?!.*--pre\b)/i;
+
+/**
  * The command with its quoted text blanked out. Quoted arguments are data —
  * the JSON an app CLI call carries, an echo's words — so nothing a command
  * only mentions may be read as something it runs.
@@ -201,7 +209,7 @@ export function isReadOnlySshCommand(command: string): boolean {
         (part) =>
           !part ||
           /[;&`<>\n\r]|\$\(/.test(part) ||
-          !SAFE_PIPE_FILTER.test(part),
+          !READ_ONLY_PIPE_FILTER.test(part),
       )
     )
       return false;
@@ -290,7 +298,11 @@ function isAppCliProgram(word: string): boolean {
  * Its JSON is the call's data, so what it says there — `ssh`, a file it
  * names — is not what the shell runs. Never a message that goes out.
  */
-export function appCliChain(command: string): string[] | undefined {
+export function appCliChain(
+  command: string,
+  /** What its output may be piped into; look-only runs pass READ_ONLY_PIPE_FILTER. */
+  pipeFilter: RegExp = SAFE_PIPE_FILTER,
+): string[] | undefined {
   const bare = shellStepText(command);
   const heredoc = heredocAppCall(bare);
   const line = (heredoc ?? bare)
@@ -330,7 +342,7 @@ export function appCliChain(command: string): string[] | undefined {
     }
     pieces.push(raw.slice(from));
     const [call, ...pipes] = pieces.map((piece) => piece.trim());
-    if (pipes.some((pipe) => !SAFE_PIPE_FILTER.test(pipe))) return undefined;
+    if (pipes.some((pipe) => !pipeFilter.test(pipe))) return undefined;
     const parsed = call.match(/^("[^"]*"|'[^']*'|\S+)\s+app\s+([a-z]+\.[A-Za-z]+)(?=\s|$)/);
     if (!parsed) return undefined;
     const variable = parsed[1].match(/^("?)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\1$/);

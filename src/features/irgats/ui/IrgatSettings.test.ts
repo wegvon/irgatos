@@ -235,7 +235,7 @@ it("edits what the Irgat can do, one per line, and follows its own updates", asy
 it("says where Permissions apply when the Irgat has no default of its own", async () => {
   await render();
   expect(container.textContent).toContain(
-    "New chats, habits and task check-ins follow the chat they start from.",
+    "habits and check-ins always edit files without asking",
   );
   // The Vault group stays off the page until Rust enforces it.
   expect(container.textContent).not.toContain("Vault and 1Password");

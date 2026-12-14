@@ -179,8 +179,8 @@ export function IrgatSettings({
           label="Permissions"
           description={
             hasDefault
-              ? "What it may do without asking, here and in its new chats, habits and task check-ins."
-              : "What it may do without asking in this chat. New chats, habits and task check-ins follow the chat they start from."
+              ? "What it may do without asking, here and in its new chats. Habits and task check-ins use it too, but always edit files without asking, since nobody watches them step by step."
+              : "What it may do without asking in this chat. New chats, habits and task check-ins follow the chat they start from; habits and check-ins always edit files without asking."
           }
         >
           <AccessPicker

@@ -506,6 +506,18 @@ describe("look-only habits", () => {
     expect(
       readOnlyStepDecision(step("execute", "irgat app mail.list && irgat app notes.add")),
     ).toBe("deny");
+    // Filters that can write or run something are not reading.
+    for (const command of [
+      `irgat app sessions.list | awk 'BEGIN{system("rm -rf x")}'`,
+      "irgat app sessions.list | sed 'w /tmp/out'",
+      "irgat app sessions.list | sort -o /tmp/out",
+      "irgat app sessions.list | rg --pre sh x",
+      "ssh box 'df -h' | awk '{system($1)}'",
+    ])
+      expect(readOnlyStepDecision(step("execute", command)), command).toBe("deny");
+    expect(readOnlyStepDecision(step("execute", "irgat app sessions.list | jq '.[0]' | wc -l"))).toBe(
+      "allow",
+    );
     expect(readOnlyUnsupported("fx")).toContain("fx does not");
     expect(readOnlyUnsupported("claude")).toBeNull();
   });

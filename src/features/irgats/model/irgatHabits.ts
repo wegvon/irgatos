@@ -16,6 +16,7 @@ import {
   chainsCommands,
   heredocAppCall,
   isReadOnlySshCommand,
+  READ_ONLY_PIPE_FILTER,
   shellStepText,
   SSH_COMMAND,
   unquoted,
@@ -957,7 +958,7 @@ export function readOnlyStepDecision(
     const command = stepCommand(block);
     if (allowed === READ_ONLY_APP_ACTIONS && isReadOnlySshCommand(command)) return "allow";
     // Reading calls, piped into filters such as `| head -20`, go ahead.
-    const chain = appCliChain(command);
+    const chain = appCliChain(command, READ_ONLY_PIPE_FILTER);
     if (chain)
       return chain.every((action) => READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action))
         ? "allow"

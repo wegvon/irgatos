@@ -294,7 +294,9 @@ const PROGRAM_ROOTS = [
   "/opt/homebrew",
   "/opt/local",
   "/Applications",
-  "/Library",
+  // Not all of /Library: Keychains, Preferences and Application Support hold data.
+  "/Library/Frameworks",
+  "/Library/Developer",
   "/System",
   "/dev",
 ];
@@ -366,6 +368,11 @@ function patternsBlanked(command: string): string {
     if (!quoted) {
       // `--grep="/fix"` written as one word.
       out += text.replace(/^(--grep=)(['"]).*\2$/, "$1$2$2");
+      continue;
+    }
+    // Double quotes still run `$(…)` and backticks: what those read is real.
+    if (text[0] === '"' && /\$\(|`/.test(text)) {
+      out += text;
       continue;
     }
     const blanked = `${text[0]}${text[0]}`;

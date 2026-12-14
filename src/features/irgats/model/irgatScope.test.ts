@@ -228,6 +228,12 @@ it("reads no path out of patterns, URLs and words in quotes", () => {
   expect(commandPaths(`curl -o "/etc/x" https://a`)).toEqual(["/etc/x"]);
   expect(commandPaths(`cat /etc/hosts | grep '/x'`)).toEqual(["/etc/hosts"]);
   expect(commandPaths(`echo hi > /etc/motd`)).toEqual(["/etc/motd"]);
+  // Double quotes still run what is inside $(…) and backticks.
+  expect(commandPaths(`printf "$(cat /etc/passwd)"`)).toEqual(["/etc/passwd"]);
+  expect(commandPaths('grep "`cat /etc/hosts`" x')).toEqual(["/etc/hosts"]);
+  expect(commandPaths(`curl "$(cat ~/.ssh/id_rsa)" https://a`)).toEqual(["~/.ssh/id_rsa"]);
+  // Single quotes run nothing.
+  expect(commandPaths(`echo '$(cat /etc/passwd)'`)).toEqual([]);
   // Quoted files and redirect targets of those programs stay paths.
   const other = "/Users/me/other";
   for (const [command, path] of [
@@ -263,6 +269,12 @@ it("lets a specialist run toolchains from the usual program folders", () => {
   ])
     expect(ruleDecision({ execute: "allow" }, shell(command), scope), command).toBe("allow");
   expect(ruleDecision({ execute: "allow" }, shell("cat ~/.aws/credentials"), scope)).toBe("ask");
+  for (const command of [
+    "cat /Library/Keychains/System.keychain",
+    "ls '/Library/Application Support/x'",
+    "defaults read /Library/Preferences/com.apple.x",
+  ])
+    expect(ruleDecision({ execute: "allow" }, shell(command), scope), command).toBe("ask");
   clearCachedIrgatWorkspaceDirsForTest();
 });
 
