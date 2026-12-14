@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-14
+
 ### Added
 
 - **Per-Irgat Vault & 1Password access.** A new "Vault & 1Password" section in each Irgat's Settings chooses which saved secrets it may use (same as server tools, the whole Vault, selected secrets, or none) and whether it may fill your 1Password logins. Irgatos enforces it on `secrets.list`, `secrets.http`, `secrets.run`, `secrets.login` and on `op://` Vault references; a garbled setting blocks access instead of opening it.
