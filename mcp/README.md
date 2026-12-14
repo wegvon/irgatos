@@ -41,7 +41,7 @@ The same block works for Claude Desktop, Cursor and others.
 | --- | --- |
 | `irgatos_instances` | Irgatos apps it can reach and how many chats each has, by state |
 | `irgatos_projects` | Projects grouped by host (`local` or a connected machine's name), harnesses, models and their effort levels |
-| `irgatos_delegate` | Start an agent chat in a project (local or remote host), optionally on a `model` (id, short or display name) and `effort`; with neither `model` nor `harness` it uses `claude:opus` (Opus 5.5), and `effort` defaults to `medium` on that model → `sessionId` |
+| `irgatos_delegate` | Start an agent chat in a project (local or remote host), optionally on a `model` (id, short or display name) and `effort`; with neither `model` nor `harness` it uses the latest Opus (`claude:opus`, currently Opus 5.5) when that machine's catalog lists it, and `effort` defaults to `medium` on that model → `sessionId` |
 | `irgatos_wait` | Block up to 50 s until the chat finishes (including active Auto Review rounds by default) or needs input (woken by `/api/events`, polling every 1.5 s without it) |
 | `irgatos_status` | State, current step, pending approvals/questions, Auto Review status/findings/`reviewerSessionId`, last reply, transcript |
 | `irgatos_overview` | Everything Irgatos runs: needsYou / running / review / interrupted (+ idle count), with Auto Review status per chat; filter by host |
@@ -78,8 +78,9 @@ The same block works for Claude Desktop, Cursor and others.
 
 Usual loop: `irgatos_projects` → `irgatos_delegate` → `irgatos_wait` until
 `state` is `idle` or `needsInput` → `irgatos_respond` / `irgatos_answer` /
-`irgatos_send` → repeat. Without a `model`, `harness` or `effort`, delegated
-work runs on Opus 5.5 (`claude:opus`) at `medium` effort.
+`irgatos_send` → repeat. Without a `model` or `harness`, delegated work runs
+on the latest Opus (`claude:opus`, currently Opus 5.5) at `medium` effort when
+that machine offers it; otherwise on the app's own default.
 
 To work with a named Irgat (e.g. Infra, LocalAI, Asistan), call
 `irgatos_irgats` first to see its main chat and topic chats with their titles;

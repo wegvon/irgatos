@@ -737,7 +737,8 @@ const modelProps = {
     description:
       'Model from irgatos_projects: its id (claude:sonnet), short name (sonnet) or display ' +
       'name (Sonnet 5.5). The harness follows from the model when you leave it out. ' +
-      `irgatos_delegate defaults to Opus 5.5 (${DEFAULT_MODEL}) when neither model nor harness is given.`,
+      `irgatos_delegate defaults to the latest Opus (${DEFAULT_MODEL}, currently Opus 5.5) ` +
+      'when neither model nor harness is given.',
   },
   effort: {
     type: 'string',
@@ -903,17 +904,22 @@ export const TOOLS: Tool[] = [
       const asked = str(args, 'model', false);
       const project = str(args, 'project', false);
       // A remote project runs what its own machine offers, not the local catalog.
-      if (asked)
-        Object.assign(
-          body,
-          pickModel(
-            await client.read<WebModelsWire>('models', project.startsWith(REMOTE_PREFIX) ? { cwd: project } : {}),
-            asked,
-            str(args, 'harness', false) || undefined,
-          ),
-        );
-      else if (!body.harness) Object.assign(body, { harness: DEFAULT_HARNESS, model: DEFAULT_MODEL });
-      if (!body.effort && body.model === DEFAULT_MODEL) body.effort = DEFAULT_EFFORT;
+      const catalog = asked || !body.harness
+        ? await client
+            .read<WebModelsWire>('models', project.startsWith(REMOTE_PREFIX) ? { cwd: project } : {})
+            .catch((error: unknown) => {
+              if (asked) throw error;
+              return {} as WebModelsWire; // no catalog: start on the app's own default
+            })
+        : {};
+      if (asked) Object.assign(body, pickModel(catalog, asked, str(args, 'harness', false) || undefined));
+      const entry = catalog.harnesses
+        ?.find((group) => group.harness === DEFAULT_HARNESS)
+        ?.models?.find((model) => model.id === DEFAULT_MODEL);
+      // Only a catalog that lists the default may get it; otherwise the app picks as before.
+      if (!asked && !body.harness && entry) Object.assign(body, { harness: DEFAULT_HARNESS, model: DEFAULT_MODEL });
+      if (!body.effort && body.model === DEFAULT_MODEL && entry?.effort?.options?.includes(DEFAULT_EFFORT))
+        body.effort = DEFAULT_EFFORT;
       if (project) {
         body.cwd = project;
         body.worktree ??= 'auto';
@@ -1489,7 +1495,8 @@ export function createContext(fetchImpl: Fetch = fetch): Context {
 const INSTRUCTIONS =
   'Irgatos runs coding agents (Claude Code, Antigravity, Mistral Vibe, …) and autonomous Irgats on ' +
   'this Mac and connected remote hosts. Delegate with irgatos_projects -> irgatos_delegate (unless ' +
-  `you name a model, harness or effort it starts on Opus 5.5, ${DEFAULT_MODEL}, at ${DEFAULT_EFFORT} effort), then ` +
+  `you name a model or harness it starts on the latest Opus, ${DEFAULT_MODEL} (currently Opus 5.5), at ` +
+  `${DEFAULT_EFFORT} effort when that machine offers it), then ` +
   'loop irgatos_wait until state is idle or needsInput (irgatos_wait also waits through active Auto ' +
   'Review rounds by default); unblock with irgatos_respond / irgatos_answer, steer with irgatos_send. ' +
   'irgatos_overview shows live runs, and irgatos_auto_review / irgatos_set_auto_review control Auto ' +

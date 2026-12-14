@@ -300,7 +300,7 @@ describe('tools', () => {
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p' });
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', worktree: 'current' });
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go' });
-    expect(calls.map((call) => (call.body as { worktree?: string }).worktree)).toEqual([
+    expect(calls.filter((call) => call.url.includes('/api/newChat')).map((call) => (call.body as { worktree?: string }).worktree)).toEqual([
       'auto',
       'current',
       undefined,
@@ -484,30 +484,65 @@ describe('tools', () => {
     expect(calls.at(-1)!.body).toEqual({ text: 'go', mode: 'auto', harness, model: id, effort: 'high' });
   });
 
-  it('delegates on Opus 5.5 at medium effort unless told otherwise', async () => {
-    const { ctx, calls } = fakeApp({ models, newChat: { sessionId: 's9' } });
+  it('delegates on the latest Opus at medium effort unless told otherwise', async () => {
+    const withEffort = {
+      harnesses: [
+        {
+          ...models.harnesses[0],
+          models: [
+            { id: 'claude:opus', name: 'Opus 5.5', effort: { options: ['low', 'medium', 'high'] } },
+            ...models.harnesses[0].models.slice(1),
+          ],
+        },
+        models.harnesses[1],
+      ],
+    };
+    const { ctx, calls } = fakeApp({ models: withEffort, newChat: { sessionId: 's9' } });
     const bodies = async (args: Record<string, unknown>) => {
       await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', ...args });
       return calls.at(-1)!.body;
     };
     expect(await bodies({})).toMatchObject({ harness: 'claude', model: 'claude:opus', effort: 'medium' });
-    expect(calls).toHaveLength(1); // the default needs no catalog read
     expect(await bodies({ effort: 'high' })).toMatchObject({ model: 'claude:opus', effort: 'high' });
     expect(await bodies({ model: 'opus' })).toMatchObject({ model: 'claude:opus', effort: 'medium' });
     const sonnet = await bodies({ model: 'sonnet' });
     expect(sonnet).toMatchObject({ harness: 'claude', model: 'claude:sonnet' });
     expect(sonnet).not.toHaveProperty('effort');
+    const before = calls.length;
     const codex = await bodies({ harness: 'codex' });
+    expect(calls.length - before).toBe(1); // a named harness needs no catalog read
     expect(codex).toMatchObject({ harness: 'codex' });
     expect(codex).not.toHaveProperty('model');
     expect(codex).not.toHaveProperty('effort');
+  });
+
+  it('keeps the app default when the catalog does not offer the default model or effort', async () => {
+    const send = async (catalog: unknown, project = '/p') => {
+      const { ctx, calls } = fakeApp({ models: catalog, newChat: { sessionId: 's9' } });
+      await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project });
+      return calls;
+    };
+    // No effort levels on the model: the default model goes without an effort.
+    const noEffort = (await send(models)).at(-1)!.body;
+    expect(noEffort).toMatchObject({ harness: 'claude', model: 'claude:opus' });
+    expect(noEffort).not.toHaveProperty('effort');
+    // A remote host without the alias reads its own catalog and sends no model.
+    const remote = 'remote://box/home/me/app';
+    const aliasless = { harnesses: [{ harness: 'claude', models: [{ id: 'claude:claude-opus-5-5' }] }] };
+    const hostCalls = await send(aliasless, remote);
+    expect(new URL(hostCalls[0].url).searchParams.get('cwd')).toBe(remote);
+    expect(hostCalls.at(-1)!.body).not.toHaveProperty('model');
+    expect(hostCalls.at(-1)!.body).not.toHaveProperty('harness');
+    // No Claude harness at all, or no catalog: same fallback.
+    expect((await send({ harnesses: [models.harnesses[1]] })).at(-1)!.body).not.toHaveProperty('model');
+    expect((await send({})).at(-1)!.body).not.toHaveProperty('model');
   });
 
   it('defaults delegate access mode to auto unless specified', async () => {
     const { ctx, calls } = fakeApp({ newChat: { sessionId: 's9' } });
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go' });
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go', mode: 'supervised' });
-    expect(calls.map((call) => (call.body as { mode?: string }).mode)).toEqual(['auto', 'supervised']);
+    expect(calls.filter((call) => call.url.includes('/api/newChat')).map((call) => (call.body as { mode?: string }).mode)).toEqual(['auto', 'supervised']);
   });
 
   it('refuses a model it cannot find instead of starting on another', async () => {

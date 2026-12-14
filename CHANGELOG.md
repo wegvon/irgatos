@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- MCP `irgatos_delegate` now starts on Opus 5.5 (`claude:opus`) at `medium` effort when the caller names no model, harness or effort.
+- MCP `irgatos_delegate` now starts on the latest Opus (`claude:opus`, currently Opus 5.5) when the caller names no model or harness, with effort defaulting to `medium` on that model; a machine whose catalog lacks it keeps the app's own default.
 
 ## [2.18.1] - 2026-12-14
 
