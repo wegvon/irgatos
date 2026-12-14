@@ -290,6 +290,26 @@ pub fn destination(args: &[String]) -> &[String] {
     args
 }
 
+/// Where a command points and what it is told to do: `destination`, then
+/// any options, then the next other argument. `ssh box uptime -h` gives
+/// `box uptime`; `gh api user` gives `api user`.
+pub fn command_prefix(args: &[String]) -> &[String] {
+    let start = destination(args).len();
+    match args[start..].iter().position(|arg| !arg.starts_with('-')) {
+        Some(at) => &args[..=start + at],
+        None => args,
+    }
+}
+
+/// An argument a shell would read as more than a plain word: a remote
+/// command over `ssh` is run by a shell, so `uptime ';' rm -rf /` must
+/// never ride on a yes for `uptime`.
+pub fn shell_like(arg: &str) -> bool {
+    arg.chars()
+        .any(|c| ";&|$`<>(){}[]*?~!#'\"\\\n\r".contains(c))
+        || arg.contains(char::is_whitespace)
+}
+
 /// An env text with its placeholders filled in.
 pub fn fill(
     text: &str,
@@ -533,6 +553,21 @@ mod tests {
             assert_eq!(destination(&words(line)), words(kept).as_slice(), "{line}");
         }
         assert!(destination(&[]).is_empty());
+        for (line, kept) in [
+            ("box uptime -h", "box uptime"),
+            ("box df -h", "box df"),
+            ("api user", "api user"),
+            ("-p 22 box sudo reboot", "-p 22 box sudo"),
+            ("box", "box"),
+        ] {
+            assert_eq!(
+                command_prefix(&words(line)),
+                words(kept).as_slice(),
+                "{line}"
+            );
+        }
+        assert!(shell_like(";") && shell_like("$(id)") && shell_like("a b") && shell_like("x|y"));
+        assert!(!shell_like("-h") && !shell_like("--json") && !shell_like("/var/log"));
         let piped = input(json!({"command": ["ssh", "hawk", "sudo", "-S", "poweroff"], "stdin": "{{secret:HAWK_SUDO}}"})).unwrap();
         assert_eq!(piped.stdin.as_deref(), Some("HAWK_SUDO"));
         assert!(piped.env.is_empty());

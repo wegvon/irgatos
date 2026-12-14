@@ -1314,11 +1314,14 @@ export async function handleWebAccess(
       const session = await findSession(deps, input);
       const blockId = typeof input.blockId === "string" ? input.blockId : "";
       const answer = input.answer;
-      if (answer !== "once" && answer !== "chat" && answer !== "deny")
-        throw new Error("Answer must be once, chat or deny");
+      if (answer !== "once" && answer !== "chat" && answer !== "always" && answer !== "deny")
+        throw new Error("Answer must be once, chat, always or deny");
       const approval = session.blocks.find((block) => block.id === blockId)?.secretApproval;
       if (!approval || approval.state !== "pending")
         throw new Error("This approval was already answered.");
+      // "Always" lists a program for the value; a shell runs any script, so never.
+      if (answer === "always" && (!approval.program || approval.interpreter))
+        throw new Error("Always only answers a card giving a value to a program that is not a shell.");
       await deps.answerSecretApproval(blockId, approval, answer);
       return { answered: answer };
     }

@@ -111,7 +111,7 @@ describe("vault approvals and search", () => {
       state: "chat",
     });
     expect(sanitizeSecretApproval({ ...event, name: "bad name" })).toBeUndefined();
-    expect(pendingSecretApproval([block], "abc")).toBe(block);
+    expect(pendingSecretApproval([block], "abc", block.secretApproval!)).toBe(block);
   });
 
   it("tells the agent to retry or carry on without it", () => {
@@ -247,25 +247,13 @@ describe("stale cards", () => {
 
   it("reuses an open card for the same action, not one for another", () => {
     const first = secretApprovalBlock(ask("r1", "api.github.com/user"))!;
-    pendingSecretApproval([], "vault-1");
     const blocks = [first];
     // The same request again: the open card stands for it.
-    secretApprovalBlock(ask("r2", "api.github.com/user"));
-    expect(pendingSecretApproval(blocks, "vault-1")).toBe(first);
+    const again = secretApprovalBlock(ask("r2", "api.github.com/user"))!;
+    expect(pendingSecretApproval(blocks, "vault-1", again.secretApproval!)).toBe(first);
     // Another request: the open card is stale and the new one is not dropped.
-    secretApprovalBlock(ask("r3", "api.github.com/repos"));
-    expect(pendingSecretApproval(blocks, "vault-1")).toBeUndefined();
-  });
-
-  it("judges each chat's open card by that chat's new card only", () => {
-    const open = secretApprovalBlock(ask("r4", "api.github.com/user"))!;
-    pendingSecretApproval([], "vault-1");
-    // Another chat asks the same value for something else.
-    secretApprovalBlock({ ...ask("r5", "api.github.com/repos"), sessionId: "chat-2" });
-    secretApprovalBlock(ask("r6", "api.github.com/user"));
-    expect(pendingSecretApproval([open], "vault-1")).toBe(open);
-    // The entry was taken: an explicit card still decides.
-    expect(pendingSecretApproval([open], "vault-1", sanitizeSecretApproval({ ...ask("r7", "x"), state: "pending" }))).toBeUndefined();
+    const other = secretApprovalBlock(ask("r3", "api.github.com/repos"))!;
+    expect(pendingSecretApproval(blocks, "vault-1", other.secretApproval!)).toBeUndefined();
   });
 
   it("keeps what the chat-wide yes covers, and offers always only for real programs", () => {

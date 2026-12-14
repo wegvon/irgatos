@@ -888,20 +888,36 @@ fn a_yes_for_one_command_cannot_be_spent_on_another() {
         ssh(&["box", "uptime"])
     )));
 
-    // For the chat: this program on this host with any further arguments,
-    // so the next command there does not ask again; not another host, not a
-    // program found elsewhere, and not another chat.
+    // For the chat: this command on this host, with further plain options,
+    // so running it again does not ask; not another command or host, not an
+    // argument a remote shell would run, not a program found elsewhere, and
+    // not another chat.
     let request_id = card(prepare_run(&mut loaded, "chat-1", ssh(&["box", "uptime"])));
     approve(&mut loaded, &meta, request_id, "chat", Some("ssh"));
     for args in [
         &["box", "uptime"][..],
-        &["box", "df", "-h"],
+        &["box", "uptime", "-p"],
         &["box", "uptime"],
     ] {
-        assert!(matches!(
-            prepare_run(&mut loaded, "chat-1", ssh(args)),
-            Checked::Ready(_)
-        ));
+        assert!(
+            matches!(
+                prepare_run(&mut loaded, "chat-1", ssh(args)),
+                Checked::Ready(_)
+            ),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["box", "df", "-h"][..],
+        &["box", "sudo", "reboot"],
+        &["box", "uptime", ";", "rm", "-rf", "/"],
+        &["box", "uptime", "-p;id"],
+        &["box", "uptime", "&&", "id"],
+    ] {
+        assert!(
+            waits(prepare_run(&mut loaded, "chat-1", ssh(args))),
+            "{args:?}"
+        );
     }
     assert!(waits(
         run_prepare(
@@ -1203,7 +1219,7 @@ fn always_for_a_program_does_not_ask_again_in_the_chat() {
         None,
     )
     .unwrap();
-    for args in [&["box", "uptime"][..], &["box", "df", "-h"]] {
+    for args in [&["box", "uptime"][..], &["box", "uptime", "-p"]] {
         assert!(
             matches!(
                 prepare_run(&mut loaded, "chat-1", ssh(args)),
@@ -1212,6 +1228,11 @@ fn always_for_a_program_does_not_ask_again_in_the_chat() {
             "{args:?}"
         );
     }
+    // A different command on the same host still asks in this chat.
+    assert!(matches!(
+        prepare_run(&mut loaded, "chat-1", ssh(&["box", "sudo", "reboot"])),
+        Checked::Approval { program: None, .. }
+    ));
     // Listed now, but an "ask" value still asks in another chat.
     assert!(matches!(
         prepare_run(&mut loaded, "chat-2", ssh(&["box", "uptime"])),
@@ -1344,6 +1365,33 @@ fn a_chat_yes_keeps_reads_apart_from_changes_and_says_so() {
         assert!(
             waits(http_prepare(&mut loaded, "chat-1", &request(write), 2_000).unwrap()),
             "{write}"
+        );
+    }
+    // A yes to write (POST) covers PUT, never PATCH or DELETE.
+    let Checked::Approval { binding, .. } =
+        http_prepare(&mut loaded, "chat-1", &request("POST"), 2_000).unwrap()
+    else {
+        panic!("asks first")
+    };
+    assert_eq!(binding.scope, "writes (POST, PUT) to api.example.com");
+    answer_card(
+        &mut loaded,
+        &meta,
+        "chat-1",
+        binding.request_id(),
+        "chat",
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        http_prepare(&mut loaded, "chat-1", &request("PUT"), 2_000).unwrap(),
+        Checked::Ready(_)
+    ));
+    for apart in ["PATCH", "DELETE"] {
+        assert!(
+            waits(http_prepare(&mut loaded, "chat-1", &request(apart), 2_000).unwrap()),
+            "{apart}"
         );
     }
 }

@@ -519,7 +519,7 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
       const block = secretApprovalBlock(payload);
       if (!block) return;
       replaceBlock(payload.sessionId, (session) =>
-        pendingSecretApproval(session.blocks, block.secretApproval!.secretId)
+        pendingSecretApproval(session.blocks, block.secretApproval!.secretId, block.secretApproval!)
           ? session
           : { ...session, blocks: [...session.blocks, block] },
       );

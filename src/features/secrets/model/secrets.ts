@@ -378,26 +378,10 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
   };
 }
 
-/**
- * The card just made for a value in a chat, read once by the next
- * `pendingSecretApproval` for it, so an open card for something else is not
- * reused. Keyed by chat and value; each entry is taken when read.
- */
-const latestApproval = new Map<string, SecretApproval>();
-const approvalKey = (sessionId: string, secretId: string) => `${sessionId}:${secretId}`;
-
 /** The card an "ask" value puts in the chat when an agent wants it. */
 export function secretApprovalBlock(event: SecretApprovalEvent): Block | null {
   const approval = sanitizeSecretApproval({ ...event, state: "pending" });
   if (!approval) return null;
-  const key = approvalKey(approval.sessionId, approval.secretId);
-  latestApproval.delete(key);
-  latestApproval.set(key, approval);
-  // Unread entries (a card with no open one beside it) stay few.
-  for (const old of latestApproval.keys()) {
-    if (latestApproval.size <= 64) break;
-    latestApproval.delete(old);
-  }
   return {
     id: `secret-approval-${approval.requestId}`,
     role: "system",
@@ -419,25 +403,17 @@ function sameAsk(a: SecretApproval, b: SecretApproval) {
 /**
  * A repeated ask for the same value and the same action while one is still
  * open reuses it. An open card for another action (another command or
- * request) is stale: it is not reused, so the new card is added instead of
- * dropped. `next` defaults to the card just made for the value in the open
- * card's chat, taken on reading.
+ * request) is stale: it is not reused, so `next`, the new card, is added
+ * instead of dropped.
  */
-export function pendingSecretApproval(blocks: Block[], secretId: string, next?: SecretApproval) {
-  const open = blocks.filter(
+export function pendingSecretApproval(blocks: Block[], secretId: string, next: SecretApproval) {
+  return blocks.find(
     (block) =>
-      block.secretApproval?.secretId === secretId && block.secretApproval.state === "pending",
+      block.secretApproval?.secretId === secretId &&
+      block.secretApproval.state === "pending" &&
+      sameAsk(block.secretApproval, next),
   );
-  const sessionId = open[0]?.secretApproval?.sessionId ?? next?.sessionId;
-  let wanted = next;
-  if (!wanted && sessionId) {
-    const key = approvalKey(sessionId, secretId);
-    wanted = latestApproval.get(key);
-    latestApproval.delete(key);
-  }
-  return open.find((block) => !wanted || sameAsk(block.secretApproval!, wanted));
 }
-
 
 /**
  * The cards of the same agent call as `approval`, once all are answered;

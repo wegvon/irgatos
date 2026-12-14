@@ -31,6 +31,9 @@ const OP_TIMEOUT: Duration = Duration::from_secs(40);
 /// this long, so one sign-in does not ask 1Password twice.
 const LIST_TTL: Duration = Duration::from_secs(60);
 pub const REF_PREFIX: &str = "op://";
+/// All `op://` reads of one call share this: with a request's own 35 s it
+/// stays inside the app CLI's 90 s wait, however many references there are.
+const REFERENCES_BUDGET: Duration = Duration::from_secs(50);
 
 /// A login item as `op item list` shows it: no values.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,11 +194,15 @@ fn op() -> Result<PathBuf, String> {
 }
 
 fn run_op(args: &[&str]) -> Result<Zeroizing<String>, String> {
+    run_op_within(args, OP_TIMEOUT)
+}
+
+fn run_op_within(args: &[&str], timeout: Duration) -> Result<Zeroizing<String>, String> {
     let program = op()?;
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let done = crate::mac_tools::capture(&program, &args, None, None, OP_TIMEOUT)?;
+    let done = crate::mac_tools::capture(&program, &args, None, None, timeout)?;
     if done.timed_out {
-        return Err(format!("1Password did not answer in {} seconds; the user may not have approved its prompt yet. Ask them, then try again.", OP_TIMEOUT.as_secs()));
+        return Err(format!("1Password did not answer in {} seconds; the user may not have approved its prompt yet. Ask them, then try again.", timeout.as_secs()));
     }
     if done.code != Some(0) {
         return Err(explain(&done.stderr));
@@ -276,12 +283,17 @@ pub fn is_reference(value: &str) -> bool {
 /// holds for it. True when any was read.
 pub fn resolve_references(values: &mut [&mut Zeroizing<String>]) -> Result<bool, String> {
     let mut read = false;
+    let deadline = Instant::now() + REFERENCES_BUDGET;
     for value in values.iter_mut() {
         if !is_reference(value) {
             continue;
         }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("1Password took too long to give the values; nothing was sent. Try again once its prompt is approved.".into());
+        }
         let reference = value.to_string();
-        let found = run_op(&["read", "--no-newline", &reference])?;
+        let found = run_op_within(&["read", "--no-newline", &reference], left.min(OP_TIMEOUT))?;
         if found.is_empty() {
             return Err(format!("1Password has no value at {reference}"));
         }

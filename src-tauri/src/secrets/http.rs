@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -227,13 +227,36 @@ pub fn is_plain(url: &str) -> bool {
 pub fn private_host(host: &str) -> bool {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     match bare.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
+        Ok(ip) => private_ip(ip),
+        Err(_) => host == "localhost" || host.ends_with(".ts.net"),
+    }
+}
+
+/// Loopback, RFC 1918, Tailscale's 100.64.0.0/10 or IPv6 unique-local.
+pub fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
             let [a, b, ..] = ip.octets();
             ip.is_loopback() || ip.is_private() || (a == 100 && (b & 0xc0) == 64)
         }
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
-        Err(_) => host == "localhost" || host.ends_with(".ts.net"),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => private_ip(IpAddr::V4(v4)),
+            None => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        },
     }
+}
+
+/// The addresses a plain-http request may connect to: every one private,
+/// checked on the very lookup the connection uses, so a name such as
+/// `x.ts.net` cannot resolve to a public address in the clear.
+fn only_private(addrs: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    if addrs.is_empty() || addrs.iter().any(|addr| !private_ip(addr.ip())) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the host resolves to a public address; secrets go there over https only",
+        ));
+    }
+    Ok(addrs)
 }
 
 /// The host and port of a request URL. A placeholder in the scheme, user
@@ -437,10 +460,13 @@ fn json_escape(value: &str) -> String {
 /// Sends a prepared request. Error text may quote the URL, so the caller
 /// scrubs it like any other output.
 pub fn send(request: &Prepared) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
+    let mut agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(request.timeout))
-        .build();
+        .timeout(Duration::from_secs(request.timeout));
+    if is_plain(&request.url) {
+        agent = agent.resolver(|netloc: &str| only_private(netloc.to_socket_addrs()?.collect()));
+    }
+    let agent = agent.build();
     let mut call = agent.request(&request.method, &request.url);
     for (name, value) in &request.headers {
         call = call.set(name, value);
@@ -533,6 +559,20 @@ mod tests {
         }
         assert_eq!(path("http://10.0.0.5:3000/v1/x?y=1"), "/v1/x");
         assert!(is_plain("http://10.0.0.5/") && !is_plain("https://10.0.0.5/"));
+        let at = |ip: &str| vec![SocketAddr::new(ip.parse().unwrap(), 80)];
+        for ok in [
+            "127.0.0.1",
+            "192.168.1.2",
+            "100.100.1.1",
+            "::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(only_private(at(ok)).is_ok(), "{ok}");
+        }
+        for bad in ["8.8.8.8", "::ffff:8.8.8.8", "2606:4700::1111"] {
+            assert!(only_private(at(bad)).is_err(), "{bad}");
+        }
+        assert!(only_private(Vec::new()).is_err());
         assert_eq!(path("https://api.stripe.com"), "/");
         assert!(target("https://user:pw@api.stripe.com/").is_err());
         assert_eq!(

@@ -173,11 +173,16 @@ impl Binding {
 
     /// A request: all of it as written (method, host, URL with its query,
     /// headers and body, placeholders unfilled) and where each value goes;
-    /// for the chat, its host and whether it only reads (GET, HEAD) or
-    /// changes something (any other method), so a yes to read never
-    /// allows a DELETE.
+    /// for the chat, its host and the kind of method: reads (GET, HEAD),
+    /// writes (POST, PUT), and PATCH and DELETE each on their own, so a yes
+    /// to read or to create never allows a DELETE.
     fn http(template: &http::Template) -> Self {
-        let reads = matches!(template.method.as_str(), "GET" | "HEAD");
+        let (group, words) = match template.method.as_str() {
+            "GET" | "HEAD" => ("read", "reads (GET, HEAD) from"),
+            "POST" | "PUT" => ("write", "writes (POST, PUT) to"),
+            "PATCH" => ("PATCH", "PATCH requests to"),
+            _ => ("DELETE", "DELETE requests to"),
+        };
         let host = http::target_label(&template.target);
         let places: Vec<Value> = template
             .uses
@@ -195,27 +200,30 @@ impl Binding {
                 template.body_is_json,
                 places
             ]),
-            json!(["secrets.http", host, if reads { "read" } else { "write" }]),
+            json!(["secrets.http", host, group]),
         )
-        .described(if reads {
-            format!("reads (GET, HEAD) from {host}")
-        } else {
-            format!("changes (POST, PUT, PATCH, DELETE) to {host}")
-        })
+        .described(format!("{words} {host}"))
     }
 
     /// A run: the resolved program, its exact arguments, which value goes
-    /// into which variable and which one to stdin; for the chat, the program
-    /// and where it points (its leading options and first other argument:
-    /// `ssh box` of `ssh box uptime`, `gh api` of `gh api user`), so a yes
-    /// for one host never covers another. A shell or interpreter keeps its
-    /// exact arguments, since those are the script it runs.
+    /// into which variable and which one to stdin; for the chat, the program,
+    /// where it points and what it is told to do (`ssh box uptime`, `gh api
+    /// user`), with further plain options (`-h`) allowed, so a yes for one
+    /// command never covers another command or host. Any further other
+    /// argument (`sudo reboot`), or one a remote shell could read as another
+    /// command (`;`, `|`, `$(…)`), needs the exact arguments again, and so
+    /// does a shell or interpreter, whose arguments are the script it runs.
     fn run(program: &Path, template: &run::Template) -> Self {
         let path = program.to_string_lossy();
-        let kept: &[String] = if run::interpreter(&template.program) {
+        let prefix = run::command_prefix(&template.args);
+        let kept: &[String] = if run::interpreter(&template.program)
+            || template.args[prefix.len()..]
+                .iter()
+                .any(|arg| !arg.starts_with('-') || run::shell_like(arg))
+        {
             &template.args
         } else {
-            run::destination(&template.args)
+            prefix
         };
         let chat = json!(["secrets.run", path, kept]);
         let mut words = vec![template.program.clone()];
@@ -223,7 +231,7 @@ impl Binding {
         let scope = if kept.len() == template.args.len() {
             format!("`{}` exactly", words.join(" "))
         } else {
-            format!("`{} …` with any further arguments", words.join(" "))
+            format!("`{} …` with further plain options", words.join(" "))
         };
         Self::new(
             json!([
