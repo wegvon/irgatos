@@ -39,9 +39,26 @@ export function singleQuotesBlanked(command: string): string {
 
 /**
  * Quieting or merging error output changes nothing, and agents add it out
- * of habit; it is taken off before looking for anything chained.
+ * of habit; it is taken off before looking for anything chained, also right
+ * before a `;`, `|` or `&` that follows it.
  */
-export const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s*$|\s)/g;
+export const HARMLESS_REDIRECT = /\s+2>\s*(?:&1|\/dev\/null)(?=\s|$|[;|&])/g;
+
+/** The command a step runs, without the "Bash: " label the desktop shows. */
+export function shellStepText(command: string): string {
+  return command.replace(/^\s*Bash:\s*/i, "").trim();
+}
+
+/** Anything that would let one command run another after it. */
+export const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
+
+/**
+ * Whether a command chains another to it, not counting what is inside
+ * single quotes (the shell expands none of it) or quieted error output.
+ */
+export function chainsCommands(command: string): boolean {
+  return SHELL_CHAINING.test(singleQuotesBlanked(command).replace(HARMLESS_REDIRECT, ""));
+}
 
 /** Read-only filters a call's output may be piped into. */
 export const SAFE_PIPE_FILTER =
@@ -158,13 +175,15 @@ function sshArrayUnwrapped(command: string): string | undefined {
  * from a plain option array, and its remote side may loop with `for`.
  */
 export function isReadOnlySshCommand(command: string): boolean {
-  const cleaned = (sshArrayUnwrapped(command) ?? command).replace(HARMLESS_REDIRECT, "").trim();
+  const bare = shellStepText(command);
+  const cleaned = (sshArrayUnwrapped(bare) ?? bare).replace(HARMLESS_REDIRECT, "").trim();
   if (!/^ssh\s+/i.test(cleaned)) return false;
-  // Pull the quoted remote command (single or double quotes) after the ssh target.
+  // Pull the quoted remote command (single or double quotes) after the ssh
+  // target; an `-o` value may be quoted too.
   const match = cleaned.match(
-    /^ssh(?:\s+(?:-[A-Za-z0-9]+(?:\s+[^\s'"]+)?|\S+@\S+|[^\s'"]+))+\s+('([^']*)'|"([^"]*)")(.*)$/,
+    /^ssh(?:\s+(?:-o\s*(?:"[^"]*"|'[^']*')|-[A-Za-z0-9]+(?:\s+[^\s'"]+)?|\S+@\S+|[^\s'"]+))+\s+('([^']*)'|"([^"]*)")(.*)$/,
   );
-  if (!match) return false;
+  if (!match) return bareRemoteSsh(cleaned);
   const options = cleaned.slice(0, cleaned.length - match[1].length - match[4].length);
   if (UNSAFE_SSH_OPTION.test(options)) return false;
   const remote = (match[2] ?? match[3] ?? "").trim();
@@ -197,12 +216,46 @@ export function isReadOnlySshCommand(command: string): boolean {
   return readOnlyRemoteSegments(segments);
 }
 
+/** SSH flags that take a value, and flags that stand alone. */
+const SSH_VALUE_FLAG = /^-[oJiplEcmbDLRW]$/;
+const SSH_BARE_FLAGS = /^-[46qnTNtvACGKkMsVXxYy]+$/;
+
+/**
+ * `ssh [options] host <one word>`, as in `ssh box uptime`: a single
+ * read-only command with nothing after it.
+ */
+function bareRemoteSsh(command: string): boolean {
+  if (UNSAFE_SSH_OPTION.test(command)) return false;
+  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  if (words.shift()?.toLowerCase() !== "ssh") return false;
+  const positional: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (positional.length) positional.push(word);
+    else if (SSH_BARE_FLAGS.test(word)) continue;
+    else if (SSH_VALUE_FLAG.test(word)) {
+      if (!words[i + 1]) return false;
+      i++;
+    } else if (/^-o\S/.test(word)) continue;
+    else if (word.startsWith("-")) return false;
+    else positional.push(word);
+  }
+  if (positional.length !== 2) return false;
+  const [target, remote] = positional;
+  if (/['"]/.test(target) || !/^[A-Za-z][\w.-]*$/.test(remote)) return false;
+  return readOnlyRemoteSegments([remote]);
+}
+
 /**
  * The part of a read-only SSH check that is about this Mac: the remote
- * command is the server's, and `-i ~/.ssh/<key>` is only the key it uses.
+ * command is the server's, and `-i ~/.ssh/<key>` (or its expanded
+ * `/Users/<name>/.ssh/<key>`) is only the key it uses.
  */
 export function sshLocalText(command: string): string {
-  return unquoted(command).replace(/(^|[\s(])-i\s+~\/\.ssh\/[^\s;&|<>()]+/g, "$1");
+  return unquoted(shellStepText(command)).replace(
+    /(^|[\s(])-i\s*(?:~|\$HOME|\/Users\/[^/\s]+)\/\.ssh\/[^\s;&|<>()]+/g,
+    "$1",
+  );
 }
 
 /** Quoted text masked character for character, so positions still match. */
@@ -238,8 +291,12 @@ function isAppCliProgram(word: string): boolean {
  * names — is not what the shell runs. Never a message that goes out.
  */
 export function appCliChain(command: string): string[] | undefined {
-  const heredoc = heredocAppCall(command);
-  const line = (heredoc ?? command).replace(HARMLESS_REDIRECT, "");
+  const bare = shellStepText(command);
+  const heredoc = heredocAppCall(bare);
+  const line = (heredoc ?? bare)
+    .replace(HARMLESS_REDIRECT, "")
+    // A failing call stops nothing else.
+    .replace(/\s*\|\|\s*true\s*$/, "");
   // Double quotes still expand $(...) and backticks.
   if (/`|\$\(/.test(singleQuotesBlanked(line))) return undefined;
   const masked = quotesMasked(line);
@@ -253,9 +310,12 @@ export function appCliChain(command: string): string[] | undefined {
     start = sep.index + sep[0].length;
   }
   parts.push([line.slice(start), masked.slice(start)]);
-  for (const [raw, rawMasked] of parts) {
+  for (const [index, [raw, rawMasked]] of parts.entries()) {
     const part = raw.trim();
     if (!part) continue;
+    // `cd <dir> &&` first: the scope check still reads the folder, so it
+    // may not be quoted (quoted text is blanked as data).
+    if (index === 0 && parts.length > 1 && /^cd\s+[^\s'"`$;&|<>()]+$/.test(part)) continue;
     const assignment = part.match(/^([A-Za-z_][A-Za-z0-9_]*)=(\S+)$/);
     if (assignment && isAppCliProgram(assignment[2])) {
       bound.add(assignment[1]);
@@ -271,7 +331,7 @@ export function appCliChain(command: string): string[] | undefined {
     pieces.push(raw.slice(from));
     const [call, ...pipes] = pieces.map((piece) => piece.trim());
     if (pipes.some((pipe) => !SAFE_PIPE_FILTER.test(pipe))) return undefined;
-    const parsed = call.match(/^(\S+)\s+app\s+([a-z]+\.[A-Za-z]+)(?=\s|$)/);
+    const parsed = call.match(/^("[^"]*"|'[^']*'|\S+)\s+app\s+([a-z]+\.[A-Za-z]+)(?=\s|$)/);
     if (!parsed) return undefined;
     const variable = parsed[1].match(/^("?)\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\1$/);
     if (!(variable ? bound.has(variable[2]) : isAppCliProgram(parsed[1]))) return undefined;

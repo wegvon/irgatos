@@ -41,8 +41,15 @@ vi.mock(
 );
 
 import {
+  createIrgat,
+  saveIrgatSessionId,
+} from "../../features/irgats/model/irgat";
+import { clearHabitRun, markHabitRun } from "../../features/irgats/model/irgatHabits";
+import {
   buildWebAccessDeps,
   connectControlRequests,
+  connectSecretRequests,
+  secretCardChat,
   type ControlRequestContext,
   type WebAccessContext,
 } from "./surfaceBridgeController";
@@ -201,5 +208,96 @@ describe("connectControlRequests", () => {
         },
       },
     ]);
+  });
+});
+
+describe("Vault cards of hidden habit and task runs", () => {
+  function setup() {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    const target = new EventTarget();
+    vi.stubGlobal("window", {
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+      setTimeout,
+    });
+    const irgat = createIrgat([]);
+    saveIrgatSessionId(irgat.id, "irgat-chat");
+    markHabitRun("habit-run", irgat.id);
+    const sessionsRef = { current: [chat("irgat-chat"), chat("habit-run"), chat("plain")] };
+    const submit = vi.fn(async () => true);
+    const stop = connectSecretRequests({
+      sessionsRef,
+      setSessions: vi.fn(),
+      persistSession: vi.fn(),
+      submitSessionRef: { current: submit as never },
+    });
+    const blocksOf = (id: string) =>
+      sessionsRef.current.find((session) => session.id === id)!.blocks;
+    return { sessionsRef, submit, blocksOf, stop };
+  }
+
+  it("shows the card in its Irgat's chat and continues the run once answered", async () => {
+    const { sessionsRef, submit, blocksOf, stop } = setup();
+    await Promise.resolve();
+    expect(secretCardChat(sessionsRef.current, "habit-run")).toBe("irgat-chat");
+    expect(secretCardChat(sessionsRef.current, "plain")).toBe("plain");
+    const request = {
+      requestId: "q1",
+      sessionId: "habit-run",
+      name: "OVH_TOKEN",
+      hosts: ["api.ovh.com"],
+    };
+    tauri.listeners.get("secrets:request")!({ payload: request });
+    expect(blocksOf("habit-run")).toEqual([]);
+    const [card] = blocksOf("irgat-chat");
+    // It keeps the run's session, so saving it authorizes the run.
+    expect(card.secretRequest).toMatchObject({ sessionId: "habit-run", state: "pending" });
+    window.dispatchEvent(
+      new CustomEvent("irgatos:secret-answered", {
+        detail: { blockId: card.id, request: { ...card.secretRequest!, state: "saved" } },
+      }),
+    );
+    expect(blocksOf("irgat-chat")[0].secretRequest?.state).toBe("saved");
+    expect(submit).toHaveBeenCalledWith(
+      "habit-run",
+      expect.stringContaining("OVH_TOKEN"),
+      [],
+      { internal: true },
+    );
+
+    tauri.listeners.get("secrets:approval")!({
+      payload: { requestId: "a1", sessionId: "habit-run", secretId: "s1", name: "OVH_TOKEN" },
+    });
+    const approval = blocksOf("irgat-chat").find((block) => block.secretApproval)!;
+    expect(approval.secretApproval?.sessionId).toBe("habit-run");
+    window.dispatchEvent(
+      new CustomEvent("irgatos:secret-approved", {
+        detail: { blockId: approval.id, approval: { ...approval.secretApproval!, state: "once" } },
+      }),
+    );
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][0]).toBe("habit-run");
+    stop();
+    clearHabitRun("habit-run");
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a chat's own card in that chat", async () => {
+    const { blocksOf, stop } = setup();
+    await Promise.resolve();
+    tauri.listeners.get("secrets:request")!({
+      payload: { requestId: "q2", sessionId: "plain", name: "KEY", hosts: ["a.com"] },
+    });
+    expect(blocksOf("plain")).toHaveLength(1);
+    expect(blocksOf("irgat-chat")).toHaveLength(0);
+    stop();
+    clearHabitRun("habit-run");
+    vi.unstubAllGlobals();
   });
 });

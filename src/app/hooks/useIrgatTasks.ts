@@ -43,7 +43,11 @@ import {
   holdAccountId,
   usageLimitRegistry,
 } from "../../features/quotas/model/usageLimitStore";
-import { newSession, type Session } from "../../features/sessions/model/session";
+import {
+  newSession,
+  type RuntimeMode,
+  type Session,
+} from "../../features/sessions/model/session";
 import {
   finalReply,
   watchRun,
@@ -66,6 +70,17 @@ type OwnedWindow = Window & { [OWNER]?: symbol };
 /** What a wake-up posts and asks under in the Irgat's chat. */
 function runSource(task: IrgatTask): HiddenRunSource {
   return { id: `task:${task.id}`, name: `Task · ${task.title}` };
+}
+
+/**
+ * How a wake-up runs: the Irgat's own Permissions, never stricter than
+ * editing freely, since nobody watches it step by step.
+ */
+export function taskRunMode(choice: { harness: string; runtimeMode?: RuntimeMode }): RuntimeMode {
+  if (readOnlyUnsupported(choice.harness)) return "full-access";
+  return choice.runtimeMode === "full-access" || choice.runtimeMode === "auto"
+    ? choice.runtimeMode
+    : "auto-accept-edits";
 }
 
 /** Whether one of the Irgat's own habit or task runs is mid-turn. */
@@ -173,13 +188,14 @@ export function useIrgatTasks(host: IrgatHabitHost, enabled = true) {
       }
       const choice = resolveIrgatChoice(latestRecord, irgatSession);
       const run: Session = {
-        // Unattended, like a habit's run: edits go ahead, costly steps are
-        // put to the user in the Irgat's chat (see watchRun).
+        // Unattended, like a habit's run: with the Permissions the Irgat was
+        // given, edits going ahead at least; what it still asks the Irgat's
+        // rules answer, or the user in its chat (see watchRun).
         ...newSession(
           choice.harness,
           runCwd,
           choice.model,
-          readOnlyUnsupported(choice.harness) ? "full-access" : "auto-accept-edits",
+          taskRunMode(choice),
           choice.modelSettings,
         ),
         ...(choice.providerAccountId ? { providerAccountId: choice.providerAccountId } : {}),

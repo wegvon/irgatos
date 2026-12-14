@@ -4,7 +4,11 @@ import type { Block, Session } from "../../sessions/model/session";
 import { newSession } from "../../sessions/model/session";
 import { createIrgat, findIrgat, saveIrgatSessionId } from "./irgat";
 import { markGroupSeat, unmarkGroupSeat } from "./irgatGroupSeats";
-import { clearCachedIrgatWorkspaceDirsForTest, rememberIrgatWorkspaceDir } from "./irgatScope";
+import {
+  clearCachedIrgatWorkspaceDirsForTest,
+  rememberHomeDir,
+  rememberIrgatWorkspaceDir,
+} from "./irgatScope";
 import {
   irgatPathScopeFor,
   irgatRulesFor,
@@ -169,4 +173,41 @@ it("a specialist's path scope includes its own workspace once known", () => {
   expect(irgatPathScopeFor({ id: "spec-chat" }, undefined)?.ownWorkspace).toBe(dir);
   expect(irgatPathScopeFor({ id: "app-spec-chat-r1" }, undefined)?.ownWorkspace).toBe(dir);
   clearCachedIrgatWorkspaceDirsForTest();
+});
+
+it("reads a listed command the same way however the agent wrote it", () => {
+  const rules = { execute: "preapproved" as const, preapproved: ["ovhctl", "ssh"] };
+  for (const command of [
+    "Bash: ovhctl ip list",
+    "ovhctl ip list 2>&1",
+    "ovhctl ip list 2>/dev/null",
+    "ovhctl note add 'nightly; check | done'",
+  ])
+    expect(ruleDecision(rules, step("execute", command)), command).toBe("allow");
+  for (const command of ["ovhctl ip list; rm -rf x", "ovhctl ip list 2>&1 | sh", "ovhctlx list"])
+    expect(ruleDecision(rules, step("execute", command)), command).toBe("ask");
+});
+
+it("expands ~ in listed paths and commands", () => {
+  rememberHomeDir("/Users/me");
+  const rules = {
+    edit: "preapproved" as const,
+    execute: "preapproved" as const,
+    preapproved: ["~/code/docs/", "~/bin/deploy-check"],
+  };
+  expect(ruleDecision(rules, step("edit", "Write", "/Users/me/code/docs/a.md"))).toBe("allow");
+  expect(ruleDecision(rules, step("edit", "Write", "~/code/docs/a.md"))).toBe("allow");
+  expect(ruleDecision(rules, step("edit", "Write", "/Users/me/code/src/a.ts"))).toBe("ask");
+  expect(ruleDecision(rules, step("execute", "/Users/me/bin/deploy-check --all"))).toBe("allow");
+  clearCachedIrgatWorkspaceDirsForTest();
+});
+
+it("reads an app CLI call's JSON as data, not a message it sends", () => {
+  const rules = { execute: "allow" as const };
+  const cli = "/Applications/Irgatos.app/Contents/MacOS/irgat";
+  expect(
+    ruleDecision(rules, step("execute", `${cli} app notes.search --json '{"q":"mail send via smtplib"}'`)),
+  ).toBe("allow");
+  expect(ruleDecision(rules, step("execute", `python3 -c 'import smtplib'`))).toBe("ask");
+  expect(ruleDecision(rules, step("execute", `${cli} app mail.send --json '{}'`))).toBe("ask");
 });

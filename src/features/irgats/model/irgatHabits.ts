@@ -13,10 +13,10 @@ import { stepOutsideScope, type IrgatPathScope } from "./irgatScope";
 import {
   appCliAction,
   appCliChain,
+  chainsCommands,
   heredocAppCall,
-  HARMLESS_REDIRECT,
   isReadOnlySshCommand,
-  singleQuotesBlanked,
+  shellStepText,
   SSH_COMMAND,
   unquoted,
 } from "./shellSteps";
@@ -938,9 +938,6 @@ export const READ_ONLY_APP_ACTIONS: ReadonlySet<string> = new Set([
 
 export { appCliAction, appCliChain, heredocAppCall, isReadOnlySshCommand } from "./shellSteps";
 
-/** Anything that would let a second command ride along with the first. */
-const SHELL_CHAINING = /[;&|`<>\n\r]|\$\(/;
-
 /**
  * How a look-only run's step is answered: reading and searching go ahead,
  * a shell command only when it is nothing but one reading app CLI call, the
@@ -959,9 +956,14 @@ export function readOnlyStepDecision(
   if (kind === "execute" || kind === "shell") {
     const command = stepCommand(block);
     if (allowed === READ_ONLY_APP_ACTIONS && isReadOnlySshCommand(command)) return "allow";
+    // Reading calls, piped into filters such as `| head -20`, go ahead.
+    const chain = appCliChain(command);
+    if (chain)
+      return chain.every((action) => READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action))
+        ? "allow"
+        : "deny";
     const line = heredocAppCall(command) ?? command;
-    if (SHELL_CHAINING.test(singleQuotesBlanked(line).replace(HARMLESS_REDIRECT, "")))
-      return "deny";
+    if (chainsCommands(line)) return "deny";
     const action = appCliAction(line);
     return action && READ_ONLY_APP_ACTIONS.has(action) && allowed.has(action)
       ? "allow"
@@ -1009,7 +1011,7 @@ function stepCommand(block: Block): string {
       ? preview.title
       : block.tool?.title?.trim() || block.text.trim();
   // The desktop labels a shell step "Bash: <command>" in its permission block.
-  return command.replace(/^Bash:\s*/i, "").trim();
+  return shellStepText(command);
 }
 
 /**

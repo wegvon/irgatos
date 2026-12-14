@@ -26,6 +26,7 @@ import {
   removeIrgatSessionScope,
 } from "../../features/irgats/model/irgatScope";
 import { mainIrgatId } from "../../features/irgats/model/mainIrgat";
+import { ruleDecision } from "../../features/irgats/model/irgatRules";
 import {
   artifactCards,
   type ArtifactCard,
@@ -143,9 +144,30 @@ export function finalReply(session: Session | undefined): string {
 }
 
 /**
+ * Whether a Vault card the run asked for (a secret to enter, or a value to
+ * allow) still waits on the user, in whichever chat it was shown.
+ */
+export function waitingOnSecret(sessions: readonly Session[], runId: string): boolean {
+  return sessions.some((session) =>
+    session.blocks.some(
+      (block) =>
+        (block.secretRequest?.sessionId === runId && block.secretRequest.state === "pending") ||
+        (block.secretApproval?.sessionId === runId && block.secretApproval.state === "pending"),
+    ),
+  );
+}
+
+/**
+ * Polls the run stays idle after its Vault card is answered before it counts
+ * as done; the answer starts its next turn at once (connectSecretRequests).
+ */
+const SECRET_RESUME_POLLS = 3;
+
+/**
  * Sends the run's turn and waits for it, relaying any approval it asks for to
  * the Irgat's chat. Only time spent working counts toward the timeout; time
- * waiting on the user has its own, much longer limit.
+ * waiting on the user has its own, much longer limit. A turn that ended on a
+ * Vault card is not over: the run goes on once the user answers it.
  */
 export async function watchRun(
   host: IrgatHabitHost,
@@ -166,7 +188,8 @@ export async function watchRun(
   );
   let working = 0;
   let waiting = 0;
-  const answered = new Set<number>();
+  // By block: a turn the run goes on in after a Vault card counts from 1 again.
+  const answered = new Set<string>();
   // Tasks pass the chat to report to here; the run knows its Irgat.
   const owner = findIrgat(hiddenRunIrgat(runId) ?? irgatId);
   // The run was added with its cwd in the Irgat's workspace (habits and
@@ -180,41 +203,63 @@ export async function watchRun(
     ...(ownWorkspace ? { ownWorkspace } : {}),
     isChief: owner.id === mainIrgatId(),
   };
-  while (!settled) {
-    await Promise.race([turn, new Promise((r) => setTimeout(r, POLL_MS))]);
-    if (settled) break;
+  let secretAsked = false;
+  let idleSinceSecret = 0;
+  for (;;) {
+    const poll = new Promise((r) => setTimeout(r, POLL_MS));
+    // Once the turn is over only the poll waits, or this would spin.
+    await (settled ? poll : Promise.race([turn, poll]));
+    const sessions = host.sessions();
+    const runSession = sessions.find((session) => session.id === runId);
+    const secretWaiting = waitingOnSecret(sessions, runId);
+    if (secretWaiting) {
+      secretAsked = true;
+      idleSinceSecret = 0;
+    } else if (secretAsked && !runSession?.busy) idleSinceSecret++;
+    else idleSinceSecret = 0;
+    if (
+      settled &&
+      !secretWaiting &&
+      (!secretAsked || !runSession || idleSinceSecret >= SECRET_RESUME_POLLS)
+    )
+      break;
     if (habitStopRequested(habit.id))
       return { status: "cancelled", text: "", error: HABIT_STOPPED_REASON };
     const pending =
-      host
-        .sessions()
-        .find((session) => session.id === runId)
-        ?.blocks.filter((block) => block.approval && !block.approval.decided) ??
-      [];
+      runSession?.blocks.filter((block) => block.approval && !block.approval.decided) ?? [];
     for (const block of pending) {
       const requestId = block.approval!.requestId;
       // Answered by the user through its relay; the harness has yet to confirm.
       if (userAnsweredRequest(runId, requestId)) continue;
       // A look-only run never asks: it reads, and anything else is refused.
       if (habit.readOnly) {
-        if (answered.has(requestId)) continue;
-        answered.add(requestId);
+        if (answered.has(block.id)) continue;
+        answered.add(block.id);
         host.respond(
           runId,
           requestId,
           readOnlyStepDecision(block, habitAppActions(habit), scope),
         );
-      } else if (
+        continue;
+      }
+      // The Irgat's own rules hold in its runs as in its chats.
+      const ruled = owner?.rules ? ruleDecision(owner.rules, block, scope) : "ask";
+      if (
         isHiddenRunTrusted(runId) ||
+        ruled === "allow" ||
         (!habit.freeHand && habitStepDecision(block, scope) === "allow")
       ) {
-        if (answered.has(requestId)) continue;
-        answered.add(requestId);
+        if (answered.has(block.id)) continue;
+        answered.add(block.id);
         host.respond(runId, requestId, "allow");
+      } else if (ruled === "handoff") {
+        if (answered.has(block.id)) continue;
+        answered.add(block.id);
+        host.respond(runId, requestId, "deny");
       } else if (!isRelayed(runId, requestId))
         host.askApproval(irgatId, habit, runId, block);
     }
-    if (pending.length) waiting += POLL_MS;
+    if (pending.length || secretWaiting) waiting += POLL_MS;
     else working += POLL_MS;
     if (working >= HABIT_RUN_TIMEOUT_MS || waiting >= HABIT_APPROVAL_WAIT_MS)
       return {
@@ -454,7 +499,10 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
           // given a free hand, or an agent that answers itself, has full access.
           habit.readOnly
             ? "supervised"
-            : habit.freeHand || readOnlyUnsupported(choice.harness)
+            : habit.freeHand ||
+                readOnlyUnsupported(choice.harness) ||
+                // Its Permissions set to Full access in Settings.
+                choice.runtimeMode === "full-access"
               ? "full-access"
               : "auto-accept-edits",
           choice.modelSettings,

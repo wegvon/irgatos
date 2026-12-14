@@ -334,3 +334,12 @@ it("holds a wake-up only for its own chat or another run of the Irgat", async ()
     clearHabitRun("run-1");
   }
 });
+
+it("wakes a task with the Irgat's own Permissions, never stricter than free edits", async () => {
+  const { taskRunMode } = await import("./useIrgatTasks");
+  expect(taskRunMode({ harness: "claude", runtimeMode: "full-access" })).toBe("full-access");
+  expect(taskRunMode({ harness: "claude", runtimeMode: "auto" })).toBe("auto");
+  expect(taskRunMode({ harness: "claude", runtimeMode: "supervised" })).toBe("auto-accept-edits");
+  expect(taskRunMode({ harness: "claude" })).toBe("auto-accept-edits");
+  expect(taskRunMode({ harness: "fx", runtimeMode: "supervised" })).toBe("full-access");
+});

@@ -450,11 +450,32 @@ export type AgentRequestContext = {
 };
 
 /**
+ * The chat a Vault card is shown in: the agent's own, or for a hidden habit
+ * or task run, which nobody sees, its Irgat's chat. The card keeps the run's
+ * session id, so answering it there authorizes the run.
+ */
+export function secretCardChat(
+  sessions: readonly Session[],
+  sessionId: string,
+): string {
+  const irgatId = hiddenRunIrgat(sessionId);
+  const chat = irgatId ? findIrgat(irgatId)?.sessionId : undefined;
+  return chat && sessions.some((session) => session.id === chat) ? chat : sessionId;
+}
+
+/**
  * An agent's secrets.request: a masked card in its chat. The card saves
  * the value to the vault itself; only its name and limits come back here.
  */
 export function connectSecretRequests(ctx: AgentRequestContext): () => void {
   const { sessionsRef, setSessions, persistSession, submitSessionRef } = ctx;
+  /** The chat holding a card: where it was relayed, else its agent's own. */
+  const cardChat = (sessionId: string, blockId: string) =>
+    sessionsRef.current.find(
+      (item) => item.id === sessionId && item.blocks.some((block) => block.id === blockId),
+    )?.id ??
+    sessionsRef.current.find((item) => item.blocks.some((block) => block.id === blockId))?.id ??
+    sessionId;
   const replaceBlock = (
     sessionId: string,
     update: (session: Session) => Session,
@@ -475,8 +496,10 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
     ({ payload }) => {
       const block = secretRequestBlock(payload);
       if (!block) return;
-      replaceBlock(payload.sessionId, (session) =>
-        pendingSecretRequest(session.blocks, block.secretRequest!.name)
+      replaceBlock(secretCardChat(sessionsRef.current, payload.sessionId), (session) =>
+        // Only the same agent's open ask: a relayed one shares the chat.
+        pendingSecretRequest(session.blocks, block.secretRequest!.name)?.secretRequest
+          ?.sessionId === payload.sessionId
           ? session
           : { ...session, blocks: [...session.blocks, block] },
       );
@@ -498,7 +521,7 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
   };
   const onAnswered = (event: Event) => {
     const { blockId, request } = (event as CustomEvent<SecretAnswer>).detail;
-    const updated = replaceBlock(request.sessionId, (session) => {
+    const updated = replaceBlock(cardChat(request.sessionId, blockId), (session) => {
       const current = session.blocks.find((block) => block.id === blockId);
       if (current?.secretRequest?.state !== "pending") return session;
       return {
@@ -518,8 +541,9 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
     ({ payload }) => {
       const block = secretApprovalBlock(payload);
       if (!block) return;
-      replaceBlock(payload.sessionId, (session) =>
-        pendingSecretApproval(session.blocks, block.secretApproval!.secretId)
+      replaceBlock(secretCardChat(sessionsRef.current, payload.sessionId), (session) =>
+        pendingSecretApproval(session.blocks, block.secretApproval!.secretId)?.secretApproval
+          ?.sessionId === payload.sessionId
           ? session
           : { ...session, blocks: [...session.blocks, block] },
       );
@@ -528,7 +552,7 @@ export function connectSecretRequests(ctx: AgentRequestContext): () => void {
   const onApproved = (event: Event) => {
     const { blockId, approval } = (event as CustomEvent<SecretApprovalAnswer>)
       .detail;
-    const updated = replaceBlock(approval.sessionId, (session) => {
+    const updated = replaceBlock(cardChat(approval.sessionId, blockId), (session) => {
       const current = session.blocks.find((block) => block.id === blockId);
       if (current?.secretApproval?.state !== "pending") return session;
       return {

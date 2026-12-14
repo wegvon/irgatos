@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   defaultIrgatName,
+  parseSecretAccess,
   hiddenFromSidebar,
   irgatMessagePage,
   irgatMessages,
@@ -156,4 +157,16 @@ it("says what it needs from you", () => {
 it("names an unnamed Irgat after its mascot", () => {
   expect(defaultIrgatName("crab")).toBe("IrgatCrab");
   expect(defaultIrgatName("mushroom")).toBe("IrgatShroom");
+});
+
+describe("Vault access and Permissions", () => {
+  it("parses secretAccess and allowOnePassword, leaving old entries unchanged", () => {
+    expect(parseSecretAccess(undefined)).toEqual({});
+    expect(parseSecretAccess("all")).toEqual({ secretAccess: "all" });
+    expect(parseSecretAccess("none")).toEqual({ secretAccess: "none" });
+    expect(parseSecretAccess("some")).toEqual({});
+    expect(parseSecretAccess([" OVH_TOKEN ", "ovh_token", 3, "", "SSH"])).toEqual({
+      secretAccess: ["OVH_TOKEN", "SSH"],
+    });
+  });
 });

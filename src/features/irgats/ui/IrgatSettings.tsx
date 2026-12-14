@@ -28,6 +28,7 @@ import {
   saveIrgatDefaultChoice,
   saveIrgatMascot,
   saveIrgatName,
+  saveIrgatRuntimeMode,
   subscribeIrgats,
   updateIrgat,
   type IrgatChoice,
@@ -49,6 +50,7 @@ import { irgatToolsAllowed } from "../model/irgatScope";
 import { ConfirmConversationReset } from "./ConfirmReset";
 import { IrgatMailAccess } from "./IrgatMailAccess";
 import { IrgatProjects } from "./IrgatProjects";
+import { IrgatSecretAccess } from "./IrgatSecretAccess";
 import { ColorPicker, MascotPicker, SwitchRow } from "./irgatPanelParts";
 
 /** The pages its settings open over themselves in the overview. */
@@ -175,7 +177,11 @@ export function IrgatSettings({
           <AccessPicker
             value={runtimeMode}
             harness={harness}
-            onChange={onRuntimeModeChange}
+            onChange={(mode) => {
+              onRuntimeModeChange(mode);
+              // New chats, habits and task wake-ups start with it too.
+              saveIrgatRuntimeMode(irgatId, mode);
+            }}
             busy={busy}
             side="bottom"
             variant="plain"
@@ -236,6 +242,14 @@ export function IrgatSettings({
       />
       <SettingGroup>
         <IrgatMailAccess irgatId={irgatId} />
+      </SettingGroup>
+
+      <GroupHeading
+        title="Vault and 1Password"
+        description="Which saved secrets it may use. It never sees their values."
+      />
+      <SettingGroup>
+        <IrgatSecretAccess irgatId={irgatId} />
       </SettingGroup>
 
       <GroupHeading
@@ -375,6 +389,7 @@ function DefaultModelGroup({
                     harness: fallback.harness,
                     model: fallback.model,
                     modelSettings: fallback.modelSettings,
+                    runtimeMode: fallback.runtimeMode,
                   },
             )
           }
@@ -394,6 +409,7 @@ function DefaultModelGroup({
                   saveIrgatDefaultChoice(irgatId, {
                     harness,
                     model,
+                    ...(choice.runtimeMode ? { runtimeMode: choice.runtimeMode } : {}),
                     // Effort belongs to one model; a new one starts fresh.
                     ...(harness === choice.harness && model === choice.model
                       ? { modelSettings: choice.modelSettings }

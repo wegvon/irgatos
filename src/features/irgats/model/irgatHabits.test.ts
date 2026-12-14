@@ -496,9 +496,16 @@ describe("look-only habits", () => {
     expect(readOnlyStepDecision(step("execute", "irgatos app projects.list > out.json"))).toBe(
       "deny",
     );
+    // Piped into a read-only filter, a reading call still only reads.
     expect(readOnlyStepDecision(step("execute", "irgatos app projects.list 2>&1 | head"))).toBe(
-      "deny",
+      "allow",
     );
+    expect(readOnlyStepDecision(step("execute", "Bash: irgat app mail.list | head -20"))).toBe(
+      "allow",
+    );
+    expect(
+      readOnlyStepDecision(step("execute", "irgat app mail.list && irgat app notes.add")),
+    ).toBe("deny");
     expect(readOnlyUnsupported("fx")).toContain("fx does not");
     expect(readOnlyUnsupported("claude")).toBeNull();
   });
