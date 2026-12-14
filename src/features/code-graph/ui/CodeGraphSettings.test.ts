@@ -24,7 +24,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   ask: (...args: unknown[]) => ask(...args),
 }));
 
-import { CodeGraphSettings, codeGraphEnvLine } from "./CodeGraphSettings";
+import {
+  CodeGraphSettings,
+  codeGraphEnvLine,
+  codeGraphHostLine,
+  codeGraphProjectLabel,
+} from "./CodeGraphSettings";
 import { codeGraphHeaderAction } from "./CodeGraphHeaderButton";
 
 const ROOT = "/Users/me/app";
@@ -116,7 +121,7 @@ describe("CodeGraphSettings", () => {
     await render();
     expect((button("Build") as HTMLButtonElement).disabled).toBe(true);
     await act(async () => button("Install")!.click());
-    expect(invoke).toHaveBeenCalledWith("code_graph_install");
+    expect(invoke).toHaveBeenCalledWith("code_graph_install", { host: null });
   });
 
   it("builds, saves settings and removes after confirming", async () => {
@@ -149,6 +154,94 @@ describe("CodeGraphSettings", () => {
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame?.getAttribute("src")).toContain(
       `irgatartifact://localhost/code-graph-${"a".repeat(64)}`,
+    );
+  });
+});
+
+describe("remote machines", () => {
+  const REMOTE = "remote://env1/home/me/serverhopapp";
+  const machine = {
+    id: "m1",
+    name: "claude-gulce",
+    endpoint: "https://x",
+    environmentId: "env1",
+  };
+
+  it("lists a connected machine's projects with its name and a one-click Kur", async () => {
+    invoke.mockImplementation(
+      async (command: string, args?: { host?: string | null }) => {
+        if (command === "remote_machines") return [machine];
+        if (command === "code_graph_settings")
+          return { enabled: true, autoRefreshMinutes: 30, includeRemote: true };
+        if (command === "code_graph_env_status")
+          return args?.host
+            ? env({ installed: false, graphifyPath: null, hostState: "online" })
+            : env();
+        if (command === "code_graph_status")
+          return [
+            ready,
+            { ...ready, root: REMOTE, state: "none", hasHtml: false },
+          ];
+        return undefined;
+      },
+    );
+    await act(async () => {
+      root.render(
+        createElement(CodeGraphSettings, {
+          cwd: ROOT,
+          recents: [{ path: REMOTE }] as never,
+        }),
+      );
+    });
+    await act(async () => {});
+    await act(async () => {});
+    expect(host.textContent).toContain("claude-gulce · serverhopapp");
+    expect(host.textContent).toContain("Graphify · claude-gulce");
+    expect(host.textContent).toContain("Uzak projeleri dahil et");
+    await act(async () => button("Kur")!.click());
+    expect(invoke).toHaveBeenCalledWith("code_graph_install", { host: "env1" });
+  });
+
+  it("labels machines calmly", () => {
+    expect(codeGraphHostLine(env({ hostState: "hostUnsupported" }))).toContain(
+      "Update Host gerekli",
+    );
+    expect(codeGraphHostLine(env({ hostState: "hostOffline" }))).toContain(
+      "offline",
+    );
+    expect(
+      codeGraphHostLine(
+        env({ installed: false, uvPath: null, hostState: "online" }),
+      ),
+    ).toContain("installs uv");
+    expect(codeGraphProjectLabel(REMOTE, [machine])).toBe(
+      "claude-gulce · serverhopapp",
+    );
+    expect(codeGraphProjectLabel(ROOT, [machine])).toBe("app");
+  });
+
+  it("tells the header button to update or wait for a machine", () => {
+    const remote = { ...ready, root: REMOTE };
+    expect(
+      codeGraphHeaderAction(
+        { ...remote, state: "hostUnsupported", hasHtml: false },
+        undefined,
+      ),
+    ).toBe("updateHost");
+    expect(
+      codeGraphHeaderAction(
+        { ...remote, state: "hostOffline", hasHtml: false },
+        env({ hostState: "hostOffline" }),
+      ),
+    ).toBe("offline");
+    expect(
+      codeGraphHeaderAction(
+        undefined,
+        env({ installed: false, hostState: "online" }),
+      ),
+    ).toBe("install");
+    expect(codeGraphHeaderAction(remote, env({ hostState: "online" }))).toBe(
+      "view",
     );
   });
 });

@@ -4,9 +4,12 @@
 //!
 //! Builds run on their own threads and touch nothing the agent core shares,
 //! so a missing or failing `graphify` only ever shows up as a project error.
+//! Projects on connected machines are built there, by their Irgatos Host
+//! (`remote.rs`).
 
 mod config;
 mod mcp;
+mod remote;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -55,13 +58,19 @@ pub struct EnvStatus {
     mcp_path: Option<String>,
     installed: bool,
     installing: bool,
+    /// Why the last install on a machine failed (local installs report it
+    /// through `code-graph:install`).
+    install_error: Option<String>,
+    /// For a machine: "online", "hostOffline" or "hostUnsupported".
+    host_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStatus {
     root: String,
-    /// "none", "building", "ready" or "error".
+    /// "none", "building", "ready" or "error"; for a project on a machine
+    /// also "hostOffline" or "hostUnsupported".
     state: &'static str,
     nodes: usize,
     edges: usize,
@@ -124,8 +133,12 @@ fn display(path: Option<PathBuf>) -> Option<String> {
     path.map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Graphify on this Mac, or with `host` (an environment id) on that machine.
 #[tauri::command(async)]
-pub fn code_graph_env_status() -> EnvStatus {
+pub fn code_graph_env_status(app: AppHandle, host: Option<String>) -> EnvStatus {
+    if let Some(host) = host {
+        return remote::env_status(&app, &host);
+    }
     let graphify = runner::find("graphify");
     EnvStatus {
         uv_path: display(runner::find("uv")),
@@ -133,13 +146,20 @@ pub fn code_graph_env_status() -> EnvStatus {
         graphify_path: display(graphify),
         mcp_path: display(runner::mcp_runner().map(|(bin, _)| bin)),
         installing: INSTALLING.load(Ordering::Acquire),
+        install_error: None,
+        host_state: None,
     }
 }
 
 /// Installs Graphify with uv in the background; `code-graph:install` reports
 /// `running`, then `done` or `error` with the reason.
 #[tauri::command(async)]
-pub fn code_graph_install(app: AppHandle) -> Result<(), String> {
+pub fn code_graph_install(app: AppHandle, host: Option<String>) -> Result<(), String> {
+    if let Some(host) = host {
+        remote::install(&app, &host)?;
+        let _ = app.emit(INSTALL_EVENT, json!({"state": "running", "host": host}));
+        return Ok(());
+    }
     let uv = runner::find("uv")
         .ok_or("uv is not installed. Install it with `brew install uv`, then try again.")?;
     let log = data_dir(&app)?.join(config::STORE_DIR).join("install.log");
@@ -168,14 +188,30 @@ pub fn code_graph_settings(app: AppHandle) -> Result<Settings, String> {
 #[tauri::command(async)]
 pub fn code_graph_save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let dir = data_dir(&app)?;
+    let before = config::load_settings(&dir);
     config::save_settings(&dir, &settings)?;
+    if before.enabled != settings.enabled {
+        remote::sync_enabled(&app, settings.enabled);
+    }
     Ok(settings)
 }
 
 #[tauri::command(async)]
 pub fn code_graph_status(app: AppHandle, roots: Vec<String>) -> Result<Vec<ProjectStatus>, String> {
     let data = data_dir(&app)?;
-    Ok(roots.iter().map(|root| status_of(&data, root)).collect())
+    let remote_roots: Vec<&String> = roots
+        .iter()
+        .filter(|root| config::is_remote(root))
+        .collect();
+    let mut remote = remote::statuses(&app, &remote_roots);
+    Ok(roots
+        .iter()
+        .map(|root| {
+            remote
+                .remove(root)
+                .unwrap_or_else(|| status_of(&data, root))
+        })
+        .collect())
 }
 
 /// Builds (or, with `rebuild`, fully re-scans) a project's graph in the
@@ -185,6 +221,11 @@ pub fn code_graph_build(app: AppHandle, root: String, rebuild: bool) -> Result<(
     let data = data_dir(&app)?;
     if !config::load_settings(&data).enabled {
         return Err("Turn on Code Graph in Settings first".into());
+    }
+    if config::is_remote(&root) {
+        remote::build(&app, &root, rebuild)?;
+        let _ = app.emit(PROGRESS_EVENT, json!({"root": root, "state": "building"}));
+        return Ok(());
     }
     let key = config::root_key(&root)?;
     if !key.is_dir() {
@@ -267,7 +308,12 @@ fn build(
 }
 
 #[tauri::command(async)]
-pub fn code_graph_cancel(root: String) -> Result<(), String> {
+pub fn code_graph_cancel(app: AppHandle, root: String) -> Result<(), String> {
+    if config::is_remote(&root) {
+        remote::cancel(&app, &root)?;
+        let _ = app.emit(PROGRESS_EVENT, json!({"root": root}));
+        return Ok(());
+    }
     if let Some(cancel) = job(&config::root_key(&root)?) {
         cancel.store(true, Ordering::Release);
     }
@@ -277,6 +323,11 @@ pub fn code_graph_cancel(root: String) -> Result<(), String> {
 /// Stops a running build and deletes the project's stored graph.
 #[tauri::command(async)]
 pub fn code_graph_remove(app: AppHandle, root: String) -> Result<(), String> {
+    if config::is_remote(&root) {
+        remote::remove(&app, &root)?;
+        let _ = app.emit(PROGRESS_EVENT, json!({"root": root}));
+        return Ok(());
+    }
     let data = data_dir(&app)?;
     let key = config::root_key(&root)?;
     if let Some(cancel) = job(&key) {
@@ -337,9 +388,13 @@ fn read_html(html: &Path) -> Result<String, String> {
     std::fs::read_to_string(html).map_err(|e| e.to_string())
 }
 
-/// The stored `graph.html` for a `graph_id`; anything but a hash is refused.
+/// The stored `graph.html` for a `graph_id`; anything but a hash, or a
+/// machine's `remote-<environment>-<hash>` viewer copy, is refused.
 pub fn stored_html(data_dir: &Path, graph_id: &str) -> Option<String> {
-    if graph_id.len() != 64 || !graph_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if graph_id.starts_with(remote::GRAPH_PREFIX) {
+        return read_html(&remote::cache_path(data_dir, graph_id)?).ok();
+    }
+    if !remote::valid_hash(graph_id) {
         return None;
     }
     let html = data_dir
@@ -352,8 +407,22 @@ pub fn stored_html(data_dir: &Path, graph_id: &str) -> Option<String> {
 #[tauri::command(async)]
 pub fn code_graph_open_in_browser(app: AppHandle, root: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let html = html_path(&app, &root)?;
+    let html = if config::is_remote(&root) {
+        remote::fetch_html(&app, &root)?
+    } else {
+        html_path(&app, &root)?
+    };
     app.opener()
         .open_path(html.to_string_lossy(), None::<&str>)
         .map_err(|e| format!("Could not open the graph in a browser: {e}"))
+}
+
+/// Readies a project's graph for the in-app viewer: a machine's graph is
+/// copied into the local viewer cache first. Nothing to do on this Mac.
+#[tauri::command(async)]
+pub fn code_graph_prepare_view(app: AppHandle, root: String) -> Result<(), String> {
+    if config::is_remote(&root) {
+        remote::fetch_html(&app, &root)?;
+    }
+    Ok(())
 }

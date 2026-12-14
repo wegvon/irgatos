@@ -31,6 +31,7 @@ import { createHostServer, detectHostProviders } from "./server";
 import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
+import { HostCodeGraph, codeGraphTurnHint } from "./code-graph";
 
 process.umask(0o077);
 // npm-based providers can launch Node subprocesses without a separate Node
@@ -287,7 +288,9 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const localToken = localEngine ? await readLocalToken() : undefined;
   const releaseOwner = await acquireHostOwner(directory);
-  const childOptions = hostChildOptionsFromEnv();
+  // The desktop's local engine uses the desktop's own code graphs.
+  const codeGraph = localEngine ? undefined : new HostCodeGraph();
+  const childOptions = { ...hostChildOptionsFromEnv(), codeGraph };
   // Grants reach provider children only through the backend, never through
   // the environment of Git, workspace commands or other host processes.
   for (const key of HOST_ONLY_ENV) delete process.env[key];
@@ -304,6 +307,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       detectHostProviders((provider) => backend.resolve(provider));
     const available = await detect();
     const engine = new HostEngine(store, hostProviders);
+    if (codeGraph) engine.turnHint = codeGraphTurnHint(codeGraph);
     if (localToken) store.allowSessionToken(localToken);
     const secret = randomBytes(32).toString("base64url");
     let stopping = false;
@@ -340,13 +344,14 @@ Connect another computer using an SSH forward to the loopback port.`);
           response.writeHead(400).end();
         }
       });
-    }, detect);
+    }, detect, { codeGraph });
     stop = async () => {
       if (stopping) return;
       stopping = true;
       server.close();
       server.closeAllConnections();
       try {
+        codeGraph?.close();
         await engine.close();
         await backend.close();
       } finally {

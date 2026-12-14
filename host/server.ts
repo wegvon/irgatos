@@ -52,6 +52,7 @@ import {
 } from "./workspace";
 import { WorkspaceCommands } from "./workspace-commands";
 import { readClaudeUsage } from "./usage";
+import { codeGraphRpc, type HostCodeGraph } from "./code-graph";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import { discoverCursorModels } from "../src/integrations/harness/providers/cursor/cursorCatalog";
@@ -186,6 +187,7 @@ function serveEvents(
   response: ServerResponse,
   serialized: WeakMap<HostLiveEvent, string>,
   keepaliveMs: number,
+  codeGraph?: HostCodeGraph,
 ): void {
   const deny = (status: number, error: string) =>
     response
@@ -279,6 +281,12 @@ function serveEvents(
   // Subscribing and reading the catch-up happen in one turn of the event
   // loop, so no commit can fall between them.
   const unsubscribe = engine.subscribe(deliver);
+  // Code graph builds and installs starting or ending, for every stream:
+  // a desktop refreshes its code graph view (older ones just resync).
+  const stopGraph = codeGraph?.subscribe((event) => {
+    if (behind || !engine.store.authenticated(token)) return;
+    write(`event: code-graph\ndata: ${JSON.stringify(event)}\n\n`);
+  });
   const onDrain = () => {
     if (!behind) return;
     behind = false;
@@ -294,6 +302,7 @@ function serveEvents(
   response.once("close", () => {
     clearInterval(keepalive);
     unsubscribe();
+    stopGraph?.();
     response.off("drain", onDrain);
   });
 
@@ -351,8 +360,9 @@ export function createHostServer(
   initialProviders: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
   detectProviders: () => Promise<RemoteProvider[]> = detectHostProviders,
-  options: { keepaliveMs?: number } = {},
+  options: { keepaliveMs?: number; codeGraph?: HostCodeGraph } = {},
 ) {
+  const codeGraph = options.codeGraph;
   let providers = initialProviders;
   let refreshing: Promise<RemoteProvider[]> | undefined;
   // A CLI installed after the host started appears without a restart.
@@ -447,6 +457,7 @@ export function createHostServer(
           response,
           serialized,
           options.keepaliveMs ?? EVENT_KEEPALIVE_MS,
+          codeGraph,
         );
         return;
       }
@@ -557,6 +568,8 @@ export function createHostServer(
                 "usage.claudeCode",
                 // `GET /events`: live session changes as server-sent events.
                 "events.sse",
+                // `codeGraph.*`: Graphify code graphs built on this machine.
+                ...(codeGraph ? ["codeGraph"] : []),
               ],
             };
             break;
@@ -949,7 +962,9 @@ export function createHostServer(
             break;
           }
           default:
-            throw new Error("Unsupported host method");
+            if (!codeGraph || !method.startsWith("codeGraph."))
+              throw new Error("Unsupported host method");
+            result = await codeGraphRpc(codeGraph, method, params);
         }
         response.end(JSON.stringify({ result } satisfies HostRpcResponse));
       } catch (error) {

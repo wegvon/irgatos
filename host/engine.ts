@@ -365,6 +365,8 @@ export class HostEngine {
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private closing = false;
   private listeners = new Set<(event: HostLiveEvent) => void>();
+  /** Extra turn context only the provider sees (the code graph hint). */
+  turnHint?: (sessionId: string, cwd: string | undefined, harness: Session["harness"]) => Promise<string | null>;
 
   constructor(
     readonly store: HostStore,
@@ -1218,11 +1220,16 @@ export class HostEngine {
               intent,
               onEvent: (event) => this.event(session.id, runId!, event),
             };
+            // Never in the transcript: only the provider hears it, once.
+            const hint =
+              prompt === null || !this.turnHint
+                ? null
+                : await this.turnHint(session.id, session.cwd, session.harness).catch(() => null);
             if (prompt === null) await provider.compact!(input);
             else
               await provider.send({
                 ...input,
-                text: prompt,
+                text: hint ? `${prompt}\n\n${hint}` : prompt,
                 attachments: withImageData(attachments),
               });
           }

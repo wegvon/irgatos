@@ -438,6 +438,21 @@ fn stored_machine(
         .ok_or_else(|| "Machine is no longer connected".into())
 }
 
+/// Connected machines as `(machine id, environment id, name)`, for work the
+/// desktop does on each of them (code graphs).
+pub(crate) fn connected_machines(app: &AppHandle) -> Vec<(String, String, String)> {
+    let state = app.state::<RemoteConnections>();
+    let Ok(_guard) = state.store.lock() else {
+        return Vec::new();
+    };
+    store_path(app)
+        .and_then(|path| read(&path))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.id, m.environment_id, m.name))
+        .collect()
+}
+
 /// Tauri event carrying every remote live-event stream's frames.
 const EVENTS: &str = "irgat:remote-events";
 /// How long a stopped reader may wait in one read before it notices.
