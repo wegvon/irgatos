@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-14
+
 ### Added
 
 - **Copy a local project to a remote machine.** Right-click a project → "Copy to remote machine" copies it in one click to a connected machine's projects folder, or opens a dialog to copy to several machines at once with per-machine folders, live status and optional `.env` files (saved there as owner-only). Machines clone from the project's Git remote, or fast-forward an existing clone and never overwrite local changes there; projects without a remote, or whose clone fails, are sent from the Mac without `node_modules`, build output or logs. Uploaded files only go into a missing or empty folder, the dialog warns when uncommitted or unpushed changes would not reach a machine that clones from Git, and tokens in the project's `.git/config` are stripped before sending. The copy appears in the sidebar right away, and machines with an older Irgatos Host are reached over SSH.
