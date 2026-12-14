@@ -484,6 +484,25 @@ describe('tools', () => {
     expect(calls.at(-1)!.body).toEqual({ text: 'go', mode: 'auto', harness, model: id, effort: 'high' });
   });
 
+  it('delegates on Opus 5.5 at medium effort unless told otherwise', async () => {
+    const { ctx, calls } = fakeApp({ models, newChat: { sessionId: 's9' } });
+    const bodies = async (args: Record<string, unknown>) => {
+      await callTool(ctx, 'irgatos_delegate', { prompt: 'go', project: '/p', ...args });
+      return calls.at(-1)!.body;
+    };
+    expect(await bodies({})).toMatchObject({ harness: 'claude', model: 'claude:opus', effort: 'medium' });
+    expect(calls).toHaveLength(1); // the default needs no catalog read
+    expect(await bodies({ effort: 'high' })).toMatchObject({ model: 'claude:opus', effort: 'high' });
+    expect(await bodies({ model: 'opus' })).toMatchObject({ model: 'claude:opus', effort: 'medium' });
+    const sonnet = await bodies({ model: 'sonnet' });
+    expect(sonnet).toMatchObject({ harness: 'claude', model: 'claude:sonnet' });
+    expect(sonnet).not.toHaveProperty('effort');
+    const codex = await bodies({ harness: 'codex' });
+    expect(codex).toMatchObject({ harness: 'codex' });
+    expect(codex).not.toHaveProperty('model');
+    expect(codex).not.toHaveProperty('effort');
+  });
+
   it('defaults delegate access mode to auto unless specified', async () => {
     const { ctx, calls } = fakeApp({ newChat: { sessionId: 's9' } });
     await callTool(ctx, 'irgatos_delegate', { prompt: 'go' });

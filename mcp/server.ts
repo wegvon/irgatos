@@ -726,18 +726,24 @@ export function pickModel(
   );
 }
 
+/** What irgatos_delegate starts on when the caller names no model, harness or effort. */
+const DEFAULT_HARNESS = 'claude';
+const DEFAULT_MODEL = 'claude:opus';
+const DEFAULT_EFFORT = 'medium';
+
 const modelProps = {
   model: {
     type: 'string',
     description:
       'Model from irgatos_projects: its id (claude:sonnet), short name (sonnet) or display ' +
-      'name (Sonnet 5.5). The harness follows from the model when you leave it out.',
+      'name (Sonnet 5.5). The harness follows from the model when you leave it out. ' +
+      `irgatos_delegate defaults to Opus 5.5 (${DEFAULT_MODEL}) when neither model nor harness is given.`,
   },
   effort: {
     type: 'string',
     description:
       'Thinking effort for models that have it (e.g. low, medium, high, max). irgatos_projects ' +
-      'lists each model\'s levels.',
+      `lists each model's levels. irgatos_delegate defaults to "${DEFAULT_EFFORT}" on ${DEFAULT_MODEL}.`,
   },
 };
 
@@ -906,6 +912,8 @@ export const TOOLS: Tool[] = [
             str(args, 'harness', false) || undefined,
           ),
         );
+      else if (!body.harness) Object.assign(body, { harness: DEFAULT_HARNESS, model: DEFAULT_MODEL });
+      if (!body.effort && body.model === DEFAULT_MODEL) body.effort = DEFAULT_EFFORT;
       if (project) {
         body.cwd = project;
         body.worktree ??= 'auto';
@@ -1480,7 +1488,8 @@ export function createContext(fetchImpl: Fetch = fetch): Context {
 
 const INSTRUCTIONS =
   'Irgatos runs coding agents (Claude Code, Antigravity, Mistral Vibe, …) and autonomous Irgats on ' +
-  'this Mac and connected remote hosts. Delegate with irgatos_projects -> irgatos_delegate, then ' +
+  'this Mac and connected remote hosts. Delegate with irgatos_projects -> irgatos_delegate (unless ' +
+  `you name a model, harness or effort it starts on Opus 5.5, ${DEFAULT_MODEL}, at ${DEFAULT_EFFORT} effort), then ` +
   'loop irgatos_wait until state is idle or needsInput (irgatos_wait also waits through active Auto ' +
   'Review rounds by default); unblock with irgatos_respond / irgatos_answer, steer with irgatos_send. ' +
   'irgatos_overview shows live runs, and irgatos_auto_review / irgatos_set_auto_review control Auto ' +
