@@ -14,6 +14,8 @@ export type ProjectCopyInspection = {
   envFiles: string[];
   /** More `.env` files exist than `envFiles` lists. */
   envFilesTruncated: boolean;
+  /** Uncommitted or unpushed work a Git clone on the machine would not get. */
+  unsyncedChanges: boolean;
 };
 
 export type RemoteCopyOutcome = "cloned" | "updated" | "uploaded" | "dirty";
@@ -130,7 +132,8 @@ export function copyResultText(machine: string, result: RemoteCopyResult): strin
     return `${machine}: ${result.message ?? "left unchanged"} Added to sidebar.`;
   const verb =
     result.outcome === "cloned" ? "Cloned" : result.outcome === "updated" ? "Updated" : "Copied";
-  return `${verb} on ${machine} · Added to sidebar`;
+  const note = result.message ? ` ${result.message}` : "";
+  return `${verb} on ${machine} · Added to sidebar.${note}`;
 }
 
 export const copyErrorText = (reason: unknown) =>

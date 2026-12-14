@@ -137,6 +137,12 @@ export function CopyProjectToRemoteDialog({
               : "The project files are sent from this Mac, without generated folders such as node_modules."}
           </p>
         </div>
+        {inspection?.originUrl && inspection.unsyncedChanges ? (
+          <p className="text-[12px] leading-snug text-amber-400/90">
+            This project has uncommitted or unpushed changes. Machines that clone it from Git
+            won't get them; commit and push first to include them.
+          </p>
+        ) : null}
         {inspectError ? (
           <p role="alert" className="text-[12px] text-red-400/90">
             {inspectError}

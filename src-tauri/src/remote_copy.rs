@@ -56,6 +56,8 @@ pub struct Inspection {
     env_files: Vec<String>,
     /// More `.env` files exist than `env_files` lists.
     env_files_truncated: bool,
+    /// Uncommitted or unpushed work a Git clone on the machine would not get.
+    unsynced_changes: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -161,6 +163,10 @@ fn inspect(root: &Path) -> Result<Inspection, String> {
     } else {
         (None, None)
     };
+    let unsynced_changes = is_git
+        && (git_output(&root, &["status", "--porcelain"]).is_some()
+            || git_output(&root, &["rev-list", "--count", "@{upstream}..HEAD"])
+                .is_some_and(|ahead| ahead != "0"));
     let mut env_files = Vec::new();
     find_env_files(&root, Path::new(""), 0, &mut env_files);
     let env_files_truncated = env_files.len() > MAX_ENV_FILES;
@@ -172,6 +178,7 @@ fn inspect(root: &Path) -> Result<Inspection, String> {
         branch,
         env_files,
         env_files_truncated,
+        unsynced_changes,
     })
 }
 
@@ -221,7 +228,13 @@ fn collect(
                 out.push(rel_path);
             }
         } else if kind.is_dir() {
-            if EXCLUDED_DIRS.contains(&name.as_str()) || (name == ".git" && !include_git) {
+            if EXCLUDED_DIRS.contains(&name.as_str())
+                || (name == ".git" && !include_git)
+                // Local-only Git state; hooks would also run on the machine.
+                || [".git/hooks", ".git/lost-found", ".git/worktrees"]
+                    .iter()
+                    .any(|skip| rel_path == Path::new(skip))
+            {
                 continue;
             }
             out.push(rel_path.clone());
@@ -439,11 +452,10 @@ echo "IRGAT_OUTCOME cloneFailed"
 /// `.env` paths to lock to 0600. The `.tar.gz` arrives on stdin.
 const ARCHIVE_SCRIPT: &str = r#"set -u
 parent=$1; name=$2; mode=$3; shift 3; dest="$parent/$name"
-if [ "$mode" = project ] && [ -e "$dest/.git" ] && [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
-  cat >/dev/null; echo "IRGAT_OUTCOME dirty:changes"; exit 0
-fi
-if [ "$mode" = project ] && [ ! -e "$dest/.git" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
-  cat >/dev/null; echo "IRGAT_OUTCOME dirty:notEmpty"; exit 0
+# Project files only go into a missing or empty folder. Exiting without
+# reading stdin stops the upload early.
+if [ "$mode" = project ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
+  echo "IRGAT_OUTCOME dirty:notEmpty"; exit 0
 fi
 existed=0; [ -e "$dest" ] && existed=1
 mkdir -p "$dest" || exit 1
@@ -648,14 +660,12 @@ impl Copy<'_> {
     }
 }
 
-fn copy_project(
-    copy: &Copy,
-    root: &Path,
-    info: &Inspection,
-    env_files: &[String],
-) -> Result<CopyResult, String> {
-    copy.stage("preparing");
-    let describe = copy.call("environment.describe", json!({}), Duration::from_secs(30))?;
+/// `None` when the host copies by itself; else the SSH address to fall back
+/// to, for a host too old to answer `projects.copy*`.
+fn ssh_fallback(
+    describe: &Value,
+    machine_ssh: impl FnOnce() -> Result<Option<SshTarget>, String>,
+) -> Result<Option<SshTarget>, String> {
     // shortcut: POSIX hosts only (macOS + Linux scope); a Windows copy path is out of scope.
     if describe.get("platform").and_then(Value::as_str) == Some("win32") {
         return Err("Copying projects to Windows machines is not supported.".into());
@@ -664,13 +674,25 @@ fn copy_project(
         .get("capabilities")
         .and_then(Value::as_array)
         .is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some("projects.copy")));
-    let ssh = if capable {
-        None
-    } else {
-        Some(remote::machine_ssh(copy.app, copy.state, copy.machine_id)?.ok_or(
-            "This machine runs an older Irgatos Host. Update it in Settings → Connections to copy projects to it.",
-        )?)
-    };
+    if capable {
+        return Ok(None);
+    }
+    machine_ssh()?.map(Some).ok_or_else(|| {
+        "This machine runs an older Irgatos Host. Update it in Settings → Connections to copy projects to it.".into()
+    })
+}
+
+fn copy_project(
+    copy: &Copy,
+    root: &Path,
+    info: &Inspection,
+    env_files: &[String],
+) -> Result<CopyResult, String> {
+    copy.stage("preparing");
+    let describe = copy.call("environment.describe", json!({}), Duration::from_secs(30))?;
+    let ssh = ssh_fallback(&describe, || {
+        remote::machine_ssh(copy.app, copy.state, copy.machine_id)
+    })?;
     let via = ssh.as_ref().map_or(Via::Host, Via::Ssh);
 
     let mut result = None;
@@ -696,6 +718,13 @@ fn copy_project(
             copy.archive(&via, archive.path(), "project", &[])?
         }
     };
+    if info.origin_url.is_some() && info.unsynced_changes && outcome != "uploaded" {
+        let note = "Uncommitted or unpushed changes on this Mac were not copied: the machine got the project from its Git remote.";
+        message = Some(match message {
+            Some(message) => format!("{message} {note}"),
+            None => note.into(),
+        });
+    }
     if !env_files.is_empty() {
         if outcome == "dirty" {
             message = Some(format!(
@@ -967,6 +996,17 @@ mod tests {
             fs::read_to_string(parent.path().join("app/keep.txt")).unwrap(),
             "mine"
         );
+        // Nor over an existing clean clone, which only the Git path may update.
+        let clone = parent.path().join("clone");
+        fs::create_dir_all(&clone).unwrap();
+        git(&clone, &["init", "-q"]);
+        let (outcome, _) = local_script(
+            ARCHIVE_SCRIPT,
+            &[parent_path, "clone", "project"],
+            Some(archive.path()),
+        );
+        assert_eq!(outcome, "dirty");
+        assert!(!clone.join("src/main.rs").exists());
         let (outcome, _) = local_script(
             ARCHIVE_SCRIPT,
             &[parent_path, "fresh", "project"],
@@ -1031,6 +1071,51 @@ mod tests {
         let packed = fs::read_to_string(out.path().join(".git/config")).unwrap();
         assert!(packed.contains("https://example.com/o/r.git") && !packed.contains("tok"));
         assert!(out.path().join(".git/HEAD").exists());
+    }
+
+    #[test]
+    fn older_hosts_fall_back_to_ssh_and_windows_is_refused() {
+        let target = || SshTarget {
+            target: "me@box".into(),
+            port: None,
+            remote_port: 7878,
+        };
+        let new_host =
+            json!({ "platform": "linux", "capabilities": ["sessions", "projects.copy"] });
+        let old_host = json!({ "platform": "linux", "capabilities": ["sessions"] });
+        assert!(ssh_fallback(&new_host, || panic!("not needed"))
+            .unwrap()
+            .is_none());
+        let via = ssh_fallback(&old_host, || Ok(Some(target()))).unwrap();
+        assert_eq!(via.unwrap().target, "me@box");
+        let err = ssh_fallback(&old_host, || Ok(None)).unwrap_err();
+        assert!(err.contains("older Irgatos Host"));
+        let windows = json!({ "platform": "win32", "capabilities": ["projects.copy"] });
+        assert!(ssh_fallback(&windows, || Ok(None))
+            .unwrap_err()
+            .contains("Windows"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_uploads_skip_hooks_and_local_only_state_and_flag_unsynced_work() {
+        let dir = project();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(
+            root,
+            &["remote", "add", "origin", "https://example.com/o/r.git"],
+        );
+        fs::create_dir_all(root.join(".git/worktrees/x")).unwrap();
+        fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh").unwrap();
+        let mut entries = Vec::new();
+        collect(root, Path::new(""), true, &mut entries).unwrap();
+        assert!(entries.contains(&PathBuf::from(".git/HEAD")));
+        assert!(!entries
+            .iter()
+            .any(|entry| entry.starts_with(".git/hooks") || entry.starts_with(".git/worktrees")));
+        assert!(inspect(root).unwrap().unsynced_changes);
     }
 
     #[test]

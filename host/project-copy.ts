@@ -273,20 +273,9 @@ export class ProjectCopies {
     try {
       const { dest, mode, file } = transfer;
       const existed = await exists(dest);
-      if (
-        mode === "project" &&
-        existed &&
-        (await exists(join(dest, ".git"))) &&
-        (await isDirtyRepo(dest).catch(() => false))
-      )
-        return { outcome: "dirty", message: DIRTY_MESSAGES.changes, project: await openProject(dest) };
-      // Never extract over someone's unrelated files.
-      if (
-        mode === "project" &&
-        existed &&
-        !(await exists(join(dest, ".git"))) &&
-        (await readdir(dest).catch(() => [])).length > 0
-      )
+      // Project files only go into a missing or empty folder: never over
+      // someone's files or an existing clone (which `copyGit` updates instead).
+      if (mode === "project" && existed && (await readdir(dest).catch(() => [])).length > 0)
         return { outcome: "dirty", message: DIRTY_MESSAGES.notEmpty, project: await openProject(dest) };
       const members = await checkArchive(file);
       await mkdir(dest, { recursive: true });

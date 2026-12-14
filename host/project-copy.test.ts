@@ -79,6 +79,13 @@ it("extracts uploads, locks .env files and refuses escaping links", async () => 
   const again = await upload(new ProjectCopies(), archive, parentDir, "project");
   expect(again.outcome).toBe("dirty");
   expect(readFileSync(join(parentDir, "app", "src", "main.ts"), "utf8")).toBe("theirs");
+  // Nor over an existing clean clone: only `copyGit` may update one.
+  const cloneParent = temp();
+  mkdirSync(join(cloneParent, "app"));
+  git(join(cloneParent, "app"), "init", "-q");
+  const refused = await upload(new ProjectCopies(), archive, cloneParent, "project");
+  expect(refused.outcome).toBe("dirty");
+  expect(existsSync(join(cloneParent, "app", "src"))).toBe(false);
 
   symlinkSync("/etc/hosts", join(source, "escape"));
   execFileSync("tar", ["-czf", archive, "-C", source, "escape"]);
