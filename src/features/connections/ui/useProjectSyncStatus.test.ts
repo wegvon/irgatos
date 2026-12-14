@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { reportRemoteMachineStatus } from "../model/connections";
 import { rememberRemoteProject, remoteProjectKey } from "../model/remoteProjects";
 import { notifyProjectSyncChanged, type GitSyncStatus } from "../model/remoteSync";
 import { loadProjectSync, REMOTE_STATUS_CONCURRENCY, useProjectSyncStatus } from "./useProjectSyncStatus";
@@ -45,6 +46,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   localStorage.clear();
+  reportRemoteMachineStatus(machine.id, true);
   rememberRemoteProject("env", { id: "p1", cwd: "/home/app" } as never);
   remote = status();
   vi.mocked(invoke).mockReset();
@@ -95,6 +97,30 @@ it("says nothing for an offline or unsupported remote", async () => {
   expect(api?.statusFor(REMOTE)).toBeUndefined();
   expect(api?.statusFor("/work/app")).toBeUndefined();
   expect(calls("remote_local_git_status")).toHaveLength(0);
+});
+
+it("skips a machine known to be offline and re-checks when it comes back", async () => {
+  reportRemoteMachineStatus(machine.id, false);
+  await render(["/work/app", REMOTE]);
+  expect(calls("remote_request")).toHaveLength(0);
+  await act(async () => {
+    reportRemoteMachineStatus(machine.id, true);
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(api?.statusFor(REMOTE)?.state).toBe("synced");
+});
+
+it("stops polling and listening once unmounted", async () => {
+  await render([REMOTE]);
+  const before = calls("remote_request").length;
+  act(() => root.unmount());
+  root = createRoot(container);
+  await act(async () => {
+    notifyProjectSyncChanged();
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(180_000);
+  });
+  expect(calls("remote_request").length).toBe(before);
 });
 
 it("polls every minute only while the window is visible", async () => {

@@ -24,7 +24,7 @@ const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
 const commits = (n: number) => `${n} commit${n === 1 ? "" : "s"}`;
 const CLICK = "Click to sync";
 
-type Comparison = { synced: boolean; reasons: string[]; where: string };
+type Comparison = { synced: boolean; reasons: string[]; where: string; action: string };
 
 /** Mac vs one remote copy; undefined when either side has nothing to compare. */
 export function compareSync(
@@ -33,28 +33,37 @@ export function compareSync(
   machineName: string,
 ): Comparison | undefined {
   if (!local?.isGit || !local.head || !remote?.head) return undefined;
-  const reasons: string[] = [];
+  // Each difference with what clears it: `CLICK` when a sync can, else the user's step.
+  const found: [reason: string, action: string][] = [];
   if (local.branch !== remote.branch)
-    reasons.push(
+    found.push([
       `different branch (Mac: ${local.branch ?? "detached"} · ${machineName}: ${remote.branch ?? "detached"})`,
-    );
-  if (remote.ahead > 0) reasons.push(`remote has ${commits(remote.ahead).replace("commit", "new commit")}`);
-  if (remote.behind > 0) reasons.push(`remote is ${commits(remote.behind)} behind origin`);
-  if (local.ahead > 0) reasons.push(`Mac has ${commits(local.ahead)} not pushed`);
-  if (local.behind > 0) reasons.push(`Mac is ${commits(local.behind)} behind origin`);
-  if (local.head !== remote.head && !reasons.length)
-    reasons.push(`different commits (Mac ${short(local.head)} · remote ${short(remote.head)})`);
-  if (local.dirty) reasons.push("uncommitted changes on Mac");
-  if (remote.dirty) reasons.push("uncommitted changes on remote");
-  return { synced: !reasons.length, reasons, where: `${local.branch ?? "detached"} @ ${short(local.head)}` };
+      "Switch both to the same branch",
+    ]);
+  if (remote.ahead > 0) found.push([`remote has ${commits(remote.ahead).replace("commit", "new commit")}`, CLICK]);
+  if (remote.behind > 0) found.push([`remote is ${commits(remote.behind)} behind origin`, CLICK]);
+  if (local.ahead > 0) found.push([`Mac has ${commits(local.ahead)} not pushed`, "Push from Mac"]);
+  if (local.behind > 0) found.push([`Mac is ${commits(local.behind)} behind origin`, CLICK]);
+  if (local.head !== remote.head && !found.length)
+    found.push([`different commits (Mac ${short(local.head)} · remote ${short(remote.head)})`, CLICK]);
+  if (local.dirty) found.push(["uncommitted changes on Mac", "Commit or stash first"]);
+  if (remote.dirty) found.push(["uncommitted changes on remote", "Commit or stash first"]);
+  const actions = [...new Set(found.map(([, action]) => action))];
+  return {
+    synced: !found.length,
+    reasons: found.map(([reason]) => reason),
+    where: `${local.branch ?? "detached"} @ ${short(local.head)}`,
+    // Synced rows still offer a click (it re-checks and pulls anything new).
+    action: !found.length || actions.includes(CLICK) ? CLICK : actions.join(" · "),
+  };
 }
 
 function remoteRow(pair: SyncPair, local: LocalGitStatus | undefined): ProjectSync | undefined {
   const result = compareSync(local, pair.remote, pair.machineName);
   if (!result) return undefined;
   return result.synced
-    ? { state: "synced", title: `In sync with Mac (${result.where}) · ${CLICK}` }
-    : { state: "out_of_sync", title: `Out of sync with Mac: ${result.reasons.join(", ")} · ${CLICK}` };
+    ? { state: "synced", title: `In sync with Mac (${result.where}) · ${result.action}` }
+    : { state: "out_of_sync", title: `Out of sync with Mac: ${result.reasons.join(", ")} · ${result.action}` };
 }
 
 function localRow(pairs: SyncPair[], local: LocalGitStatus | undefined): ProjectSync | undefined {
@@ -71,7 +80,9 @@ function localRow(pairs: SyncPair[], local: LocalGitStatus | undefined): Project
   const lines = results.map((result) =>
     result.synced ? `${result.name}: in sync` : `${result.name}: out of sync (${result.reasons.join(", ")})`,
   );
-  return { state: "out_of_sync", title: `${lines.join(" · ")} · ${CLICK}` };
+  const actions = results.filter((result) => !result.synced).map((result) => result.action);
+  const action = actions.includes(CLICK) ? CLICK : [...new Set(actions.join(" · ").split(" · "))].join(" · ");
+  return { state: "out_of_sync", title: `${lines.join(" · ")} · ${action}` };
 }
 
 /**

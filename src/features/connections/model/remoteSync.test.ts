@@ -14,7 +14,12 @@ vi.mock("../../projects/model/recents", () => ({
 }));
 
 import { autoSyncCache, DEFAULT_DEPLOY_CONFIG } from "./deployConfig";
-import { localSyncText, pullRemoteBeforeTurn, syncRemoteProject } from "./remoteSync";
+import {
+  localSyncText,
+  PROJECT_SYNC_CHANGED,
+  pullRemoteBeforeTurn,
+  syncRemoteProject,
+} from "./remoteSync";
 
 const remote = { key: "remote://env/home/me/app", environmentId: "env", projectId: "p1", cwd: "/home/me/app" };
 const status = (patch = {}) => ({
@@ -128,4 +133,24 @@ it("skips the pre-turn round trips once auto-sync is known to be off", async () 
   autoSyncCache.clear();
   await pullRemoteBeforeTurn("m1", remote);
   expect(calls.remote).toHaveBeenCalled();
+});
+
+it("tells the rail's sync badges after a manual sync, even a failed one, but not an auto one", async () => {
+  const target = new EventTarget();
+  const heard = vi.fn();
+  target.addEventListener(PROJECT_SYNC_CHANGED, heard);
+  vi.stubGlobal("window", target);
+  try {
+    mac();
+    calls.remote.mockResolvedValue({ ...status(), outcome: "up_to_date" });
+    await syncRemoteProject("m1", remote);
+    expect(heard).toHaveBeenCalledTimes(1);
+    await syncRemoteProject("m1", remote, { auto: true });
+    expect(heard).toHaveBeenCalledTimes(1);
+    calls.remote.mockRejectedValue(new Error("offline"));
+    await expect(syncRemoteProject("m1", remote)).rejects.toThrow("offline");
+    expect(heard).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

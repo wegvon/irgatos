@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { pathKey } from "../../../shared/lib/paths";
 import { isRemoteProjectPath } from "../../projects/model/recents";
-import { useRemoteMachines } from "../model/connections";
+import { forEachConcurrent } from "../../../shared/lib/concurrent";
+import { REMOTE_MACHINE_STATUS, remoteMachineOnline, useRemoteMachines } from "../model/connections";
 import {
   buildSyncStatuses,
   pairsToSync,
@@ -25,44 +26,37 @@ import { useToasts } from "./useToasts";
 export const REMOTE_STATUS_TIMEOUT_MS = 6_000;
 export const REMOTE_STATUS_CONCURRENCY = 4;
 export const SYNC_POLL_MS = 60_000;
+/** A slow Mac worktree drops its badges for one round instead of stalling the rest. */
+export const LOCAL_STATUS_TIMEOUT_MS = 8_000;
 const DEBOUNCE_MS = 400;
 
 type LivePair = SyncPair & { machineId: string; project: RemoteProject };
 type SyncData = { pairs: LivePair[]; locals: LocalGitStatus[] };
 const EMPTY: SyncData = { pairs: [], locals: [] };
 
-async function mapLimit<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      out[index] = await run(items[index]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /** Remote status (capped, short timeouts, offline = no status), then one batched Mac check. */
 export async function loadProjectSync(paths: string[], machines: RemoteMachine[]): Promise<SyncData> {
   const targets = paths.flatMap((path) => {
     const project = remoteProjectFor(path);
     const machine = project && machines.find((entry) => entry.environmentId === project.environmentId);
-    return project && machine ? [{ path, project, machine }] : [];
+    // Known-offline machines are skipped; their status event triggers a re-check.
+    return project && machine && remoteMachineOnline(machine.id) !== false ? [{ path, project, machine }] : [];
   });
-  const pairs = await mapLimit(targets, REMOTE_STATUS_CONCURRENCY, async ({ path, project, machine }) => {
+  const pairs: LivePair[] = new Array<LivePair>(targets.length);
+  await forEachConcurrent(targets, REMOTE_STATUS_CONCURRENCY, async ({ path, project, machine }, index) => {
     const pair: LivePair = { remotePath: path, machineName: machine.name, machineId: machine.id, project };
     try {
       const remote = await withTimeout(remoteGitStatus(machine.id, project.projectId), REMOTE_STATUS_TIMEOUT_MS);
       const localPath = await withTimeout(linkedLocalRepo(project, remote.remoteUrl), REMOTE_STATUS_TIMEOUT_MS);
-      return { ...pair, remote, localPath };
+      pairs[index] = { ...pair, remote, localPath };
     } catch {
-      return pair; // Offline, timed out, or a host without `projects.gitSync`: stay quiet.
+      pairs[index] = pair; // Offline, timed out, or a host without `projects.gitSync`: stay quiet.
     }
   });
   const linked = [...new Set(pairs.flatMap((pair) => (pair.localPath ? [pair.localPath] : [])))];
-  const locals = linked.length ? await readLocalGitStatus(linked).catch(() => []) : [];
+  const locals = linked.length
+    ? await withTimeout(readLocalGitStatus(linked), LOCAL_STATUS_TIMEOUT_MS).catch(() => [])
+    : [];
   return { pairs, locals };
 }
 
@@ -128,6 +122,7 @@ export function useProjectSyncStatus(paths: readonly string[]) {
     soon();
     window.addEventListener("focus", soon);
     window.addEventListener(PROJECT_SYNC_CHANGED, soon);
+    window.addEventListener(REMOTE_MACHINE_STATUS, soon);
     document.addEventListener("visibilitychange", onVisibility);
     const interval = setInterval(() => document.visibilityState === "visible" && void run(), SYNC_POLL_MS);
     return () => {
@@ -136,6 +131,7 @@ export function useProjectSyncStatus(paths: readonly string[]) {
       clearInterval(interval);
       window.removeEventListener("focus", soon);
       window.removeEventListener(PROJECT_SYNC_CHANGED, soon);
+      window.removeEventListener(REMOTE_MACHINE_STATUS, soon);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [enabled, key, machinesKey]);

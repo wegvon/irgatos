@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
-/// Paths inspected per call; the sidebar never has more open projects.
-const MAX_PATHS: usize = 64;
+/// Repos inspected at once; every path still gets a result.
+const PARALLEL: usize = 16;
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -70,27 +70,32 @@ fn status_of(path: &str) -> LocalGitStatus {
     status
 }
 
-/// One IPC call for every local project in the sidebar; each path runs on its
-/// own thread so a slow repo never holds up the rest.
-#[tauri::command(async)]
+/// One IPC call for every local project in the sidebar, one result per path
+/// in order. Plain (not `async`) so Tauri runs it on its blocking pool; paths
+/// run `PARALLEL` at a time so a slow repo never holds up the rest.
+#[tauri::command]
 pub fn remote_local_git_status(local_paths: Vec<String>) -> Vec<LocalGitStatus> {
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = local_paths
-            .iter()
-            .take(MAX_PATHS)
-            .map(|path| scope.spawn(move || status_of(path)))
-            .collect();
-        handles
-            .into_iter()
-            .zip(local_paths.iter())
-            .map(|(handle, path)| {
-                handle.join().unwrap_or_else(|_| LocalGitStatus {
-                    path: path.clone(),
-                    ..Default::default()
-                })
+    local_paths
+        .chunks(PARALLEL)
+        .flat_map(|chunk| {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|path| scope.spawn(move || status_of(path)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .zip(chunk)
+                    .map(|(handle, path)| {
+                        handle.join().unwrap_or_else(|_| LocalGitStatus {
+                            path: path.clone(),
+                            ..Default::default()
+                        })
+                    })
+                    .collect::<Vec<_>>()
             })
-            .collect()
-    })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -146,5 +151,15 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|s| !s.is_git && s.head.is_none()));
         assert_eq!(got[1].path, missing.to_str().unwrap());
+    }
+
+    #[test]
+    fn every_path_gets_a_result_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths: Vec<String> = (0..PARALLEL * 2 + 3)
+            .map(|i| tmp.path().join(i.to_string()).to_str().unwrap().into())
+            .collect();
+        let got = remote_local_git_status(paths.clone());
+        assert_eq!(got.into_iter().map(|s| s.path).collect::<Vec<_>>(), paths);
     }
 }

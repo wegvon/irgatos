@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Mac ↔ remote sync badge on sidebar projects.** Projects that exist both on this Mac and on a connected remote machine show a small badge: a green check when both sides are on the same clean commit and branch, an amber sync icon when they differ (the tooltip says how: new commits, another branch, uncommitted changes), and a spinner while syncing. Clicking it syncs without switching projects. Checks are local-only on the Mac (no fetch), refresh on focus, after syncs and copies, and every minute while the window is visible. Local-only projects and offline machines show nothing.
+- **Mac ↔ remote sync badge on sidebar projects.** Projects that exist both on this Mac and on a connected remote machine show a small badge: a green check when both sides are on the same clean commit and branch, an amber sync icon when they differ (the tooltip says how: new commits, another branch, uncommitted changes), and a spinner while syncing. Clicking it syncs without switching projects; when a sync cannot help (unpushed Mac commits, uncommitted changes, another branch) the tooltip says what to do instead. Checks are local-only on the Mac (no fetch), refresh on focus, after syncs and copies, and every minute while the window is visible. Local-only projects and offline machines show nothing.
 
 ## [2.19.0] - 2026-12-14
 

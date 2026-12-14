@@ -376,7 +376,11 @@ export function useRemoteMachines(enabled = true): {
 }
 
 const STATUS = "irgat:remote-machine-status";
+/** Fired when a machine's reachability changes. */
+export const REMOTE_MACHINE_STATUS = STATUS;
 const machineOnline = new Map<string, boolean>();
+/** Last known reachability; undefined until a request has answered or failed. */
+export const remoteMachineOnline = (machineId: string) => machineOnline.get(machineId);
 const statusWatchers = new Map<
   string,
   { count: number; timer?: ReturnType<typeof setTimeout> }

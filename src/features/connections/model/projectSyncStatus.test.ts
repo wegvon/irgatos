@@ -39,7 +39,19 @@ describe("compareSync", () => {
       synced: true,
       reasons: [],
       where: "main @ a1b2c3d",
+      action: "Click to sync",
     });
+  });
+
+  it("only offers a click when a sync can fix something", () => {
+    const action = (local: Partial<LocalGitStatus>, remote: Partial<GitSyncStatus>) =>
+      compareSync(mac(local), git(remote), "m")?.action;
+    expect(action({}, { ahead: 2, head: OTHER })).toBe("Click to sync");
+    expect(action({ behind: 1 }, { dirty: true })).toBe("Click to sync");
+    expect(action({ ahead: 1, head: OTHER }, {})).toBe("Push from Mac");
+    expect(action({ dirty: true }, { dirty: true })).toBe("Commit or stash first");
+    expect(action({ ahead: 1, head: OTHER, dirty: true }, {})).toBe("Push from Mac · Commit or stash first");
+    expect(action({}, { branch: "feat/x" })).toBe("Switch both to the same branch");
   });
 
   it.each([
@@ -79,6 +91,13 @@ describe("buildSyncStatuses", () => {
     expect(out.has("/work/solo")).toBe(false);
   });
 
+  it("tells a Mac row what to do when a click cannot help", () => {
+    const out = buildSyncStatuses([pair({ remote: git({ dirty: true }) })], [mac()]);
+    expect(out.get("/work/app")?.title).toBe(
+      "claude-boa: out of sync (uncommitted changes on remote) · Commit or stash first",
+    );
+  });
+
   it("explains an out-of-sync remote row", () => {
     const out = buildSyncStatuses([pair({ remote: git({ ahead: 2, head: OTHER }) })], [mac()]);
     expect(out.get("remote://boa/home/app")).toEqual({
@@ -106,7 +125,7 @@ describe("buildSyncStatuses", () => {
     expect(buildSyncStatuses([pair(), stale], [mac()]).get("/work/app")).toEqual({
       state: "out_of_sync",
       title:
-        "claude-boa: in sync · claude-gulce: out of sync (different branch (Mac: main · claude-gulce: feat/x)) · Click to sync",
+        "claude-boa: in sync · claude-gulce: out of sync (different branch (Mac: main · claude-gulce: feat/x)) · Switch both to the same branch",
     });
   });
 
