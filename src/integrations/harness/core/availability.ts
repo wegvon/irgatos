@@ -57,9 +57,9 @@ const CLI: Record<
       "Install from hermes-agent.nousresearch.com, then run hermes model",
   },
   antigravity: {
-    name: "Antigravity ACP server (agy_acp_server.par)",
-    // Not a shell command: the archive name depends on platform and version.
-    note: "separate from the agy CLI: unzip the antigravity-acp archive from the ACP Registry into ~/.local/share/agy-acp",
+    name: "Antigravity CLI (agy)",
+    // Not a shell command: Irgatos runs `agy acp`, or the standalone server.
+    note: "install or update agy (or agy_acp_server.par from the ACP Registry), then run `agy` once to sign in",
   },
   devin: {
     name: "Devin CLI",

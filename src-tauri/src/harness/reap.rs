@@ -528,7 +528,15 @@ pub(super) fn looks_like_harness_argv(args: &str) -> bool {
     if is_legacy_orphaned_cursor_acp(args) {
         return true;
     }
-    args.split_whitespace().any(is_harness_argv_token)
+    let parts: Vec<&str> = args.split_whitespace().collect();
+    // `agy` alone is the user's interactive CLI; only `agy acp` is ours.
+    let agy_acp = parts.windows(2).any(|pair| {
+        pair[1] == "acp"
+            && Path::new(pair[0])
+                .file_name()
+                .is_some_and(|name| name == "agy")
+    });
+    agy_acp || parts.into_iter().any(is_harness_argv_token)
 }
 
 #[cfg(any(unix, test))]

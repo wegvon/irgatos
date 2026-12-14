@@ -1,5 +1,5 @@
 // Real-endpoint integration test: drives the actual adapter against the
-// installed `agy_acp_server.par` over stdio. Skipped unless AGY_REAL=1 and the
+// installed `agy acp` (or `agy_acp_server.par`) over stdio. Skipped unless AGY_REAL=1 and the
 // endpoint exists — CI and machines without the binary are unaffected.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -9,9 +9,12 @@ import type { HarnessEvent, SendTurnInput } from "../../core/types";
 
 const BIN =
   process.env.AGY_BIN ??
-  join(homedir(), ".local/bin/agy_acp_server.par");
+  join(homedir(), ".local/bin/agy");
 const REAL = process.env.AGY_REAL === "1" && existsSync(BIN);
-const ARGS = process.platform === "linux" ? ["--uid="] : [];
+// `agy acp`, or the standalone server via AGY_BIN=.../agy_acp_server.par.
+const ARGS = !BIN.endsWith(".par")
+  ? ["acp"]
+  : process.platform === "linux" ? ["--uid="] : [];
 
 const live = vi.hoisted(() => ({
   children: new Map<string, import("node:child_process").ChildProcess>(),
@@ -90,7 +93,7 @@ describe.skipIf(!REAL)("antigravity real ACP endpoint", () => {
     const input: SendTurnInput = {
       sessionId: "real-thread",
       cwd: "/tmp",
-      model: "antigravity:gemini-3.8-flash-high",
+      model: "antigravity:gemini-4-neon-low",
       text,
       runtimeMode: "supervised",
       onEvent: (event) => events.push(event),

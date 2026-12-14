@@ -1005,6 +1005,55 @@ fn antigravity_resolver_prefers_executable_wrapper_and_tracks_orphans() {
         "/home/user/.local/share/agy-acp/agy_acp_server.par"
     ));
     assert!(!looks_like_harness_argv("agy --help"));
+    assert!(looks_like_harness_argv("/Users/u/.local/bin/agy acp"));
+    assert!(looks_like_harness_argv("agy acp --stdio"));
+    assert!(!looks_like_harness_argv("agy"));
+    assert!(!looks_like_harness_argv("agy -p /usage"));
+    assert!(!looks_like_harness_argv("agy -p acp"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn antigravity_prefers_agy_acp_and_falls_back_to_the_par() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("irgat-agy-acp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["new", "old"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let new_agy = dir.join("new/agy");
+    let old_agy = dir.join("old/agy");
+    let par = dir.join("agy_acp_server.par");
+    let write = |path: &Path, body: &str| {
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(
+        &new_agy,
+        "#!/bin/sh\n[ \"$1 $2\" = 'acp --help' ] && echo 'Start the Agent Client Protocol (ACP) stdio server'\n",
+    );
+    write(&old_agy, "#!/bin/sh\necho 'Usage: agy [flags]'\n");
+    write(&par, "#!/bin/sh\nexit 0\n");
+
+    let agy = resolve_antigravity_from(vec![old_agy.clone(), new_agy.clone()], vec![par.clone()])
+        .unwrap();
+    assert_eq!(agy.path, new_agy.to_string_lossy());
+    assert_eq!(agy.args, vec!["acp"]);
+    let fallback = resolve_antigravity_from(vec![old_agy.clone()], vec![par.clone()]).unwrap();
+    assert_eq!(fallback.path, par.to_string_lossy());
+    assert_eq!(fallback.args, antigravity_args());
+    assert!(resolve_antigravity_from(vec![old_agy.clone()], vec![]).is_none());
+
+    // Configured overrides: an agy with `acp`, or the standalone server.
+    let configured = |path: &Path| {
+        harness_resolve_configured("antigravity".into(), path.to_string_lossy().into_owned())
+    };
+    let new = configured(&new_agy).unwrap();
+    assert_eq!(new.path, new_agy.to_string_lossy());
+    assert_eq!(new.args, Some(vec!["acp".to_string()]));
+    assert!(configured(&old_agy).is_err());
+    assert_eq!(configured(&par).unwrap().args, Some(antigravity_args()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

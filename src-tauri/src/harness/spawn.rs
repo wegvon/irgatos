@@ -28,6 +28,41 @@ pub(super) fn antigravity_args() -> Vec<String> {
     }
 }
 
+/// Launch args for an Antigravity ACP binary: `agy acp` for the CLI (only if
+/// this build has the subcommand), the registry args for the standalone `.par`.
+pub(super) fn antigravity_launch_args(path: &Path) -> Option<Vec<String>> {
+    if configured_binary_name_eq(path, "agy_acp_server.par") {
+        Some(antigravity_args())
+    } else if configured_binary_name_eq(path, "agy") && agy_supports_acp(path) {
+        Some(vec!["acp".into()])
+    } else {
+        None
+    }
+}
+
+type AgyAcpCache = HashMap<PathBuf, (Option<String>, bool)>;
+static AGY_ACP_SUPPORT: OnceLock<Mutex<AgyAcpCache>> = OnceLock::new();
+
+/// Older agy builds have no `acp` subcommand. Probed once per binary file with
+/// a bounded, offline `agy acp --help`, since spawn validation re-resolves.
+pub(super) fn agy_supports_acp(path: &Path) -> bool {
+    let fingerprint = configured_binary_fingerprint(path);
+    let cache = AGY_ACP_SUPPORT.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some((cached, supported)) = cache.get(path) {
+            if fingerprint.is_some() && *cached == fingerprint {
+                return *supported;
+            }
+        }
+    }
+    let supported = help_output(path, &["acp", "--help"])
+        .is_some_and(|text| text.contains("agent client protocol"));
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(path.to_path_buf(), (fingerprint, supported));
+    }
+    supported
+}
+
 /// Resolve the Cursor CLI (`cursor-agent`), never Grok's `agent` shim.
 #[tauri::command(async)]
 pub fn harness_resolve_cursor() -> Result<CursorBinary, String> {
@@ -70,8 +105,12 @@ pub fn harness_resolve_configured(
     binary_path: String,
 ) -> Result<ConfiguredBinary, String> {
     resolve_harness_binary_override(&provider, &binary_path).map(|path| ConfiguredBinary {
+        args: if provider == "antigravity" {
+            antigravity_launch_args(&path)
+        } else {
+            None
+        },
         path: path.to_string_lossy().into_owned(),
-        args: (provider == "antigravity").then(antigravity_args),
     })
 }
 
@@ -198,17 +237,12 @@ pub fn harness_resolve_devin() -> Result<CursorBinary, String> {
         })
 }
 
-/// Antigravity's ACP server is separate from the interactive agy CLI.
+/// `agy acp` when the installed agy has it, else the standalone ACP server.
 #[tauri::command(async)]
 pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
-    resolve_antigravity()
-        .map(|path| AntigravityBinary {
-            path: path.to_string_lossy().into_owned(),
-            args: antigravity_args(),
-        })
-        .ok_or_else(|| {
-            "Antigravity ACP server (agy_acp_server.par) not found. The agy CLI does not include it: download the antigravity-acp archive from the ACP Registry, unzip it into ~/.local/share/agy-acp, then run `agy` once in Terminal to sign in.".into()
-        })
+    resolve_antigravity().ok_or_else(|| {
+        "Antigravity CLI (agy) not found. Install or update the agy CLI (or the standalone agy_acp_server.par from the ACP Registry), then run `agy` once in Terminal to sign in.".into()
+    })
 }
 
 /// Bind an ephemeral loopback port for `opencode serve`.
@@ -763,7 +797,7 @@ pub(super) fn resolve_harness_binary_default(provider: &str) -> Option<PathBuf> 
         "omp" => resolve_omp(),
         "fx" => resolve_fx(),
         "hermes" => resolve_hermes(),
-        "antigravity" => resolve_antigravity(),
+        "antigravity" => resolve_antigravity().map(|binary| PathBuf::from(binary.path)),
         "devin" => resolve_devin(),
         "vibe" => resolve_vibe(),
         _ => None,
@@ -814,7 +848,7 @@ pub(super) fn resolve_harness_binary_override(
         "omp" => &["omp"],
         "fx" => &["fx"],
         "hermes" => &["hermes"],
-        "antigravity" => &["agy_acp_server.par"],
+        "antigravity" => &["agy", "agy_acp_server.par"],
         "devin" => &["devin"],
         "vibe" => &["vibe-acp"],
         _ => {
@@ -943,6 +977,7 @@ pub(super) fn validate_configured_harness_binary_identity(
         "omp" => is_omp_agent(path),
         "fx" => is_fx_agent(path),
         "grok" => is_grok_agent(path),
+        "antigravity" => antigravity_launch_args(path).is_some(),
         _ => true,
     };
     if identity_valid {
@@ -1236,23 +1271,40 @@ pub(super) fn resolve_devin() -> Option<PathBuf> {
     first_binary(candidates)
 }
 
-pub(super) fn resolve_antigravity() -> Option<PathBuf> {
-    // The .par wrapper is a POSIX self-extracting archive — Antigravity ships
-    // no Windows ACP binary, so report the provider unavailable there instead
-    // of probing paths that can never be executable.
+pub(super) fn resolve_antigravity() -> Option<AntigravityBinary> {
+    // Antigravity ships no Windows ACP server, so report the provider
+    // unavailable there instead of probing paths that can never run.
     if cfg!(windows) {
         return None;
     }
-    let mut candidates = Vec::new();
-    if let Some(home) = dirs_home().map(PathBuf::from) {
+    let home = dirs_home().map(PathBuf::from);
+    let mut agy = Vec::new();
+    let mut par = Vec::new();
+    if let Some(home) = &home {
+        agy.push(home.join(".local/bin/agy"));
         // Prefer the wrapper: it sets the server's required resource directory.
-        candidates.push(home.join(".local/bin/agy_acp_server.par"));
-        candidates.push(home.join(".local/share/agy-acp/agy_acp_server.par"));
+        par.push(home.join(".local/bin/agy_acp_server.par"));
+        par.push(home.join(".local/share/agy-acp/agy_acp_server.par"));
     }
-    if let Some(from_shell) = which_via_login_shell("agy_acp_server.par") {
-        candidates.push(from_shell);
-    }
-    first_binary(candidates)
+    agy.push(PathBuf::from("/opt/homebrew/bin/agy"));
+    agy.push(PathBuf::from("/usr/local/bin/agy"));
+    agy.extend(which_via_login_shell("agy"));
+    par.extend(which_via_login_shell("agy_acp_server.par"));
+    resolve_antigravity_from(agy, par)
+}
+
+/// Native `agy acp` first; an agy without `acp` falls through to the `.par`.
+pub(super) fn resolve_antigravity_from(
+    agy: Vec<PathBuf>,
+    par: Vec<PathBuf>,
+) -> Option<AntigravityBinary> {
+    let (path, args) = first_binary_matching(agy, agy_supports_acp)
+        .map(|path| (path, vec!["acp".to_string()]))
+        .or_else(|| first_binary(par).map(|path| (path, antigravity_args())))?;
+    Some(AntigravityBinary {
+        path: path.to_string_lossy().into_owned(),
+        args,
+    })
 }
 
 pub(super) fn is_pi_coding_agent(path: &Path) -> bool {
@@ -1284,8 +1336,15 @@ pub(super) fn file_mentions_pi_coding_agent(path: &Path) -> bool {
 }
 
 pub(super) fn help_mentions_rpc_mode(path: &Path) -> bool {
+    help_output(path, &["--help"])
+        .is_some_and(|text| text.contains("--mode") && text.contains("rpc"))
+}
+
+/// Lowercased stdout+stderr of a short, non-interactive help run, or None if
+/// it fails to start or outlives 2s.
+pub(super) fn help_output(path: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(path);
-    cmd.arg("--help")
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1293,27 +1352,24 @@ pub(super) fn help_mentions_rpc_mode(path: &Path) -> bool {
     // fails outright without a PATH that has node on it.
     apply_gui_env(&mut cmd);
     isolate_child(&mut cmd);
-    let Ok(child) = spawn_managed(&mut cmd) else {
-        return false;
-    };
+    let child = spawn_managed(&mut cmd).ok()?;
     let pid = child.id();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
     match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(Ok(output)) => {
-            let text = format!(
+        Ok(Ok(output)) => Some(
+            format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             )
-            .to_ascii_lowercase();
-            text.contains("--mode") && text.contains("rpc")
-        }
+            .to_ascii_lowercase(),
+        ),
         _ => {
             terminate(pid);
-            false
+            None
         }
     }
 }
@@ -1375,38 +1431,9 @@ pub(super) fn file_mentions_fx_agent(path: &Path) -> bool {
 }
 
 pub(super) fn fx_help_mentions_acp(path: &Path) -> bool {
-    let mut cmd = Command::new(path);
-    cmd.arg("--help")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // npm-installed harnesses are `#!/usr/bin/env node` scripts, so this probe
-    // fails outright without a PATH that has node on it.
-    apply_gui_env(&mut cmd);
-    isolate_child(&mut cmd);
-    let Ok(child) = spawn_managed(&mut cmd) else {
-        return false;
-    };
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(Ok(output)) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .to_ascii_lowercase();
-            text.contains("acp") && (text.contains("ask") || text.contains("gateway"))
-        }
-        _ => {
-            terminate(pid);
-            false
-        }
-    }
+    help_output(path, &["--help"]).is_some_and(|text| {
+        text.contains("acp") && (text.contains("ask") || text.contains("gateway"))
+    })
 }
 
 pub(super) fn file_mentions_grok_agent(path: &Path) -> bool {
