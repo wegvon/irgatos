@@ -25,13 +25,17 @@ fn allow_all(
     if let Some(session) = snapshot.get_mut("session").and_then(Value::as_object_mut) {
         session.insert("runtimeMode".into(), json!("full-access"));
     }
-    // The host engine refuses settings mid-turn; the allow above still stands.
-    let mode = match configure_session(engine, &snapshot) {
-        Ok(_) => json!("full-access"),
-        Err(_) if running => previous,
-        Err(error) => return Err(error),
-    };
-    Ok(json!({"decided":"allow","mode":mode}))
+    // The host switches a running Claude, Antigravity or Mistral Vibe live;
+    // other providers refuse mid-turn. The allow above still stands, and the
+    // reply says the chat kept its mode so the client can tell the user.
+    match configure_session(engine, &snapshot) {
+        Ok(_) => Ok(json!({"decided":"allow","mode":"full-access"})),
+        Err(_) if running => Ok(json!({
+            "decided":"allow","mode":previous,"modeApplied":false,
+            "note":"This request is allowed. This agent cannot change access mid-turn; switch the chat to full access when the turn ends.",
+        })),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn engine_action(
@@ -860,6 +864,7 @@ mod allow_all_tests {
             assert_eq!(engine.calls[0]["requestId"], 7);
             if running {
                 assert_eq!(reply["mode"], "auto");
+                assert_eq!(reply["modeApplied"], false);
                 assert_eq!(engine.calls.len(), 1);
             } else {
                 assert_eq!(reply["mode"], "full-access");

@@ -268,7 +268,12 @@ describe("control protocol", () => {
   });
 
   it("keeps Claude's permission suggestions and sends them back on allow-always", () => {
-    const rule = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }] };
+    const rule = {
+      type: "addRules",
+      rules: [{ toolName: "Bash", ruleContent: "ls" }],
+      behavior: "allow",
+      destination: "localSettings",
+    };
     const parsed = parseControlRequest({
       type: "control_request",
       request_id: "req_2",
@@ -280,10 +285,16 @@ describe("control protocol", () => {
       },
     });
     expect(parsed?.permissionSuggestions).toEqual([rule]);
-    expect(toClaudePermissionResult("allow", { command: "ls" }, [rule])).toEqual({
+    // Kept for this chat only, and never a mode change.
+    expect(
+      toClaudePermissionResult("allow", { command: "ls" }, [
+        rule,
+        { type: "setMode", mode: "acceptEdits", destination: "session" },
+      ]),
+    ).toEqual({
       behavior: "allow",
       updatedInput: { command: "ls" },
-      updatedPermissions: [rule],
+      updatedPermissions: [{ ...rule, destination: "session" }],
     });
     expect(toClaudePermissionResult("deny", {}, [rule])).not.toHaveProperty("updatedPermissions");
   });

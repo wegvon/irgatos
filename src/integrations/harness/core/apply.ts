@@ -108,12 +108,20 @@ export function applyHarnessEvent(
           break;
       }
       if (index < 0) return session;
-      const blocks = session.blocks.slice();
-      const block = blocks[index];
-      blocks[index] = {
-        ...block,
-        approval: { ...block.approval!, decided: event.decision },
-      };
+      // An older card still open under this id can never be answered now.
+      const blocks = session.blocks.map((block, at) =>
+        at <= index &&
+        block.approval?.requestId === event.requestId &&
+        !block.approval.decided
+          ? {
+              ...block,
+              approval: {
+                ...block.approval,
+                decided: at === index ? event.decision : ("cancelled" as const),
+              },
+            }
+          : block,
+      );
       return { ...session, blocks };
     }
     case "question.asked":
@@ -910,10 +918,7 @@ function attachApproval(
               ...(preview ? { preview } : {}),
             }
           : prev.tool,
-      approval: {
-        requestId: event.requestId,
-        ...(event.askedAt ? { askedAt: event.askedAt } : {}),
-      },
+      approval: approvalFrom(event),
     };
     return { ...session, blocks };
   }
@@ -931,11 +936,18 @@ function attachApproval(
       kind: event.kind,
       ...(preview ? { preview } : {}),
     },
-    approval: {
-      requestId: event.requestId,
-      ...(event.askedAt ? { askedAt: event.askedAt } : {}),
-    },
+    approval: approvalFrom(event),
   });
+}
+
+function approvalFrom(
+  event: Extract<HarnessEvent, { type: "approval.requested" }>,
+): NonNullable<Block["approval"]> {
+  return {
+    requestId: event.requestId,
+    ...(event.askedAt ? { askedAt: event.askedAt } : {}),
+    ...(event.allowAllChat ? { allowAllChat: true } : {}),
+  };
 }
 
 function findToolForApproval(

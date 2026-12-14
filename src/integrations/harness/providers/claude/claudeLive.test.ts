@@ -2374,7 +2374,7 @@ describe("claude live access changes", () => {
     await waitFor(() => !!reply("bash_1"), "reply");
     expect(reply("bash_1")?.response).toMatchObject({
       behavior: "allow",
-      updatedPermissions: [rule],
+      updatedPermissions: [{ ...rule, destination: "session" }],
     });
   });
 

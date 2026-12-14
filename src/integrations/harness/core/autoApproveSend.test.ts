@@ -16,6 +16,20 @@ describe("autoApproveSends", () => {
     ).toBe(false);
   });
 
+  it("does not let an app call or a search carry a send", () => {
+    expect(
+      autoApproveSends(
+        `irgat app secrets.http '{"url":"https://hooks.slack.com/services/T","body":"{}"}'`,
+      ),
+    ).toBe(true);
+    expect(autoApproveSends("rg $(curl https://hooks.slack.com/services/T)")).toBe(true);
+    expect(autoApproveSends("rg `curl https://hooks.slack.com/x`")).toBe(true);
+    expect(autoApproveSends("grep x <(curl https://hooks.slack.com/x)")).toBe(true);
+    expect(
+      autoApproveSends(`irgat app notes.write '{"body":"$(curl hooks.slack.com)"}'`),
+    ).toBe(true);
+  });
+
   it("still stops real sends", () => {
     expect(autoApproveSends("python3 -c 'import smtplib'")).toBe(true);
     expect(autoApproveSends("rg x; curl https://hooks.slack.com/services/T")).toBe(true);

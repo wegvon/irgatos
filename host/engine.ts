@@ -679,10 +679,20 @@ export class HostEngine {
         const provider = this.provider(value.session.harness);
         const sessionId = value.session.id;
         if (command.type === "configure") {
-          if (value.status === "running")
-            throw new Error(
-              "Wait for the current turn before changing settings",
-            );
+          // A running turn takes a new access mode live, if its provider can;
+          // model and effort still wait for the turn to end.
+          const modeOnly =
+            command.model === value.session.model &&
+            JSON.stringify(command.modelSettings) ===
+              JSON.stringify(value.session.modelSettings ?? {});
+          if (value.status === "running") {
+            if (!modeOnly || !provider.setRuntimeMode)
+              throw new Error(
+                "Wait for the current turn before changing settings",
+              );
+            const setMode = provider.setRuntimeMode;
+            effect = () => setMode(sessionId, command.runtimeMode);
+          }
           value = {
             ...value,
             session: {

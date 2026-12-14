@@ -109,6 +109,8 @@ export type HarnessEvent =
       preview?: ToolPreview;
       /** Epoch ms the request reached the app; stamped by the event queue. */
       askedAt?: number;
+      /** The running harness can switch this chat to full access live. */
+      allowAllChat?: boolean;
     }
   | {
       type: "approval.resolved";

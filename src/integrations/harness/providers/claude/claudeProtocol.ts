@@ -379,17 +379,26 @@ export function isClaudeInitMessage(rec: Record<string, unknown>): boolean {
   return type === "system" && (subtype === "init" || subtype === "initialized");
 }
 
-/** `remember`: Claude's suggested rules, so it stops asking for the same thing. */
+/**
+ * `remember`: Claude's suggested rules, so it stops asking for the same
+ * thing. They are kept for this chat's session only, never written to the
+ * user's or the project's settings; a suggested mode change is left out, the
+ * chat's mode is Irgatos's to set.
+ */
 export function toClaudePermissionResult(
   decision: ApprovalDecision,
   input: Record<string, unknown>,
   remember?: unknown[],
 ): Record<string, unknown> {
   if (decision === "allow") {
+    const rules = (remember ?? [])
+      .map(asRecord)
+      .filter((rule): rule is Record<string, unknown> => !!rule && rule.type !== "setMode")
+      .map((rule) => ({ ...rule, destination: "session" }));
     return {
       behavior: "allow",
       updatedInput: input,
-      ...(remember?.length ? { updatedPermissions: remember } : {}),
+      ...(rules.length ? { updatedPermissions: rules } : {}),
     };
   }
   return {

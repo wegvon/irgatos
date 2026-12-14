@@ -1661,6 +1661,19 @@ describe("approval.resolved", () => {
     expect(session.blocks.map((block) => block.approval?.decided)).toEqual(["deny", "allow"]);
   });
 
+  it("closes an older card still open under the same id", () => {
+    let session = newSession("claude", "/repo");
+    for (const title of ["old", "new"])
+      session = applyHarnessEvent(session, {
+        type: "approval.requested",
+        requestId: 1,
+        title,
+        kind: "execute",
+      });
+    session = applyHarnessEvent(session, { type: "approval.resolved", requestId: 1, decision: "allow" });
+    expect(session.blocks.map((block) => block.approval?.decided)).toEqual(["cancelled", "allow"]);
+  });
+
   it("takes a live access change", () => {
     const session = applyHarnessEvent(newSession("claude", "/repo"), {
       type: "session.configChanged",

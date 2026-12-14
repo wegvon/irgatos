@@ -309,6 +309,7 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
     try {
       await adapter.sendTurn({
         ...input,
+        onEvent: markAllowAll(adapter, input.onEvent),
         onAccepted: () => {
           input.onEvent({ type: "turn.ready" });
           input.onAccepted?.();
@@ -321,6 +322,23 @@ export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
       scheduleIdlePark(input.harness, input.sessionId);
     }
   });
+}
+
+/**
+ * Approvals from a harness that can change mode live may offer "Allow all in
+ * this chat". Only turns run here pass this way; the local engine's do not.
+ */
+function markAllowAll(
+  adapter: HarnessAdapter,
+  onEvent: (event: HarnessEvent) => void,
+): (event: HarnessEvent) => void {
+  if (!adapter.setRuntimeMode) return onEvent;
+  return (event) =>
+    onEvent(
+      event.type === "approval.requested"
+        ? { ...event, allowAllChat: true }
+        : event,
+    );
 }
 
 /** Take over a turn a previous app left running (see `attachTurn`). */
@@ -342,7 +360,10 @@ export function attachHarnessTurn(
       });
     activeTurnSessions.add(input.sessionId);
     try {
-      await adapter.attachTurn(input);
+      await adapter.attachTurn({
+        ...input,
+        onEvent: markAllowAll(adapter, input.onEvent),
+      });
     } finally {
       activeTurnSessions.delete(input.sessionId);
       if (controlled)

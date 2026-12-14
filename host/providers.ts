@@ -17,6 +17,7 @@ import type {
   SteerTurnInput,
 } from "../src/integrations/harness/core/types";
 import type { UserQuestionReply } from "../src/features/sessions/model/userQuestion";
+import type { RuntimeMode } from "../src/features/sessions/model/session";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
 import type { GeneratedSessionTitle } from "../src/features/sessions/model/sessionTitle";
 import { generateCodexSessionTitle } from "../src/integrations/harness/providers/codex/codexTitle";
@@ -77,6 +78,8 @@ export interface HostProvider {
   /** Leaves the provider ready to take a replacement for the last message. */
   rewindLastTurn?(input: HostRewindInput): Promise<void>;
   approve(id: string, request: number, decision: ApprovalDecision): void;
+  /** Applies a new access mode to the running turn; see HarnessAdapter. */
+  setRuntimeMode?(id: string, mode: RuntimeMode): void;
   answer(id: string, request: number, reply: UserQuestionReply): void;
   generateTitle?(input: {
     sessionId: string;
@@ -113,6 +116,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     fork: forkClaudeTranscript,
     rewindLastTurn: rewindClaudeLastTurn,
     approve: claude.respondClaudeApproval,
+    setRuntimeMode: claude.setClaudeRuntimeMode,
     answer: claude.respondClaudeQuestion,
     generateTitle: generateClaudeSessionTitle,
     generateBranchName: generateClaudeBranchName,
@@ -184,6 +188,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     // Vibe takes one prompt at a time (steerVibeTurn always defers), so
     // follow-ups sent mid-turn queue on the host.
     approve: vibe.respondVibeApproval,
+    setRuntimeMode: vibe.setVibeRuntimeMode,
     answer: unsupportedQuestion,
   },
   hermes: {
@@ -200,6 +205,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     stop: antigravity.forgetAntigravitySession,
     bind: antigravity.bindAntigravitySession,
     approve: antigravity.respondAntigravityApproval,
+    setRuntimeMode: antigravity.setAntigravityRuntimeMode,
     // Antigravity cannot take a message mid-turn (canSteer: false), so
     // follow-ups queue; its ask_question cards are answered here.
     answer: antigravity.respondAntigravityQuestion,
