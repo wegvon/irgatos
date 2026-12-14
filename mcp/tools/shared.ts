@@ -1,11 +1,17 @@
 /**
- * What the MCP tool modules share with server.ts. server.ts imports every
- * tools/*.ts, so those import their runtime helpers from here and only
- * types from server.ts; a value imported back from server.ts would load
- * half-initialized through the cycle.
+ * What every MCP tool module shares with server.ts. It imports nothing at run
+ * time from server.ts, so server.ts and the tool modules load in any order.
  */
 import type { JsonObject, WebIrgatsWire, WebIrgatWire } from '../../src/contracts';
-import type { IrgatosClient } from '../server';
+import type { Context, IrgatosClient } from '../server';
+
+export type Tool = {
+  name: string;
+  description: string;
+  inputSchema: JsonObject;
+  annotations?: JsonObject;
+  run: (args: JsonObject, ctx: Context) => Promise<unknown>;
+};
 
 export const instanceProp = {
   instance: {
@@ -19,15 +25,18 @@ export const READ_ONLY_ANNOTATIONS: JsonObject = {
   destructiveHint: false,
   idempotentHint: true,
 };
+
 export const WRITE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: false,
 };
+
 export const IDEMPOTENT_WRITE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: true,
 };
+
 export const DESTRUCTIVE_ANNOTATIONS: JsonObject = {
   readOnlyHint: false,
   destructiveHint: true,

@@ -759,6 +759,42 @@ export type WebGoal = {
 
 export type WebGoals = { goals: WebGoal[]; at: number };
 
+/** One Irgat group chat room, as `irgatGroups` lists it. */
+export type WebGroup = {
+  id: string;
+  name: string;
+  memberIds: string[];
+  memberNames: string[];
+  mode: "round" | "pick" | "auto";
+  /** A member is replying or waits to. */
+  running: boolean;
+  /** The member replying now. */
+  speaking?: string;
+  /** Members still to reply, in order. */
+  queue: string[];
+  hold?: "blocked" | "stalled";
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type WebGroupMessage = {
+  id: string;
+  role: "user" | "irgat" | "notice";
+  text: string;
+  at: number;
+  irgatId?: string;
+  name?: string;
+  model?: string;
+  passed?: string;
+  error?: string;
+  /** How many files came with it. */
+  attachments?: number;
+};
+
+/** One room with its latest messages, as `irgatGroup` reads it. */
+export type WebGroupDetail = WebGroup & { messages: WebGroupMessage[] };
+
 type Expect<T extends true> = T;
 type Fits<Full, Wire> = Full extends Wire ? true : false;
 /** Outside clients (the MCP server) read these shapes through the wire types. */

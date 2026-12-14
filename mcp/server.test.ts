@@ -92,6 +92,7 @@ describe('protocol', () => {
     expect(destructive).toEqual([
       'irgatos_chat_permissions',
       'irgatos_delete',
+      'irgatos_group_delete',
       'irgatos_irgat_habits',
       'irgatos_irgat_manage',
       'irgatos_remove_worktree',

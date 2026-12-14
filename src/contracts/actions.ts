@@ -32,6 +32,8 @@ export const WEB_READ_ACTIONS = [
   "worktrees",
   "goals",
   "autoReview",
+  "irgatGroups",
+  "irgatGroup",
 ] as const;
 
 /** Web Access writes, relayed with POST and the `X-Irgatos-Web` header. */
@@ -79,6 +81,10 @@ export const WEB_WRITE_ACTIONS = [
   "goalResume",
   "reviewMark",
   "setAutoReview",
+  "irgatGroupCreate",
+  "irgatGroupSend",
+  "irgatGroupStop",
+  "irgatGroupDelete",
 ] as const;
 
 /** Feed, Notes, Board and Artifacts reads. */

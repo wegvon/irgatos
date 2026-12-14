@@ -47,6 +47,7 @@ import {
   type WebWriteAction,
 } from '../src/contracts';
 import { IRGAT_MANAGEMENT_TOOLS } from './tools/irgats';
+import { OPERATIONS_TOOLS } from './tools/operations';
 import {
   DESTRUCTIVE_ANNOTATIONS,
   IDEMPOTENT_WRITE_ANNOTATIONS,
@@ -56,8 +57,22 @@ import {
   READ_ONLY_ANNOTATIONS,
   resolveIrgat,
   str,
+  type Tool,
   WRITE_ANNOTATIONS,
 } from './tools/shared';
+
+export {
+  DESTRUCTIVE_ANNOTATIONS,
+  IDEMPOTENT_WRITE_ANNOTATIONS,
+  instanceArg,
+  instanceProp,
+  matchIrgats,
+  READ_ONLY_ANNOTATIONS,
+  resolveIrgat,
+  str,
+  type Tool,
+  WRITE_ANNOTATIONS,
+};
 
 export const SERVER_NAME = 'irgatos';
 export const SERVER_VERSION = '0.1.0';
@@ -726,14 +741,6 @@ const modelProps = {
 };
 
 // ---------------------------------------------------------------- tools --
-
-export type Tool = {
-  name: string;
-  description: string;
-  inputSchema: JsonObject;
-  annotations?: JsonObject;
-  run: (args: JsonObject, ctx: Context) => Promise<unknown>;
-};
 
 export type Context = {
   instances: () => Instance[];
@@ -1442,6 +1449,7 @@ export const TOOLS: Tool[] = [
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },
   ...IRGAT_MANAGEMENT_TOOLS,
+  ...OPERATIONS_TOOLS,
 ];
 
 // -------------------------------------------------------------- JSON-RPC --
