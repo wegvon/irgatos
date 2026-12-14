@@ -128,7 +128,7 @@ export function CodeGraphSettings({
         </Row>
         <Row
           label="Otomatik güncelleme"
-          description="Kurulu grafikleri arka planda bu aralıkla günceller; açık projenin ilk grafiğini de oluşturur."
+          description="Yalnızca senin oluşturduğun grafikleri arka planda bu aralıkla günceller."
         >
           <Segmented
             label="Code graph auto refresh"
@@ -138,6 +138,17 @@ export function CodeGraphSettings({
               label: preset.label,
             }))}
             onChange={(value) => save({ autoRefreshMinutes: Number(value) })}
+          />
+        </Row>
+        <Row
+          label="Açık projeyi otomatik oluştur"
+          description="Açık yerel projenin henüz grafiği yoksa ilk grafiğini de kendiliğinden oluşturur."
+        >
+          <Toggle
+            label="Build the open project's graph automatically"
+            on={!!settings?.autoBuildActive}
+            disabled={!settings || settings.autoRefreshMinutes === 0}
+            onChange={(on) => save({ autoBuildActive: on })}
           />
         </Row>
         {error || installError ? (

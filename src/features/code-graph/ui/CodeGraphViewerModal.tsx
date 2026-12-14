@@ -62,7 +62,11 @@ export function CodeGraphViewerModal({
             <span className="truncate text-[12px] text-red-400">{error}</span>
           ) : null}
         </div>
-        {status.hasHtml && status.graphId ? (
+        {status.htmlTooLarge ? (
+          <p className="grid flex-1 place-items-center text-[12px] text-content/45">
+            This graph is too large to show here. Use Open in Browser.
+          </p>
+        ) : status.hasHtml && status.graphId ? (
           <iframe
             key={status.updatedAt ?? 0}
             src={`${htmlArtifactUrl(codeGraphFrameId(status.graphId))}?v=${status.updatedAt ?? 0}`}

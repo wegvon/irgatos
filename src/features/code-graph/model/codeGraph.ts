@@ -31,6 +31,8 @@ export const CODE_GRAPH_REFRESH_PRESETS = [
 export type CodeGraphSettings = {
   enabled: boolean;
   autoRefreshMinutes: number;
+  /** Build the open project's first graph unasked (off by default). */
+  autoBuildActive?: boolean;
 };
 
 export type CodeGraphEnv = {
@@ -52,6 +54,8 @@ export type CodeGraphStatus = {
   updatedAt: number | null;
   lastError: string | null;
   hasHtml: boolean;
+  /** Too large for the in-app viewer. */
+  htmlTooLarge?: boolean;
   hasReport: boolean;
   graphId: string | null;
 };
@@ -247,7 +251,8 @@ export async function runCodeGraphTickOnce(params: {
     const next = pickNextDueCodeGraph({
       statuses: await deps.loadStatuses([...projects]),
       intervalMinutes: settings.autoRefreshMinutes,
-      activeRoot,
+      // Only graphs the user built are refreshed unless they opted in.
+      activeRoot: settings.autoBuildActive ? activeRoot : undefined,
       now,
       attemptedAt,
     });

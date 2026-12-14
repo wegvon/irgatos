@@ -69,6 +69,8 @@ pub struct ProjectStatus {
     updated_at: Option<i64>,
     last_error: Option<String>,
     has_html: bool,
+    /// Too large for the in-app viewer; open it in the browser instead.
+    html_too_large: bool,
     has_report: bool,
     /// The store folder's name, for the viewer frame's URL.
     graph_id: Option<String>,
@@ -85,6 +87,7 @@ fn status_of(data: &Path, root: &str) -> ProjectStatus {
             updated_at: None,
             last_error: None,
             has_html: false,
+            html_too_large: false,
             has_report: false,
             graph_id: None,
         };
@@ -110,6 +113,8 @@ fn status_of(data: &Path, root: &str) -> ProjectStatus {
         updated_at: meta.updated_at,
         last_error: meta.last_error,
         has_html: out.join(HTML_FILE).is_file(),
+        html_too_large: std::fs::metadata(out.join(HTML_FILE))
+            .is_ok_and(|meta| meta.len() > MAX_HTML_BYTES),
         has_report: out.join(REPORT_FILE).is_file(),
         graph_id: out.file_name().map(|n| n.to_string_lossy().into_owned()),
     }
@@ -211,8 +216,9 @@ pub fn code_graph_build(app: AppHandle, root: String, rebuild: bool) -> Result<(
                 ..config::read_meta(&out)
             },
         };
-        // A cancelled build whose store was removed must not re-create it.
-        if !(cancel.load(Ordering::Acquire) && !out.exists()) {
+        // Stop or Remove is not a failure: keep the last good meta, and never
+        // re-create a store Remove just deleted.
+        if !cancel.load(Ordering::Acquire) {
             let _ = config::write_meta(&out, &meta);
         }
         if let Ok(mut jobs) = JOBS.lock() {
@@ -345,10 +351,9 @@ pub fn stored_html(data_dir: &Path, graph_id: &str) -> Option<String> {
 
 #[tauri::command(async)]
 pub fn code_graph_open_in_browser(app: AppHandle, root: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
     let html = html_path(&app, &root)?;
-    std::process::Command::new("/usr/bin/open")
-        .arg(&html)
-        .status()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    app.opener()
+        .open_path(html.to_string_lossy(), None::<&str>)
+        .map_err(|e| format!("Could not open the graph in a browser: {e}"))
 }

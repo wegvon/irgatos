@@ -25,6 +25,9 @@ pub struct Settings {
     pub enabled: bool,
     /// 0 turns periodic refresh off.
     pub auto_refresh_minutes: u32,
+    /// Also build the open project's first graph unasked. Off by default:
+    /// refresh only touches graphs the user built.
+    pub auto_build_active: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             auto_refresh_minutes: DEFAULT_REFRESH_MINUTES,
+            auto_build_active: false,
         }
     }
 }

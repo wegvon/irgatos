@@ -11,7 +11,8 @@ fn settings_default_on_with_30_minute_refresh_and_migrate() {
         config::load_settings(dir.path()),
         Settings {
             enabled: true,
-            auto_refresh_minutes: 30
+            auto_refresh_minutes: 30,
+            auto_build_active: false,
         }
     );
     // An older or partial file keeps its values and fills the rest.
@@ -24,12 +25,14 @@ fn settings_default_on_with_30_minute_refresh_and_migrate() {
         config::load_settings(dir.path()),
         Settings {
             enabled: false,
-            auto_refresh_minutes: 30
+            auto_refresh_minutes: 30,
+            auto_build_active: false,
         }
     );
     let saved = Settings {
         enabled: true,
         auto_refresh_minutes: 0,
+        auto_build_active: true,
     };
     config::save_settings(dir.path(), &saved).unwrap();
     assert_eq!(config::load_settings(dir.path()), saved);

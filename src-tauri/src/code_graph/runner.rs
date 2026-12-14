@@ -107,14 +107,17 @@ pub fn run(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
     let file = std::fs::File::create(log).map_err(|e| e.to_string())?;
     let err = file.try_clone().map_err(|e| e.to_string())?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(file))
-        .stderr(Stdio::from(err))
+        .stderr(Stdio::from(err));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
         // Its own group, so cancel also stops the extractor subprocesses.
-        .process_group(0);
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let started = Instant::now();
     loop {
@@ -143,6 +146,7 @@ pub fn run(
 
 fn stop(child: &mut std::process::Child) {
     // SAFETY: signals the process group this child leads; no memory involved.
+    #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }

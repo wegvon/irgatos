@@ -230,3 +230,34 @@ describe("auto refresh", () => {
     ).toEqual(["/Users/me/a", "/Users/me/c"]);
   });
 });
+
+describe("first build opt-in", () => {
+  it("builds the open project's first graph only when the user opted in", async () => {
+    const build = vi.fn().mockResolvedValue(undefined);
+    const deps = (autoBuildActive: boolean) => ({
+      loadSettings: vi
+        .fn()
+        .mockResolvedValue({
+          enabled: true,
+          autoRefreshMinutes: 30,
+          autoBuildActive,
+        }),
+      loadEnv: vi.fn().mockResolvedValue({ installed: true }),
+      loadStatuses: vi
+        .fn()
+        .mockResolvedValue([status("/a", { state: "none" })]),
+      build,
+    });
+    const tick = (autoBuildActive: boolean) =>
+      runCodeGraphTickOnce({
+        projects: ["/a"],
+        activeRoot: "/a",
+        attemptedAt: new Map(),
+        deps: deps(autoBuildActive),
+      });
+    expect(await tick(false)).toBeNull();
+    expect(build).not.toHaveBeenCalled();
+    expect(await tick(true)).toBe("/a");
+    expect(build).toHaveBeenCalledWith("/a");
+  });
+});
