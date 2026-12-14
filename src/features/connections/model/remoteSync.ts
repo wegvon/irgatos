@@ -2,6 +2,7 @@ import { notifyGitChanged } from "../../../platform/tauri/fs";
 import { isLocalProject, knownProjectPaths } from "../../projects/model/recents";
 import { remoteRequest } from "./connections";
 import {
+  autoSyncCache,
   DEFAULT_DEPLOY_CONFIG,
   loadDeployConfig,
   resolveLocalLink,
@@ -30,6 +31,9 @@ type PushResult = GitSyncStatus & {
 export type SyncSummary = { tone: "done" | "warn" | "error"; text: string };
 
 export const BEFORE_TURN_TIMEOUT_MS = 8_000;
+/** The longest a send waits on the pre-turn pull; the rest runs on behind it. */
+export const BEFORE_TURN_WAIT_MS = 2_500;
+const AUTO_SYNC_CACHE_MS = 5 * 60_000;
 
 export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,20 +64,33 @@ export async function linkedConfig(
   remoteUrl: string | null,
 ): Promise<{ localPath?: string; config: DeployConfig }> {
   const localPath = await linkedLocalRepo(remote, remoteUrl);
-  return {
-    localPath,
-    config: localPath ? await loadDeployConfig(localPath) : DEFAULT_DEPLOY_CONFIG,
-  };
+  const config = localPath ? await loadDeployConfig(localPath) : DEFAULT_DEPLOY_CONFIG;
+  autoSyncCache.set(remote.key, { autoSync: !!localPath && config.autoSync, at: Date.now() });
+  return { localPath, config };
+}
+
+/** False when a recent lookup found auto-sync off (or no linked repo). */
+function autoSyncOff(remote: RemoteProject): boolean {
+  const cached = autoSyncCache.get(remote.key);
+  return !!cached && !cached.autoSync && Date.now() - cached.at < AUTO_SYNC_CACHE_MS;
 }
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 7) : "");
 
 export function localSyncText(sync: LocalSync, wanted: string | null): SyncSummary {
+  const summary = localOutcomeText(sync, wanted);
+  if (!sync.ahead) return summary;
+  // Sync never pushes the user's own Mac work; say so instead of "up to date".
+  const unpushed = `${sync.ahead} Mac commit${sync.ahead === 1 ? " is" : "s are"} not pushed to origin, so the remote machine won't get ${sync.ahead === 1 ? "it" : "them"} until you push.`;
+  return { tone: "warn", text: `${summary.text} ${unpushed}` };
+}
+
+function localOutcomeText(sync: LocalSync, wanted: string | null): SyncSummary {
   switch (sync.outcome) {
     case "updated":
       return { tone: "done", text: `Mac repo fast-forwarded to ${sync.branch} @ ${short(sync.head)}.` };
     case "up_to_date":
-      return { tone: "done", text: "Mac repo is up to date." };
+      return { tone: "done", text: "Mac repo has everything from origin." };
     case "dirty":
       return {
         tone: "warn",
@@ -100,6 +117,7 @@ export async function syncRemoteProject(
   remote: RemoteProject,
   { auto = false }: { auto?: boolean } = {},
 ): Promise<SyncSummary | undefined> {
+  if (auto && autoSyncOff(remote)) return undefined;
   const status = await remoteGitStatus(machineId, remote.projectId);
   if (!status.remoteUrl)
     return auto ? undefined : { tone: "warn", text: "The remote project has no Git origin to sync through." };
@@ -134,8 +152,26 @@ export async function syncRemoteProject(
   return { tone: summary.tone === "done" ? tone : summary.tone, text: notes.join(" ") };
 }
 
-/** Before a remote turn: a quick fast-forward of the remote copy. Never throws. */
-export async function pullRemoteBeforeTurn(machineId: string, remote: RemoteProject): Promise<void> {
+/**
+ * Before a remote turn: a quick fast-forward of the remote copy. Never throws,
+ * returns at once when auto-sync is known to be off, and holds the send for
+ * at most `waitMs`; a slower pull finishes in the background.
+ */
+export async function pullRemoteBeforeTurn(
+  machineId: string,
+  remote: RemoteProject,
+  waitMs = BEFORE_TURN_WAIT_MS,
+): Promise<void> {
+  if (autoSyncOff(remote)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, waitMs);
+  });
+  await Promise.race([pullNow(machineId, remote), wait]);
+  clearTimeout(timer);
+}
+
+async function pullNow(machineId: string, remote: RemoteProject): Promise<void> {
   try {
     await withTimeout(
       (async () => {

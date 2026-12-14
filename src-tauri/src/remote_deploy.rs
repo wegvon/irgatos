@@ -229,6 +229,8 @@ pub struct LocalSync {
     branch: Option<String>,
     head: Option<String>,
     behind: u32,
+    /// Mac commits on no remote branch: sync never pushes them for the user.
+    ahead: u32,
 }
 
 /// Fetches, then fast-forwards `root` when it is clean and on `branch` (or
@@ -252,6 +254,9 @@ fn sync_local_until(
         branch: current.clone(),
         head: head(),
         behind,
+        ahead: git_ok(root, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
     };
     let wanted = branch.filter(|branch| !branch.is_empty());
     let Some(on) = current.as_deref() else {
@@ -355,15 +360,29 @@ fn app_scrubber(app: &AppHandle) -> impl Fn(String) -> String + '_ {
 }
 
 #[cfg(unix)]
-fn kill_group(child: &Child) {
-    // `sh -lc` leads its own process group, so its tools stop with it.
+fn kill_group(child: &Child, signal: i32) {
+    // The shell leads its own process group, so its tools stop with it.
     unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGTERM);
+        libc::kill(-(child.id() as i32), signal);
     }
 }
 
 #[cfg(not(unix))]
-fn kill_group(_child: &Child) {}
+fn kill_group(_child: &Child, _signal: i32) {}
+
+#[cfg(unix)]
+const SIGTERM: i32 = libc::SIGTERM;
+#[cfg(unix)]
+const SIGKILL: i32 = libc::SIGKILL;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
+#[cfg(not(unix))]
+const SIGKILL: i32 = 9;
+/// After SIGTERM, how long a deploy gets before SIGKILL.
+const KILL_GRACE: Duration = Duration::from_secs(3);
+/// After the shell exits, how long to wait for output still in its pipes
+/// (a backgrounded tool can hold them open forever).
+const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 struct Ran {
     exit_code: Option<i32>,
@@ -408,6 +427,7 @@ fn run_shell(
         .spawn()
         .map_err(|e| format!("Could not start the deploy command: {e}"))?;
     let buffer = Arc::new(Mutex::new(String::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let readers: Vec<_> = [
         child
             .stdout
@@ -422,6 +442,7 @@ fn run_shell(
     .flatten()
     .map(|mut stream| {
         let buffer = buffer.clone();
+        let done = done_tx.clone();
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             while let Ok(read) = stream.read(&mut chunk) {
@@ -434,23 +455,29 @@ fn run_shell(
                     *text = tail_text(&text, OUTPUT_KEEP);
                 }
             }
+            let _ = done.send(());
         })
     })
     .collect();
     let started = Instant::now();
     let mut last_progress = Instant::now();
     let (mut timed_out, mut cancelled) = (false, false);
+    let mut terminated: Option<Instant> = None;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
-        if !timed_out && !cancelled {
+        if terminated.is_none() {
             timed_out = started.elapsed() > timeout;
             cancelled = cancel.load(Ordering::SeqCst);
             if timed_out || cancelled {
-                kill_group(&child);
-                let _ = child.kill();
+                kill_group(&child, SIGTERM);
+                terminated = Some(Instant::now());
             }
+        } else if terminated.is_some_and(|at| at.elapsed() > KILL_GRACE) {
+            // It ignored SIGTERM.
+            kill_group(&child, SIGKILL);
+            let _ = child.kill();
         }
         if last_progress.elapsed() > Duration::from_secs(2) {
             last_progress = Instant::now();
@@ -459,9 +486,22 @@ fn run_shell(
         }
         std::thread::sleep(Duration::from_millis(150));
     };
-    for reader in readers {
-        let _ = reader.join();
+    if terminated.is_some() {
+        // Leftover tools of a stopped deploy go too, so they free the pipes.
+        kill_group(&child, SIGKILL);
     }
+    let deadline = Instant::now() + DRAIN_WAIT;
+    let mut finished = 0;
+    while finished < readers.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if done_rx.recv_timeout(left).is_err() {
+            break;
+        }
+        finished += 1;
+    }
+    // Readers still blocked on a pipe a background tool holds are left to
+    // end on their own; the deploy reports what it has.
+    drop(readers);
     let output = tail_text(
         &buffer.lock().unwrap_or_else(|e| e.into_inner()),
         OUTPUT_KEEP,
@@ -1040,6 +1080,46 @@ mod tests {
         )
         .unwrap();
         assert!(ran.cancelled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stubborn_or_backgrounded_tools_never_hang_a_deploy() {
+        let dir = tempfile::tempdir().unwrap();
+        let never = AtomicBool::new(false);
+        // Ignores SIGTERM: SIGKILL follows after the grace period.
+        let started = Instant::now();
+        let ran = run_shell(
+            dir.path(),
+            "trap '' TERM; echo stubborn; sleep 30",
+            Duration::from_millis(300),
+            &never,
+            |_| {},
+        )
+        .unwrap();
+        assert!(ran.timed_out && ran.output.contains("stubborn"));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        // A background tool keeps the pipe open after the shell exits.
+        let started = Instant::now();
+        let ran = run_shell(
+            dir.path(),
+            "sleep 30 & echo deployed",
+            Duration::from_secs(60),
+            &never,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(ran.exit_code, Some(0));
+        assert!(ran.output.contains("deployed"));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

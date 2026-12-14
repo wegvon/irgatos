@@ -13,7 +13,7 @@ vi.mock("../../projects/model/recents", () => ({
   isLocalProject: (path: string) => !path.startsWith("remote://"),
 }));
 
-import { DEFAULT_DEPLOY_CONFIG } from "./deployConfig";
+import { autoSyncCache, DEFAULT_DEPLOY_CONFIG } from "./deployConfig";
 import { localSyncText, pullRemoteBeforeTurn, syncRemoteProject } from "./remoteSync";
 
 const remote = { key: "remote://env/home/me/app", environmentId: "env", projectId: "p1", cwd: "/home/me/app" };
@@ -28,6 +28,7 @@ const status = (patch = {}) => ({
 });
 
 beforeEach(() => {
+  autoSyncCache.clear();
   calls.remote.mockReset();
   calls.invoke.mockReset();
   calls.gitChanged.mockReset();
@@ -36,7 +37,7 @@ beforeEach(() => {
 function mac({
   link = "/Users/me/app" as string | null,
   autoSync = true,
-  local = { outcome: "updated", branch: "main", head: "def4567", behind: 0 },
+  local = { outcome: "updated", branch: "main", head: "def4567", behind: 0, ahead: 0 },
 } = {}) {
   calls.invoke.mockImplementation(async (command: string) => {
     if (command === "remote_deploy_link") return link;
@@ -73,21 +74,28 @@ it("keeps auto-sync off until the user turns it on", () => {
 });
 
 it("leaves a dirty Mac repo alone with a calm notice", () => {
-  expect(localSyncText({ outcome: "dirty", branch: "main", head: "a", behind: 3 }, "main")).toEqual({
+  expect(localSyncText({ outcome: "dirty", branch: "main", head: "a", behind: 3, ahead: 0 }, "main")).toEqual({
     tone: "warn",
     text: "Mac repo has uncommitted changes, so it was left as is (3 new commits waiting).",
   });
-  expect(localSyncText({ outcome: "other_branch", branch: "wip", head: "a", behind: 0 }, "main").text).toContain(
+  expect(localSyncText({ outcome: "other_branch", branch: "wip", head: "a", behind: 0, ahead: 0 }, "main").text).toContain(
     "on wip, not main",
   );
+  // "Up to date" never hides Mac commits origin lacks.
+  expect(localSyncText({ outcome: "up_to_date", branch: "main", head: "a", behind: 0, ahead: 2 }, "main")).toEqual({
+    tone: "warn",
+    text: "Mac repo has everything from origin. 2 Mac commits are not pushed to origin, so the remote machine won't get them until you push.",
+  });
 });
 
 it("never blocks a turn: a hung or failing host is skipped", async () => {
   vi.useFakeTimers();
   calls.remote.mockReturnValue(new Promise(() => {}));
-  const waiting = pullRemoteBeforeTurn("m1", remote);
-  await vi.advanceTimersByTimeAsync(8_000);
-  await expect(waiting).resolves.toBeUndefined();
+  let done = false;
+  const waiting = pullRemoteBeforeTurn("m1", remote).then(() => (done = true));
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(done).toBe(true);
+  await waiting;
   vi.useRealTimers();
   calls.remote.mockRejectedValue(new Error("Unsupported method"));
   await expect(pullRemoteBeforeTurn("m1", remote)).resolves.toBeUndefined();
@@ -104,4 +112,20 @@ it("pulls the remote copy before a turn only when it is clean and linked", async
   calls.remote.mockResolvedValue(status({ dirty: true }));
   await pullRemoteBeforeTurn("m1", remote);
   expect(calls.remote.mock.calls.map((call) => call[2].direction)).toEqual(["status"]);
+});
+
+it("skips the pre-turn round trips once auto-sync is known to be off", async () => {
+  mac({ autoSync: false });
+  calls.remote.mockResolvedValue(status());
+  await pullRemoteBeforeTurn("m1", remote);
+  expect(calls.remote).toHaveBeenCalledTimes(1);
+  calls.remote.mockClear();
+  calls.invoke.mockClear();
+  await pullRemoteBeforeTurn("m1", remote);
+  expect(calls.remote).not.toHaveBeenCalled();
+  expect(calls.invoke).not.toHaveBeenCalled();
+  // Saving Deploy & Sync… forgets what was known.
+  autoSyncCache.clear();
+  await pullRemoteBeforeTurn("m1", remote);
+  expect(calls.remote).toHaveBeenCalled();
 });

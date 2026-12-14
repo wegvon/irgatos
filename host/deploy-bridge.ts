@@ -150,14 +150,24 @@ export class DeployBridge {
       { type: "deploy.resolve", requestId: id, status },
     );
     // Only the report that finished the request tells the agent; a retry does not.
-    if (changed && updated && deployFinished(updated.status) && params.notify !== false)
+    if (changed && updated && deployFinished(updated.status) && params.notify !== false) {
       // Delivered as a follow-up: right away when idle, after the turn otherwise.
-      this.engine.command({
-        type: "queue",
-        commandId: `deploy:${id}:${updated.status}`,
-        sessionId,
-        text: deployResultMessage(updated),
-      });
+      // The result is already saved: a full queue must not fail the report, and
+      // the agent can still read it from /deploy/status.
+      try {
+        this.engine.command({
+          type: "queue",
+          commandId: `deploy:${id}:${updated.status}`,
+          sessionId,
+          text: deployResultMessage(updated),
+        });
+      } catch (error) {
+        console.warn(
+          "Could not tell the agent about its deploy result:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
     return updated!;
   }
 

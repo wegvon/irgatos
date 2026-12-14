@@ -136,6 +136,7 @@ pub(crate) fn rpc(
 }
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn rpc_timeout(
     endpoint: &str,
@@ -346,7 +347,13 @@ pub fn remote_request(
     if !supported_remote_method(&method) {
         return Err("Unsupported remote operation".into());
     }
-    request(&app, &state, &machine_id, &method, params)
+    // A sync runs a fetch and a pull or push on the host (60 s each at most).
+    let timeout = if method == "projects.gitSync" {
+        GIT_SYNC_TIMEOUT
+    } else {
+        RPC_TIMEOUT
+    };
+    request_timeout(&app, &state, &machine_id, &method, params, timeout)
 }
 
 /// One host request on behalf of the desktop itself, through the machine's

@@ -15,8 +15,13 @@ export const DEFAULT_DEPLOY_CONFIG: DeployConfig = { autoSync: false, prodComman
 export const loadDeployConfig = (localPath: string) =>
   invoke<DeployConfig>("remote_deploy_config_get", { localPath });
 
-export const saveDeployConfig = (localPath: string, config: DeployConfig) =>
-  invoke<void>("remote_deploy_config_set", {
+/** Remote project key → whether its linked Mac repo has auto-sync on, as
+ * last looked up; lets a turn skip sync work without a round trip. */
+export const autoSyncCache = new Map<string, { autoSync: boolean; at: number }>();
+
+export const saveDeployConfig = (localPath: string, config: DeployConfig) => {
+  autoSyncCache.clear();
+  return invoke<void>("remote_deploy_config_set", {
     localPath,
     config: {
       autoSync: config.autoSync,
@@ -25,6 +30,7 @@ export const saveDeployConfig = (localPath: string, config: DeployConfig) =>
       statusCommand: config.statusCommand?.trim() || null,
     },
   });
+};
 
 /** The saved command for a target, if any (shown on approval cards). */
 export function deployCommand(config: DeployConfig, target: DeployTarget): string | undefined {
@@ -46,6 +52,8 @@ export type LocalSync = {
   branch: string | null;
   head: string | null;
   behind: number;
+  /** Mac commits on no remote branch; sync never pushes them itself. */
+  ahead: number;
 };
 
 export const syncLocalRepo = (localPath: string, branch?: string | null) =>

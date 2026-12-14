@@ -96,6 +96,29 @@ it("lets a local agent request a named deploy and the Mac resolve it", async () 
   expect(user?.text).toContain("failed (exit 1)");
 });
 
+it("keeps a finished result when the agent's queue is full", async () => {
+  const s = await setup();
+  const { result } = await s.rpc("deploy.instructions", { sessionId: s.sessionId });
+  const token = /Bearer ([^']+)'/.exec(result.text)![1];
+  const created = (await (
+    await fetch(`${s.base}/deploy/request`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ target: "staging" }),
+    })
+  ).json()) as { requestId: string };
+  const command = vi.spyOn(HostEngine.prototype, "command").mockImplementation(() => {
+    throw new Error("Too many queued messages for this session");
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const done = await s.rpc("deploy.resolve", { sessionId: s.sessionId, requestId: created.requestId, status: "succeeded", exitCode: 0 });
+  command.mockRestore();
+  warn.mockRestore();
+  expect(done.error).toBeUndefined();
+  expect(done.result.status).toBe("succeeded");
+  expect(s.store.session(s.sessionId).session.deployRequests![0].status).toBe("succeeded");
+});
+
 it("advertises the sync and deploy capabilities", async () => {
   const s = await setup();
   const { result } = await s.rpc("environment.describe", {});

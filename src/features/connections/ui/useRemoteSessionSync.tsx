@@ -52,7 +52,12 @@ export function useRemoteSessionSync({
         if (alive && summary && (summary.tone !== "done" || /fast-forwarded|Pushed/.test(summary.text)))
           setNotice(summary);
       },
-      (error: unknown) => console.debug("[irgat] remote auto-sync skipped", error),
+      (error: unknown) => {
+        // Hosts without `projects.gitSync` and folders without Git stay quiet.
+        const text = String(error instanceof Error ? error.message : error).replace(/^Error: /, "");
+        if (alive && !/unsupported|unknown method|not a git repository/i.test(text))
+          setNotice({ tone: "warn", text: `Auto-sync did not finish: ${text}` });
+      },
     );
     return () => {
       alive = false;
