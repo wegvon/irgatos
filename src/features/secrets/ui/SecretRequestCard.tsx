@@ -80,6 +80,8 @@ export function SecretRequestCard({
         purpose: purpose.trim() || undefined,
         once,
         persistent,
+        // Kept for all chats: never replace a value the user saved already.
+        createOnly: persistent,
         ttlHours: DEFAULT_TTL_HOURS,
         value,
       });

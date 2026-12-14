@@ -51,6 +51,10 @@ pub struct SecretMeta {
     /// Programs `secrets.run` may hand it to as an environment variable;
     /// empty for none.
     pub commands: Vec<String>,
+    /// The row is kept but this Mac's vault key cannot open it (a restored
+    /// file, another key): shown in Settings, never used or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
 }
 
 impl SecretMeta {
@@ -61,6 +65,9 @@ impl SecretMeta {
         self.expires_at.is_none_or(|at| at > now) && self.max_uses.is_none_or(|max| self.uses < max)
     }
 }
+
+/// (kind, secret id, chat, binding digest, given at).
+pub type StoredGrant = (String, String, String, String, i64);
 
 /// A new secret, minus its value.
 pub struct NewSecret {
@@ -126,7 +133,9 @@ impl Vault {
         let replaced: Vec<String> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id FROM secrets WHERE name = ?1 AND session_id IS ?2")
+                .prepare(
+                    "SELECT id FROM secrets WHERE name = ?1 COLLATE NOCASE AND session_id IS ?2",
+                )
                 .map_err(sql)?;
             let rows = stmt
                 .query_map(params![secret.name, secret.session_id], |row| row.get(0))
@@ -180,7 +189,7 @@ impl Vault {
         let clash: Option<String> = self
             .conn
             .query_row(
-                "SELECT id FROM secrets WHERE name = ?1 AND session_id IS ?2 AND id != ?3",
+                "SELECT id FROM secrets WHERE name = ?1 COLLATE NOCASE AND session_id IS ?2 AND id != ?3",
                 params![secret.name, current.session_id, id],
                 |row| row.get(0),
             )
@@ -325,10 +334,14 @@ impl Vault {
             .conn
             .execute("DELETE FROM secrets WHERE id = ?1", params![id])
             .map_err(sql)?;
+        self.conn
+            .execute("DELETE FROM grants WHERE secret_id = ?1", params![id])
+            .map_err(sql)?;
         Ok(n > 0)
     }
 
-    /// Ends every value bound to a chat. Returns what was removed.
+    /// Ends every value bound to a chat, and every approval given in it.
+    /// Returns the values removed.
     pub fn end_session(&self, session_id: &str) -> Result<Vec<SecretMeta>, String> {
         let gone = self.by_session(session_id)?;
         self.conn
@@ -337,7 +350,77 @@ impl Vault {
                 params![session_id],
             )
             .map_err(sql)?;
+        self.conn
+            .execute(
+                "DELETE FROM grants WHERE session_id = ?1",
+                params![session_id],
+            )
+            .map_err(sql)?;
         Ok(gone)
+    }
+
+    /// "For this chat" approvals, kept so a restart does not ask again:
+    /// (kind, secret id, chat, binding digest, given at). `kind` is "ask" or
+    /// "program". Ones given before `since` have lapsed and are deleted.
+    pub fn grants(&self, since: i64) -> Result<Vec<StoredGrant>, String> {
+        self.drop_grants_before(since)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT kind, secret_id, session_id, digest, created_at FROM grants")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    pub fn drop_grants_before(&self, since: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM grants WHERE created_at < ?1", params![since])
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn add_grant(
+        &self,
+        kind: &str,
+        secret_id: &str,
+        session_id: &str,
+        digest: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO grants (kind, secret_id, session_id, digest, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![kind, secret_id, session_id, digest, now],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Takes back every approval of one kind for a value in a chat.
+    pub fn remove_grants(
+        &self,
+        kind: &str,
+        secret_id: &str,
+        session_id: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM grants WHERE kind = ?1 AND secret_id = ?2 AND session_id = ?3",
+                params![kind, secret_id, session_id],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     fn by_session(&self, session_id: &str) -> Result<Vec<SecretMeta>, String> {
@@ -400,15 +483,41 @@ pub fn purge_file(path: &Path, now: i64) -> Result<(), String> {
 
 /// Whether the file holds any value at all; with none, nothing needs the key.
 pub fn has_secrets(path: &Path) -> bool {
+    stored_rows(path).is_ok_and(|rows| rows > 0)
+}
+
+/// How many values the file holds, without the key. An error (a locked or
+/// damaged file) is not "none": a caller about to make a new key must not
+/// take it for an empty vault.
+pub fn stored_rows(path: &Path) -> Result<i64, String> {
     if !path.exists() {
-        return false;
+        return Ok(0);
     }
-    open_conn(path)
-        .and_then(|conn| {
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM secrets)", [], |row| row.get(0))
-                .map_err(sql)
-        })
-        .unwrap_or(false)
+    let conn = open_conn(path)?;
+    let table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'secrets')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if !table {
+        return Ok(0);
+    }
+    conn.query_row("SELECT COUNT(*) FROM secrets", [], |row| row.get(0))
+        .map_err(sql)
+}
+
+/// Writes one audit row without the key, for uses that never open the vault
+/// (a 1Password login).
+pub fn audit_file(path: &Path, entry: &AuditEntry) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let conn = open_conn(path)?;
+    restrict(path);
+    migrate(&conn)?;
+    audit_conn(&conn, entry)
 }
 
 fn open_conn(path: &Path) -> Result<Connection, String> {
@@ -510,6 +619,7 @@ fn meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SecretMeta> {
         policy: row.get(14)?,
         updated_at: row.get::<_, Option<i64>>(15)?.unwrap_or_default(),
         commands: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+        unreadable: false,
     })
 }
 
@@ -547,6 +657,14 @@ fn migrate(conn: &Connection) -> Result<(), String> {
            method TEXT NOT NULL,
            host TEXT NOT NULL,
            detail TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS grants (
+           kind TEXT NOT NULL,
+           secret_id TEXT NOT NULL,
+           session_id TEXT NOT NULL,
+           digest TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           PRIMARY KEY (kind, secret_id, session_id, digest)
          );",
     )
     .map_err(sql)?;
@@ -716,6 +834,64 @@ mod tests {
             .insert(&new_secret("OTHER", None), "other-value", 1)
             .unwrap();
         assert!(vault.update(&other.id, &edit, None, 7).is_err());
+    }
+
+    #[test]
+    fn chat_grants_persist_and_end_with_their_chat_or_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.db");
+        let mut kept = new_secret("GH_TOKEN", None);
+        kept.expires_at = None;
+        let id = {
+            let vault = Vault::open(&path, &KEY).unwrap();
+            let meta = vault.insert(&kept, "first-value", 1).unwrap();
+            vault.add_grant("ask", &meta.id, "s1", "d1", 1).unwrap();
+            vault.add_grant("program", &meta.id, "s2", "d2", 1).unwrap();
+            vault.add_grant("ask", &meta.id, "s1", "d1", 2).unwrap();
+            meta.id
+        };
+        let vault = Vault::open(&path, &KEY).unwrap();
+        assert_eq!(vault.grants(0).unwrap().len(), 2, "kept across a reopen");
+        vault.end_session("s1").unwrap();
+        assert_eq!(
+            vault.grants(0).unwrap(),
+            vec![("program".into(), id.clone(), "s2".into(), "d2".into(), 1)]
+        );
+        vault.add_grant("ask", &id, "s3", "d3", 50).unwrap();
+        assert_eq!(
+            vault.grants(10).unwrap().len(),
+            1,
+            "a lapsed approval is dropped"
+        );
+        vault.delete(&id).unwrap();
+        assert!(vault.grants(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn counts_rows_without_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.db");
+        assert_eq!(stored_rows(&path).unwrap(), 0);
+        Connection::open(&path).unwrap();
+        assert_eq!(stored_rows(&path).unwrap(), 0, "a file without the table");
+        let vault = Vault::open(&path, &KEY).unwrap();
+        vault
+            .insert(&new_secret("A_KEY", Some("s1")), "value-one", 1)
+            .unwrap();
+        assert_eq!(stored_rows(&path).unwrap(), 1);
+        assert!(has_secrets(&path));
+    }
+
+    #[test]
+    fn names_replace_without_case() {
+        let vault = Vault::open_in_memory(&KEY).unwrap();
+        vault
+            .insert(&new_secret("a_key", Some("s1")), "value-one", 1)
+            .unwrap();
+        vault
+            .insert(&new_secret("A_KEY", Some("s1")), "value-two", 2)
+            .unwrap();
+        assert_eq!(vault.active(3).unwrap().len(), 1);
     }
 
     #[test]

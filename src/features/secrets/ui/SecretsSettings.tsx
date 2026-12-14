@@ -135,10 +135,9 @@ function SecretForm({
     if (!editing && !value.trim()) return setError(login ? "Enter the password." : "Enter the value.");
     const hosts = parseHosts(draft.hosts);
     const commands = parseHosts(draft.commands);
+    if (login && !hosts.length) return setError("Name the site it is for.");
     if (!hosts.length && !commands.length)
-      return setError(
-        login ? "Name the site it is for." : "Name a host it may be sent to, or a program it may be given to.",
-      );
+      return setError("Name a host it may be sent to, or a program it may be given to.");
     const common = {
       name,
       label: draft.label.trim() || name,
@@ -249,11 +248,17 @@ function SecretForm({
               data-1p-ignore
               data-lpignore="true"
               className={`${field} flex-1 font-mono`}
-              placeholder={editing ? "Leave empty to keep the current one" : "Paste or type it"}
+              placeholder={
+                editing ? "Leave empty to keep the current one" : "Paste or type it, or op://vault/item/field"
+              }
             />
             <button type="button" className={quiet} onClick={() => setShown((value) => !value)}>
               {shown ? "Hide" : "Show"}
             </button>
+          </span>
+          <span className="mt-0.5 block text-[11px] text-content/40">
+            Or an op://vault/item/field reference: 1Password gives the value at each use, once the
+            limits below allow it.
           </span>
         </label>
       </div>
@@ -286,25 +291,28 @@ function SecretForm({
         </span>
       </label>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-content/70">
-        <span className={caption}>Placed in a request's</span>
-        {SECRET_PLACES.map((place) => (
-          <label key={place} className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={draft.allowIn.includes(place)}
-              onChange={(event) =>
-                set({
-                  allowIn: event.target.checked
-                    ? [...draft.allowIn, place]
-                    : draft.allowIn.filter((item) => item !== place),
-                })
-              }
-            />
-            {place}
-          </label>
-        ))}
-      </div>
+      {/* A login is filled into a sign-in page, never placed in a request. */}
+      {login ? null : (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-content/70">
+          <span className={caption}>Placed in a request's</span>
+          {SECRET_PLACES.map((place) => (
+            <label key={place} className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={draft.allowIn.includes(place)}
+                onChange={(event) =>
+                  set({
+                    allowIn: event.target.checked
+                      ? [...draft.allowIn, place]
+                      : draft.allowIn.filter((item) => item !== place),
+                  })
+                }
+              />
+              {place}
+            </label>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-col gap-1">
         <span className={caption}>When an agent wants it</span>
@@ -403,6 +411,11 @@ function SecretRow({ secret, onEdit }: { secret: SecretMeta; onEdit?: () => void
           <code className="shrink-0 rounded bg-content/[0.06] px-1.5 py-px font-mono text-[11px] text-content/60">
             {secret.name}
           </code>
+          {secret.unreadable ? (
+            <span className="shrink-0 rounded bg-red-500/15 px-1.5 py-px text-[10px] text-red-400">
+              Can't be opened
+            </span>
+          ) : null}
           {secret.policy === "ask" && secret.sessionId === null ? (
             <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-500">
               Asks first
@@ -468,6 +481,7 @@ export function SecretsSettings() {
     () => (secrets ?? []).filter((secret) => secret.sessionId !== null && matchesSecret(secret, query)),
     [secrets, query],
   );
+  const unreadable = (secrets ?? []).filter((secret) => secret.unreadable).length;
   const editing = form && form !== "new" ? (secrets ?? []).find((s) => s.id === form) ?? null : null;
 
   const done = () => {
@@ -487,6 +501,15 @@ export function SecretsSettings() {
         never appears in a chat, a log or the agent's output. Values are
         encrypted, with the key in your Keychain.
       </p>
+
+      {unreadable ? (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/[0.06] px-3 py-2 text-[12px] text-content/80">
+          {unreadable === 1 ? "1 value" : `${unreadable} values`} can't be opened with the vault key
+          in this Mac's Keychain (a restored file, or a different key). They are kept untouched and
+          not used. Restore the original &quot;com.irgatos.desktop.secrets&quot; Keychain item to use
+          them again, or revoke them.
+        </div>
+      ) : null}
 
       <div className="flex items-center gap-2">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-stroke px-2.5 py-1.5">
@@ -526,7 +549,11 @@ export function SecretsSettings() {
                 />
               </div>
             ) : (
-              <SecretRow key={secret.id} secret={secret} onEdit={() => setForm(secret.id)} />
+              <SecretRow
+                key={secret.id}
+                secret={secret}
+                onEdit={secret.unreadable ? undefined : () => setForm(secret.id)}
+              />
             ),
           )
         )}

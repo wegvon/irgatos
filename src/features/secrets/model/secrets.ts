@@ -69,6 +69,8 @@ export type SecretMeta = {
   updatedAt: number;
   /** Programs `secrets.run` may hand it to as an environment variable. */
   commands: string[];
+  /** Kept on disk, but this Mac's vault key cannot open it. */
+  unreadable?: boolean;
 };
 
 export type SecretAudit = {
@@ -153,6 +155,8 @@ export type SecretApproval = {
   program?: string;
   /** The program runs any script it is given, so "always" is not offered. */
   interpreter?: boolean;
+  /** What a "for this chat" yes covers, in words (a host's reads, `ssh box …`). */
+  chatScope?: string;
   state: "pending" | SecretApprovalAnswerState;
 };
 
@@ -181,7 +185,10 @@ export function isProgramApproval(approval: Pick<SecretApproval, "program">) {
 }
 
 export function answerSecretApproval(
-  approval: Pick<SecretApproval, "requestId" | "secretId" | "sessionId" | "action" | "program">,
+  approval: Pick<
+    SecretApproval,
+    "requestId" | "secretId" | "sessionId" | "action" | "program" | "callId"
+  >,
   answer: SecretApprovalAnswerState,
 ) {
   if (isCommandApproval(approval))
@@ -195,6 +202,8 @@ export function answerSecretApproval(
       requestId: approval.requestId,
       answer,
       ...(approval.program ? { program: approval.program } : {}),
+      // A deny on one card of a call takes back the others' one-use yes.
+      ...(approval.callId ? { callId: approval.callId } : {}),
     },
   });
 }
@@ -275,10 +284,13 @@ export function secretRequestBlock(event: SecretRequestEvent): Block | null {
   };
 }
 
-/** A repeated ask for the same name while one is still open reuses it. */
+/** A repeated ask for the same name (in any case) while one is still open reuses it. */
 export function pendingSecretRequest(blocks: Block[], name: string) {
+  const wanted = name.toUpperCase();
   return blocks.find(
-    (block) => block.secretRequest?.name === name && block.secretRequest.state === "pending",
+    (block) =>
+      block.secretRequest?.name.toUpperCase() === wanted &&
+      block.secretRequest.state === "pending",
   );
 }
 
@@ -354,6 +366,9 @@ export function sanitizeSecretApproval(value: unknown): SecretApproval | undefin
     method: text(raw.method, 10),
     target: text(raw.target, 600),
     ...(typeof raw.callId === "string" && raw.callId ? { callId: raw.callId.slice(0, 64) } : {}),
+    ...(typeof raw.chatScope === "string" && raw.chatScope
+      ? { chatScope: raw.chatScope.slice(0, 200) }
+      : {}),
     ...(typeof raw.program === "string" && PROGRAM.test(raw.program)
       ? { program: raw.program, interpreter: raw.interpreter === true }
       : {}),
@@ -375,11 +390,28 @@ export function secretApprovalBlock(event: SecretApprovalEvent): Block | null {
   };
 }
 
-/** A repeated ask for the same value while one is still open reuses it. */
-export function pendingSecretApproval(blocks: Block[], secretId: string) {
+/** Whether two cards ask for the same thing: same action, target and program. */
+function sameAsk(a: SecretApproval, b: SecretApproval) {
+  return (
+    a.action === b.action &&
+    a.method === b.method &&
+    a.target === b.target &&
+    (a.program ?? "") === (b.program ?? "")
+  );
+}
+
+/**
+ * A repeated ask for the same value and the same action while one is still
+ * open reuses it. An open card for another action (another command or
+ * request) is stale: it is not reused, so `next`, the new card, is added
+ * instead of dropped.
+ */
+export function pendingSecretApproval(blocks: Block[], secretId: string, next: SecretApproval) {
   return blocks.find(
     (block) =>
-      block.secretApproval?.secretId === secretId && block.secretApproval.state === "pending",
+      block.secretApproval?.secretId === secretId &&
+      block.secretApproval.state === "pending" &&
+      sameAsk(block.secretApproval, next),
   );
 }
 

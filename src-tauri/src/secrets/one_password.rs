@@ -4,17 +4,36 @@
 //! password). The username and password go straight into the page; the agent
 //! only learns which item was used. A login fills only on the sites saved in
 //! its 1Password item.
+//!
+//! A Vault entry may also hold an `op://vault/item/field` reference instead
+//! of a value: `secrets.http` and `secrets.run` apply the entry's hosts,
+//! programs and approvals first, then read the value from 1Password just
+//! before it goes out, and scrub it from the reply.
+//!
+//! `OP_ACCOUNT` (read by `op` itself) picks the account, and `OP_VAULT`
+//! limits the logins offered to one vault; both come from the user's
+//! terminal profile.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::http::{host_allowed, Target};
 
-/// How long `op` may wait, mostly for the user to approve in 1Password.
-const OP_TIMEOUT: Duration = Duration::from_secs(35);
+/// How long `op` may wait, mostly for the user to approve in 1Password. Two
+/// calls fit in the app CLI's 90 seconds for `secrets.*`.
+const OP_TIMEOUT: Duration = Duration::from_secs(40);
+/// `op item list` (titles, ids, vaults and sites; never a value) is reused
+/// this long, so one sign-in does not ask 1Password twice.
+const LIST_TTL: Duration = Duration::from_secs(60);
+pub const REF_PREFIX: &str = "op://";
+/// All `op://` reads of one call share this: with a request's own 35 s it
+/// stays inside the app CLI's 90 s wait, however many references there are.
+const REFERENCES_BUDGET: Duration = Duration::from_secs(50);
 
 /// A login item as `op item list` shows it: no values.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +75,9 @@ pub fn hosts_of(href: &str) -> Vec<String> {
     }
     let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
     let mut out = vec![format!("{host}{port}"), format!("*.{host}{port}")];
-    if let Some(bare) = host.strip_prefix("www.") {
+    if let Some(bare) = host.strip_prefix("www.").filter(|bare| bare.contains('.')) {
         out.push(format!("{bare}{port}"));
+        out.push(format!("*.{bare}{port}"));
     }
     out
 }
@@ -127,7 +147,10 @@ pub fn credentials(item: &Value) -> Option<(Zeroizing<String>, Zeroizing<String>
             .map(|v| Zeroizing::new(v.to_string()))
     };
     let password = pick("PASSWORD", "password")?;
-    let username = pick("USERNAME", "username").unwrap_or_else(|| Zeroizing::new(String::new()));
+    let username = ["username", "email", "e-mail", "login", "user"]
+        .iter()
+        .find_map(|label| pick("USERNAME", label))
+        .unwrap_or_else(|| Zeroizing::new(String::new()));
     Some((username, password))
 }
 
@@ -171,11 +194,15 @@ fn op() -> Result<PathBuf, String> {
 }
 
 fn run_op(args: &[&str]) -> Result<Zeroizing<String>, String> {
+    run_op_within(args, OP_TIMEOUT)
+}
+
+fn run_op_within(args: &[&str], timeout: Duration) -> Result<Zeroizing<String>, String> {
     let program = op()?;
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let done = crate::mac_tools::capture(&program, &args, None, None, OP_TIMEOUT)?;
+    let done = crate::mac_tools::capture(&program, &args, None, None, timeout)?;
     if done.timed_out {
-        return Err("1Password did not answer in 35 seconds; the user may not have approved its prompt yet. Ask them, then try again.".into());
+        return Err(format!("1Password did not answer in {} seconds; the user may not have approved its prompt yet. Ask them, then try again.", timeout.as_secs()));
     }
     if done.code != Some(0) {
         return Err(explain(&done.stderr));
@@ -187,19 +214,105 @@ pub fn installed() -> bool {
     op().is_ok()
 }
 
-/// The 1Password logins whose sites include the page: titles, no values.
-pub fn candidates(target: &Target) -> Result<Vec<Item>, String> {
-    let listed = run_op(&["item", "list", "--categories", "Login", "--format", "json"])?;
+/// The vault the user limited logins to, if any.
+fn chosen_vault() -> Option<String> {
+    std::env::var("OP_VAULT")
+        .ok()
+        .or_else(|| crate::harness::login_shell_env("OP_VAULT"))
+        .map(|vault| vault.trim().to_string())
+        .filter(|vault| !vault.is_empty())
+}
+
+type ListCache = HashMap<Option<String>, (Instant, Value)>;
+
+fn list_cache() -> &'static Mutex<ListCache> {
+    static CACHE: std::sync::OnceLock<Mutex<ListCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `op item list` for logins, reused for `LIST_TTL`. It holds titles, ids,
+/// vaults and sites only.
+fn login_list() -> Result<Value, String> {
+    let vault = chosen_vault();
+    if let Some((at, list)) = list_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&vault)
+    {
+        if at.elapsed() < LIST_TTL {
+            return Ok(list.clone());
+        }
+    }
+    let mut args = vec!["item", "list", "--categories", "Login", "--format", "json"];
+    if let Some(vault) = &vault {
+        args.extend(["--vault", vault.as_str()]);
+    }
+    let listed = run_op(&args)?;
     let list: Value = serde_json::from_str(&listed)
         .map_err(|_| "1Password gave a list Irgatos could not read")?;
-    Ok(matching(&list, target))
+    list_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(vault, (Instant::now(), list.clone()));
+    Ok(list)
+}
+
+/// The 1Password logins whose sites include the page: titles, no values.
+pub fn candidates(target: &Target) -> Result<Vec<Item>, String> {
+    Ok(matching(&login_list()?, target))
+}
+
+/// The vault of a login named by id or title, from the list, so `op item
+/// get` looks in that vault only.
+fn vault_of(list: &Value, choice: &str) -> Option<String> {
+    let items: Vec<Item> = list.as_array()?.iter().filter_map(item_of).collect();
+    items
+        .iter()
+        .find(|item| item.id == choice)
+        .or_else(|| items.iter().find(|item| item.title == choice))
+        .map(|item| item.vault.clone())
+        .filter(|vault| !vault.is_empty())
+}
+
+/// Whether a Vault value is an `op://vault/item/field` reference.
+pub fn is_reference(value: &str) -> bool {
+    value.starts_with(REF_PREFIX) && value.len() > REF_PREFIX.len()
+}
+
+/// Replaces each `op://` reference among `values` with the value 1Password
+/// holds for it. True when any was read.
+pub fn resolve_references(values: &mut [&mut Zeroizing<String>]) -> Result<bool, String> {
+    let mut read = false;
+    let deadline = Instant::now() + REFERENCES_BUDGET;
+    for value in values.iter_mut() {
+        if !is_reference(value) {
+            continue;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("1Password took too long to give the values; nothing was sent. Try again once its prompt is approved.".into());
+        }
+        let reference = value.to_string();
+        let found = run_op_within(&["read", "--no-newline", &reference], left.min(OP_TIMEOUT))?;
+        if found.is_empty() {
+            return Err(format!("1Password has no value at {reference}"));
+        }
+        **value = found;
+        read = true;
+    }
+    Ok(read)
 }
 
 /// The login for the page: the named item (title or id), or the one whose
 /// sites include the page. Several matches come back as a choice.
 pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
-    let id = match choice.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(choice) => choice.to_string(),
+    let (id, vault) = match choice.map(str::trim).filter(|c| !c.is_empty()) {
+        // The list is only metadata; when it cannot be read the item is
+        // still looked up by id or title.
+        Some(choice) => (
+            choice.to_string(),
+            login_list().ok().and_then(|list| vault_of(&list, choice)),
+        ),
         None => {
             let found = candidates(target)?;
             match found.len() {
@@ -209,7 +322,10 @@ pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
                         target.host
                     ))
                 }
-                1 => found[0].id.clone(),
+                1 => (
+                    found[0].id.clone(),
+                    Some(found[0].vault.clone()).filter(|v| !v.is_empty()),
+                ),
                 _ => {
                     let options: Vec<String> = found
                         .iter()
@@ -224,7 +340,11 @@ pub fn login(choice: Option<&str>, target: &Target) -> Result<Login, String> {
             }
         }
     };
-    let raw = run_op(&["item", "get", &id, "--reveal", "--format", "json"])?;
+    let mut args = vec!["item", "get", id.as_str(), "--reveal", "--format", "json"];
+    if let Some(vault) = &vault {
+        args.extend(["--vault", vault.as_str()]);
+    }
+    let raw = run_op(&args)?;
     let value: Value =
         serde_json::from_str(&raw).map_err(|_| "1Password gave an item Irgatos could not read")?;
     let item = item_of(&value).ok_or("That 1Password item has no id")?;
@@ -283,7 +403,16 @@ mod tests {
     fn hosts_cover_subdomains_and_www() {
         assert_eq!(
             hosts_of("https://www.coolify.io/login"),
-            vec!["www.coolify.io", "*.www.coolify.io", "coolify.io"]
+            vec![
+                "www.coolify.io",
+                "*.www.coolify.io",
+                "coolify.io",
+                "*.coolify.io"
+            ]
+        );
+        assert_eq!(
+            hosts_of("www.localhost"),
+            vec!["www.localhost", "*.www.localhost"]
         );
         assert_eq!(
             hosts_of("panel.example.com"),
@@ -325,6 +454,37 @@ mod tests {
         assert_eq!(user.as_str(), "turel");
         assert_eq!(pass.as_str(), "s3cret!");
         assert!(credentials(&json!({"fields": []})).is_none());
+        // Logins saved with an email or login field instead of "username".
+        for label in ["email", "E-mail", "login", "user"] {
+            let item = json!({"fields": [
+                {"label": label, "value": "me@example.com"},
+                {"label": "password", "value": "s3cret!"}
+            ]});
+            assert_eq!(
+                credentials(&item).unwrap().0.as_str(),
+                "me@example.com",
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn picks_the_vault_of_a_chosen_login_and_knows_references() {
+        let list = json!([
+            {"id": "a1", "title": "Cloudflare", "vault": {"name": "Work"}},
+            {"id": "b2", "title": "Google", "vault": {"name": "Private"}}
+        ]);
+        assert_eq!(vault_of(&list, "a1").as_deref(), Some("Work"));
+        assert_eq!(vault_of(&list, "Google").as_deref(), Some("Private"));
+        assert!(vault_of(&list, "zz").is_none());
+        assert!(is_reference("op://Private/Stripe/credential"));
+        assert!(!is_reference("op://"));
+        assert!(!is_reference("sk_live_x op://a/b/c"));
+        let mut plain = Zeroizing::new("plain-value".to_string());
+        assert!(
+            !resolve_references(&mut [&mut plain]).unwrap(),
+            "no op call for plain values"
+        );
     }
 
     #[test]

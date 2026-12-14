@@ -3,6 +3,7 @@ import type { FleetRequest } from "../../../fleet/model/fleet";
 import type { WebBlock } from "../../model/protocol";
 import type { UserQuestion } from "../../../sessions/model/userQuestion";
 import { write } from "../client";
+import { runsAnyScript } from "../../../secrets/model/interpreters";
 import {
   decisionUrgency,
   urgencyLine,
@@ -147,7 +148,7 @@ export function SecretApprovalBody({
 }) {
   const { busy, run } = useAction();
   const approval = block.secretApproval!;
-  const answer = (state: "once" | "chat" | "deny") =>
+  const answer = (state: "once" | "chat" | "always" | "deny") =>
     run(
       state,
       () => write("secretApproval", { sessionId, blockId: block.id, answer: state }),
@@ -195,8 +196,7 @@ export function SecretApprovalBody({
             {approval.target}
           </pre>
           <div className="text-[13px] text-(--ink-3)">
-            Runs on your Mac. The agent never sees the value. To allow it always, use the card on
-            the Mac.
+            Runs on your Mac. The agent never sees the value.
           </div>
         </>
       ) : (
@@ -210,6 +210,9 @@ export function SecretApprovalBody({
           </div>
           <div className="text-[13px] text-(--ink-3)">
             From your vault. The agent never sees the value.
+            {approval.target.startsWith("http://")
+              ? " Plain http: it crosses your network unencrypted."
+              : ""}
           </div>
         </>
       )}
@@ -238,6 +241,16 @@ export function SecretApprovalBody({
           {busy === "chat" ? <Spinner /> : null}
           Allow in this chat
         </button>
+        {approval.program && !runsAnyScript(approval.program) ? (
+          <button
+            className={`${secondaryButton} col-span-2`}
+            disabled={busy !== null}
+            onClick={() => void answer("always")}
+          >
+            {busy === "always" ? <Spinner /> : null}
+            Always allow {approval.program}
+          </button>
+        ) : null}
       </div>
     </div>
   );

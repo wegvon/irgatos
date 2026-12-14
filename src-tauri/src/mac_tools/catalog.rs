@@ -259,7 +259,7 @@ pub const OTHER_TOOLS: [(&str, &str, &str, &[&str]); 3] = [
         "op",
         "1Password (op)",
         "Logins agents fill into the browser with secrets.login {\"onePassword\":true}.",
-        &["account", "list"],
+        &["account", "list", "--format", "json"],
     ),
     (
         "gitleaks",
@@ -275,6 +275,50 @@ pub const OTHER_TOOLS: [(&str, &str, &str, &[&str]); 3] = [
     ),
 ];
 
+/// Whether a sign-in check that exited 0 really found the tool signed in:
+/// `op account list` also succeeds with no account set up, so it needs at
+/// least one account in its list (or a service account or Connect server).
+pub fn check_passed(id: &str, stdout: &str) -> bool {
+    if id != "op" {
+        return true;
+    }
+    let configured = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .or_else(|| crate::harness::login_shell_env(key))
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    accounts_listed(stdout)
+        || configured("OP_SERVICE_ACCOUNT_TOKEN")
+        || configured("OP_CONNECT_TOKEN")
+}
+
+/// Whether `op account list --format json` names at least one account.
+fn accounts_listed(stdout: &str) -> bool {
+    serde_json::from_str::<Value>(stdout)
+        .ok()
+        .and_then(|list| list.as_array().map(|accounts| !accounts.is_empty()))
+        .unwrap_or(false)
+}
+
 pub fn tool(id: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.id == id)
+}
+
+#[cfg(test)]
+mod op_check_tests {
+    use super::*;
+
+    #[test]
+    fn op_is_ready_only_with_an_account() {
+        assert!(!accounts_listed("[]"));
+        assert!(!accounts_listed(""));
+        assert!(!accounts_listed("No accounts configured"));
+        assert!(accounts_listed(
+            r#"[{"url":"my.1password.com","email":"a@b.c"}]"#
+        ));
+        assert!(check_passed("gitleaks", ""));
+        let op = OTHER_TOOLS.iter().find(|(id, ..)| *id == "op").unwrap();
+        assert!(op.3.contains(&"--format"));
+    }
 }

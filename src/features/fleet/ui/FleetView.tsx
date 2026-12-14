@@ -50,6 +50,8 @@ import {
 } from "../../files/ui/ExplorerMenu";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import { RequestCard } from "./RequestCard";
+import { SecretApprovalCard } from "../../secrets/ui/SecretApprovalCard";
+import { SecretRequestCard } from "../../secrets/ui/SecretRequestCard";
 import { filterWaitingTasks, TaskAttentionCard } from "./TaskAttentionCard";
 import {
   useWaitingUserTasks,
@@ -991,6 +993,15 @@ function FleetRow({
           onQuestionReply={onQuestionReply}
           onQuestionInteraction={onQuestionInteraction}
         />
+      ))}
+      {entry.secrets?.map((item) => (
+        <div key={item.blockId} data-fleet-request={item.kind} className="border-t border-stroke px-3">
+          {item.kind === "secretApproval" ? (
+            <SecretApprovalCard blockId={item.blockId} approval={item.approval} embedded />
+          ) : (
+            <SecretRequestCard blockId={item.blockId} request={item.request} embedded />
+          )}
+        </div>
       ))}
       {waiting ? (
         <div

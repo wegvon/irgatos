@@ -881,7 +881,29 @@ describe("handleWebAccess", () => {
     expect(d.answerSecretApproval).toHaveBeenCalledWith("b-approval", secretApproval, "chat");
     await expect(
       handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "b-approval", answer: "always" }),
-    ).rejects.toThrow("once, chat or deny");
+    ).rejects.toThrow("Always only answers");
+    await expect(
+      handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "b-approval", answer: "never" }),
+    ).rejects.toThrow("once, chat, always or deny");
+    // A card giving the value to a program may be answered "always", a shell's not.
+    const program = { ...secretApproval, action: "secrets.run", program: "ssh", interpreter: false };
+    const shell = { ...secretApproval, action: "secrets.run", program: "bash", interpreter: true };
+    const both = deps([
+      chat("a", {
+        blocks: [
+          sent,
+          { id: "b-ssh", role: "system", text: "", secretApproval: program },
+          { id: "b-bash", role: "system", text: "", secretApproval: shell },
+        ],
+      }),
+    ]);
+    expect(
+      await handleWebAccess(both, "secretApproval", { sessionId: "a", blockId: "b-ssh", answer: "always" }),
+    ).toEqual({ answered: "always" });
+    expect(both.answerSecretApproval).toHaveBeenCalledWith("b-ssh", program, "always");
+    await expect(
+      handleWebAccess(both, "secretApproval", { sessionId: "a", blockId: "b-bash", answer: "always" }),
+    ).rejects.toThrow("Always only answers");
     await expect(
       handleWebAccess(d, "secretApproval", { sessionId: "a", blockId: "missing", answer: "once" }),
     ).rejects.toThrow("already answered");

@@ -6,6 +6,7 @@ import {
   fleetActivity,
   fleetEntry,
   fleetRequests,
+  fleetSecretRequests,
   filterFleet,
   hiddenFromFleet,
   waitsInGroupRoom,
@@ -342,5 +343,75 @@ describe("group seats waiting on the user", () => {
       unmarkGroupSeat("seat-1");
     }
     expect(countNeedsYou([seat, habit])).toBe(0);
+  });
+});
+
+describe("vault cards in Fleet", () => {
+  const approval = (id: string, secretId: string, target: string): Block => ({
+    id,
+    role: "system",
+    text: "Approval asked",
+    secretApproval: {
+      requestId: id,
+      sessionId: "s",
+      secretId,
+      name: "GH_TOKEN",
+      label: "GitHub",
+      kind: "key",
+      action: "secrets.http",
+      method: "GET",
+      target,
+      state: "pending",
+    },
+  });
+  const request: Block = {
+    id: "req-1",
+    role: "system",
+    text: "Secret requested",
+    secretRequest: {
+      requestId: "q1",
+      sessionId: "s",
+      name: "STRIPE_KEY",
+      label: "Stripe",
+      description: "",
+      hosts: ["api.stripe.com"],
+      allowIn: ["header"],
+      once: false,
+      state: "pending",
+    },
+  };
+
+  it("lists open approvals and requests of the latest turn as Needs you", () => {
+    const session = chat("/p", {
+      blocks: [sent(NOW - 1_000), approval("a1", "v1", "old"), approval("a2", "v1", "new"), request],
+    });
+    const secrets = fleetSecretRequests(session);
+    expect(secrets.map((item) => item.kind)).toEqual(["secretApproval", "secretRequest"]);
+    expect(secrets[0]).toMatchObject({ blockId: "a2" });
+    const entry = fleetEntry(session, { now: NOW })!;
+    expect(entry.bucket).toBe("needsYou");
+    expect(entry.secrets).toHaveLength(2);
+    expect(countNeedsYou([session], undefined, NOW)).toBe(1);
+  });
+
+  it("drops cards the user moved past or answered", () => {
+    const answered: Block = { ...approval("a3", "v2", "x"), secretApproval: { ...approval("a3", "v2", "x").secretApproval!, state: "once" } };
+    const session = chat("/p", { blocks: [approval("a1", "v1", "old"), sent(NOW - 1_000), answered] });
+    expect(fleetSecretRequests(session)).toEqual([]);
+    expect(fleetEntry(session, { now: NOW })?.bucket).not.toBe("needsYou");
+  });
+
+  it("keeps a group seat waiting on a vault card in view", async () => {
+    const { markGroupSeat, unmarkGroupSeat } = await import(
+      "../../irgats/model/irgatGroupSeats"
+    );
+    const seat = chat("/p", { id: "seat-2", ephemeral: true, blocks: [request] });
+    markGroupSeat("seat-2", { groupId: "g", irgatId: "i" });
+    try {
+      expect(waitsInGroupRoom(seat)).toBe(true);
+      expect(hiddenFromFleet(seat)).toBe(false);
+    } finally {
+      unmarkGroupSeat("seat-2");
+    }
   });
 });

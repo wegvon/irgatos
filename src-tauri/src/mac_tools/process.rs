@@ -21,6 +21,13 @@ pub(super) fn terminal_sign_in(program: &str) -> &'static [&'static str] {
             "CLOUDFLARE_API_KEY",
             "CLOUDFLARE_EMAIL",
         ],
+        "op" => &[
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_ACCOUNT",
+            "OP_CONNECT_HOST",
+            "OP_CONNECT_TOKEN",
+            "OP_CONFIG_DIR",
+        ],
         _ => &[],
     }
 }
@@ -154,4 +161,22 @@ pub fn installed(program: &str) -> Option<PathBuf> {
     crate::harness::resolve_gui_binary(program)
         .filter(|path| path.is_absolute())
         .and_then(|path| std::fs::canonicalize(path).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn op_gets_its_terminal_sign_in() {
+        for key in [
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_ACCOUNT",
+            "OP_CONNECT_HOST",
+            "OP_CONNECT_TOKEN",
+            "OP_CONFIG_DIR",
+        ] {
+            assert!(terminal_sign_in("op").contains(&key), "{key}");
+        }
+    }
 }

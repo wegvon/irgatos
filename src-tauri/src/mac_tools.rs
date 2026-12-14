@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 mod access;
 mod approvals;
@@ -113,8 +113,12 @@ fn status_of(id: &str, label: &str, what: &str, check_args: &[&str], checking: b
     };
     let args: Vec<String> = check_args.iter().map(|s| s.to_string()).collect();
     match capture(&path, &args, None, None, Duration::from_secs(15)) {
-        Ok(done) if done.code == Some(0) => {
+        Ok(done) if done.code == Some(0) && check_passed(id, &done.stdout) => {
             status.ready = Some(true);
+        }
+        Ok(done) if done.code == Some(0) => {
+            status.ready = Some(false);
+            status.detail = Some("No account is set up or signed in".into());
         }
         Ok(done) => {
             status.ready = Some(false);

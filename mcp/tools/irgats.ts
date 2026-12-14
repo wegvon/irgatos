@@ -337,7 +337,8 @@ const chatPermissionsTool: Tool = {
   description:
     "Change what a chat may do without asking the user. set_mode sets the chat's permission mode, " +
     'including full-access (no approval for any command or edit); secret_approval answers a ' +
-    'pending request to use one of the user\'s secrets (once, for the whole chat, or deny). Both ' +
+    'pending request to use one of the user\'s secrets (once, for the whole chat, or deny; ' +
+    '"always" also lists the program for the secret when the card asks for one). Both ' +
     'grant power the user normally grants themselves: only use them when the user asked you to.',
   inputSchema: {
     type: 'object',
@@ -347,7 +348,11 @@ const chatPermissionsTool: Tool = {
       sessionId: { type: 'string', description: 'The chat id.' },
       mode: { type: 'string', description: 'set_mode: a permission mode id (see irgatos_irgat_manage options).' },
       blockId: { type: 'string', description: 'secret_approval: the approval block id.' },
-      answer: { type: 'string', enum: ['once', 'chat', 'deny'], description: 'secret_approval.' },
+      answer: {
+        type: 'string',
+        enum: ['once', 'chat', 'always', 'deny'],
+        description: 'secret_approval. "always" only for a card asking to give a value to a program (not a shell).',
+      },
     },
     required: ['action', 'sessionId'],
     additionalProperties: false,

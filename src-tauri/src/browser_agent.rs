@@ -61,7 +61,7 @@ fn chrome_binary() -> Option<PathBuf> {
 /// The surface the user chose for agents: "chrome" or "panel". Until they
 /// choose, Irgatos Chrome when Chrome is installed, since Google sign-in and
 /// passkeys only work there.
-fn chosen_surface(app: &AppHandle) -> &'static str {
+pub(crate) fn chosen_surface(app: &AppHandle) -> &'static str {
     let saved = app
         .path()
         .app_data_dir()

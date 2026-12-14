@@ -1,12 +1,14 @@
 //! `secrets.http`: the one place a `{{secret:NAME}}` placeholder turns into
 //! its value. Everything here decides whether it may: the request must go
-//! over HTTPS to a host the value is bound to, the placeholder may only sit
+//! over HTTPS (plain http only to this Mac, a private network or Tailscale)
+//! to a host the value is bound to, the placeholder may only sit
 //! where the user allowed (a header, the URL, the body), and it can never
 //! choose the host itself. Redirects are not followed, so a value cannot be
 //! carried on to another host either.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -28,7 +30,7 @@ const DEFAULT_TIMEOUT: u64 = 30;
 const MAX_TIMEOUT: u64 = 35;
 const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
-fn placeholder() -> &'static Regex {
+pub(super) fn placeholder() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"\{\{\s*secret:([A-Za-z_][A-Za-z0-9_]{0,63})\s*\}\}").expect("valid pattern")
@@ -199,16 +201,70 @@ pub fn template(input: HttpInput) -> Result<Template, String> {
     })
 }
 
+/// The part of a URL after `https://`, or after `http://`; `None` for any
+/// other scheme.
+fn after_scheme(url: &str) -> Option<(&str, bool)> {
+    let url = url.trim();
+    for (scheme, secure) in [("https://", true), ("http://", false)] {
+        if url
+            .get(..scheme.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        {
+            return Some((&url[scheme.len()..], secure));
+        }
+    }
+    None
+}
+
+/// Whether a request URL goes out over plain http (to a private host only).
+pub fn is_plain(url: &str) -> bool {
+    after_scheme(url).is_some_and(|(_, secure)| !secure)
+}
+
+/// This Mac, a private network (RFC 1918, IPv6 unique-local) or Tailscale
+/// (100.64.0.0/10, `*.ts.net`): where plain http does not cross the
+/// public internet.
+pub fn private_host(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<IpAddr>() {
+        Ok(ip) => private_ip(ip),
+        Err(_) => host == "localhost" || host.ends_with(".ts.net"),
+    }
+}
+
+/// Loopback, RFC 1918, Tailscale's 100.64.0.0/10 or IPv6 unique-local.
+pub fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => private_ip(IpAddr::V4(v4)),
+            None => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+/// The addresses a plain-http request may connect to: every one private,
+/// checked on the very lookup the connection uses, so a name such as
+/// `x.ts.net` cannot resolve to a public address in the clear.
+fn only_private(addrs: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    if addrs.is_empty() || addrs.iter().any(|addr| !private_ip(addr.ip())) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the host resolves to a public address; secrets go there over https only",
+        ));
+    }
+    Ok(addrs)
+}
+
 /// The host and port of a request URL. A placeholder in the scheme, user
 /// info, host or port is refused outright: a value must never decide where
 /// it is sent.
 pub fn target(url: &str) -> Result<Target, String> {
     let trimmed = url.trim();
-    let Some(rest) = trimmed
-        .get(..8)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
-        .map(|_| &trimmed[8..])
-    else {
+    let Some((rest, secure)) = after_scheme(trimmed) else {
         return Err("Secrets are only sent over https://".into());
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -226,6 +282,12 @@ pub fn target(url: &str) -> Result<Target, String> {
         .ok_or("The URL has no host")?
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    if !secure && !private_host(&host) {
+        return Err(
+            "Secrets are only sent over https://; plain http only to this Mac, a private network or Tailscale"
+                .into(),
+        );
+    }
     Ok(Target {
         host,
         port: parsed.port(),
@@ -241,9 +303,9 @@ pub fn target_label(target: &Target) -> String {
 }
 
 /// The path of a request URL as written, without its query or fragment.
-/// `target` has already checked the URL starts with `https://`.
+/// `target` has already checked the URL's scheme.
 pub fn path(url: &str) -> String {
-    let rest = url.trim().get(8..).unwrap_or("");
+    let rest = after_scheme(url).map_or("", |(rest, _)| rest);
     let after_host = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
     match after_host.split(['?', '#']).next().unwrap_or("") {
         "" => "/".into(),
@@ -398,10 +460,13 @@ fn json_escape(value: &str) -> String {
 /// Sends a prepared request. Error text may quote the URL, so the caller
 /// scrubs it like any other output.
 pub fn send(request: &Prepared) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
+    let mut agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(request.timeout))
-        .build();
+        .timeout(Duration::from_secs(request.timeout));
+    if is_plain(&request.url) {
+        agent = agent.resolver(|netloc: &str| only_private(netloc.to_socket_addrs()?.collect()));
+    }
+    let agent = agent.build();
     let mut call = agent.request(&request.method, &request.url);
     for (name, value) in &request.headers {
         call = call.set(name, value);
@@ -471,6 +536,44 @@ mod tests {
             assert!(target(url).is_err(), "{url}");
         }
         assert!(target("http://api.stripe.com/").is_err());
+        // Plain http reaches only this Mac, a private network or Tailscale.
+        for ok in [
+            "http://127.0.0.1:8080/x",
+            "http://localhost/",
+            "http://192.168.1.229/api",
+            "http://10.0.0.5:3000/",
+            "http://100.101.102.103/",
+            "http://box.tail1234.ts.net/",
+            "http://[fd7a:115c:a1e0::1]/",
+        ] {
+            assert!(target(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://8.8.8.8/",
+            "http://100.128.0.1/",
+            "http://localhost.evil.example/",
+            "http://ts.net.evil.example/",
+            "ftp://192.168.1.2/",
+        ] {
+            assert!(target(bad).is_err(), "{bad}");
+        }
+        assert_eq!(path("http://10.0.0.5:3000/v1/x?y=1"), "/v1/x");
+        assert!(is_plain("http://10.0.0.5/") && !is_plain("https://10.0.0.5/"));
+        let at = |ip: &str| vec![SocketAddr::new(ip.parse().unwrap(), 80)];
+        for ok in [
+            "127.0.0.1",
+            "192.168.1.2",
+            "100.100.1.1",
+            "::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(only_private(at(ok)).is_ok(), "{ok}");
+        }
+        for bad in ["8.8.8.8", "::ffff:8.8.8.8", "2606:4700::1111"] {
+            assert!(only_private(at(bad)).is_err(), "{bad}");
+        }
+        assert!(only_private(Vec::new()).is_err());
+        assert_eq!(path("https://api.stripe.com"), "/");
         assert!(target("https://user:pw@api.stripe.com/").is_err());
         assert_eq!(
             target("https://API.Stripe.com./v1?k={{secret:KEY}}").unwrap(),

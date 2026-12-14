@@ -188,7 +188,7 @@ pub(super) fn ask_approval(
         "target": line,
         "callId": approval_id,
     });
-    app.emit_to(window, crate::secrets::APPROVAL_EVENT, &card)
+    crate::secrets::emit_card(app, window, crate::secrets::APPROVAL_EVENT, &card)
         .map_err(|_| "Irgatos could not show the approval")?;
     Ok(json!({
         "status": "approval_pending",
