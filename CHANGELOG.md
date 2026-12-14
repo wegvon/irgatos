@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.21.1] - 2026-12-14
+
 ### Fixed
 
 - **Remote delegations no longer leave empty chats.** A new chat on another machine (`irgatos_delegate`, the phone page, Web Access) now returns only after its worktree, host session and first message reached that machine; if any step fails, the real error comes back and no empty tab is left behind. Renaming it right away works.
 - **Follow-up messages to remote chats.** `send` now waits for the answer instead of reporting a refused message as sent. When a remote chat's pane is missing, still loading or stuck, the message goes straight to its machine (queued behind a running turn), or the machine's own error is shown instead of "Irgatos could not send this message right now." A first message whose start the machine never confirmed no longer blocks the next one.
 - **Accurate remote chat errors.** Renaming or changing settings of a remote chat that has not started yet now says so, instead of "Connect this chat's machine first." while the machine is online.
+- **Update Host for Remote Code Graph.** Settings → Connections now offers **Update Host** when a connected SSH machine's Irgatos Host predates remote Code Graph support.
 
 ### Added
 
