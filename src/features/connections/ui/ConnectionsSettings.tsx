@@ -158,12 +158,17 @@ export function ConnectionsSettings() {
                 !host.capabilities?.includes("providers.refresh");
               const codePipelineOutdated =
                 !host.capabilities?.includes("codePipeline.workspace");
+              const remoteSyncDeployOutdated =
+                !host.capabilities?.includes("projects.copy") ||
+                !host.capabilities?.includes("projects.gitSync") ||
+                !host.capabilities?.includes("deploy.bridge");
               const update =
                 filesOutdated ||
                 questionsOutdated ||
                 usageOutdated ||
                 liveUpdatesOutdated ||
                 codePipelineOutdated ||
+                remoteSyncDeployOutdated ||
                 !host.capabilities?.includes("git.worktreeCreate.busy") ||
                 !host.capabilities?.includes("git.worktreeRemove");
               if (filesOutdated)
@@ -183,6 +188,9 @@ export function ConnectionsSettings() {
                 label = "Connected · host update needed for live updates";
               else if (codePipelineOutdated)
                 label = "Connected · host update needed for Code Pipeline";
+              else if (remoteSyncDeployOutdated)
+                label =
+                  "Connected · host update needed for project copy, sync and Mac deploy";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,

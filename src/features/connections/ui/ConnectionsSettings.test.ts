@@ -218,6 +218,9 @@ it("offers Update Host when an SSH host lacks events.sse or providers.refresh", 
     "events.sse",
     "providers.refresh",
     "codePipeline.workspace",
+    "projects.copy",
+    "projects.gitSync",
+    "deploy.bridge",
   ];
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
@@ -250,7 +253,13 @@ it("offers Update Host when an SSH host lacks codePipeline.workspace", async () 
   expect(container.textContent).toContain("host update needed for Code Pipeline");
   expect(button("Update Host")).toBeTruthy();
 
-  capabilities = [...previousCapabilities, "codePipeline.workspace"];
+  capabilities = [
+    ...previousCapabilities,
+    "codePipeline.workspace",
+    "projects.copy",
+    "projects.gitSync",
+    "deploy.bridge",
+  ];
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
   });
@@ -369,4 +378,54 @@ it("renames a machine in place", async () => {
   });
   expect(container.textContent).toContain("Gulce");
   expect(container.textContent).not.toContain("14501193b82f");
+});
+
+const upToDateCapabilities = [
+  "workspace.run",
+  "git.worktreeCreate",
+  "git.worktreeCreate.busy",
+  "git.worktreeRemove",
+  "usage.claude",
+  "usage.claudeCode",
+  "questions.longIds",
+  "events.sse",
+  "providers.refresh",
+  "codePipeline.workspace",
+  "projects.copy",
+  "projects.gitSync",
+  "deploy.bridge",
+];
+
+async function renderWithCapabilities(capabilities: string[]) {
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_request")
+      return { environmentId: "env", providers: ["claude"], capabilities };
+    return base(command, args);
+  });
+  machines = [machine];
+  await render();
+}
+
+it.each(["projects.copy", "projects.gitSync", "deploy.bridge"])(
+  "offers Update Host when an SSH host lacks %s",
+  async (missing) => {
+    await renderWithCapabilities(
+      upToDateCapabilities.filter((c) => c !== missing),
+    );
+    expect(container.textContent).toContain(
+      "host update needed for project copy, sync and Mac deploy",
+    );
+    await act(async () => button("Update Host").click());
+    expect(invoke).toHaveBeenCalledWith("remote_ssh_reconnect", {
+      machineId: machine.id,
+      upgrade: true,
+    });
+  },
+);
+
+it("hides Update Host when an SSH host advertises copy, sync and deploy", async () => {
+  await renderWithCapabilities(upToDateCapabilities);
+  expect(container.textContent).not.toContain("host update needed");
+  expect(button("Update Host")).toBeUndefined();
 });
