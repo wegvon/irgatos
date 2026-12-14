@@ -99,6 +99,7 @@ import {
 } from "../../mail/model/mail";
 import { loadRecents } from "../../projects/model/recents";
 import type { QuickLaunch } from "../../quick-composer/model/quickComposer";
+import { remoteMachineServices } from "../../connections/model/remoteMachineServices";
 import {
   checkServices,
   serviceIds,
@@ -374,6 +375,15 @@ export type WebRemoteDeps = {
   configure: (session: Session, config: WebRemoteConfig) => Promise<void>;
   /** The host's `sessions.update` with a new title. */
   rename: (session: Session, title: string) => Promise<void>;
+  /** Starts a new chat on its host and resolves once its first turn is there. */
+  start?: (launch: QuickLaunch, sessionId: string) => Promise<void>;
+  /** A follow-up straight to a started chat's host, when its pane refuses it. */
+  send?: (
+    session: Session,
+    text: string,
+    attachments: Attachment[],
+    intent: "default" | "plan",
+  ) => Promise<void>;
 };
 
 type IrgatHost = Parameters<typeof ensureIrgatSession>[1];
@@ -438,7 +448,13 @@ export const webAccessDefaults: Omit<
     move: moveCard,
     remove: deleteCard,
   },
-  services: () => checkServices(serviceIds(loadVoiceSettings())),
+  services: async () => {
+    const [local, machines] = await Promise.all([
+      checkServices(serviceIds(loadVoiceSettings())),
+      remoteMachineServices().catch(() => []),
+    ]);
+    return [...local, ...machines];
+  },
   mail: {
     configured: () => loadMailSettings().then(mailConnected),
     accounts: () => loadMailAccounts(),
@@ -1305,12 +1321,21 @@ export async function handleWebAccess(
       const hasFiles = Array.isArray(input.files) && input.files.length > 0;
       if (!message && !hasFiles) throw new Error("Write a message first.");
       const attachments = takeUploads(input);
-      const sent =
-        input.plan === true
-          ? deps.submit(session.id, message, attachments, { intent: "plan" })
-          : deps.submit(session.id, message, attachments);
-      if (!sent)
+      const sent = await (input.plan === true
+        ? deps.submit(session.id, message, attachments, { intent: "plan" })
+        : deps.submit(session.id, message, attachments));
+      if (sent) return { sent: true };
+      // A remote chat's pane may be missing, loading or stuck; its host can
+      // still take the turn, or say why not.
+      const remoteSend = isRemotePath(session.cwd) ? deps.remote?.send : undefined;
+      if (!remoteSend)
         throw new Error("Irgatos could not send this message right now.");
+      await remoteSend(
+        session,
+        message,
+        attachments,
+        input.plan === true ? "plan" : "default",
+      );
       return { sent: true };
     }
     case "approval": {
@@ -1716,7 +1741,10 @@ export async function handleWebAccess(
       ) {
         saveSessionAutoReview(sessionId, askedAutoReview);
       }
-      await deps.launch(
+      // A remote chat starts on its host before this returns, so a failure
+      // comes back here and no empty tab is left behind.
+      const start = (remote && deps.remote?.start) || deps.launch;
+      await start(
         {
           prompt,
           ...(attachments.length ? { attachments } : {}),
@@ -1861,7 +1889,7 @@ export async function handleWebAccess(
       const result: WebServices = {
         services: services.map((service) => ({
           ...service,
-          label: serviceLabel(service.id),
+          label: service.label ?? serviceLabel(service.id),
         })),
       };
       return result;

@@ -28,6 +28,8 @@ import {
   removeRemoteSession,
   removeRemoteWorktree,
   renameRemoteSession,
+  sendRemoteSessionTurn,
+  startRemoteChatSession,
   stopRemoteRun,
 } from "./remoteController";
 
@@ -361,6 +363,11 @@ export function buildWebAccessDeps(ctx: WebAccessContext): WebAccessDeps {
         if (sessionsRef.current.some((entry) => entry.id === session.id))
           await onRenameHistorySession(session.id, title);
       },
+      start: (launch, sessionId) =>
+        startRemoteChatSession(launch, sessionId, (started, id) =>
+          launchQuickSessionRef.current(started, id),
+        ),
+      send: sendRemoteSessionTurn,
     },
     newChatWorktree: loadNewChatWorktree,
     worktrees: async (cwd) => {

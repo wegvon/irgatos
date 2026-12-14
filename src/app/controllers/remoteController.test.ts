@@ -20,6 +20,11 @@ const projects = vi.hoisted(() => ({
 const running = vi.hoisted(() => ({ remoteRunningTarget: vi.fn() }));
 const state = vi.hoisted(() => ({ remoteSessionState: vi.fn() }));
 const fs = vi.hoisted(() => ({ notifyGitChanged: vi.fn() }));
+const chatStart = vi.hoisted(() => ({
+  startRemoteChat: vi.fn(),
+  sendRemoteTurn: vi.fn(),
+}));
+vi.mock("../../features/connections/model/remoteChatStart", () => chatStart);
 
 vi.mock("../../features/connections/model/connections", () => connections);
 vi.mock("../../features/connections/model/remoteProjects", () => projects);
@@ -39,6 +44,8 @@ import {
   removeRemoteSession,
   removeRemoteWorktree,
   renameRemoteSession,
+  sendRemoteSessionTurn,
+  startRemoteChatSession,
   stopRemoteRun,
   withClearedRemoteShell,
   withRemoteSnapshot,
@@ -214,8 +221,90 @@ it("configures and renames a remote chat on its host", async () => {
   );
   expect(connections.refreshRemoteProjectSessions).toHaveBeenCalledOnce();
   await expect(renameRemoteSession(shell("other"), "x")).rejects.toThrow(
+    "This remote chat has not started on its machine yet.",
+  );
+});
+
+it("asks to connect the machine only when the machine is missing", async () => {
+  connections.remoteMachineFor.mockResolvedValue(undefined);
+  await expect(renameRemoteSession(shell(), "x")).rejects.toThrow(
     "Connect this chat's machine first.",
   );
+  await expect(
+    configureRemoteSession(shell("other"), {
+      model: "m",
+      modelSettings: {},
+      runtimeMode: "supervised",
+    }),
+  ).rejects.toThrow("Connect this chat's machine first.");
+  expect(connections.remoteRequest).not.toHaveBeenCalled();
+});
+
+describe("startRemoteChatSession", () => {
+  const launch = {
+    prompt: "Fix it",
+    cwd: project.key,
+    harness: "claude" as const,
+    model: "opus",
+    runtimeMode: "full-access" as const,
+    workspaceMode: "worktree" as const,
+    worktreeBase: "main",
+    intent: "plan" as const,
+    reveal: false,
+  };
+
+  it("starts on the host, then opens the tab as already started", async () => {
+    const order: string[] = [];
+    chatStart.startRemoteChat.mockImplementation(async () => {
+      order.push("host");
+      return "host-7";
+    });
+    const openShell = vi.fn(async () => {
+      order.push("tab");
+    });
+    await startRemoteChatSession(launch, "shell-9", openShell);
+    expect(chatStart.startRemoteChat).toHaveBeenCalledWith(project, machine, {
+      shellId: "shell-9",
+      prompt: "Fix it",
+      attachments: undefined,
+      harness: "claude",
+      model: "opus",
+      modelSettings: undefined,
+      runtimeMode: "full-access",
+      intent: "plan",
+      worktreeBase: "main",
+    });
+    expect(openShell).toHaveBeenCalledWith({ ...launch, started: true }, "shell-9");
+    expect(order).toEqual(["host", "tab"]);
+  });
+
+  it("opens no tab when the host start fails or the machine is missing", async () => {
+    chatStart.startRemoteChat.mockRejectedValue(new Error("worktree failed"));
+    const openShell = vi.fn();
+    await expect(
+      startRemoteChatSession(launch, "shell-9", openShell),
+    ).rejects.toThrow("worktree failed");
+    connections.remoteMachineFor.mockResolvedValue(undefined);
+    await expect(
+      startRemoteChatSession(launch, "shell-9", openShell),
+    ).rejects.toThrow("Connect this project's machine first.");
+    expect(openShell).not.toHaveBeenCalled();
+  });
+});
+
+it("sends a follow-up straight to a started chat's host", async () => {
+  await sendRemoteSessionTurn(shell(), "More", [], "plan");
+  expect(chatStart.sendRemoteTurn).toHaveBeenCalledWith(
+    project,
+    machine,
+    "host-1",
+    "More",
+    [],
+    "plan",
+  );
+  await expect(
+    sendRemoteSessionTurn(shell("other"), "More", [], "default"),
+  ).rejects.toThrow("has not started on its machine yet");
 });
 
 describe("removeRemoteWorktree", () => {

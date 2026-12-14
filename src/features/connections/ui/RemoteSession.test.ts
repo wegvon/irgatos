@@ -1121,6 +1121,26 @@ it.each([false, true])("retries a lost create response without duplicating the f
   expect(transcriptItems("Keep this first message")).toHaveLength(1);
 });
 
+it("lets a new first message start over after a create the host never confirmed", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let failCreate = true;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: HostCommand } | undefined;
+    if (failCreate && request?.method === "commands.dispatch" && request.params?.type === "create") {
+      failCreate = false;
+      throw new Error("Machine went offline");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First try");
+  expect(commands).toHaveLength(0);
+  await send("Second try");
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+  expect(commands[1]).toMatchObject({ text: "Second try", sessionId: "host-session" });
+  expect(remoteSessionFor("shell")).toBe("host-session");
+});
+
 it("ignores a late create response after its tab has switched conversations", async () => {
   await render();
   let release!: () => void;

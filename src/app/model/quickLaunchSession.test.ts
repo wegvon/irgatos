@@ -222,6 +222,17 @@ it.each([false, true])(
   },
 );
 
+it("opens a tab for a chat its remote host already started, without sending again", async () => {
+  const { state, request, workspace } = setup();
+  await acceptQuickLaunch({ ...request, started: true }, "quick-session", workspace);
+  expect(workspace.submit).not.toHaveBeenCalled();
+  expect(workspace.saveDraft).not.toHaveBeenCalled();
+  expect(workspace.appendTab).toHaveBeenCalledOnce();
+  expect(
+    state.sessions.find((session) => session.id === "quick-session"),
+  ).toMatchObject({ quickLaunchAccepted: true, blocks: [] });
+});
+
 it("creates a draft-only session without submitting an agent turn", async () => {
   const { state, request, workspace } = setup();
   request.draft = true;

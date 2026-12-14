@@ -103,7 +103,9 @@ export async function acceptQuickLaunch(
       workspace.revealTab(tabId, launch.cwd);
     }
   }
-  if (launch.draft) {
+  if (launch.started) {
+    // Its host already has the first turn; the bound pane shows it.
+  } else if (launch.draft) {
     if (
       !workspace.saveDraft ||
       !(await workspace.saveDraft(

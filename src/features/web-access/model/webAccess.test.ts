@@ -166,6 +166,14 @@ function deps(sessions: Session[], ideas: IdeasState = { boards: [board()] }) {
         latencyMs: 120,
         detail: null,
       },
+      {
+        id: "remote:m-1",
+        host: "box.tail",
+        state: "offline" as const,
+        latencyMs: null,
+        detail: "No answer in 4s",
+        label: "Build box",
+      },
     ]),
     mail: {
       configured: vi.fn(async () => true),
@@ -764,6 +772,18 @@ describe("handleWebAccess", () => {
     });
   });
 
+  it("waits for a submission that answers later, and reports its refusal", async () => {
+    const d = deps([chat("a")]);
+    d.submit = vi.fn(async () => false);
+    await expect(
+      handleWebAccess(d, "send", { sessionId: "a", text: "hi" }),
+    ).rejects.toThrow("could not send this message");
+    d.submit = vi.fn(async () => true);
+    expect(await handleWebAccess(d, "send", { sessionId: "a", text: "hi" })).toEqual({
+      sent: true,
+    });
+  });
+
   it("sends a message into the chat", async () => {
     const d = deps([chat("a")]);
     expect(
@@ -1332,6 +1352,7 @@ describe("handleWebAccess", () => {
       services: { label: string }[];
     };
     expect(first.services[0]?.label).toBe("Semantic search");
+    expect(first.services[1]?.label).toBe("Build box");
     await handleWebAccess(d, "services", {});
     expect(d.services).toHaveBeenCalledTimes(1);
     await handleWebAccess(d, "services", { fresh: "1" });
@@ -1631,6 +1652,50 @@ describe("chats and projects on another machine", () => {
       harness: "vibe",
       model: "devstral",
     });
+  });
+
+  it("returns a remote chat only once its host has started it", async () => {
+    const { d, remote } = remoteSetup();
+    const start = vi.fn(async () => {});
+    Object.assign(remote, { start });
+    const result = await handleWebAccess(d, "newChat", {
+      cwd: remoteCwd,
+      text: "Ship it",
+      harness: "vibe",
+      model: "devstral",
+      worktree: "HEAD",
+    });
+    expect(result).toEqual({ sessionId: expect.any(String) });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: "Ship it", cwd: remoteCwd, harness: "vibe" }),
+      (result as { sessionId: string }).sessionId,
+    );
+    expect(d.launch).not.toHaveBeenCalled();
+    start.mockRejectedValue(new Error("git worktree add failed"));
+    await expect(
+      handleWebAccess(d, "newChat", { cwd: remoteCwd, text: "Again" }),
+    ).rejects.toThrow("git worktree add failed");
+    expect(d.launch).not.toHaveBeenCalled();
+  });
+
+  it("hands a remote follow-up to its host when the pane refuses it", async () => {
+    const { d, remote } = remoteSetup();
+    const send = vi.fn(async () => {});
+    Object.assign(remote, { send });
+    d.submit = vi.fn(async () => false);
+    expect(
+      await handleWebAccess(d, "send", { sessionId: "r", text: "More", plan: true }),
+    ).toEqual({ sent: true });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "r" }),
+      "More",
+      [],
+      "plan",
+    );
+    send.mockRejectedValue(new Error("This remote chat has not started on its machine yet."));
+    await expect(
+      handleWebAccess(d, "send", { sessionId: "r", text: "More" }),
+    ).rejects.toThrow("has not started on its machine yet");
   });
 
   it("keeps the project's default where the host has its provider", async () => {

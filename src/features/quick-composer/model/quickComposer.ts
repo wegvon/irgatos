@@ -71,6 +71,8 @@ export type QuickLaunch = {
   worktreeCwd?: string;
   /** Bring the new session forward instead of starting it quietly. */
   reveal: boolean;
+  /** In-app only: the first turn already reached a remote host; just open the tab. */
+  started?: boolean;
 };
 
 /** The panel exists on macOS only; elsewhere the shortcut is never claimed. */

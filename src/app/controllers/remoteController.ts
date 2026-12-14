@@ -24,7 +24,16 @@ import type {
   WebRemoteCatalog,
   WebRemoteConfig,
 } from "../../features/web-access/model/webAccess";
-import type { Session } from "../../features/sessions/model/session";
+import {
+  DEFAULT_RUNTIME_MODE,
+  type Attachment,
+  type Session,
+} from "../../features/sessions/model/session";
+import type { QuickLaunch } from "../../features/quick-composer/model/quickComposer";
+import {
+  sendRemoteTurn,
+  startRemoteChat,
+} from "../../features/connections/model/remoteChatStart";
 import {
   leafIds,
   type WorkspaceTab,
@@ -41,12 +50,21 @@ export type RemoteSessionTarget = {
 export async function remoteSessionTarget(
   session: Session,
 ): Promise<RemoteSessionTarget | undefined> {
+  return requireRemoteSessionTarget(session).catch(() => undefined);
+}
+
+/** As `remoteSessionTarget`, but says whether the machine or the chat is missing. */
+export async function requireRemoteSessionTarget(
+  session: Session,
+): Promise<RemoteSessionTarget> {
   const stub = remoteRunningTarget(session.id);
   const project = remoteProjectFor(stub?.project ?? session.cwd);
+  const machine = project && (await remoteMachineFor(project.environmentId));
+  if (!project || !machine) throw new Error("Connect this chat's machine first.");
   const hostId = stub?.sessionId ?? remoteSessionFor(session.id);
-  if (!project || !hostId) return undefined;
-  const machine = await remoteMachineFor(project.environmentId);
-  return machine ? { project, machine, hostId } : undefined;
+  if (!hostId)
+    throw new Error("This remote chat has not started on its machine yet.");
+  return { project, machine, hostId };
 }
 
 /** The machine a `remote://` project path lives on, once it is connected. */
@@ -112,12 +130,50 @@ export async function remoteCatalog(cwd: string): Promise<WebRemoteCatalog> {
   return { harnesses: host.providers, models: catalog.models };
 }
 
+/**
+ * Starts a new chat on a `remote://` project's machine, then opens its tab
+ * already bound to the host session. Nothing is opened when the start fails.
+ */
+export async function startRemoteChatSession(
+  launch: QuickLaunch,
+  shellId: string,
+  openShell: (launch: QuickLaunch, shellId: string) => Promise<void>,
+): Promise<void> {
+  const target = await projectMachine(launch.cwd);
+  if (!target) throw new Error("Connect this project's machine first.");
+  await startRemoteChat(target.project, target.machine, {
+    shellId,
+    prompt: launch.prompt,
+    attachments: launch.attachments,
+    harness: launch.harness,
+    model: launch.model ?? "",
+    modelSettings: launch.modelSettings,
+    runtimeMode: launch.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+    ...(launch.intent === "plan" ? { intent: "plan" as const } : {}),
+    ...(launch.workspaceMode === "worktree" && launch.worktreeBase
+      ? { worktreeBase: launch.worktreeBase }
+      : {}),
+  });
+  await openShell({ ...launch, started: true }, shellId);
+  refreshRemoteProjectSessions();
+}
+
+/** A follow-up for a started remote chat, delivered straight to its host. */
+export async function sendRemoteSessionTurn(
+  session: Session,
+  text: string,
+  attachments: Attachment[],
+  intent: "default" | "plan",
+): Promise<void> {
+  const { project, machine, hostId } = await requireRemoteSessionTarget(session);
+  await sendRemoteTurn(project, machine, hostId, text, attachments, intent);
+}
+
 export async function configureRemoteSession(
   session: Session,
   config: WebRemoteConfig,
 ): Promise<void> {
-  const target = await remoteSessionTarget(session);
-  if (!target) throw new Error("Connect this chat's machine first.");
+  const target = await requireRemoteSessionTarget(session);
   await remoteRequest(target.machine.id, "commands.dispatch", {
     type: "configure",
     commandId: crypto.randomUUID(),
@@ -131,8 +187,7 @@ export async function renameRemoteSession(
   session: Session,
   title: string,
 ): Promise<void> {
-  const target = await remoteSessionTarget(session);
-  if (!target) throw new Error("Connect this chat's machine first.");
+  const target = await requireRemoteSessionTarget(session);
   await remoteRequest(target.machine.id, "sessions.update", {
     projectId: target.project.projectId,
     sessionId: target.hostId,

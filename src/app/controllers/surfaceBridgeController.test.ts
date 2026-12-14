@@ -11,6 +11,8 @@ const remote = vi.hoisted(() => ({
   removeRemoteSession: vi.fn(),
   removeRemoteWorktree: vi.fn(),
   renameRemoteSession: vi.fn(),
+  sendRemoteSessionTurn: vi.fn(),
+  startRemoteChatSession: vi.fn(),
   stopRemoteRun: vi.fn(),
 }));
 vi.mock("./remoteController", () => remote);

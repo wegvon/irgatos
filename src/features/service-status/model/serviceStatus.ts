@@ -14,6 +14,8 @@ export type ServiceStatus = {
   state: ServiceState;
   latencyMs: number | null;
   detail: string | null;
+  /** A name the service carries itself, such as a remote machine's. */
+  label?: string;
 };
 
 const LABEL: Record<string, string> = {

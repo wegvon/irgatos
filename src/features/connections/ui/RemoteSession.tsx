@@ -1050,11 +1050,15 @@ function ConnectedRemoteSession({
     asDraft = false,
     planBlockId?: string,
   ): boolean => {
+    // A create the host never confirmed must not lock the chat for good: a
+    // new first message starts over instead of waiting for Retry.
+    const staleCreate =
+      pending?.type === "create" && !sessionId && !sending && !preparingRef.current;
     if (
       !online ||
       sending ||
       preparingRef.current ||
-      pending ||
+      (pending && !staleCreate) ||
       busy ||
       (!text.trim() && !attachments.length)
     )
@@ -1086,6 +1090,10 @@ function ConnectedRemoteSession({
         preparingRef.current = false;
         setStarting(undefined);
         return false;
+      }
+      if (staleCreate && pending) {
+        clearPendingRemoteCommand(project.key, machine.environmentId, pending.commandId);
+        setPending(undefined);
       }
       void startSession(turn);
       return true;
