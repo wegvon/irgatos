@@ -31,6 +31,7 @@ mod external_editor;
 mod feed;
 mod free_chat;
 mod fs;
+mod goals;
 mod gitlab;
 mod habit_webhook;
 mod handoff_transcript;
@@ -627,6 +628,8 @@ pub fn run() {
             fs::claude_shell_commands,
             fs::claude_fork_transcript,
             fs::write_text_file,
+            goals::goals_load,
+            goals::goals_save,
             skills::list_skills,
             search::search_project,
             search::cancel_project_search,

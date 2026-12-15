@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **New remote chats no longer appear empty when app storage is full.** Goals now live in `goals.json` in the app's data folder instead of the web view's 5 MB local storage, which hundreds of goals had filled. Existing goals move over on first launch; the old copy is removed only after the disk save succeeds. A remote tab keeps its host session in memory even if a save fails, cached remote chat lists are cleared to make room, and remote tab lists keep only the newest 250 entries.
+
 ## [2.21.1] - 2026-12-14
 
 ### Fixed

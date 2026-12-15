@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
 import { GOAL_TITLE_MAX, type Goal, type GoalLink, type GoalLinkRole } from "./goals";
 import { MAX_CRITERIA, type CriterionVerdict, type GoalCriterion } from "./criteria";
@@ -27,11 +29,14 @@ function parseCriteria(value: unknown): GoalCriterion[] | undefined {
 }
 
 /**
- * Goals live in local storage, one list for every window. Writes go through
- * here so every view (Fleet, the chat's goal line) sees the same list.
+ * Goals, one list for every window. Writes go through here so every view
+ * (Fleet, the chat's goal line) sees the same list. In the app they live in
+ * `goals.json` on disk; browser previews and tests keep them in localStorage,
+ * where the app also kept them before (WebKit's 5 MB quota ran out).
  */
 
 const KEY = "irgatos.goals.v1";
+const CHANGED = "irgat:goals-changed";
 /** Finished goals beyond this many are forgotten, oldest first. */
 const KEEP_DONE = 200;
 const ROLES: readonly GoalLinkRole[] = ["main", "worker", "fork", "launched", "chat"];
@@ -39,6 +44,132 @@ const ROLES: readonly GoalLinkRole[] = ["main", "worker", "fork", "launched", "c
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let cache: readonly Goal[] | null = null;
+/** "local" in browsers, and in the app when the disk file cannot be read. */
+let mode: "local" | "hydrating" | "disk" | null = null;
+/** Saved before the disk copy arrived; merged into it. */
+let editedEarly = false;
+/** Ids of the localStorage list the early edits started from. */
+let legacyIds = new Set<string>();
+/** The newest list not yet on disk; older unsaved ones are skipped. */
+let unsaved: string | null = null;
+let writes: Promise<boolean> = Promise.resolve(true);
+let hydration: Promise<void> | null = null;
+/** Tags this window's writes, so it ignores its own change events. */
+const ORIGIN = Math.random().toString(36).slice(2);
+
+const notify = () => {
+  for (const listener of listeners) listener();
+};
+
+function readLegacy(): Goal[] {
+  try {
+    return parseGoals(JSON.parse(localStorage.getItem(KEY) ?? "[]"));
+  } catch {
+    return [];
+  }
+}
+
+function dropLegacy(): void {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* nothing to free */
+  }
+}
+
+/**
+ * Writes the newest list to disk, one write at a time; resolves true once
+ * this list (or a newer one) is saved. The old localStorage copy is removed
+ * only after a write succeeds.
+ */
+function persist(goals: readonly Goal[]): Promise<boolean> {
+  unsaved = JSON.stringify(goals);
+  writes = writes.then(async () => {
+    const json = unsaved;
+    if (json === null) return true;
+    unsaved = null;
+    try {
+      await invoke("goals_save", { json, origin: ORIGIN });
+    } catch (error) {
+      unsaved ??= json;
+      console.warn("[goals] could not save goals", error);
+      return false;
+    }
+    dropLegacy();
+    return true;
+  });
+  return writes;
+}
+
+/** Another window saved: take its list unless this one has a newer save queued. */
+async function reloadFromDisk(): Promise<void> {
+  if (unsaved !== null) return;
+  const raw = await invoke<string | null>("goals_load");
+  if (raw == null || unsaved !== null) return;
+  cache = pruneGoals(parseGoals(JSON.parse(raw)));
+  notify();
+}
+
+async function hydrate(): Promise<void> {
+  void listen<string | null>(CHANGED, (event) => {
+    if (mode === "disk" && event.payload !== ORIGIN) void reloadFromDisk().catch(() => {});
+  }).catch(() => {});
+  let raw: string | null;
+  try {
+    raw = await invoke<string | null>("goals_load");
+  } catch (error) {
+    // Never overwrite a file we could not read; keep localStorage for this run.
+    console.warn("[goals] could not read goals; using local storage", error);
+    mode = "local";
+    if (editedEarly) writeLocal(cache ?? []);
+    return;
+  }
+  const local = cache ?? [];
+  if (raw != null) {
+    const disk = parseGoals(JSON.parse(raw));
+    mode = "disk";
+    if (!editedEarly) {
+      cache = pruneGoals(disk);
+      dropLegacy();
+    } else {
+      // Keep this run's edits, add what only the disk had, and do not bring
+      // back goals deleted here.
+      const have = new Set(local.map((goal) => goal.id));
+      cache = pruneGoals([
+        ...local,
+        ...disk.filter((goal) => !have.has(goal.id) && !legacyIds.has(goal.id)),
+      ]);
+      void persist(cache);
+    }
+    notify();
+    return;
+  }
+  mode = "disk";
+  if (local.length || editedEarly) await persist(local);
+}
+
+/** The app's goals come from disk; start reading them once. */
+function startHydration(): void {
+  if (mode !== null) return;
+  if (!isTauri()) {
+    mode = "local";
+    return;
+  }
+  mode = "hydrating";
+  legacyIds = new Set((cache ?? []).map((goal) => goal.id));
+  hydration = hydrate().catch((error: unknown) => {
+    console.warn("[goals] could not load goals", error);
+    mode = "local";
+  });
+}
+
+function writeLocal(goals: readonly Goal[]): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(goals));
+  } catch {
+    // Storage full or unavailable: goals still work for this run.
+  }
+}
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -129,31 +260,28 @@ export function pruneGoals(goals: readonly Goal[]): readonly Goal[] {
 
 export function loadGoals(): readonly Goal[] {
   if (cache) return cache;
-  try {
-    cache = parseGoals(JSON.parse(localStorage.getItem(KEY) ?? "[]"));
-  } catch {
-    cache = [];
-  }
+  // First paint shows the old localStorage list while the disk copy loads.
+  cache = mode === "disk" ? [] : readLegacy();
+  startHydration();
   return cache;
 }
 
 export function saveGoals(goals: readonly Goal[]): void {
   const next = pruneGoals(goals);
   if (next === cache) return;
+  if (cache === null) loadGoals();
   cache = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    // Storage full or unavailable: goals still work for this run.
-  }
-  for (const listener of listeners) listener();
+  if (mode === "disk") void persist(next);
+  else if (mode === "hydrating") editedEarly = true;
+  else writeLocal(next);
+  notify();
 }
 
 function subscribe(listener: Listener): () => void {
   listeners.add(listener);
   // Another window wrote the list.
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== KEY) return;
+    if (event.key !== KEY || mode !== "local") return;
     cache = null;
     listener();
   };
@@ -271,7 +399,20 @@ export function linkSessionToGoal(
   );
 }
 
-/** Test seam: forget the in-memory copy. */
+/** Resolves once the app's goals are read from disk and any migration is saved. */
+export async function goalStoreReady(): Promise<void> {
+  loadGoals();
+  await hydration;
+  await writes;
+}
+
+/** Test seam: forget the in-memory copy and how it was loaded. */
 export function resetGoalCache(): void {
   cache = null;
+  mode = null;
+  editedEarly = false;
+  legacyIds = new Set();
+  unsaved = null;
+  writes = Promise.resolve(true);
+  hydration = null;
 }

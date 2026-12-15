@@ -13,6 +13,7 @@ import {
 } from "./protocol";
 import { remoteProjectFor } from "./remoteProjects";
 import { withRemoteAttachmentPreviews } from "./remoteAttachmentPreviews";
+import { REMOTE_HISTORY_PREFIX, tabBindings } from "./remoteTabBindings";
 import type { RemoteRpcMethod } from "../../../contracts/actions";
 
 const CHANGE = "irgat:remote-machines";
@@ -26,19 +27,10 @@ export const OPEN_CONNECTIONS_EVENT = "irgat:open-connections";
 export const OPEN_REMOTE_PROJECT_EVENT = "irgat:open-remote-project";
 export const refreshRemoteMachines = () =>
   window.dispatchEvent(new Event(CHANGE));
-const TAB_KEY = "irgat.remote-tabs.v2";
-const WORKTREE_KEY = "irgat.remote-pending-worktrees.v1";
+const remoteTabs = tabBindings("irgat.remote-tabs.v2");
+const pendingWorktrees = tabBindings("irgat.remote-pending-worktrees.v1");
 
-export function remotePendingWorktree(shellId: string): string | undefined {
-  try {
-    const value = JSON.parse(localStorage.getItem(WORKTREE_KEY) ?? "{}")[
-      shellId
-    ];
-    return typeof value === "string" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export const remotePendingWorktree = (shellId: string) => pendingWorktrees.get(shellId);
 
 /** The host checkout currently used by a remote tab. */
 export function remoteTabCwd(project: string, shellId?: string): string | undefined {
@@ -51,34 +43,13 @@ export function remoteTabCwd(project: string, shellId?: string): string | undefi
 }
 
 export function rememberRemotePendingWorktree(shellId: string, path?: string) {
-  try {
-    const all = JSON.parse(localStorage.getItem(WORKTREE_KEY) ?? "{}");
-    if (path) all[shellId] = path;
-    else delete all[shellId];
-    localStorage.setItem(WORKTREE_KEY, JSON.stringify(all));
-  } catch {
-    /* selection is restored from the host once a session exists */
-  }
+  pendingWorktrees.set(shellId, path || undefined);
 }
 
 /** The host session a tab in a remote project shows; none for a new session. */
-export function remoteSessionFor(shellId: string): string | undefined {
-  try {
-    const value = JSON.parse(localStorage.getItem(TAB_KEY) ?? "{}")[shellId];
-    return typeof value === "string" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export const remoteSessionFor = (shellId: string) => remoteTabs.get(shellId);
 export function rememberRemoteSession(shellId: string, sessionId?: string) {
-  try {
-    const all = JSON.parse(localStorage.getItem(TAB_KEY) ?? "{}");
-    if (sessionId) all[shellId] = sessionId;
-    else delete all[shellId];
-    localStorage.setItem(TAB_KEY, JSON.stringify(all));
-  } catch {
-    /* tab selection is best effort */
-  }
+  remoteTabs.set(shellId, sessionId || undefined);
   window.dispatchEvent(new Event(REMOTE_HISTORY_CHANGE));
 }
 
@@ -471,7 +442,7 @@ export function useRemoteMachinesOnline(
   return online;
 }
 
-const historyKey = (project: string) => `irgat.remote-history.v2:${project}`;
+const historyKey = (project: string) => `${REMOTE_HISTORY_PREFIX}${project}`;
 
 function cachedSessions(project: string): HostSessionSummary[] {
   try {
