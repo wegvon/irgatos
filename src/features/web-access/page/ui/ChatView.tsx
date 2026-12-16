@@ -314,7 +314,9 @@ function Transcript({
   onEarlier: () => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastTop = useRef(0);
   // Earlier messages land above; keep the one being read where it was.
   const anchor = useRef<number | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -357,7 +359,8 @@ function Transcript({
     } else if (stick.current) toBottom();
   }, [session.blocks, pending, session.busy]);
 
-  // The keyboard or the request dock changes the height; keep the end in view.
+  // The keyboard, the request dock, a loaded image or a folding step changes
+  // the height after render; keep the end in view.
   useEffect(() => {
     const element = scroller.current;
     if (!element) return;
@@ -365,6 +368,7 @@ function Transcript({
       if (stick.current) toBottom();
     });
     observer.observe(element);
+    if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
 
@@ -378,11 +382,16 @@ function Transcript({
           const near =
             element.scrollHeight - element.scrollTop - element.clientHeight <
             80;
-          stick.current = near;
+          // Only the reader scrolling up lets go of the end; content growing
+          // or shrinking under a stuck view must not.
+          if (near) stick.current = true;
+          else if (element.scrollTop < lastTop.current) stick.current = false;
+          lastTop.current = element.scrollTop;
           setAway(!near);
         }}
       >
         <div
+          ref={content}
           className={`mx-auto flex w-full flex-col gap-4 py-5 ${wide ? "max-w-[820px] px-6" : "px-4"}`}
         >
           {session.omitted ? (
