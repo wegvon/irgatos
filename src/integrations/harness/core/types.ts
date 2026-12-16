@@ -10,6 +10,9 @@ import type {
 } from "../../../features/sessions/model/session";
 import type { UserQuestion } from "../../../features/sessions/model/userQuestion";
 
+/** The status key a provider puts on its "context compacted" row. */
+export const COMPACTED_STATUS_KEY = "context-compacted";
+
 export type HarnessEvent =
   | { type: "session.started" }
   | { type: "session.ended"; code?: number | null }

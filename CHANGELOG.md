@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **ADHD and Ponytail modes no longer fade in long chats.** When Claude Code compacts a conversation, the next turn hands the ADHD, Ponytail and standing-prompt rules over again instead of trusting they survived the summary.
-- **ADHD mode now reaches remote and iPhone sessions.** Remote hosts got Ponytail and the standing prompt but never the ADHD rules.
+- **ADHD mode now reaches remote and iPhone sessions.** Remote hosts got Ponytail and the standing prompt but never the ADHD rules, and they now hand the rules over again when they change (such as ADHD switched on mid-chat) and after a compaction, not only on a chat's first turn.
 
 ## [2.28.1] - 2026-12-16
 

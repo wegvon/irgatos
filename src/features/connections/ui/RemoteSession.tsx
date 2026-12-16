@@ -1039,7 +1039,7 @@ function ConnectedRemoteSession({
           intent,
           ...(draftBlockId ? { draftBlockId } : {}),
           ...(planBlockId ? { planBlockId } : {}),
-          // The host hands it over on the conversation's first turn only.
+          // The host hands it over on the first turn, when it changes, and after a compaction.
           ...withStandingPrompt(id),
         };
 

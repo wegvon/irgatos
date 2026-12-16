@@ -7,7 +7,7 @@ import {
 } from "./adhdRules";
 
 const KEY = "irgat.adhdMode";
-export const HANDED_KEY = "irgat.adhdMode.handed";
+const HANDED_KEY = "irgat.adhdMode.handed";
 
 export const ADHD_MODE_CHANGE_EVENT = "irgat:adhd-mode-change";
 
@@ -283,4 +283,12 @@ export function forgetAdhdChat(sessionId: string) {
     delete chats[sessionId];
     saveState({ ...current, chats });
   }
+}
+
+/** Drop only the receipt, so the next turn hands the rules again. */
+export function forgetAdhdHanded(sessionId: string) {
+  const handed = readHanded();
+  if (!(sessionId in handed)) return;
+  delete handed[sessionId];
+  write(HANDED_KEY, handed);
 }

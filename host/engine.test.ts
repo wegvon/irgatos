@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SendTurnInput } from "../src/integrations/harness/core/types";
+import {
+  COMPACTED_STATUS_KEY,
+  type SendTurnInput,
+} from "../src/integrations/harness/core/types";
 import type { HostProvider } from "./providers";
 import { HostEngine, parseCommand } from "./engine";
 import { HostStore } from "./store";
@@ -242,6 +245,42 @@ describe("headless session ownership", () => {
     expect(
       store.session(id).session.blocks.filter((block) => block.role === "user").map((block) => block.text),
     ).toEqual(["Hello", "Again"]);
+  });
+
+  it("hands the turn context again when it changes and after a compaction", async () => {
+    const { engine, store, turns, provider, id } = setup();
+    provider.compact = (input) => provider.send({ ...input, text: "/compact" });
+    const turn = async (commandId: string, context: string) => {
+      const count = turns.length;
+      engine.command({ type: "send", commandId, sessionId: id, text: "Hi", context });
+      await vi.waitFor(() => expect(turns).toHaveLength(count + 1));
+      return turns.at(-1)!;
+    };
+    const settle = async (current: { finish: () => void }) => {
+      current.finish();
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    };
+    const first = await turn("first", "<a/>");
+    expect(first.input.text).toBe("Hi\n\n<a/>");
+    await settle(first);
+    const changed = await turn("changed", "<a/><adhd_mode/>");
+    expect(changed.input.text).toBe("Hi\n\n<a/><adhd_mode/>");
+    // The provider reports a compaction mid-turn.
+    changed.input.onEvent({ type: "status", text: "Compacted context", key: COMPACTED_STATUS_KEY });
+    await settle(changed);
+    const afterAuto = await turn("after-auto", "<a/><adhd_mode/>");
+    expect(afterAuto.input.text).toBe("Hi\n\n<a/><adhd_mode/>");
+    await settle(afterAuto);
+    const same = await turn("same", "<a/><adhd_mode/>");
+    expect(same.input.text).toBe("Hi");
+    await settle(same);
+    const beforeCompact = turns.length;
+    engine.command({ type: "compact", commandId: "compact", sessionId: id });
+    await vi.waitFor(() => expect(turns).toHaveLength(beforeCompact + 1));
+    await settle(turns.at(-1)!);
+    const afterManual = await turn("after-manual", "<a/><adhd_mode/>");
+    expect(afterManual.input.text).toBe("Hi\n\n<a/><adhd_mode/>");
+    await settle(afterManual);
   });
 
   it("rejects a turn context that is not a string or too long", () => {

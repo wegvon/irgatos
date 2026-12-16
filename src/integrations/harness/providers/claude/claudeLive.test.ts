@@ -49,7 +49,7 @@ const {
   stopClaudeSession,
   __claudeTestReset,
 } = await import("./claude");
-import type { HarnessEvent } from "../../core/types";
+import { COMPACTED_STATUS_KEY, type HarnessEvent } from "../../core/types";
 import type { RuntimeMode, TurnIntent } from "../../../../features/sessions/model/session";
 
 function parse() {
@@ -2162,8 +2162,21 @@ describe("claude manual compaction", () => {
     expect(events).toContainEqual({
       type: "status",
       text: "Compacted context",
+      key: COMPACTED_STATUS_KEY,
     });
     expect(events.some((event) => event.type === "message.delta")).toBe(false);
+  });
+
+  it("marks an automatic compaction mid-turn so the rules are handed again", async () => {
+    const { events, turn } = await startTurn("s1");
+    emit({ type: "system", subtype: "compact_boundary", session_id: "sess_1" });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    let session = newSession("claude", "/repo");
+    for (const event of events) session = applyHarnessEvent(session, event);
+    expect(session.blocks).toContainEqual(
+      expect.objectContaining({ statusKey: COMPACTED_STATUS_KEY }),
+    );
   });
 });
 

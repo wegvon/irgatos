@@ -2,7 +2,7 @@ import {
   claudeSharedMcpConfig,
   sharedMcpLaunches,
 } from "../../core/sharedMcp";
-import { TurnNotReadyError } from "../../core/types";
+import { COMPACTED_STATUS_KEY, TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { sameProviderAccountId } from "../../../../features/providers/model/providerAccounts";
 import type {
@@ -12,7 +12,6 @@ import type {
 } from "../../../../features/sessions/model/session";
 import { loadClaudeHooks } from "../../../../features/settings/model/settings";
 import { handoffTranscriptAllowRules } from "../../../../features/sessions/data/handoffTranscriptFile";
-import { forgetHandedRules } from "../../../../features/sessions/model/handedRules";
 import {
   killChild,
   reattachChild,
@@ -974,11 +973,16 @@ function handleLine(sessionId: string, live: Live, line: string): void {
   if (type === "system") {
     const text = statusTextFromSystem(rec);
     if (text) {
-      if ((stringField(rec, "subtype") ?? "").startsWith("compact")) {
+      const compacted = (stringField(rec, "subtype") ?? "").startsWith("compact");
+      if (compacted) {
         live.compactionConfirmed = true;
-        forgetHandedRules(live.claudeSessionId);
       }
-      live.onEvent({ type: "status", text });
+      // The keyed row tells Irgatos and a remote host to hand the rules over again.
+      live.onEvent({
+        type: "status",
+        text,
+        ...(compacted ? { key: COMPACTED_STATUS_KEY } : {}),
+      });
     }
   }
 }

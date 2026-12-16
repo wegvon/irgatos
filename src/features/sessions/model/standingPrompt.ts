@@ -15,7 +15,7 @@ import { adhdEnabledFor } from "../../adhd/model/adhdMode";
 import { adhdRulesContext } from "../../adhd/model/adhdRules";
 
 const KEY = "irgat.standingPrompt";
-export const HANDED_KEY = "irgat.standingPrompt.handed";
+const HANDED_KEY = "irgat.standingPrompt.handed";
 
 export const STANDING_PROMPT_CHANGE_EVENT = "irgat:standing-prompt-change";
 export const STANDING_PROMPT_MAX_CHARS = 8_000;

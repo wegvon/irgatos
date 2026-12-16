@@ -9,9 +9,10 @@ import {
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
 import { isVisionImage } from "../src/features/sessions/model/attachments";
-import type {
-  HarnessEvent,
-  HarnessSessionInput,
+import {
+  COMPACTED_STATUS_KEY,
+  type HarnessEvent,
+  type HarnessSessionInput,
 } from "../src/integrations/harness/core/types";
 import { planFork, forkedSession } from "../src/features/sessions/model/forkSession";
 import { lastUserTurnStartIndex } from "../src/features/sessions/model/editLastTurn";
@@ -363,6 +364,8 @@ export class HostEngine {
     }
   >();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The turn context each session's provider conversation last received (in memory: a restart hands it again). */
+  private handedContext = new Map<string, string>();
   private closing = false;
   private listeners = new Set<(event: HostLiveEvent) => void>();
   /** Extra turn context only the provider sees (the code graph hint). */
@@ -975,11 +978,21 @@ export class HostEngine {
               ],
             },
           };
+          // The turn context goes over on the first turn, when it changes,
+          // and after a compaction may have dropped it.
+          const context =
+            command.type === "send" &&
+            command.context &&
+            (firstTurn || this.handedContext.get(sessionId) !== command.context)
+              ? command.context
+              : undefined;
+          if (command.type === "compact") this.handedContext.delete(sessionId);
+          else if (context) this.handedContext.set(sessionId, context);
           const typed =
             command.type === "compact"
               ? null
-              : firstTurn && command.type === "send" && command.context
-                ? `${command.text}\n\n${command.context}`
+              : context
+                ? `${command.text}\n\n${context}`
                 : command.text;
           // A fork the provider could not copy opens with the source's recap.
           const prompt =
@@ -1410,6 +1423,8 @@ export class HostEngine {
     const live = this.live.get(id);
     if (!live || live.value.runId !== runId || live.value.status !== "running")
       return;
+    if (event.type === "status" && event.key === COMPACTED_STATUS_KEY)
+      this.handedContext.delete(id);
     const session = applyHarnessEvent(live.value.session, event);
     if (session === live.value.session) return;
     live.value = { ...live.value, session };

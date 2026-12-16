@@ -40,6 +40,7 @@ import {
 import {
   planStandingPrompt,
 } from "../../../features/sessions/model/standingPrompt";
+import { rehandRulesAfterCompaction } from "../../../features/sessions/model/handedRules";
 import {
   findIrgat,
   listIrgats,
@@ -273,6 +274,7 @@ export async function buildTurnAppContext(
   }
   const recalled = await memoryRecall;
   if (recalled) appContext.push(recalled);
+  rehandRulesAfterCompaction(current);
   // A command owns its arguments, and a plan proposal has a fixed shape.
   const adhdPlan =
     rawCommand || proposalDraft

@@ -11,7 +11,7 @@ import {
 } from "./ponytailRules";
 
 const KEY = "irgat.ponytailMode";
-export const HANDED_KEY = "irgat.ponytailMode.handed";
+const HANDED_KEY = "irgat.ponytailMode.handed";
 
 export const PONYTAIL_MODE_CHANGE_EVENT = "irgat:ponytail-mode-change";
 
@@ -384,4 +384,12 @@ export function forgetPonytailChat(sessionId: string) {
     delete chats[sessionId];
     saveState({ ...current, chats });
   }
+}
+
+/** Drop only the receipt, so the next turn hands the rules again. */
+export function forgetPonytailHanded(sessionId: string) {
+  const handed = readHanded();
+  if (!(sessionId in handed)) return;
+  delete handed[sessionId];
+  write(HANDED_KEY, handed);
 }
