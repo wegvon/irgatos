@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.26.2] - 2026-12-16
+
 ### Fixed
 
 - **An open chat on the web page now stays at the end when the agent finishes.** Content that grows after a reply lands (images, the read-aloud row, a step folding away) keeps the view at the bottom, and only scrolling up yourself lets go of it.
