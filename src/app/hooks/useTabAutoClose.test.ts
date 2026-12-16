@@ -10,6 +10,7 @@ import {
   newTab,
   type WorkspaceTab,
 } from "../../features/workspace/model/layout";
+import { orchestrator } from "../../features/orchestration/model/orchestration";
 import { useTabAutoClose } from "./useTabAutoClose";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -33,6 +34,7 @@ afterEach(() => {
   container.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function chat(id: string, ageMs: number | null): Session {
@@ -147,6 +149,46 @@ describe("useTabAutoClose", () => {
     expect(document.body.textContent).toContain(
       "Closed 6 idle tabs. Their chats are still in the sidebar.",
     );
+  });
+
+  it("says so when a sweep closes a single tab", () => {
+    const sessions = [chat("old", 3 * DAY), chat("active", 0)];
+    act(() =>
+      root.render(
+        createElement(Harness, {
+          tabs: sessions.map(tabOf),
+          sessions,
+          activeTabId: "tab-active",
+          onCloseTabs: vi.fn(),
+        }),
+      ),
+    );
+    act(() => vi.advanceTimersByTime(3000));
+    expect(document.body.textContent).toContain(
+      "Closed 1 idle tab. Its chat is still in the sidebar.",
+    );
+  });
+
+  it("keeps the tabs of a running orchestration's workers", () => {
+    vi.spyOn(orchestrator, "snapshot").mockReturnValue([
+      { status: "active", leadId: "lead", tasks: [{ sessionId: "worker" }] },
+    ] as never);
+    const sessions = [chat("worker", 3 * DAY), chat("old", 3 * DAY), chat("active", 0)];
+    const onCloseTabs = vi.fn();
+    act(() =>
+      root.render(
+        createElement(Harness, {
+          tabs: sessions.map(tabOf),
+          sessions,
+          activeTabId: "tab-active",
+          onCloseTabs,
+        }),
+      ),
+    );
+    act(() => vi.advanceTimersByTime(3000));
+    expect(onCloseTabs).toHaveBeenCalledWith(["tab-old"], "tab-active", {
+      confirmed: true,
+    });
   });
 
   it("does nothing when turned off", () => {

@@ -1,3 +1,4 @@
+import { pendingDeploys } from "../../connections/model/deployRequest";
 import { sessionActivityAt } from "../../sessions/data/sessionReferenceDirectory";
 import { shouldPersistSession } from "../../sessions/data/sessionStore";
 import { isRemoteProjectPath } from "../../projects/model/recents";
@@ -69,6 +70,9 @@ function sessionKeepsTab(session: Session): boolean {
     session.inboxCard != null ||
     session.noteCard != null ||
     session.handoffCard != null ||
+    session.linkedWorkItemUpdateCard != null ||
+    pendingDeploys(session.deployRequests).length > 0 ||
+    (session.backgroundTasks?.length ?? 0) > 0 ||
     // A chat with content that is not saved locally nor kept by a remote host
     // would not come back from the sidebar.
     (session.blocks.length > 0 &&

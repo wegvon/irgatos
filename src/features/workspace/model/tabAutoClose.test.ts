@@ -172,6 +172,21 @@ describe("tabsToAutoClose", () => {
       }),
     ],
     ["not saved anywhere", (s) => ({ ...s, ephemeral: true })],
+    [
+      "waiting on a deploy approval",
+      (s) => ({
+        ...s,
+        deployRequests: [{ status: "pending_approval" } as never],
+      }),
+    ],
+    [
+      "showing a linked work item update",
+      (s) => ({ ...s, linkedWorkItemUpdateCard: {} as never }),
+    ],
+    [
+      "waiting on background tasks",
+      (s) => ({ ...s, backgroundTasks: ["build"] }),
+    ],
   ];
   for (const [name, mark] of protections) {
     it(`keeps a tab whose chat is ${name}`, () => {
@@ -188,6 +203,13 @@ describe("tabsToAutoClose", () => {
   it("keeps tabs for protected sessions: unread, opening, orchestration leads", () => {
     const input = setup([old()], { protectedSessionIds: new Set(["s"]) });
     expect(tabsToAutoClose(input)).toEqual([]);
+  });
+
+  it("still closes a tab whose deploy request is already answered", () => {
+    const input = setup([
+      { ...old(), deployRequests: [{ status: "succeeded" } as never] },
+    ]);
+    expect(tabsToAutoClose(input)).not.toEqual([]);
   });
 
   it("keeps a tab whose pane has no session loaded yet", () => {

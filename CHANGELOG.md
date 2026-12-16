@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Go to File says when a remote project's file list is out of date.** If the machine can't be reached while Go to File refreshes, it keeps the last list and shows the connection error above it instead of passing the old list off as current.
+- **Idle tab auto-close keeps more tabs that still need you.** A chat waiting on a deploy approval, showing a linked work item update or waiting on background tasks now keeps its tab, as do the worker chats of a running orchestration, not only its lead. Closing even one idle tab now shows a notice; before, only five or more did.
 
 ## [2.28.4] - 2026-12-16
 

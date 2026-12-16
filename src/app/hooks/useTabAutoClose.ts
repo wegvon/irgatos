@@ -19,7 +19,6 @@ import { approvalSessionIdsOf, busySessionIdsOf } from "./useSessionStatus";
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const STARTUP_SWEEP_DELAY_MS = 3000;
 const CAP_SWEEP_DELAY_MS = 1000;
-const NOTICE_MIN_CLOSED = 5;
 
 /**
  * Closes idle workspace tabs through the normal batch close. Reads tabs and
@@ -98,6 +97,9 @@ export function useTabAutoClose({
     for (const run of orchestrator.snapshot()) {
       if (run.status === "active" || run.status === "paused") {
         protectedIds.add(run.leadId);
+        for (const task of run.tasks) {
+          if (task.sessionId) protectedIds.add(task.sessionId);
+        }
       }
     }
     const closing = tabsToAutoClose({
@@ -118,12 +120,12 @@ export function useTabAutoClose({
       : tabs.find((tab) => !closingIds.has(tab.id))?.id;
     if (!fallback) return;
     onCloseTabs(closing, fallback, { confirmed: true });
-    if (closing.length >= NOTICE_MIN_CLOSED) {
-      pushNotice.current(
-        `Closed ${closing.length} idle tabs. Their chats are still in the sidebar.`,
-        "done",
-      );
-    }
+    pushNotice.current(
+      closing.length === 1
+        ? "Closed 1 idle tab. Its chat is still in the sidebar."
+        : `Closed ${closing.length} idle tabs. Their chats are still in the sidebar.`,
+      "done",
+    );
   }, [
     activeTabIdRef,
     onCloseTabs,
