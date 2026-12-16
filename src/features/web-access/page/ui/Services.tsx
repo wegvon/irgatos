@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { LookRow } from "../vigil/LookRow";
 import type { WebServices } from "../../model/protocol";
 import { read } from "../client";
 import { openSheet } from "../route";
@@ -131,6 +132,7 @@ export function ServicesSheet({
         </Pill>
       </div>
       <PushRow />
+      <LookRow />
       <Group>
         {services?.length ? (
           services.map((service) => (

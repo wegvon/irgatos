@@ -33,6 +33,10 @@ import {
   macTone,
 } from "./ui/Services";
 import { ProjectsSheet } from "./ui/Projects";
+import { useLook } from "./vigil/look";
+import { VigilChats } from "./vigil/VigilChats";
+import { VigilFrame } from "./vigil/VigilFrame";
+import { VigilHome } from "./vigil/VigilHome";
 import { Sheet } from "./ui/Sheet";
 import { SwipeBack } from "./ui/SwipeBack";
 import { Today } from "./ui/Today";
@@ -194,6 +198,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
   const mac = macTone(services.data?.services, connected);
 
   // Keeps its identity across polls until the Mac's theme actually changes.
+  const vigil = useLook() === "vigil";
   const appearance = useStableValue(overview.data?.appearance);
   useEffect(() => {
     if (!appearance) return;
@@ -202,7 +207,8 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
     const follow = () => applyAppearance(appearance);
     scheme.addEventListener("change", follow);
     return () => scheme.removeEventListener("change", follow);
-  }, [appearance]);
+    // `vigil` re-applies it: Vigil forces the light theme.
+  }, [appearance, vigil]);
 
   useEffect(() => {
     document.title = needsYou ? `(${needsYou}) Irgatos` : "Irgatos";
@@ -237,7 +243,8 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       <PenLine className="size-[22px]" />
     </button>
   );
-  const header = wide ? (
+  // Vigil's top bar holds the status, bell and new chat already.
+  const header = vigil ? null : wide ? (
     <>
       <span />
       <span className="flex items-center gap-2">
@@ -310,7 +317,15 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
     ) : null;
 
   const tabView = (name: Tab["name"]) =>
-    name === "inbox" || name === "search" ? (
+    vigil && (name === "home" || name === "today") ? (
+      <VigilHome overview={overview.data} now={now} onReload={overview.reload} />
+    ) : vigil && name === "chats" ? (
+      <VigilChats
+        overview={overview.data}
+        filter={last.name === "chats" ? last.filter : undefined}
+        now={now}
+      />
+    ) : name === "inbox" || name === "search" ? (
       <div className={`web-scroll h-full ${wide ? "" : "pb-(--safe-bottom)"}`}>
         {name === "inbox" ? (
           <Inbox
@@ -417,6 +432,88 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
           </button>
         </div>
       </div>
+    );
+
+  const wideMain =
+    screen.name === "chat" ? (
+      <ChatView
+        key={screen.id}
+        id={screen.id}
+        wide
+        onBack={() => navigate(last)}
+      />
+    ) : screen.name === "mailThread" ? (
+      <MailThreadView
+        key={screen.id}
+        id={screen.id}
+        wide
+        onBack={() => navigate(last)}
+      />
+    ) : (
+      tabView(screen.name)
+    );
+  const chatOpen = screen.name === "chat" || screen.name === "mailThread";
+  /** On the phone an open chat, mail or new chat covers the screens. */
+  const phoneOverlay = (
+    <>
+      {chatOpen ? (
+        <SwipeBack onBack={() => navigate(last)}>
+          {screen.name === "chat" ? (
+            <ChatView
+              key={screen.id}
+              id={screen.id}
+              wide={false}
+              onBack={() => navigate(last)}
+            />
+          ) : (
+            <MailThreadView
+              key={screen.id}
+              id={screen.id}
+              wide={false}
+              onBack={() => navigate(last)}
+            />
+          )}
+        </SwipeBack>
+      ) : null}
+      {newChatHere ? (
+        <div className="web-page web-push-in absolute inset-0 z-30">
+          <NewChat
+            owner={overview.data?.owner}
+            header={
+              <header className="flex h-[60px] shrink-0 items-center gap-2 px-3 pt-(--safe-top) [box-sizing:content-box]">
+                <RoundButton label="Close" onClick={closeSheet}>
+                  <X className="size-5" strokeWidth={2.2} />
+                </RoundButton>
+                <div className="flex-1 text-center text-[16px] font-semibold tracking-[-0.01em] text-(--ink)">
+                  New chat
+                </div>
+                <div className="size-10 shrink-0" />
+              </header>
+            }
+          />
+        </div>
+      ) : null}
+    </>
+  );
+
+  if (vigil)
+    return (
+      <>
+        <VigilFrame
+          wide={wide}
+          screen={screen}
+          counts={{ needsYou, inbox: inboxCount }}
+          macLabel={macSummary(services.data?.services, connected)}
+          inert={!!sheet}
+          onNeedsYou={() => showNeedsYou(wide)}
+          onNewChat={() => openSheet({ name: "new" })}
+          overlay={wide || (!chatOpen && !newChatHere) ? undefined : phoneOverlay}
+        >
+          {wide ? wideMain : tabView(tab)}
+        </VigilFrame>
+        {banner}
+        {sheetView}
+      </>
     );
 
   if (wide)
@@ -680,23 +777,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
             </aside>
           )}
           <main className="relative min-w-0 flex-1">
-            {screen.name === "chat" ? (
-              <ChatView
-                key={screen.id}
-                id={screen.id}
-                wide
-                onBack={() => navigate(last)}
-              />
-            ) : screen.name === "mailThread" ? (
-              <MailThreadView
-                key={screen.id}
-                id={screen.id}
-                wide
-                onBack={() => navigate(last)}
-              />
-            ) : (
-              tabView(screen.name)
-            )}
+            {wideMain}
           </main>
         </div>
         {banner}
@@ -704,7 +785,6 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       </div>
     );
 
-  const chatOpen = screen.name === "chat" || screen.name === "mailThread";
   return (
     <div className="relative h-full overflow-hidden pl-(--safe-left) pr-(--safe-right)">
       <div
@@ -734,43 +814,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
           inbox={inboxCount}
         />
       </div>
-      {chatOpen ? (
-        <SwipeBack onBack={() => navigate(last)}>
-          {screen.name === "chat" ? (
-            <ChatView
-              key={screen.id}
-              id={screen.id}
-              wide={false}
-              onBack={() => navigate(last)}
-            />
-          ) : (
-            <MailThreadView
-              key={screen.id}
-              id={screen.id}
-              wide={false}
-              onBack={() => navigate(last)}
-            />
-          )}
-        </SwipeBack>
-      ) : null}
-      {newChatHere ? (
-        <div className="web-page web-push-in absolute inset-0 z-30">
-          <NewChat
-            owner={overview.data?.owner}
-            header={
-              <header className="flex h-[60px] shrink-0 items-center gap-2 px-3 pt-(--safe-top) [box-sizing:content-box]">
-                <RoundButton label="Close" onClick={closeSheet}>
-                  <X className="size-5" strokeWidth={2.2} />
-                </RoundButton>
-                <div className="flex-1 text-center text-[16px] font-semibold tracking-[-0.01em] text-(--ink)">
-                  New chat
-                </div>
-                <div className="size-10 shrink-0" />
-              </header>
-            }
-          />
-        </div>
-      ) : null}
+      {phoneOverlay}
       {banner}
       {sheetView}
     </div>

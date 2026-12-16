@@ -1,0 +1,225 @@
+/*
+ * The Vigil interface of the browser page (Ingot UI's Vigil system, light
+ * only). Everything sits behind html.ui-vigil:
+ *  1. Vigil's own tokens (--ig-*), measured from its templates.
+ *  2. The page's tokens (--ink, --card, --color-*) mapped onto them, so
+ *     screens not yet drawn in Vigil read as the same app inside its shell.
+ *  3. The shell kit (ig-*), from the Ingot UI shell, and the phone frame (vg-*).
+ */
+
+html.web-companion.ui-vigil {
+  --ig-font: "Geist Variable", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --ig-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  --ig-pos: #2db475;
+  --ig-pos-soft: #e3f6ec;
+  --ig-pos-ink: #1d7a4f;
+  --ig-neg: #e5484d;
+  --ig-neg-soft: #fde4e4;
+  --ig-neg-ink: #c42b2b;
+  --ig-warn: #e8820c;
+  --ig-warn-soft: #fff0e3;
+  --ig-warn-ink: #b4520a;
+  --ig-info-soft: #e8f0fe;
+  --ig-info-ink: #2f5bea;
+  --ig-ink: #111111;
+  --ig-body: #2b2b2b;
+  --ig-muted: #747474;
+  --ig-faint: #a2a2a2;
+  --ig-surface: #ffffff;
+  --ig-line: #ebebeb;
+  --ig-line-soft: #f1f1f1;
+  --ig-hover: #f3f3f3;
+  --ig-chip: #f3f3f3;
+  --ig-badge-bg: #efeafd;
+  --ig-badge-ink: #6742d5;
+  --ig-label: #8a8a8a;
+  --ig-canvas: #f2f2f2;
+  --ig-accent: #6742d5;
+  --ig-accent-2: #744af7;
+  --ig-nav-icon: #545359;
+  --ig-card: #fefefe;
+  --ig-card-radius: 14px;
+  --ig-card-shadow: inset 0 0 0 1px #ededed;
+
+  /* 2. The page's own tokens, onto Vigil. */
+  --color-background-base: var(--ig-canvas);
+  --color-content: var(--ig-ink);
+  --color-accent: var(--ig-accent);
+  --color-on-accent: #ffffff;
+  --color-stroke: var(--ig-line);
+  --color-selection: #ececee;
+  --color-selection-hover: #e6e6e9;
+  --color-selection-subtle: var(--ig-hover);
+  --font-sans: var(--ig-font);
+  --font-mono: var(--ig-mono);
+  --ink: var(--ig-ink);
+  --ink-2: var(--ig-muted);
+  --ink-3: var(--ig-faint);
+  --accent: var(--ig-accent);
+  --hairline: var(--ig-line);
+  --card: var(--ig-card);
+  --card-edge: #ededed;
+  --raised: var(--ig-surface);
+  --sheet: var(--ig-surface);
+  --tone-amber: var(--ig-warn);
+  --tone-rose: var(--ig-neg);
+  --tone-emerald: var(--ig-pos);
+  --tone-accent: var(--ig-accent);
+  --tone-muted: var(--ig-muted);
+  font-family: var(--ig-font);
+  background: var(--ig-canvas);
+}
+
+/* Older screens draw cards at 20-32px corners; Vigil's are 14px. */
+html.ui-vigil .glass[class*="rounded-[2"],
+html.ui-vigil .glass[class*="rounded-[3"],
+html.ui-vigil .attention[class*="rounded-[2"] {
+  border-radius: var(--ig-card-radius);
+}
+html.ui-vigil .attention {
+  background: var(--ig-warn-soft);
+  box-shadow: inset 0 0 0 1px #f6d9bd;
+}
+/* The page's own buttons (primaryButton, secondaryButton) as Vigil's. */
+html.ui-vigil .primary-action:not(:disabled) {
+  background: var(--ig-accent);
+  color: #fff;
+  box-shadow: 0 0 0 1px var(--ig-accent), inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+html.ui-vigil .primary-action:not(:disabled):hover {
+  background: var(--ig-accent-2);
+}
+html.ui-vigil .web-press.h-12.rounded-full {
+  height: 42px;
+  border-radius: 10px;
+  font-weight: 500;
+}
+html.ui-vigil .web-press.h-12.rounded-full:not(.primary-action) {
+  background: var(--ig-surface);
+  box-shadow: inset 0 0 0 1px var(--ig-line);
+}
+html.ui-vigil .web-page {
+  background: var(--ig-surface);
+}
+
+/* ---- 3. Kit ------------------------------------------------------------ */
+
+.ig-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ig-title { margin: 0; font-size: 22px; font-weight: 500; letter-spacing: -0.03em; line-height: 1.3; color: var(--ig-ink); }
+.ig-sub { margin: 4px 0 0; font-size: 14px; font-weight: 500; letter-spacing: -0.01em; color: var(--ig-muted); }
+.ig-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.ig-btn { height: 36px; border-radius: 10px; background: var(--ig-surface); box-shadow: inset 0 0 0 1px var(--ig-line); display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; font-size: 14px; font-weight: 500; letter-spacing: -0.01em; color: var(--ig-ink); white-space: nowrap; }
+.ig-btn:active:not(:disabled) { background: var(--ig-hover); }
+.ig-primary { height: 36px; border-radius: 10px; background: var(--ig-accent); box-shadow: 0 0 0 1px var(--ig-accent), inset 0 1px 0 rgb(255 255 255 / 0.18); color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 14px 0 12px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.ig-primary:active:not(:disabled) { filter: brightness(1.08); }
+.ig-icon-btn { width: 36px; height: 36px; border-radius: 10px; background: var(--ig-surface); box-shadow: inset 0 0 0 1px var(--ig-line); display: grid; place-items: center; color: var(--ig-body); position: relative; flex-shrink: 0; }
+.ig-icon-btn:active { background: var(--ig-hover); }
+.ig-count { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; border-radius: 999px; background: var(--ig-neg); color: #fff; font-size: 10px; font-weight: 600; display: grid; place-items: center; padding: 0 4px; }
+
+.ig-card { background: var(--ig-card); border-radius: var(--ig-card-radius); box-shadow: var(--ig-card-shadow); padding: 16px; min-width: 0; }
+.ig-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ig-card-title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.02em; color: var(--ig-ink); display: flex; align-items: center; gap: 8px; }
+.ig-card-sub { margin: 3px 0 0; font-size: 13px; color: var(--ig-muted); }
+.ig-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 1100px) { .ig-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; } }
+.ig-kpi { text-align: left; }
+.ig-kpi:active { background: var(--ig-hover); }
+.ig-kpi-label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ig-muted); }
+.ig-kpi-label svg { color: var(--ig-ink); }
+.ig-kpi-value { margin-top: 14px; font-size: 26px; font-weight: 500; color: var(--ig-ink); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.ig-kpi-note { margin-top: 6px; font-size: 12.5px; color: var(--ig-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ig-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 1100px) { .ig-grid-2 { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; } }
+
+.ig-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; border-radius: 999px; padding: 0 8px; font-size: 12px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.ig-pill[data-tone="pos"] { background: var(--ig-pos-soft); color: var(--ig-pos-ink); }
+.ig-pill[data-tone="info"] { background: var(--ig-badge-bg); color: var(--ig-badge-ink); }
+.ig-pill[data-tone="warn"] { background: var(--ig-warn-soft); color: var(--ig-warn-ink); }
+.ig-pill[data-tone="neg"] { background: var(--ig-neg-soft); color: var(--ig-neg-ink); }
+.ig-pill[data-tone="neutral"] { background: var(--ig-chip); color: var(--ig-muted); }
+
+.ig-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--ig-chip); overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+.ig-tabs::-webkit-scrollbar { display: none; }
+.ig-tab { height: 30px; padding: 0 10px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--ig-muted); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex-shrink: 0; }
+.ig-tab[aria-selected="true"] { background: var(--ig-surface); color: var(--ig-ink); box-shadow: 0 0 1px rgba(0,0,0,.4), 0 1px 2px rgba(0,0,0,.05); }
+.ig-tab .ig-n { font-size: 12px; color: var(--ig-faint); font-variant-numeric: tabular-nums; }
+.ig-tab[aria-selected="true"] .ig-n { color: var(--ig-accent); }
+
+.ig-switch { width: 34px; height: 20px; border-radius: 999px; background: #d9d9de; position: relative; flex-shrink: 0; transition: background .15s; }
+.ig-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+.ig-switch[aria-checked="true"] { background: var(--ig-accent); }
+.ig-switch[aria-checked="true"]::after { transform: translateX(14px); }
+
+.ig-search { height: 36px; border-radius: 10px; background: var(--ig-surface); box-shadow: inset 0 0 0 1px var(--ig-line); display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--ig-faint); font-size: 14px; }
+.ig-search input { border: 0; outline: 0; background: transparent; font-size: 16px; width: 100%; color: var(--ig-ink); }
+.ig-kbd { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--ig-muted); background: var(--ig-chip); border-radius: 6px; padding: 2px 6px; }
+
+.ig-list-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 0; box-shadow: inset 0 -1px 0 var(--ig-line-soft); text-align: left; }
+.ig-list-row:last-child { box-shadow: none; padding-bottom: 2px; }
+.ig-list-row:first-child { padding-top: 2px; }
+.ig-ico { width: 32px; height: 32px; border-radius: 9px; background: var(--ig-surface); box-shadow: inset 0 0 0 1px var(--ig-line); display: grid; place-items: center; color: var(--ig-body); flex-shrink: 0; }
+.ig-strong { font-size: 14.5px; font-weight: 500; color: var(--ig-ink); letter-spacing: -0.01em; }
+.ig-muted { color: var(--ig-muted); }
+.ig-meta { font-size: 12.5px; color: var(--ig-muted); }
+.ig-mono { font-family: var(--ig-mono); }
+.ig-empty { padding: 24px 8px; text-align: center; font-size: 14px; color: var(--ig-muted); }
+.ig-section-label { font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--ig-label); }
+
+/* ---- Frame ------------------------------------------------------------- */
+
+.vg-app { display: flex; height: 100%; background: var(--ig-canvas); color: var(--ig-body); font-size: 14px; padding-left: var(--safe-left); padding-right: var(--safe-right); }
+.vg-app :focus-visible { outline: 2px solid var(--ig-accent); outline-offset: 2px; border-radius: 8px; }
+
+/* iPad: sidebar on the canvas, the page in a framed panel. */
+.vg-sidebar { width: 248px; flex-shrink: 0; display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom); overflow-y: auto; scrollbar-width: none; }
+.vg-brand { display: flex; align-items: center; gap: 9px; padding: 18px 20px 12px; font-size: 15.5px; font-weight: 600; letter-spacing: -0.02em; color: var(--ig-ink); }
+.vg-group { padding: 4px 10px; display: flex; flex-direction: column; gap: 2px; }
+.vg-group > p { padding: 12px 10px 6px; margin: 0; }
+.vg-nav { height: 36px; border-radius: 9px; display: flex; align-items: center; gap: 10px; padding: 0 10px; font-size: 14px; color: var(--ig-body); width: 100%; text-align: left; white-space: nowrap; }
+.vg-nav svg { width: 17px; height: 17px; color: var(--ig-nav-icon); flex-shrink: 0; }
+.vg-nav:active { background: var(--ig-hover); }
+.vg-nav[aria-current="page"] { background: var(--ig-surface); color: var(--ig-ink); font-weight: 500; box-shadow: 0 0 1px rgba(0,0,0,.34), 0 1px 2px rgba(0,0,0,.04); }
+.vg-nav[aria-current="page"] svg { color: var(--ig-accent); }
+.vg-nav .vg-badge { margin-left: auto; border-radius: 999px; background: var(--ig-badge-bg); color: var(--ig-badge-ink); font-size: 12px; font-weight: 500; line-height: 16px; padding: 2px 8px; }
+.vg-nav .vg-badge[data-tone="warn"] { background: var(--ig-warn-soft); color: var(--ig-warn-ink); }
+.vg-foot { margin-top: auto; padding: 10px; }
+
+.vg-frame { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--ig-surface); overflow: hidden; position: relative; }
+@media (min-width: 768px) {
+  .vg-frame { margin: calc(var(--safe-top) + 10px) 10px calc(var(--safe-bottom) + 10px) 0; border-radius: 16px; box-shadow: 0 0 1px rgba(0,0,0,.34); }
+}
+.vg-topbar { height: 60px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; box-shadow: inset 0 -1px 0 var(--ig-line-soft); background: var(--ig-surface); }
+.vg-crumbs { display: flex; align-items: center; gap: 5px; font-size: 14px; color: var(--ig-faint); white-space: nowrap; min-width: 0; }
+.vg-crumbs svg { width: 14px; height: 14px; flex-shrink: 0; }
+.vg-crumb-now { border-radius: 6px; background: var(--ig-chip); padding: 4px 10px; color: var(--ig-ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+
+/* The page area. Screens pad for the notch themselves; the frame has done it. */
+.vg-content { flex: 1; min-height: 0; position: relative; --safe-top: 0px; }
+.vg-page { height: 100%; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.vg-page::-webkit-scrollbar { display: none; }
+.vg-stack { display: flex; flex-direction: column; gap: 14px; padding: 16px 14px 28px; max-width: 1180px; margin: 0 auto; width: 100%; }
+@media (min-width: 768px) { .vg-stack { padding: 22px 24px 36px; gap: 16px; } }
+
+/* Phone: a top bar under the notch, the tab bar over the home indicator. */
+@media (max-width: 767px) {
+  .vg-app { flex-direction: column; }
+  .vg-topbar { height: auto; min-height: 56px; padding: var(--safe-top) 12px 0; box-sizing: content-box; }
+  .vg-content { --safe-bottom: 0px; }
+}
+.vg-tabbar { flex-shrink: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 6px calc(var(--safe-bottom) + 4px); background: rgb(255 255 255 / 0.92); backdrop-filter: saturate(1.4) blur(18px); -webkit-backdrop-filter: saturate(1.4) blur(18px); box-shadow: inset 0 1px 0 var(--ig-line); }
+.vg-tab { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 5px 0 3px; border-radius: 10px; font-size: 11px; font-weight: 500; color: var(--ig-muted); }
+.vg-tab svg { width: 22px; height: 22px; color: var(--ig-nav-icon); }
+.vg-tab[aria-current="page"] { color: var(--ig-ink); }
+.vg-tab[aria-current="page"] svg { color: var(--ig-accent); }
+.vg-tab .ig-count { top: -1px; right: calc(50% - 22px); }
+
+/* The phone's "More": every page, grouped as in the iPad sidebar. */
+.vg-more { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; justify-content: flex-end; }
+.vg-more-scrim { position: absolute; inset: 0; background: rgba(17,17,17,.28); animation: web-fade-in 180ms ease-out; }
+.vg-more-panel { position: relative; max-height: 82%; overflow-y: auto; background: var(--ig-canvas); border-radius: 18px 18px 0 0; padding: 8px 6px calc(var(--safe-bottom) + 12px); box-shadow: 0 -20px 50px -20px rgba(13,13,18,.25); animation: web-sheet-up 280ms var(--motion-ease-out); }
+.vg-grabber { width: 40px; height: 5px; border-radius: 999px; background: #d4d4d8; margin: 2px auto 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vg-more-scrim, .vg-more-panel { animation: none; }
+}

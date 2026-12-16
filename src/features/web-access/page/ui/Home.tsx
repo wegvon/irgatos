@@ -64,20 +64,11 @@ export function Home({
               )}
               {needsYou.flatMap((entry) =>
                 (entry.deploys ?? []).map((request) => (
-                  <article
+                  <DeployWaiting
                     key={`${entry.sessionId}:deploy:${request.id}`}
-                    className="attention web-rise flex flex-col gap-3 rounded-[22px] p-4"
-                  >
-                    <button
-                      className="flex w-full items-center gap-2 text-left text-[13.5px] text-(--ink-2)"
-                      onClick={() => navigate({ name: "chat", id: entry.sessionId })}
-                    >
-                      <Pill tone="amber">Mac deploy</Pill>
-                      <span className="min-w-0 truncate font-medium">{entry.title}</span>
-                      <ChevronRight className="ml-auto size-4 shrink-0 text-(--ink-3)" />
-                    </button>
-                    <DeployRequestBody sessionId={entry.sessionId} request={request} />
-                  </article>
+                    entry={entry}
+                    request={request}
+                  />
                 )),
               )}
             </section>
@@ -130,8 +121,31 @@ function Group({
   );
 }
 
+/** A remote agent's Mac deploy request, deployed or denied in place. */
+export function DeployWaiting({
+  entry,
+  request,
+}: {
+  entry: FleetEntry;
+  request: NonNullable<FleetEntry["deploys"]>[number];
+}) {
+  return (
+    <article className="attention web-rise flex flex-col gap-3 rounded-[22px] p-4">
+      <button
+        className="flex w-full items-center gap-2 text-left text-[13.5px] text-(--ink-2)"
+        onClick={() => navigate({ name: "chat", id: entry.sessionId })}
+      >
+        <Pill tone="amber">Mac deploy</Pill>
+        <span className="min-w-0 truncate font-medium">{entry.title}</span>
+        <ChevronRight className="ml-auto size-4 shrink-0 text-(--ink-3)" />
+      </button>
+      <DeployRequestBody sessionId={entry.sessionId} request={request} />
+    </article>
+  );
+}
+
 /** One approval or question, with the chat it belongs to as its title. */
-function Waiting({
+export function Waiting({
   entry,
   request,
   now,
@@ -167,7 +181,7 @@ function Waiting({
 }
 
 /** An Irgat task waiting on the user, answerable in one tap from the phone. */
-function WaitingTask({
+export function WaitingTask({
   entry,
   now,
   onReload,

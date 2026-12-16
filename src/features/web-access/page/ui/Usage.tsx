@@ -20,7 +20,7 @@ function barTone(used: number): string {
 }
 
 /** "3d 4h", "2h 10m", "25m": how long until a window resets. */
-function resetIn(ms: number): string {
+export function resetIn(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / 60_000));
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);

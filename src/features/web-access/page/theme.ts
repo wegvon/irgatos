@@ -12,7 +12,9 @@ const STORED = "irgatos.web.appearance";
 /** The Mac's theme, so the phone looks like the same app. "System" follows the phone. */
 export function applyAppearance(appearance: WebAppearance) {
   const root = document.documentElement;
+  // Vigil is drawn for a light page only.
   const light =
+    root.classList.contains("ui-vigil") ||
     appearance.preference === "light" ||
     (appearance.preference === "system" &&
       window.matchMedia("(prefers-color-scheme: light)").matches);
