@@ -33,7 +33,7 @@ import {
   noteAutoReviewUserTurn,
   triggerAutoReviewAfterTurn,
 } from "../../code-pipeline/model/autoReview";
-import { withStandingPrompt } from "../../sessions/model/standingPrompt";
+import { remoteTurnCommand } from "../model/remoteTurnCommand";
 import {
   applyRemoteSessionSync,
   clearPendingRemoteCommand,
@@ -1016,33 +1016,8 @@ function ConnectedRemoteSession({
     }
   };
 
-  const message = (
-    id: string,
-    text: string,
-    commandId: string = crypto.randomUUID(),
-    attachments: RemoteAttachment[] = [],
-    intent: "default" | "plan" | "build" = "default",
-    draftBlockId?: string,
-    planBlockId?: string,
-  ): Extract<HostCommand, { type: "send" | "compact" }> =>
-    text.trim().toLowerCase() === "/compact" &&
-    !attachments.length &&
-    !draftBlockId &&
-    intent === "default"
-      ? { type: "compact", commandId, sessionId: id }
-      : {
-          type: "send",
-          commandId,
-          sessionId: id,
-          text,
-          attachments,
-          intent,
-          ...(draftBlockId ? { draftBlockId } : {}),
-          ...(planBlockId ? { planBlockId } : {}),
-          // The host hands it over on the first turn, when it changes, and after a compaction.
-          // Per-chat ADHD/Ponytail choices are keyed by this app's chat id, not the host's.
-          ...withStandingPrompt(shell.id),
-        };
+  // Per-chat ADHD/Ponytail choices are keyed by this app's chat id, not the host's.
+  const message = remoteTurnCommand.bind(null, shell.id);
 
   const submit = (
     text: string,

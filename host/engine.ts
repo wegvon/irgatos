@@ -533,6 +533,8 @@ export class HostEngine {
   deleteSession(id: string): void {
     const { projectId, revision } = this.store.session(id);
     this.store.deleteSession(id);
+    this.handedContext.delete(id);
+    this.lastContext.delete(id);
     this.emit({ type: "deleted", sessionId: id, projectId, rev: revision });
   }
 

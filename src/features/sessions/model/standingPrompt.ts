@@ -10,12 +10,20 @@ import {
   ponytailEnabledFor,
   ponytailLevelFor,
 } from "../../ponytail/model/ponytailMode";
-import { ponytailRulesContext } from "../../ponytail/model/ponytailRules";
+import {
+  ponytailDisabledContext,
+  ponytailRulesContext,
+} from "../../ponytail/model/ponytailRules";
 import { adhdEnabledFor } from "../../adhd/model/adhdMode";
-import { adhdRulesContext } from "../../adhd/model/adhdRules";
+import {
+  adhdDisabledContext,
+  adhdRulesContext,
+} from "../../adhd/model/adhdRules";
 
 const KEY = "irgat.standingPrompt";
 const HANDED_KEY = "irgat.standingPrompt.handed";
+/** Which modes each remote chat's last context carried, so turning one off is said once. */
+const REMOTE_MODES_KEY = "irgat.standingPrompt.remoteModes";
 
 export const STANDING_PROMPT_CHANGE_EVENT = "irgat:standing-prompt-change";
 export const STANDING_PROMPT_MAX_CHARS = 8_000;
@@ -68,16 +76,49 @@ export function standingPromptContext(
   return `<standing_prompt>\nThe user's standing instructions for every conversation, set in Irgatos settings. Follow them unless the user asks otherwise in this chat.\n\n${body}\n</standing_prompt>`;
 }
 
-/** The `context` field of a remote host's send command, while there is a prompt or ADHD/Ponytail is on. */
+type RemoteModes = { adhd: boolean; ponytail: boolean };
+
+function readRemoteModes(): Record<string, RemoteModes> {
+  try {
+    const parsed = JSON.parse(read(REMOTE_MODES_KEY) ?? "{}") as unknown;
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, RemoteModes>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The `context` field of a remote host's send command, while there is a
+ * prompt or ADHD/Ponytail is on, plus a one-time notice when a mode the
+ * chat's last context carried has been turned off.
+ */
 export function withStandingPrompt(sessionId?: string): { context?: string } {
+  const adhd = adhdEnabledFor(sessionId);
+  const ponytail = ponytailEnabledFor(sessionId);
+  const all = sessionId ? readRemoteModes() : {};
+  const was = sessionId ? all[sessionId] : undefined;
+  if (sessionId && (was?.adhd !== adhd || was?.ponytail !== ponytail))
+    write(REMOTE_MODES_KEY, JSON.stringify({ ...all, [sessionId]: { adhd, ponytail } }));
   const parts = [
     standingPromptContext(),
-    adhdEnabledFor(sessionId) ? adhdRulesContext() : undefined,
-    ponytailEnabledFor(sessionId)
+    adhd ? adhdRulesContext() : was?.adhd ? adhdDisabledContext() : undefined,
+    ponytail
       ? ponytailRulesContext(ponytailLevelFor(sessionId))
-      : undefined,
+      : was?.ponytail
+        ? ponytailDisabledContext()
+        : undefined,
   ].filter((part): part is string => Boolean(part));
   return parts.length ? { context: parts.join("\n\n") } : {};
+}
+
+/** Drop a deleted chat's remote mode record. */
+export function forgetRemoteModes(sessionId: string) {
+  const all = readRemoteModes();
+  if (!(sessionId in all)) return;
+  delete all[sessionId];
+  write(REMOTE_MODES_KEY, JSON.stringify(all));
 }
 
 function fnv1a(text: string): string {

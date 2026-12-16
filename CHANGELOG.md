@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **ADHD and Ponytail modes no longer fade in long chats.** When Claude Code compacts a conversation, the next turn hands the ADHD, Ponytail and standing-prompt rules over again instead of trusting they survived the summary.
-- **ADHD mode now reaches remote and iPhone sessions.** Remote hosts got Ponytail and the standing prompt but never the ADHD rules. They now hand the rules over again when they change, after a compaction, after a failed or stopped turn, to queued follow-ups and with an edited message, not only on a chat's first turn. `/i-have-adhd` and `/ponytail` typed in a remote chat now switch that chat's mode instead of reaching the remote agent, and the per-chat choice is honoured there.
+- **ADHD mode now reaches remote and iPhone sessions.** Remote hosts got Ponytail and the standing prompt but never the ADHD rules. They now hand the rules over again when they change, after a compaction, after a failed or stopped turn, to queued follow-ups and with an edited message, not only on a chat's first turn. `/i-have-adhd` and `/ponytail` typed in a remote chat now switch that chat's mode instead of reaching the remote agent, and the per-chat choice is honoured there. Turning a mode off in a remote chat now tells the remote agent once, as local chats do.
 - **Goal criteria and an Irgat's soul and memory are handed again after a compaction**, like the ADHD and Ponytail rules.
 
 ## [2.28.1] - 2026-12-16
