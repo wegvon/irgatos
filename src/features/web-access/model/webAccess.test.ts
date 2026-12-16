@@ -1166,6 +1166,15 @@ describe("handleWebAccess", () => {
     ]);
   });
 
+  it("sends each project's mascot and color", async () => {
+    const d = deps([]);
+    d.projects = () => ["/Users/me/app"];
+    d.projectLook = (cwd) =>
+      cwd.endsWith("app") ? { mascot: "cat", color: "#ff0000" } : { color: "#000" };
+    const result = (await handleWebAccess(d, "projects", {})) as WebProjects;
+    expect(result.projects[1]?.look).toEqual({ mascot: "cat", color: "#ff0000" });
+  });
+
   it("takes a file in pieces and sends it with the next message", async () => {
     const d = deps([chat("a")]);
     const first = (await handleWebAccess(d, "upload", {

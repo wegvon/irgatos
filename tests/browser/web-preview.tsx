@@ -90,8 +90,8 @@ const RESULTS: Record<string, unknown> = {
   projects: {
     projects: [
       { path: "", label: "Chat", choice: { harness: "claude", model: "opus", title: "Claude", modelName: "Opus" } },
-      { path: "/Users/me/irgatos", label: "irgatos", choice: { harness: "claude", model: "opus", title: "Claude", modelName: "Opus" } },
-      { path: "remote://env1/home/me/billing-api", label: "billing-api", machine: "Mac mini", choice: { harness: "claude", model: "opus", title: "Claude", modelName: "Opus" } },
+      { path: "/Users/me/irgatos", label: "irgatos", look: { mascot: "cat", color: "hsl(280 55% 62%)" }, choice: { harness: "claude", model: "opus", title: "Claude", modelName: "Opus" } },
+      { path: "remote://env1/home/me/billing-api", label: "billing-api", look: { color: "hsl(142 55% 50%)" }, machine: "Mac mini", choice: { harness: "claude", model: "opus", title: "Claude", modelName: "Opus" } },
     ],
     harnesses: [],
     mode: "supervised",

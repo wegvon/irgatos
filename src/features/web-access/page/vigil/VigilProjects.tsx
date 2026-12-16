@@ -7,10 +7,10 @@ import { allEntries } from "../ui/Chats";
 import { startNewChatIn } from "../ui/NewChat";
 import { AddProject } from "../ui/Projects";
 import { Harness, Spinner, useAction } from "../ui/parts";
+import { ProjectIcon } from "../ui/ProjectIcon";
 import {
   Archive,
   ChevronDown,
-  Folder,
   FolderPlus,
   GitBranch,
   Globe,
@@ -64,7 +64,7 @@ export function VigilProjects({
       (project) =>
         project.path &&
         (!words ||
-          `${project.label} ${project.path} ${project.machine ?? ""}`
+          `${project.label} ${project.machine ?? ""}`
             .toLowerCase()
             .includes(words)),
     );
@@ -206,14 +206,9 @@ function ProjectRow({
         aria-expanded={open}
         onClick={onToggle}
       >
-        <span className="ig-ico">
-          <Folder className="size-4" />
-        </span>
+        <ProjectIcon project={project} />
         <span className="min-w-0 flex-1">
           <span className="ig-strong block truncate">{project.label}</span>
-          <span className="ig-meta ig-mono block truncate">
-            {shownPath(project.path)}
-          </span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
           {waiting ? <Pill tone="warn">{waiting} waiting</Pill> : null}
@@ -311,7 +306,7 @@ function Worktrees({ cwd }: { cwd: string }) {
                 {tree.branch ?? "Detached"}
               </span>
               <span className="ig-meta block truncate">
-                {notes.length ? notes.join(" · ") : shownPath(tree.path)}
+                {notes.length ? notes.join(" · ") : "Clean"}
               </span>
             </span>
             <button

@@ -99,6 +99,7 @@ import {
   type MailThread,
 } from "../../mail/model/mail";
 import { loadRecents } from "../../projects/model/recents";
+import { projectLook, type WebProjectLook } from "./webProjectLook";
 import type { QuickLaunch } from "../../quick-composer/model/quickComposer";
 import { remoteMachineServices } from "../../connections/model/remoteMachineServices";
 import { remoteMachineFor } from "../../connections/model/connections";
@@ -322,6 +323,8 @@ export type WebAccessDeps = {
   projects: () => readonly string[];
   /** The name of the connected machine a `remote://` project lives on. */
   machineName?: (cwd: string) => Promise<string | undefined>;
+  /** A project's mascot and color, as its sidebar group shows them. */
+  projectLook?: (cwd: string) => WebProjectLook;
   freeChatDir: () => Promise<string>;
   choice: (cwd?: string) => { harness: HarnessId; model: string };
   harnesses: () => HarnessId[];
@@ -1660,6 +1663,7 @@ export async function handleWebAccess(
                   label: projectName(path),
                   choice: harnessChoice(deps, choice.harness, choice.model),
                   autoReview: loadProjectAutoReview(path),
+                  look: (deps.projectLook ?? projectLook)(path),
                   ...(isRemotePath(path) ? { machine: machine ?? "Remote" } : {}),
                 };
               }),

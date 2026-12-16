@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Projects on the web page show the mascot and color they have on the Mac's sidebar, so you can tell them apart at a glance.** A project that never got one shows the mascot and color its name picks, as on the Mac. Folder paths are no longer listed under each project.
+
 ## [2.28.3] - 2026-12-16
 
 ### Fixed

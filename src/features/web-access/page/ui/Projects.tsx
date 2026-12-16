@@ -3,12 +3,12 @@ import type { WebProjects } from "../../model/protocol";
 import type { WebProjectBrowse } from "../../model/webAccessProjects";
 import { read, usePoll, write } from "../client";
 import { startNewChatIn } from "./NewChat";
+import { ProjectIcon } from "./ProjectIcon";
 import {
   Archive,
   ArrowUp,
   Folder,
   FolderPlus,
-  Globe,
 } from "../../../../shared/ui/icons";
 import {
   Empty,
@@ -80,20 +80,13 @@ export function ProjectsSheet() {
                 onClick={() => startNewChatIn(project.path)}
                 className="web-press flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left active:bg-content/6"
               >
-                {project.machine ? (
-                  <Globe className="size-4 shrink-0 text-(--ink-3)" />
-                ) : (
-                  <Folder className="size-4 shrink-0 text-(--ink-3)" />
-                )}
+                <ProjectIcon project={project} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[15px] font-semibold text-(--ink)">
                     {project.label}
                   </div>
                   <div className="truncate text-[12px] text-(--ink-3)">
-                    {project.machine ?? "This Mac"} ·{" "}
-                    <span className="font-mono">
-                      {project.path.replace(/^remote:\/\/[^/]+/, "")}
-                    </span>
+                    {project.machine ?? "This Mac"}
                   </div>
                 </div>
               </button>

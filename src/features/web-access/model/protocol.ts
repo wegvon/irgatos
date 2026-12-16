@@ -204,6 +204,8 @@ export type WebProject = {
   autoReview?: boolean;
   /** Set for a project on a connected machine: that machine's name. */
   machine?: string;
+  /** Its mascot and color from the Mac's sidebar; missing from an older Mac. */
+  look?: { mascot?: string; color: string };
 };
 
 export type WebProjects = {
