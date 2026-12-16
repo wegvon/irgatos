@@ -1,8 +1,7 @@
 /**
  * Change notes from the desktop: which chat changed, or that the lists did.
  * Browser access streams them to the page and the MCP server
- * (`web_access_emit`, `GET /api/events`); the phone link reads them to take
- * its next snapshot at once rather than on a timer.
+ * (`web_access_emit`, `GET /api/events`).
  */
 export type WebChange = { type: "session" | "overview"; sessionId?: string };
 

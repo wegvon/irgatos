@@ -721,19 +721,6 @@ pub(super) fn relay(
     relay_window(app, inner, action, input)
 }
 
-pub(crate) fn surface_action(app: &AppHandle, action: &str, input: Value) -> Result<Value, String> {
-    let host = app.state::<WebAccess>();
-    let reply = relay(app, &host.inner, action.to_string(), input);
-    if reply["ok"] == true {
-        Ok(reply["result"].clone())
-    } else {
-        Err(reply["error"]
-            .as_str()
-            .unwrap_or("Irgatos could not do that.")
-            .to_string())
-    }
-}
-
 /// A browser upload has no chat ID yet. Mirror it into both stores under the
 /// same ID so either the window or an engine-owned chat can consume it later.
 pub(super) fn hybrid_upload(app: &AppHandle, inner: &Arc<Mutex<Inner>>, input: Value) -> Value {

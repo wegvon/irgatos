@@ -42,18 +42,6 @@ pub(crate) fn interface_listing() -> String {
         .unwrap_or_default()
 }
 
-/// Every `inet` address in an interface listing, in listing order.
-pub(crate) fn inet_addresses_in(listing: &str) -> Vec<IpAddr> {
-    listing
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().split_once("inet ")?.1;
-            let address = rest.split_whitespace().next()?.split('/').next()?;
-            address.parse().ok()
-        })
-        .collect()
-}
-
 /// An address in the range Tailscale hands out to tailnet devices
 /// (100.64.0.0/10 and fd7a:115c:a1e0::/48).
 pub(crate) fn tailnet_address(ip: IpAddr) -> bool {
@@ -103,20 +91,6 @@ mod tests {
         let ifconfig = "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags\n\tinet 192.168.1.20 netmask\nutun4: flags\n\tinet 100.88.7.6 --> 100.88.7.6 netmask 0xffffffff\n";
         assert_eq!(tailscale_ip_in(ifconfig), Some("100.88.7.6".into()));
         assert_eq!(tailscale_ip_in("en0:\n\tinet 10.0.0.1 netmask\n"), None);
-    }
-
-    #[test]
-    fn reads_inet_addresses_from_ifconfig_and_ip() {
-        let ifconfig = "en0: flags\n\tinet 192.168.1.20 netmask 0xffffff00\n\tinet6 fe80::1\n";
-        let ip = "2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n";
-        assert_eq!(
-            inet_addresses_in(ifconfig),
-            ["192.168.1.20".parse::<IpAddr>().unwrap()]
-        );
-        assert_eq!(
-            inet_addresses_in(ip),
-            ["10.0.0.5".parse::<IpAddr>().unwrap()]
-        );
     }
 
     #[test]

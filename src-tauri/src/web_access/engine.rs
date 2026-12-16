@@ -73,21 +73,6 @@ where
     }
 }
 
-pub(crate) fn store_native_attachment(app: &AppHandle, attachment: Value) {
-    let Some(id) = attachment
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
-        return;
-    };
-    if let Some(host) = app.try_state::<WebAccess>() {
-        if let Ok(mut state) = host.inner.lock() {
-            state.native_attachments.insert(id, attachment);
-        }
-    }
-}
-
 pub(super) struct LocalEngineRpc<'a> {
     pub(super) app: &'a AppHandle,
 }

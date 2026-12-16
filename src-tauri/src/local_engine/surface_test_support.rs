@@ -8,7 +8,6 @@ pub(crate) static LISTENING: Mutex<()> = Mutex::new(());
 
 pub(crate) struct FakeSurfaceHost {
     pub(crate) port: u16,
-    state: Arc<Mutex<FakeState>>,
     stop: Arc<AtomicBool>,
     listener: Option<std::thread::JoinHandle<()>>,
 }
@@ -17,7 +16,6 @@ struct FakeState {
     sessions: HashMap<String, Value>,
     revision: u64,
     last_session: String,
-    queue_steer: bool,
 }
 
 fn snapshot() -> Value {
@@ -44,7 +42,6 @@ impl FakeSurfaceHost {
             sessions: HashMap::from([("s1".to_string(), snapshot())]),
             revision: 0,
             last_session: "s1".into(),
-            queue_steer: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_state = state.clone();
@@ -66,18 +63,9 @@ impl FakeSurfaceHost {
         });
         Self {
             port,
-            state,
             stop,
             listener: Some(handle),
         }
-    }
-
-    pub(crate) fn queue_steer(&self) {
-        self.state.lock().unwrap().queue_steer = true;
-    }
-
-    pub(crate) fn session(&self, id: &str) -> Value {
-        self.state.lock().unwrap().sessions[id].clone()
     }
 
     pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -238,10 +226,8 @@ fn rpc(state: &Arc<Mutex<FakeState>>, method: &str, params: Value) -> Result<Val
                 created["runId"] = Value::Null;
                 state.sessions.insert(id.clone(), created);
             }
-            let queue_steer = state.queue_steer;
             let session = state.sessions.get_mut(&id).ok_or("Unknown session")?;
             match kind {
-                "steer" if queue_steer => {}
                 "send" | "steer" => {
                     let command_id = params["commandId"].clone();
                     session["session"]["blocks"].as_array_mut().unwrap().push(

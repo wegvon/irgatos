@@ -1,6 +1,5 @@
 //! URL checks shared by every place that sends a request to an address it
-//! was handed: the OpenCode bridge on loopback, the Phone Link relay and
-//! remote hosts. URLs are parsed, never matched by prefix, so user info
+//! was handed: the OpenCode bridge on loopback and remote hosts. URLs are parsed, never matched by prefix, so user info
 //! (`http://127.0.0.1:x@169.254.169.254/`) or a look-alike host
 //! (`http://localhost.attacker.example/`) cannot pass for loopback.
 
@@ -41,16 +40,6 @@ pub fn validate_loopback_http(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// An `https://` URL with a host and no user info, or a loopback
-/// `http://` one.
-pub fn validate_https_or_loopback(raw: &str) -> Result<Url, String> {
-    let url = parse(raw)?;
-    if url.scheme() == "https" && url.host().is_some() {
-        return Ok(url);
-    }
-    validate_loopback_http(raw).map_err(|_| "The address must start with https://".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,31 +68,6 @@ mod tests {
         }
         for bad in SPOOFS {
             assert!(validate_loopback_http(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn https_or_loopback_refuses_user_info_and_plain_http() {
-        for ok in [
-            "https://relay.example.com",
-            "https://relay.example.com:8443/path",
-            "http://127.0.0.1:3774",
-            "http://localhost:8080/x",
-        ] {
-            assert!(validate_https_or_loopback(ok).is_ok(), "{ok}");
-        }
-        for bad in [
-            "https://user:pass@example.com",
-            "https://user@example.com",
-            "http://relay.example.com",
-            "http://127.0.0.1:x@169.254.169.254/",
-            "http://localhost:x@evil.example/",
-            "http://localhost.attacker.example/",
-            "http://127.0.0.1.attacker.example/",
-            "ftp://relay.example.com",
-            "relay.example.com",
-        ] {
-            assert!(validate_https_or_loopback(bad).is_err(), "{bad}");
         }
     }
 
