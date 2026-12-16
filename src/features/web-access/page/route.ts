@@ -52,6 +52,7 @@ export type Screen = Extract<
       | "chats"
       | "chat"
       | "irgats"
+      | "projects"
       | "ideas"
       | "mail"
       | "mailThread"
@@ -123,7 +124,6 @@ export function isSheet(route: Route): route is Sheet {
   return (
     route.name === "new" ||
     route.name === "services" ||
-    route.name === "projects" ||
     route.name === "idea" ||
     route.name === "automation" ||
     route.name === "irgat" ||

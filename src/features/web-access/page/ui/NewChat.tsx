@@ -12,7 +12,9 @@ import { leaveSheetFor, navigate } from "../route";
 import {
   ACCESS_MODES,
   AccessSelect,
+  EffortSelect,
   ModelSelect,
+  catalogEffort,
   PickerPill,
   PlanToggle,
   useModels,
@@ -80,6 +82,10 @@ type Draft = {
   /** The branch a new worktree starts from; empty works in the folder. */
   worktree: string;
   plan: boolean;
+  /** Null starts at the model's own effort. */
+  effort: string | null;
+  /** Null keeps the project's Auto Review setting. */
+  review: boolean | null;
 };
 
 const EMPTY: Draft = {
@@ -89,6 +95,8 @@ const EMPTY: Draft = {
   mode: null,
   worktree: "",
   plan: false,
+  effort: null,
+  review: null,
 };
 
 const draft: Draft = { ...EMPTY };
@@ -151,6 +159,8 @@ export function NewChat({
   const [picked, setPicked] = useState(() => draft.mode ?? rememberedMode());
   const [worktree, setWorktree] = useState(draft.worktree);
   const [plan, setPlan] = useState(draft.plan);
+  const [effort, setEffort] = useState(draft.effort);
+  const [review, setReview] = useState(draft.review);
   const [branches, setBranches] = useState<WebBranches | null>(null);
   const catalog = useModels();
   const { busy, run } = useAction();
@@ -166,8 +176,17 @@ export function NewChat({
   }, []);
 
   useEffect(() => {
-    Object.assign(draft, { text, cwd, pick, mode: picked, worktree, plan });
-  }, [text, cwd, pick, picked, worktree, plan]);
+    Object.assign(draft, {
+      text,
+      cwd,
+      pick,
+      mode: picked,
+      worktree,
+      plan,
+      effort,
+      review,
+    });
+  }, [text, cwd, pick, picked, worktree, plan, effort, review]);
 
   useEffect(() => {
     setBranches(null);
@@ -192,6 +211,10 @@ export function NewChat({
   const project = projects?.projects.find((entry) => entry.path === cwd);
   const choice = pick ?? project?.choice ?? null;
   const mode = picked ?? projects?.mode ?? "supervised";
+  const effortChoice = choice
+    ? catalogEffort(catalog, choice.harness, choice.model, effort)
+    : undefined;
+  const reviewOn = review ?? project?.autoReview ?? false;
   const pickMode = (next: RuntimeMode) => {
     setPicked(next);
     rememberMode(next);
@@ -213,6 +236,9 @@ export function NewChat({
         mode,
         ...(cwd && worktree ? { worktree } : {}),
         ...(plan ? { plan: true } : {}),
+        // Only a level the user picked: the Mac starts at the model's own.
+        ...(effort && effortChoice?.value === effort ? { effort } : {}),
+        ...(review !== null && cwd ? { autoReview: review ? "on" : "off" } : {}),
       }),
     );
     if (!result) return;
@@ -228,6 +254,8 @@ export function NewChat({
       setPicked(rememberedMode());
       setWorktree(EMPTY.worktree);
       setPlan(EMPTY.plan);
+      setEffort(EMPTY.effort);
+      setReview(EMPTY.review);
       navigate(chat);
     } else leaveSheetFor(chat);
   };
@@ -297,7 +325,7 @@ export function NewChat({
 
       <div className="shrink-0 px-3 pb-[max(var(--safe-bottom),12px)]">
         <div className="mx-auto w-full max-w-[640px]">
-          <div className="mb-2 flex flex-wrap gap-2 px-1">
+          <div data-scroll-x className="web-chips mb-2 -mx-3 flex gap-1.5 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] [mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]">
             <PickerPill
               label="Where"
               icon={
@@ -315,6 +343,7 @@ export function NewChat({
                 disabled={!projects}
                 onChange={(event) => {
                   setCwd(event.target.value);
+                  setReview(null);
                   setPick(null);
                   setWorktree("");
                 }}
@@ -382,13 +411,22 @@ export function NewChat({
                     ? pick.model
                     : (project?.choice.modelName ?? choice.model)
                 }
-                onChange={(harness, model) => setPick({ harness, model })}
+                onChange={(harness, model) => {
+                  setPick({ harness, model });
+                  setEffort(null);
+                }}
               />
+            ) : null}
+            {effortChoice ? (
+              <EffortSelect effort={effortChoice} onChange={setEffort} />
             ) : null}
             {choice?.harness === "fx" ? null : (
               <AccessSelect mode={mode} onChange={pickMode} />
             )}
             <PlanToggle on={plan} onChange={setPlan} />
+            {cwd ? (
+              <PlanToggle label="Review" on={reviewOn} onChange={setReview} />
+            ) : null}
           </div>
           {error ? (
             <div className="mb-2 px-2 text-[14px] font-medium text-(--bad)">

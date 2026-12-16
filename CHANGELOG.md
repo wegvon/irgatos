@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Projects is a page of its own on the web page.** In the Vigil look, projects are grouped by machine and each shows how many of its chats are waiting or running. Tap one to see its open chats and worktrees, start a new chat there, delete a worktree or archive the project.
+- **New chat on the web page has an effort picker and a Review switch.** Pick the model's thinking level before the chat starts, and turn Auto Review on or off for it.
+- **Irgats can be given habits and tasks from the phone.** An Irgat's Habits tab has a New habit form (every day, weekdays, weekly, hourly or once) and a Delete button on each habit. Its Tasks tab has New task. Its Memory tab can edit STATE.md and PLAYBOOK.md.
+
+### Changed
+
+- **Irgats in the Vigil look has its own page.** It shows how many are working, need you or are paused, and each card has New chat and Manage.
+- **The model, effort and access pills in a chat and in New chat sit on one row you can swipe, instead of wrapping onto two lines.**
+
+### Fixed
+
+- **A code block's copy button in the Vigil look no longer has a heavy dark frame.**
+
 ## [2.26.2] - 2026-12-16
 
 ### Fixed

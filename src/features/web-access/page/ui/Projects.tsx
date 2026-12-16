@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { WebProjects } from "../../model/protocol";
 import type { WebProjectBrowse } from "../../model/webAccessProjects";
 import { read, usePoll, write } from "../client";
@@ -20,6 +20,23 @@ import {
   Spinner,
   useAction,
 } from "./parts";
+
+/** Projects as a page of the classic look, with its top bar. */
+export function ProjectsScreen({ header, wide }: { header: ReactNode; wide: boolean }) {
+  return (
+    <div
+      className={`mx-auto flex w-full flex-col gap-5 ${wide ? "max-w-[820px] pb-12 pt-[calc(var(--safe-top)+22px)]" : "pb-8 pt-[calc(var(--safe-top)+10px)]"}`}
+    >
+      <header className="flex flex-col gap-4 px-4">
+        <div className="flex h-10 items-center justify-between gap-3">{header}</div>
+        <h1 className="text-[32px] font-semibold leading-tight tracking-[-0.025em] text-(--ink)">
+          Projects
+        </h1>
+      </header>
+      <ProjectsSheet />
+    </div>
+  );
+}
 
 /** The Mac's projects: tap one for a new chat there, add a folder from the Mac or a connected machine, or archive one. */
 export function ProjectsSheet() {
@@ -107,7 +124,7 @@ export function ProjectsSheet() {
 }
 
 /** Browses folders on the Mac (`machine` empty) or a connected machine and adds one. */
-function AddProject({ onDone }: { onDone: () => void }) {
+export function AddProject({ onDone }: { onDone: () => void }) {
   const [machine, setMachine] = useState("");
   const [path, setPath] = useState("");
   const [browse, setBrowse] = useState<WebProjectBrowse | null>(null);

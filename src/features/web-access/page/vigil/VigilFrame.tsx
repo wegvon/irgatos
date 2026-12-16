@@ -53,13 +53,7 @@ const OVERVIEW: Item = {
   count: "needsYou",
 };
 const CHATS = screenItem("chats", "Chats", MessageSquare);
-const PROJECTS: Item = {
-  id: "projects",
-  label: "Projects",
-  Icon: Folder,
-  go: () => openSheet({ name: "projects" }),
-  on: () => false,
-};
+const PROJECTS = screenItem("projects", "Projects", Folder);
 const INBOX: Item = { ...screenItem("inbox", "Inbox", Inbox), count: "inbox" };
 const IRGATS = screenItem("irgats", "Irgats", Bot);
 

@@ -929,7 +929,7 @@ function Composer({
   };
   return (
     <>
-      <div className="mt-2 flex flex-wrap gap-1.5 px-1">
+      <div data-scroll-x className="web-chips mt-2 -mx-3 flex gap-1.5 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] [mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]">
         <ModelSelect
           catalog={catalog}
           harness={session.harness}

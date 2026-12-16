@@ -229,12 +229,39 @@ export function AccessSelect({
 }
 
 /** The composer's Plan switch: the next message asks for a plan first. */
+/**
+ * The effort levels a catalog model takes, as the effort picker shows them,
+ * at `value` or else the model's own default.
+ */
+export function catalogEffort(
+  catalog: WebModels | null,
+  harness: HarnessId,
+  model: string,
+  value?: string | null,
+): WebEffort | undefined {
+  const effort = catalog?.harnesses
+    .find((entry) => entry.harness === harness)
+    ?.models.find((entry) => entry.id === model)?.effort;
+  if (!effort?.options.length) return undefined;
+  return {
+    id: "effort",
+    value: value && effort.options.includes(value) ? value : effort.default,
+    options: effort.options.map((option) => ({
+      value: option,
+      label: option.charAt(0).toUpperCase() + option.slice(1),
+    })),
+  };
+}
+
+/** An on/off pill: Plan in the composer, Review on a new chat. */
 export function PlanToggle({
   on,
   onChange,
+  label = "Plan",
 }: {
   on: boolean;
   onChange: (on: boolean) => void;
+  label?: string;
 }) {
   return (
     <button
@@ -245,7 +272,7 @@ export function PlanToggle({
         on ? "primary-action" : "glass text-(--ink-2)"
       }`}
     >
-      Plan
+      {label}
     </button>
   );
 }

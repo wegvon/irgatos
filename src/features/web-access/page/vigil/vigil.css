@@ -231,3 +231,26 @@ html.ui-vigil .web-page {
 @media (prefers-reduced-motion: reduce) {
   .vg-more-scrim, .vg-more-panel { animation: none; }
 }
+
+/* A project row opens in place to its chats, worktrees and actions. */
+.ig-proj { box-shadow: inset 0 -1px 0 var(--ig-line-soft); }
+.ig-proj:last-child { box-shadow: none; }
+.ig-proj > .ig-list-row { box-shadow: none; padding: 12px 0; }
+.ig-proj-body { padding: 2px 0 14px 44px; }
+.ig-proj-body .ig-list-row:last-child { padding-bottom: 8px; }
+@media (max-width: 420px) { .ig-proj-body { padding-left: 0; } }
+
+/* Irgat cards: two across on the iPad, a soft amber edge while one waits. */
+.ig-irgat-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 900px) { .ig-irgat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
+.ig-irgat[data-status="needs-you"] { box-shadow: var(--ig-card-shadow), inset 0 0 0 1px #f6d9bd; }
+.ig-mascot { width: 48px; height: 48px; border-radius: 12px; background: var(--ig-canvas); box-shadow: inset 0 0 0 1px var(--ig-line); display: grid; place-items: center; flex-shrink: 0; }
+.ig-dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; background: var(--ig-faint); opacity: .6; }
+.ig-dot[data-tone="info"] { background: var(--ig-accent); opacity: 1; }
+.ig-dot[data-tone="warn"] { background: var(--ig-warn-ink); opacity: 1; }
+
+/* A code block's copy button sits on a hairline chip, not a dark frame. */
+html.ui-vigil [data-streamdown="code-block"] .border-sidebar {
+  border-color: var(--ig-line);
+  background: var(--ig-surface);
+}

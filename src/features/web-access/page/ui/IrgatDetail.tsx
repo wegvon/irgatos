@@ -8,6 +8,7 @@ import { read, usePoll, write } from "../client";
 import { navigate } from "../route";
 import { AgentList } from "./Agents";
 import { Switch } from "./Automations";
+import { IrgatFileEditor, NewHabit, NewTask } from "./IrgatExtras";
 import { Mascot } from "./Irgats";
 import {
   Empty,
@@ -30,7 +31,6 @@ import {
   FolderTree,
   MessageSquare,
   Plus,
-  StickyNote,
   X,
 } from "../../../../shared/ui/icons";
 
@@ -141,9 +141,7 @@ export function IrgatDetail({
 
   if (!irgat)
     return detail.error ? (
-      <Empty title="This Irgat is not available">
-        {detail.error.message}
-      </Empty>
+      <Empty title="This Irgat is not available">{detail.error.message}</Empty>
     ) : (
       <div className="flex justify-center py-16 text-(--ink-3)">
         <Spinner className="size-6" />
@@ -320,53 +318,65 @@ export function IrgatDetail({
           </Empty>
         )
       ) : tab === "habits" ? (
-        irgat.habits.length ? (
-          <HabitList
-            habits={irgat.habits}
+        <div className="flex flex-col gap-3">
+          <NewHabit irgat={irgat} onCreated={detail.reload} />
+          {irgat.habits.length ? (
+            <HabitList
+              habits={irgat.habits}
+              busy={busy}
+              onCommand={(habit, command, done) =>
+                (command !== "delete" ||
+                  window.confirm(`Delete the habit "${habit.name}"?`)) &&
+                void run(
+                  `habit:${habit.id}:${command}`,
+                  async () => {
+                    await write("irgatHabit", {
+                      irgatId: id,
+                      habitId: habit.id,
+                      command,
+                    });
+                    detail.reload();
+                  },
+                  done,
+                )
+              }
+            />
+          ) : (
+            <Empty
+              icon={
+                <span className="flex size-14 items-center justify-center rounded-2xl bg-content/6 text-(--ink-3)">
+                  <Clock className="size-7" />
+                </span>
+              }
+              title="No habits yet"
+            >
+              Add one above, or ask {irgat.name} in its chat to put work on a
+              schedule, like a morning digest.
+            </Empty>
+          )}
+        </div>
+      ) : tab === "tasks" ? (
+        <div className="flex flex-col gap-3">
+          <NewTask irgat={irgat} onAdded={detail.reload} />
+          <TaskList
+            irgat={irgat}
             busy={busy}
-            onCommand={(habit, command, done) =>
-              void run(`habit:${habit.id}:${command}`, async () => {
-                await write("irgatHabit", {
-                  irgatId: id,
-                  habitId: habit.id,
-                  command,
-                });
-                detail.reload();
-              }, done)
+            onCommand={(task, command, done) =>
+              void run(
+                `task:${task.id}:${command}`,
+                async () => {
+                  await write("irgatTask", {
+                    irgatId: id,
+                    taskId: task.id,
+                    command,
+                  });
+                  detail.reload();
+                },
+                done,
+              )
             }
           />
-        ) : (
-          <Empty
-            icon={
-              <span className="flex size-14 items-center justify-center rounded-2xl bg-content/6 text-(--ink-3)">
-                <Clock className="size-7" />
-              </span>
-            }
-            title="No habits yet"
-          >
-            Ask {irgat.name} in its chat to put work on a schedule, like a
-            morning digest, or to do something once at a set time.
-          </Empty>
-        )
-      ) : tab === "tasks" ? (
-        <TaskList
-          irgat={irgat}
-          busy={busy}
-          onCommand={(task, command, done) =>
-            void run(
-              `task:${task.id}:${command}`,
-              async () => {
-                await write("irgatTask", {
-                  irgatId: id,
-                  taskId: task.id,
-                  command,
-                });
-                detail.reload();
-              },
-              done,
-            )
-          }
-        />
+        </div>
       ) : (
         <Memory irgat={irgat} onChanged={detail.reload} />
       )}
@@ -374,7 +384,8 @@ export function IrgatDetail({
   );
 }
 
-type HabitCommand = "run" | "pause" | "resume" | "stop" | "approve" | "skip";
+type HabitCommand =
+  "run" | "pause" | "resume" | "stop" | "approve" | "skip" | "delete";
 
 const HABIT_OUTCOME: Record<
   NonNullable<WebIrgatHabit["last"]>["outcome"],
@@ -423,7 +434,11 @@ function HabitList({
 }: {
   habits: WebIrgatHabit[];
   busy: string | null;
-  onCommand: (habit: WebIrgatHabit, command: HabitCommand, done?: string) => void;
+  onCommand: (
+    habit: WebIrgatHabit,
+    command: HabitCommand,
+    done?: string,
+  ) => void;
 }) {
   const button = (
     habit: WebIrgatHabit,
@@ -438,7 +453,7 @@ function HabitList({
       className={
         command === "approve"
           ? "primary-action web-press inline-flex h-9 items-center rounded-full px-4 text-[14px] font-semibold"
-          : "web-press inline-flex h-9 items-center rounded-full bg-content/8 px-4 text-[14px] font-semibold text-(--ink) disabled:opacity-40"
+          : `web-press inline-flex h-9 items-center rounded-full bg-content/8 px-4 text-[14px] font-semibold disabled:opacity-40 ${command === "delete" ? "text-(--bad)" : "text-(--ink)"}`
       }
     >
       {label}
@@ -487,6 +502,7 @@ function HabitList({
                       : habit.state === "paused"
                         ? button(habit, "resume", "Resume")
                         : null,
+                    button(habit, "delete", "Delete", "Habit deleted"),
                   ]}
           </div>
         </div>
@@ -546,7 +562,9 @@ function Settings({
   ) => Promise<unknown>;
   onSaved: () => void;
 }) {
-  const harness = options?.harnesses.find((entry) => entry.id === irgat.harness);
+  const harness = options?.harnesses.find(
+    (entry) => entry.id === irgat.harness,
+  );
   const mode = options?.modes.find((entry) => entry.id === irgat.runtimeMode);
   const addable =
     options?.projects.filter(
@@ -854,7 +872,9 @@ function TaskList({
               {[
                 TASK_STATUS_LABEL[task.status],
                 task.target,
-                task.wakeAt ? `wakes ${habitTime.format(Date.parse(task.wakeAt))}` : undefined,
+                task.wakeAt
+                  ? `wakes ${habitTime.format(Date.parse(task.wakeAt))}`
+                  : undefined,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -906,38 +926,10 @@ function Memory({
 }) {
   const { busy, run } = useAction();
   const facts = irgat.memory.filter((fact) => !fact.struck);
-  const hasFiles = !!(irgat.state?.trim() || irgat.playbook?.trim());
-  if (!facts.length && !hasFiles)
-    return (
-      <Empty
-        icon={
-          <span className="flex size-14 items-center justify-center rounded-2xl bg-content/6 text-(--ink-3)">
-            <StickyNote className="size-7" />
-          </span>
-        }
-        title="Nothing remembered yet"
-      >
-        {irgat.name} writes down what it learns as it works.
-      </Empty>
-    );
   return (
     <div className="flex flex-col gap-4">
-      {irgat.state?.trim() ? (
-        <section>
-          <Heading>Live State (STATE.md)</Heading>
-          <pre className="glass web-selectable max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[22px] p-4 font-mono text-[12.5px] leading-relaxed text-(--ink-2)">
-            {irgat.state.trim()}
-          </pre>
-        </section>
-      ) : null}
-      {irgat.playbook?.trim() ? (
-        <section>
-          <Heading>Playbook (PLAYBOOK.md)</Heading>
-          <pre className="glass web-selectable max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[22px] p-4 font-mono text-[12.5px] leading-relaxed text-(--ink-2)">
-            {irgat.playbook.trim()}
-          </pre>
-        </section>
-      ) : null}
+      <IrgatFileEditor irgat={irgat} file="state" onSaved={onChanged} />
+      <IrgatFileEditor irgat={irgat} file="playbook" onSaved={onChanged} />
       {facts.length ? (
         <section>
           <Heading>Memory</Heading>
@@ -946,7 +938,10 @@ function Memory({
               .slice()
               .reverse()
               .map((fact) => (
-                <div key={fact.index} className="flex items-start gap-3 px-4 py-3">
+                <div
+                  key={fact.index}
+                  className="flex items-start gap-3 px-4 py-3"
+                >
                   <span className="min-w-0 flex-1">
                     <span className="web-selectable block whitespace-pre-wrap break-words text-[14.5px] leading-snug text-(--ink)">
                       {fact.text}
@@ -961,7 +956,8 @@ function Memory({
                     className={`${plainButton} -mr-2 h-8 px-2.5 text-[13.5px] text-(--bad)`}
                     disabled={busy !== null}
                     onClick={() => {
-                      if (!window.confirm(`Forget this?\n\n${fact.text}`)) return;
+                      if (!window.confirm(`Forget this?\n\n${fact.text}`))
+                        return;
                       void run(
                         `forget:${fact.index}`,
                         async () => {
@@ -986,7 +982,12 @@ function Memory({
               ))}
           </Group>
         </section>
-      ) : null}
+      ) : (
+        <p className="px-1 text-[13px] text-(--ink-3)">
+          Nothing remembered yet. {irgat.name} writes down what it learns as it
+          works.
+        </p>
+      )}
     </div>
   );
 }

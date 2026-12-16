@@ -202,7 +202,7 @@ export function Drawer({
             ))}
             <Tile
               label="Projects"
-              onClick={() => openSheet({ name: "projects" })}
+              onClick={() => navigate({ name: "projects" })}
             >
               <Folder className="size-[21px]" />
             </Tile>

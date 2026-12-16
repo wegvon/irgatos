@@ -32,7 +32,9 @@ import {
   macSummary,
   macTone,
 } from "./ui/Services";
-import { ProjectsSheet } from "./ui/Projects";
+import { ProjectsScreen } from "./ui/Projects";
+import { VigilProjects } from "./vigil/VigilProjects";
+import { VigilIrgats } from "./vigil/VigilIrgats";
 import { useLook } from "./vigil/look";
 import { VigilChats } from "./vigil/VigilChats";
 import { VigilFrame } from "./vigil/VigilFrame";
@@ -271,8 +273,6 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       ? "New chat"
       : sheet?.name === "services"
         ? "Your Mac"
-        : sheet?.name === "projects"
-          ? "Projects"
         : sheet?.name === "automation"
           ? "Automation"
           : sheet?.name === "irgat"
@@ -300,8 +300,6 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
             />
             <UsageSection />
           </>
-        ) : sheet.name === "projects" ? (
-          <ProjectsSheet />
         ) : sheet.name === "inboxItem" ? (
           <InboxItemSheet id={sheet.id} now={now} onSeen={inbox.reload} />
         ) : (
@@ -319,6 +317,10 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
   const tabView = (name: Tab["name"]) =>
     vigil && (name === "home" || name === "today") ? (
       <VigilHome overview={overview.data} now={now} onReload={overview.reload} />
+    ) : vigil && name === "irgats" ? (
+      <VigilIrgats irgats={irgats.data} />
+    ) : vigil && name === "projects" ? (
+      <VigilProjects overview={overview.data} now={now} />
     ) : vigil && name === "chats" ? (
       <VigilChats
         overview={overview.data}
@@ -379,6 +381,8 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
             header={header}
             wide={wide}
           />
+        ) : name === "projects" ? (
+          <ProjectsScreen header={header} wide={wide} />
         ) : name === "irgats" ? (
           <Irgats irgats={irgats.data} header={header} wide={wide} />
         ) : name === "mail" ? (
@@ -651,7 +655,7 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
               </div>
               <div className="shrink-0 border-t border-(--hairline) p-2">
                 <button
-                  onClick={() => openSheet({ name: "projects" })}
+                  onClick={() => navigate({ name: "projects" })}
                   className="web-press flex h-11 w-full items-center gap-3 rounded-[12px] px-3.5 text-[15px] font-medium text-(--ink-2) active:bg-content/8"
                 >
                   <Folder className="size-5" />
