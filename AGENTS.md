@@ -4,7 +4,7 @@
 
 - Active development targets **macOS + iPhone** only, with the **Claude Code, Antigravity and Mistral Vibe** providers. Do not add work for Windows or for providers that are not in use.
 - There is no GitHub Actions CI budget. Do not wait for or watch CI runs; run verification locally.
-- NEVER run `cargo fmt --all`: it reformats `vendor/codync` away from its upstream format. Check only the files you changed.
+- NEVER run `cargo fmt --all`: it reformats files you did not touch. Check only the files you changed.
 
 ## Local verification
 

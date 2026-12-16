@@ -70,7 +70,6 @@ mod notes;
 mod notifications;
 mod opened_files;
 mod pasteboard;
-mod phone_link;
 mod pi_usage;
 mod project_logo;
 mod pty;
@@ -334,7 +333,6 @@ pub fn run() {
             local_engine::init(app.handle());
             shared_mcp::init(app.handle())?;
             web_access::init(app.handle())?;
-            phone_link::init(app.handle())?;
             reminders::init(app.handle());
             apple_reminders::init(app.handle());
             feed::init(app.handle());
@@ -698,15 +696,6 @@ pub fn run() {
             web_access::web_access_rotate_token,
             web_access::web_access_reply,
             web_access::web_access_emit,
-            phone_link::phone_link_status,
-            phone_link::phone_link_set_enabled,
-            phone_link::phone_link_pairing,
-            phone_link::phone_link_remove_device,
-            phone_link::phone_link_hello_fields,
-            phone_link::phone_link_reply,
-            phone_link::phone_link_emit,
-            phone_link::phone_link_listening,
-            phone_link::phone_link_set_relay,
             mail::mail_settings,
             mail::mail_accounts,
             mail::mail_save_settings,

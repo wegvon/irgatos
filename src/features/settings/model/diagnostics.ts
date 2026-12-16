@@ -21,15 +21,6 @@ export type AppDiagnostics = {
   };
   remote: { machines: number; sshTunnels: number };
   webAccess: { running: boolean; port: number; streams: number };
-  phoneLink: {
-    enabled: boolean;
-    running: boolean;
-    listening: boolean;
-    /** Known only while the link runs. */
-    devices: number | null;
-    relay: { registered: boolean; connected: boolean } | null;
-    error: string | null;
-  };
   /** The plain-text report, already scrubbed of saved secrets. */
   report: string;
 };
@@ -76,8 +67,3 @@ export function formatBytes(size: number | null): string {
   return unit === 0 ? `${size} B` : `${value.toFixed(1)} ${units[unit]}`;
 }
 
-export function relayLabel(relay: AppDiagnostics["phoneLink"]["relay"]) {
-  if (!relay) return "Not set";
-  if (relay.connected) return "Connected";
-  return relay.registered ? "Registered, not connected" : "Not registered";
-}

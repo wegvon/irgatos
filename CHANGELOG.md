@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The Codync-based iPhone app link.** Settings › Connections › iPhone app (QR pairing, paired phones, relay), its Diagnostics card and the vendored Codync code and Cloudflare relay are gone. Use the phone page from Browser access instead: add it to the Home Screen for push notifications, chats, approvals and live voice. Old pairing keys left in the data folder stay out of backups.
+
 ## [2.23.0] - 2026-12-16
 
 ### Added

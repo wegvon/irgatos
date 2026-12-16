@@ -1,8 +1,8 @@
 /**
  * The app's surfaces outside this window: the browser page served to the
- * user's other devices (`web_access`), the iPhone app (`phone_link`), and the
- * agents' own CLI (`control` and `app` requests). Each one is answered from
- * the same live state, fed in through one place.
+ * user's other devices (`web_access`) and the agents' own CLI (`control` and
+ * `app` requests). Each one is answered from the same live state, fed in
+ * through one place.
  */
 import {
   rememberTeamFact,
@@ -204,17 +204,8 @@ import {
   recordArtifactCard,
 } from "../../features/artifacts/artifacts";
 import type { QuickLaunch } from "../../features/quick-composer/model/quickComposer";
-import { connectPhoneLink } from "../../features/phone-link/model/phoneLink";
-import { appRemoteHost } from "../../features/phone-link/model/remote";
-import { phoneRooms } from "../../features/phone-link/model/rooms";
-import {
-  appHabitStore,
-  PhoneRoutines,
-} from "../../features/phone-link/model/routines";
-import { askPhonePairing } from "../../features/phone-link/ui/askPhonePairing";
 import {
   connectWebAccess,
-  handleWebAccess,
   noteWebSessions,
   webAccessDefaults,
   type WebAccessDeps,
@@ -2037,7 +2028,7 @@ export type SurfaceBridgeOptions = {
 };
 
 /**
- * Feeds the browser page, the MCP server, the phone link and agents' CLI
+ * Feeds the browser page, the MCP server and agents' CLI
  * requests from the window's live state.
  */
 export function useSurfaceBridge({
@@ -2061,34 +2052,10 @@ export function useSurfaceBridge({
   const { persistSession } = agentRequests;
 
   useEffect(() => connectWebAccess(() => webAccessDeps.current), []);
-  // Tells the browser page, the MCP server and the phone link what changed.
+  // Tells the browser page and the MCP server what changed.
   useEffect(
     () => noteWebSessions([...sessions, ...fleetSessions]),
     [sessions, fleetSessions],
-  );
-  // The iPhone app: answered from the same state as browser access.
-  useEffect(
-    () =>
-      connectPhoneLink(
-        () => ({
-          run: (action, input) =>
-            handleWebAccess(webAccessDeps.current, action, input ?? {}),
-          rooms: phoneRooms(connected.irgatGroups),
-          attach: (file) => webAccessDeps.current.attach(file),
-          remote: appRemoteHost(),
-          routines: new PhoneRoutines(
-            appHabitStore((irgatId, habitId, command) =>
-              handleWebAccess(webAccessDeps.current, "irgatHabit", {
-                irgatId,
-                habitId,
-                command,
-              }),
-            ),
-          ),
-        }),
-        askPhonePairing,
-      ),
-    [connected],
   );
   useEffect(
     () =>

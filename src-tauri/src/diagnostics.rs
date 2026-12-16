@@ -61,27 +61,6 @@ pub struct WebAccess {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Relay {
-    pub registered: bool,
-    pub connected: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PhoneLink {
-    pub enabled: bool,
-    pub running: bool,
-    /// A phone has its event stream open.
-    pub listening: bool,
-    /// Paired phones, known only while the link runs.
-    pub devices: Option<usize>,
-    /// Absent when no relay is set.
-    pub relay: Option<Relay>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
     /// Unix milliseconds.
     pub generated_at: i64,
@@ -92,7 +71,6 @@ pub struct Diagnostics {
     pub database: Database,
     pub remote: Remote,
     pub web_access: WebAccess,
-    pub phone_link: PhoneLink,
 }
 
 fn now_millis() -> i64 {
@@ -151,30 +129,6 @@ fn local_engine(status: &Value) -> LocalEngine {
     }
 }
 
-fn phone_link(status: &Value, listening: bool) -> PhoneLink {
-    PhoneLink {
-        enabled: flag(status, "enabled"),
-        running: flag(status, "running"),
-        listening,
-        devices: flag(status, "running")
-            .then(|| {
-                status
-                    .get("devices")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-            })
-            .flatten(),
-        relay: status
-            .get("relay")
-            .filter(|relay| relay.is_object())
-            .map(|relay| Relay {
-                registered: flag(relay, "registered"),
-                connected: flag(relay, "connected"),
-            }),
-        error: text(status, "error"),
-    }
-}
-
 /// Everything that is read without waiting on the async runtime.
 fn collect_blocking(app: &AppHandle) -> Diagnostics {
     let harness = app.try_state::<crate::harness::HarnessHost>();
@@ -229,7 +183,6 @@ fn collect_blocking(app: &AppHandle) -> Diagnostics {
         database,
         remote,
         web_access,
-        phone_link: PhoneLink::default(),
     }
 }
 
@@ -290,16 +243,7 @@ pub fn report(diagnostics: &Diagnostics) -> String {
         database,
         remote,
         web_access,
-        phone_link,
     } = diagnostics;
-    let relay = match &phone_link.relay {
-        None => "not set".to_string(),
-        Some(relay) => format!(
-            "registered {}, connected {}",
-            yes(relay.registered),
-            yes(relay.connected)
-        ),
-    };
     let mut lines = vec![
         "Irgatos diagnostics".to_string(),
         format!("Generated: {}", utc(*generated_at)),
@@ -341,22 +285,7 @@ pub fn report(diagnostics: &Diagnostics) -> String {
         format!("  Running: {}", yes(web_access.running)),
         format!("  Port: {}", web_access.port),
         format!("  Event streams: {}", web_access.streams),
-        String::new(),
-        "Phone link".into(),
-        format!("  Enabled: {}", yes(phone_link.enabled)),
-        format!("  Running: {}", yes(phone_link.running)),
-        format!("  Phone listening: {}", yes(phone_link.listening)),
-        format!(
-            "  Paired phones: {}",
-            phone_link
-                .devices
-                .map_or_else(|| "unknown while off".into(), |count| count.to_string())
-        ),
-        format!("  Relay: {relay}"),
     ]);
-    if let Some(error) = &phone_link.error {
-        lines.push(format!("  Error: {error}"));
-    }
     lines.join("\n") + "\n"
 }
 
@@ -385,10 +314,7 @@ pub fn finish(
     ] {
         *text = scrub(text);
     }
-    for error in [&mut clean.local_engine.error, &mut clean.phone_link.error]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(error) = &mut clean.local_engine.error {
         *error = scrub(&without_home(error, home));
     }
     let report = scrub(&report(&clean));
@@ -409,17 +335,9 @@ fn scrub_text(app: &AppHandle, text: &str) -> String {
 #[tauri::command(async)]
 pub async fn app_diagnostics(app: AppHandle) -> Result<Value, String> {
     let handle = app.clone();
-    let mut diagnostics = tauri::async_runtime::spawn_blocking(move || collect_blocking(&handle))
+    let diagnostics = tauri::async_runtime::spawn_blocking(move || collect_blocking(&handle))
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(host) = app.try_state::<crate::phone_link::PhoneLinkHost>() {
-        let listening = crate::phone_link::phone_link_listening(host.clone());
-        let status = crate::phone_link::phone_link_status(app.clone(), host)
-            .await
-            .map(as_json)
-            .unwrap_or(Value::Null);
-        diagnostics.phone_link = phone_link(&status, listening);
-    }
     let home = crate::dirs_home();
     Ok(finish(&diagnostics, home.as_deref(), |text| {
         scrub_text(&app, text)
@@ -450,7 +368,9 @@ mod tests {
                 state: "failed".into(),
                 port: Some(52_100),
                 pid: Some(4_242),
-                error: Some(format!("host said: token {SAVED} rejected")),
+                error: Some(format!(
+                    "host said: token {SAVED} rejected, GITHUB_TOKEN={GITHUB} reading /Users/fake-user/Library/devices.json"
+                )),
             },
             database: Database {
                 size_bytes: Some(3 * 1024 * 1024),
@@ -466,19 +386,6 @@ mod tests {
                 running: true,
                 port: 7_420,
                 streams: 2,
-            },
-            phone_link: PhoneLink {
-                enabled: true,
-                running: true,
-                listening: false,
-                devices: Some(1),
-                relay: Some(Relay {
-                    registered: true,
-                    connected: false,
-                }),
-                error: Some(format!(
-                    "relay refused GITHUB_TOKEN={GITHUB} reading /Users/fake-user/Library/devices.json"
-                )),
             },
         }
     }
@@ -501,8 +408,6 @@ mod tests {
             "  Paired machines: 1",
             "  SSH tunnels: 1",
             "  Event streams: 2",
-            "  Paired phones: 1",
-            "  Relay: registered yes, connected no",
         ] {
             assert!(
                 report.lines().any(|entry| entry == line),
@@ -541,9 +446,9 @@ mod tests {
         let value = finish(
             &sample(),
             None,
-            scrubbed(&["database", "processes", "phoneLink", "report"]),
+            scrubbed(&["database", "processes", "webAccess", "report"]),
         );
-        for key in ["database", "processes", "phoneLink", "report"] {
+        for key in ["database", "processes", "webAccess", "report"] {
             assert!(value.get(key).is_some(), "{key} missing: {value}");
         }
         assert_eq!(value["database"]["snapshots"], 2);
@@ -556,7 +461,7 @@ mod tests {
         let all = value.to_string();
         assert!(!all.contains("fake-user"), "{all}");
         assert!(
-            value["phoneLink"]["error"]
+            value["localEngine"]["error"]
                 .as_str()
                 .unwrap()
                 .contains("~/Library/devices.json"),
@@ -575,41 +480,6 @@ mod tests {
         }));
         assert_eq!(engine.port, Some(52_100));
         assert_eq!(engine.error, None);
-        let link = phone_link(
-            &json!({
-                "enabled": true,
-                "running": true,
-                "devices": [{"id": "a"}, {"id": "b"}],
-                "computerId": "c-1",
-                "relay": {"url": "https://relay.example", "registered": true, "connected": true},
-            }),
-            true,
-        );
-        assert_eq!(link.devices, Some(2));
-        assert_eq!(
-            link.relay,
-            Some(Relay {
-                registered: true,
-                connected: true
-            })
-        );
-        let report = report(&Diagnostics {
-            phone_link: link,
-            ..sample()
-        });
-        assert!(!report.contains("relay.example"), "{report}");
-        assert!(!report.contains("c-1"), "{report}");
-        assert_eq!(phone_link(&Value::Null, false), PhoneLink::default());
-        let off = phone_link(
-            &json!({"enabled": false, "running": false, "devices": []}),
-            false,
-        );
-        assert_eq!(off.devices, None);
-        assert!(super::report(&Diagnostics {
-            phone_link: off,
-            ..sample()
-        })
-        .contains("  Paired phones: unknown while off\n"));
     }
 
     #[test]

@@ -13,7 +13,6 @@ import {
   formatBytes,
   listDataBackups,
   loadAppDiagnostics,
-  relayLabel,
   type AppDiagnostics,
   type DataBackupOverview,
 } from "../model/diagnostics";
@@ -254,25 +253,6 @@ export function DiagnosticsSettings() {
               ["Running", yes(diagnostics.webAccess.running)],
               ["Port", diagnostics.webAccess.port],
               ["Event streams", diagnostics.webAccess.streams],
-            ]}
-          />
-          <Card
-            title="Phone link"
-            rows={[
-              ["Enabled", yes(diagnostics.phoneLink.enabled)],
-              ["Running", yes(diagnostics.phoneLink.running)],
-              ["Phone listening", yes(diagnostics.phoneLink.listening)],
-              [
-                "Paired phones",
-                diagnostics.phoneLink.devices ?? "Unknown while off",
-              ],
-              ["Relay", relayLabel(diagnostics.phoneLink.relay)],
-              ...(diagnostics.phoneLink.error
-                ? ([["Error", diagnostics.phoneLink.error]] as [
-                    string,
-                    ReactNode,
-                  ][])
-                : []),
             ]}
           />
         </>

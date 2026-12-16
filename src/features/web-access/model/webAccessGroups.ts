@@ -13,13 +13,13 @@ import {
   type IrgatGroup,
   type IrgatGroupMessage,
 } from "../../irgats/model/irgatGroups";
-import { phoneRooms, type RoomRunner } from "../../phone-link/model/rooms";
+import type { Attachment } from "../../sessions/model/session";
 import type { WebGroup, WebGroupDetail, WebGroupMessage } from "./protocol";
 
 /**
  * Irgat group chats over web access (and so the MCP server): list and read
  * rooms, create and delete them, and post into one through the app's own
- * group runner, the same one the room view and the iPhone app use.
+ * group runner, the same one the room view uses.
  */
 
 export const WEB_GROUPS_READS = [
@@ -39,7 +39,15 @@ export function isWebGroupsAction(action: string): boolean {
 }
 
 /** The app's group runner; `forget` stops a room that is being deleted. */
-export type WebGroupsRunner = RoomRunner & {
+export type WebGroupsRunner = {
+  state(groupId: string): GroupRunState;
+  send(
+    groupId: string,
+    text: string,
+    attachments: Attachment[],
+    picked: readonly string[],
+  ): IrgatGroupMessage | undefined;
+  stop(groupId: string): Promise<void>;
   forget(groupId: string): Promise<void>;
 };
 
@@ -162,8 +170,10 @@ export async function handleWebGroups(
       const group = await room(id(input));
       const text = typeof input.text === "string" ? input.text.trim() : "";
       if (!text) throw new Error('"text" is required.');
-      // Same picking as the iPhone app: a room without "auto" hears everyone.
-      phoneRooms(runner(deps)).send(group.id, text.slice(0, 100_000));
+      // No member picker here: a room without "auto" hears everyone.
+      const picked = group.mode === "auto" ? [] : groupMembers(group).map((irgat) => irgat.id);
+      if (!runner(deps).send(group.id, text.slice(0, 100_000), [], picked))
+        throw new Error("Irgatos could not post this message in the room.");
       return summary(deps, group);
     }
     case "irgatGroupStop": {

@@ -43,14 +43,6 @@ const diagnostics = (harnessChildren: number): AppDiagnostics => ({
   },
   remote: { machines: 1, sshTunnels: 0 },
   webAccess: { running: false, port: 7420, streams: 0 },
-  phoneLink: {
-    enabled: true,
-    running: true,
-    listening: false,
-    devices: 2,
-    relay: { registered: true, connected: false },
-    error: "relay refused [REDACTED]",
-  },
   report: `Irgatos diagnostics\n  Agent processes: ${harnessChildren}\n`,
 });
 
@@ -153,9 +145,6 @@ it("shows the health check, refreshes it and copies the scrubbed report", async 
   expect(row("irgat.db")).toBe("3.0 MB");
   expect(row("Write-ahead log")).toBe("512 B");
   expect(row("Last snapshot")).toBe("None");
-  expect(row("Paired phones")).toBe("2");
-  expect(row("Relay")).toBe("Registered, not connected");
-  expect(row("Error")).toBe("relay refused [REDACTED]");
 
   diagnosticsQueue.push(async () => diagnostics(5));
   await act(async () => {

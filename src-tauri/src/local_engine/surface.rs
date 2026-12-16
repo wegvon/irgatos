@@ -1,4 +1,4 @@
-//! Native surfaces (browser, phone) and the host events they follow.
+//! Native surfaces (browser) and the host events they follow.
 
 use super::*;
 
@@ -21,7 +21,6 @@ pub(super) fn surface_event(app: &AppHandle, event: &str, data: &str) {
             crate::control::local_engine_event(app, session_id, running);
         }
         crate::web_access::local_engine_event(app, session_id.as_deref());
-        crate::phone_link::local_engine_event(app);
     }
 }
 
