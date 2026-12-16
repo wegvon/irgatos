@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Vigil's phone tab bar has Irgats in place of Inbox.** Inbox, with its count, is under More, which now lists only the pages the tab bar does not show.
+
+### Fixed
+
+- **Vigil on the iPhone Home Screen no longer shows a grey strip under the tab bar or a grey status bar.** The strip iOS 26 leaves under a Home Screen web app now takes the tab bar's white, and the status bar matches the white top bar. An icon added to the Home Screen before October 2026 still uses the old translucent status bar; remove it and add the page again.
+
 ## [2.26.0] - 2026-12-16
 
 ### Added

@@ -61,16 +61,23 @@ const PROJECTS: Item = {
   on: () => false,
 };
 const INBOX: Item = { ...screenItem("inbox", "Inbox", Inbox), count: "inbox" };
+const IRGATS = screenItem("irgats", "Irgats", Bot);
 
 const GROUPS: { label: string; items: Item[] }[] = [
   {
     label: "Workspace",
-    items: [OVERVIEW, CHATS, PROJECTS, INBOX, screenItem("search", "Search", Search)],
+    items: [
+      OVERVIEW,
+      CHATS,
+      PROJECTS,
+      INBOX,
+      screenItem("search", "Search", Search),
+    ],
   },
   {
     label: "Agents",
     items: [
-      screenItem("irgats", "Irgats", Bot),
+      IRGATS,
       screenItem("goals", "Goals", CircleDot),
       screenItem("agents", "Agent tree", FolderTree),
       screenItem("automations", "Automations", Zap),
@@ -133,11 +140,17 @@ export function VigilFrame({
   const bell = (
     <button
       className="ig-icon-btn web-press"
-      aria-label={counts.needsYou ? `${counts.needsYou} waiting on you` : "Nothing waits on you"}
+      aria-label={
+        counts.needsYou
+          ? `${counts.needsYou} waiting on you`
+          : "Nothing waits on you"
+      }
       onClick={onNeedsYou}
     >
       <Bell className="size-[17px]" />
-      {counts.needsYou ? <span className="ig-count">{counts.needsYou}</span> : null}
+      {counts.needsYou ? (
+        <span className="ig-count">{counts.needsYou}</span>
+      ) : null}
     </button>
   );
   const newChat = (
@@ -158,7 +171,10 @@ export function VigilFrame({
             </div>
             <NavGroups screen={screen} counts={counts} />
             <div className="vg-foot">
-              <button className="vg-nav" onClick={() => openSheet({ name: "services" })}>
+              <button
+                className="vg-nav"
+                onClick={() => openSheet({ name: "services" })}
+              >
                 <Monitor />
                 Your Mac
                 <span className="ml-auto truncate text-[12.5px] text-(--ig-faint)">
@@ -193,7 +209,8 @@ export function VigilFrame({
       </div>
     );
 
-  const tabs = [OVERVIEW, CHATS, PROJECTS, INBOX];
+  // Inbox stays under More, with its count.
+  const tabs = [OVERVIEW, CHATS, PROJECTS, IRGATS];
   return (
     <div className="vg-app relative overflow-hidden">
       <div className="contents" inert={inert || !!overlay}>
@@ -206,7 +223,11 @@ export function VigilFrame({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {bell}
-            <button className="ig-primary web-press w-9 px-0" aria-label="New chat" onClick={onNewChat}>
+            <button
+              className="ig-primary web-press w-9 px-0"
+              aria-label="New chat"
+              onClick={onNewChat}
+            >
               <Plus className="size-[18px]" strokeWidth={2.2} />
             </button>
           </div>
@@ -243,14 +264,23 @@ export function VigilFrame({
         </nav>
       </div>
       {more ? (
-        <div className="vg-more" role="dialog" aria-modal="true" aria-label="All pages">
+        <div
+          className="vg-more"
+          role="dialog"
+          aria-modal="true"
+          aria-label="All pages"
+        >
           <div className="vg-more-scrim" onClick={() => setMore(false)} />
           <div className="vg-more-panel">
             <div className="vg-grabber" />
-            <NavGroups screen={screen} counts={counts} />
+            {/* The tab bar's pages are not repeated here. */}
+            <NavGroups screen={screen} counts={counts} hide={tabs} />
             <div className="vg-group">
               <p className="ig-section-label">Mac</p>
-              <button className="vg-nav" onClick={() => openSheet({ name: "services" })}>
+              <button
+                className="vg-nav"
+                onClick={() => openSheet({ name: "services" })}
+              >
                 <Monitor />
                 Your Mac
                 <span className="ml-auto truncate text-[12.5px] text-(--ig-faint)">
@@ -266,29 +296,43 @@ export function VigilFrame({
   );
 }
 
-function NavGroups({ screen, counts }: { screen: Screen; counts: Counts }) {
-  return GROUPS.map((group) => (
-    <div className="vg-group" key={group.label}>
-      <p className="ig-section-label">{group.label}</p>
-      {group.items.map((item) => {
-        const count = item.count ? counts[item.count] : 0;
-        return (
-          <button
-            key={item.id}
-            className="vg-nav"
-            aria-current={item.on(screen) ? "page" : undefined}
-            onClick={item.go}
-          >
-            <item.Icon />
-            {item.label}
-            {count ? (
-              <span className="vg-badge" data-tone={item.count === "needsYou" ? "warn" : undefined}>
-                {count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
-    </div>
-  ));
+function NavGroups({
+  screen,
+  counts,
+  hide = [],
+}: {
+  screen: Screen;
+  counts: Counts;
+  hide?: Item[];
+}) {
+  return GROUPS.map((group) => {
+    const items = group.items.filter((item) => !hide.includes(item));
+    return items.length ? (
+      <div className="vg-group" key={group.label}>
+        <p className="ig-section-label">{group.label}</p>
+        {items.map((item) => {
+          const count = item.count ? counts[item.count] : 0;
+          return (
+            <button
+              key={item.id}
+              className="vg-nav"
+              aria-current={item.on(screen) ? "page" : undefined}
+              onClick={item.go}
+            >
+              <item.Icon />
+              {item.label}
+              {count ? (
+                <span
+                  className="vg-badge"
+                  data-tone={item.count === "needsYou" ? "warn" : undefined}
+                >
+                  {count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
+  });
 }

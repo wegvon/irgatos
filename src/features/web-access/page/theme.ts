@@ -32,9 +32,10 @@ export function applyAppearance(appearance: WebAppearance) {
     `${appearance.darkLightness}%`,
   );
   applyAccentColor(appearance.accent);
-  const background = getComputedStyle(root)
-    .getPropertyValue("--color-background-base")
-    .trim();
+  // Vigil's bars are white: the status bar above them should be too.
+  const background = root.classList.contains("ui-vigil")
+    ? "#ffffff"
+    : getComputedStyle(root).getPropertyValue("--color-background-base").trim();
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute("content", background || (light ? "#f4f1ec" : "#161616"));

@@ -70,6 +70,14 @@ html.web-companion.ui-vigil {
   background: var(--ig-canvas);
 }
 
+/* Phone: the page behind the frame is the tab bar's white, so the strip iOS 26
+   leaves under a Home Screen app (WebKit 301108) reads as part of the tab bar. */
+@media (max-width: 767px) {
+  html.web-companion.ui-vigil {
+    background: var(--ig-surface);
+  }
+}
+
 /* Older screens draw cards at 20-32px corners; Vigil's are 14px. */
 html.ui-vigil .glass[class*="rounded-[2"],
 html.ui-vigil .glass[class*="rounded-[3"],
