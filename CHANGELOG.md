@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.27.0] - 2026-12-16
+
 ### Added
 
 - **Projects is a page of its own on the web page.** In the Vigil look, projects are grouped by machine and each shows how many of its chats are waiting or running. Tap one to see its open chats and worktrees, start a new chat there, delete a worktree or archive the project.
