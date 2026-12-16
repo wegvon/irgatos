@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.25.0] - 2026-12-16
+
 ### Added
 
 - **Manage projects from the phone page.** The menu has a Projects page (a Projects row in the iPad sidebar): browse folders on the Mac or on a connected machine and add one, or archive a project. Archived projects can be brought back on the Mac as before.
