@@ -8,6 +8,8 @@ import {
   irgatLook,
   irgatKnownProjects,
   irgatProjectsPhrase,
+  irgatForSession,
+  isIrgatSession,
   irgatWorksOn,
   removeIrgat,
   removeIrgatProject,
@@ -97,4 +99,41 @@ it("pauses and resumes an Irgat, keeping the flag across reads", () => {
   expect(listIrgats().find((irgat) => irgat.id === id)?.paused).toBe(true);
   setIrgatPaused(id, false);
   expect(findIrgat(id)).not.toHaveProperty("paused");
+});
+
+it("finds the Irgat owning a chat and follows a roster change", () => {
+  const first = createIrgat();
+  const second = createIrgat();
+  const key = "irgat:irgat-roster";
+  const store = (patch: (entries: Record<string, unknown>[]) => void) => {
+    const entries = JSON.parse(localStorage.getItem(key)!);
+    patch(entries);
+    localStorage.setItem(key, JSON.stringify(entries));
+  };
+  store(([a, b]) => {
+    Object.assign(a, {
+      sessionId: "a-main",
+      childSessionIds: ["a-child", "shared"],
+      archivedChildSessionIds: ["a-old"],
+    });
+    Object.assign(b, { sessionId: "b-main", childSessionIds: ["shared"] });
+  });
+  expect(irgatForSession("a-main")?.id).toBe(first.id);
+  expect(irgatForSession("a-child")?.id).toBe(first.id);
+  expect(irgatForSession("a-old")?.id).toBe(first.id);
+  expect(irgatForSession("b-main")?.id).toBe(second.id);
+  // First in roster order wins, as before.
+  expect(irgatForSession("shared")?.id).toBe(first.id);
+  expect(isIrgatSession("nobody")).toBe(false);
+  // Handing out a copy keeps the cached roster intact.
+  irgatForSession("a-main")!.sessionId = "changed";
+  expect(irgatForSession("a-main")?.id).toBe(first.id);
+
+  store(([a, b]) => {
+    Object.assign(a, { childSessionIds: [] });
+    Object.assign(b, { childSessionIds: ["a-child"] });
+  });
+  expect(irgatForSession("a-child")?.id).toBe(second.id);
+  expect(isIrgatSession("shared")).toBe(false);
+  expect(irgatForSession("a-old")?.id).toBe(first.id);
 });

@@ -14,7 +14,7 @@ import {
   subscribeLiveSessions,
   type SessionReferenceCandidate,
 } from "../data/sessionReferenceDirectory";
-import type { HarnessId } from "../model/session";
+import type { HarnessId, Session } from "../model/session";
 import {
   sessionReferenceTokens,
   type SessionReferencePlan,
@@ -28,12 +28,28 @@ export function useLiveSessions() {
   );
 }
 
+const noSubscription = () => () => undefined;
+const noLiveSessions = () => null;
+const NO_CANDIDATES: SessionReferenceCandidate[] = [];
+
+/**
+ * Live sessions only while `active`: every mounted Composer calls these hooks,
+ * so an idle one must not re-render on each streamed update.
+ */
+function useLiveSessionsWhile(active: boolean) {
+  return useSyncExternalStore<readonly Session[] | null>(
+    active ? subscribeLiveSessions : noSubscription,
+    active ? peekLiveSessions : noLiveSessions,
+    active ? peekLiveSessions : noLiveSessions,
+  );
+}
+
 /** Chats the picker offers while it is open, newest activity first. */
 export function useSessionReferenceCandidates(
   open: boolean,
   currentSessionId: string | undefined,
 ): { candidates: SessionReferenceCandidate[]; loading: boolean } {
-  const live = useLiveSessions();
+  const live = useLiveSessionsWhile(open);
   const [summaries, setSummaries] = useState(peekRecentSessionSummaries);
   useEffect(() => {
     if (!open) return;
@@ -46,8 +62,11 @@ export function useSessionReferenceCandidates(
     };
   }, [open]);
   const candidates = useMemo(
-    () => referenceCandidates(summaries ?? [], live, currentSessionId),
-    [summaries, live, currentSessionId],
+    () =>
+      open && live
+        ? referenceCandidates(summaries ?? [], live, currentSessionId)
+        : NO_CANDIDATES,
+    [open, summaries, live, currentSessionId],
   );
   return { candidates, loading: open && summaries === null };
 }
@@ -61,7 +80,6 @@ export function useSessionReferencePlans(
   context: { sessionId?: string; harness: HarnessId; cwd: string },
   enabled = true,
 ): { plans: SessionReferencePlan[]; loading: boolean } {
-  const live = useLiveSessions();
   const key = useMemo(
     () =>
       enabled
@@ -71,6 +89,7 @@ export function useSessionReferencePlans(
         : "",
     [enabled, text],
   );
+  const live = useLiveSessionsWhile(!!key);
   const textRef = useRef(text);
   textRef.current = text;
   const [state, setState] = useState<{

@@ -354,6 +354,20 @@ function parseIrgat(value: unknown): Irgat | undefined {
 
 /** Every Irgat, in the order the rail shows them. */
 export function listIrgats(): Irgat[] {
+  return readRoster().roster.map((irgat) => ({ ...irgat }));
+}
+
+type RosterRead = {
+  raw: string | null;
+  roster: Irgat[];
+  /** Session id -> first Irgat (roster order) owning it; built on first use. */
+  bySession?: Map<string, Irgat>;
+};
+
+let rosterRead: RosterRead | undefined;
+
+/** The parsed roster, shared: callers must copy before handing it out. */
+function readRoster(): RosterRead {
   migrateLegacyIrgatStorage();
   // Asked for on every session of every list, many times a second while a
   // chat streams: the stored text is parsed once and reused until it changes.
@@ -363,17 +377,15 @@ export function listIrgats(): Irgat[] {
   } catch {
     raw = null;
   }
-  if (raw !== null && rosterRead?.raw === raw)
-    return rosterRead.roster.map((irgat) => ({ ...irgat }));
+  if (raw !== null && rosterRead?.raw === raw) return rosterRead;
   const parsed = readJson(ROSTER_KEY);
   const roster = Array.isArray(parsed)
     ? parsed.flatMap((entry) => parseIrgat(entry) ?? [])
     : [];
-  rosterRead = raw === null ? undefined : { raw, roster };
-  return roster.map((irgat) => ({ ...irgat }));
+  const read: RosterRead = { raw, roster };
+  rosterRead = raw === null ? undefined : read;
+  return read;
 }
-
-let rosterRead: { raw: string; roster: Irgat[] } | undefined;
 
 function saveRoster(roster: readonly Irgat[]): void {
   try {
@@ -397,9 +409,16 @@ export function setIrgatPaused(id: string, paused: boolean): void {
 
 /** The Irgat whose conversation this is. */
 export function irgatForSession(sessionId: string): Irgat | undefined {
-  return listIrgats().find((irgat) =>
-    irgatSessionIds(irgat).includes(sessionId),
-  );
+  const read = readRoster();
+  if (!read.bySession) {
+    const bySession = new Map<string, Irgat>();
+    for (const irgat of read.roster)
+      for (const id of irgatSessionIds(irgat))
+        if (!bySession.has(id)) bySession.set(id, irgat);
+    read.bySession = bySession;
+  }
+  const irgat = read.bySession.get(sessionId);
+  return irgat ? { ...irgat } : undefined;
 }
 
 /** Every chat of the Irgat, archived ones included. */
