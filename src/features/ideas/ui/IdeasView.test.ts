@@ -406,3 +406,47 @@ it("saves an idea as a note and starts a research chat", async () => {
   expect(lastUpdate()).toMatchObject({ assignedIrgatId: "infra", sessionId: "chat-1" });
   expect(dialog.textContent).toContain("Infra is looking into it.");
 });
+
+it("shows a quick-added idea even while the Archived filter is on", async () => {
+  ideas.boards[0].lists[1].cards = [card("old", "next", "Old idea", { archived: true })];
+  await render();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Filter"]')!.click());
+  await act(async () => button("Archived", container).click());
+  expect(cardIds("next")).toEqual(["old"]);
+  expect(container.querySelector('[data-idea-list="next"]')!.textContent).toContain("1/1");
+  const list = container.querySelector('[data-idea-list="next"]')!;
+  await act(async () => button("Add idea", list).click());
+  const box = list.querySelector("textarea")!;
+  await type(box, "Fresh idea");
+  await press(box, "Enter");
+  const [created] = writes("ideas_card_create");
+  expect(cardIds("next")).toEqual([(created.card as IdeaCard).id]);
+});
+
+it("never undoes an older delete after a later edit", async () => {
+  await render();
+  await act(async () => container.querySelector<HTMLElement>('[data-idea-card="c2"]')!.click());
+  await act(async () => button("Delete").click());
+  await act(async () => button("Delete idea").click());
+  const dialog = await openDialog("c1");
+  await act(async () => button("voice", dialog).click());
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  });
+  expect(writes("ideas_card_restore")).toHaveLength(0);
+  expect(writes("ideas_card_move")).toHaveLength(0);
+});
+
+it("marks archived ideas in search results", async () => {
+  vi.useFakeTimers();
+  ideas.boards[0].lists[0].cards[1].archived = true;
+  search = { hits: [{ cardId: "c2", score: 1, semanticOnly: false }], semantic: "off", note: null };
+  await render();
+  await type(container.querySelector<HTMLInputElement>('[aria-label="Search ideas"]')!, "coffee");
+  await act(async () => {
+    vi.advanceTimersByTime(300);
+  });
+  await act(async () => {});
+  expect(container.querySelector('[role="option"]')!.textContent).toContain("· archived");
+});

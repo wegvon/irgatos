@@ -222,4 +222,23 @@ describe("idea links, drops and filters", () => {
     );
     expect(text).toBe("Why\n\n- [x] Sketch\n\nSource: https://x.test/p\nLabels: app");
   });
+
+  it("offers the projects of the ideas the filter shows", () => {
+    const board = state().boards[0];
+    board.lists[0].cards = [
+      card("a", "inbox", { project: "/w/live" }),
+      card("b", "inbox", { project: "/w/old", archived: true }),
+    ];
+    expect(boardProjects(board)).toEqual(["/w/live"]);
+    expect(boardProjects(board, true)).toEqual(["/w/old"]);
+    const archivedFilter = { labelIds: [], project: "/w/old", archived: true };
+    expect(sanitizeFilter(archivedFilter, board)).toBe(archivedFilter);
+  });
+
+  it("keeps the old source kind when given one the backend would refuse", () => {
+    const before = card("a", "inbox", { sourceType: "feed" });
+    expect(applyInput(before, { ...cardInput(before), sourceType: "rumor" }).sourceType).toBe("feed");
+    expect(applyInput(before, { ...cardInput(before), sourceType: "Mail" }).sourceType).toBe("mail");
+    expect(applyInput(before, { ...cardInput(before), sourceType: "" }).sourceType).toBeNull();
+  });
 });

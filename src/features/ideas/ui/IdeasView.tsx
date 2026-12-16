@@ -103,7 +103,6 @@ type Props = {
 };
 
 const BOARD_KEY = "irgat:ideas-board";
-const UNDO_MAX = 20;
 
 function rememberedBoard(): string | null {
   try {
@@ -160,7 +159,6 @@ export function IdeasView({
   const [filter, setFilter] = useState<IdeaFilter>(EMPTY_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
-  const [undos, setUndos] = useState<IdeaUndo[]>([]);
   const [toast, setToast] = useState<IdeaUndo | null>(null);
   const [addingList, setAddingList] = useState(false);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -208,15 +206,13 @@ export function IdeasView({
     [reload],
   );
 
-  const pushUndo = useCallback((undo: IdeaUndo) => {
-    setUndos((stack) => [...stack.slice(-(UNDO_MAX - 1)), undo]);
-    setToast(undo);
-  }, []);
+  // Undo covers only the last delete, archive or move, while its notice shows:
+  // an older one would surprise, and edits have their own undo in the fields.
+  const pushUndo = useCallback((undo: IdeaUndo) => setToast(undo), []);
 
   const runUndo = useCallback(
     (undo: IdeaUndo) => {
       setToast(null);
-      setUndos((stack) => stack.filter((entry) => entry !== undo));
       if (undo.kind === "delete") {
         void apply(
           (s) => withCardInserted(s, undo.card, undo.index),
@@ -253,10 +249,9 @@ export function IdeasView({
       ) {
         // Text fields keep their own undo.
         if (typingIn(event.target)) return;
-        const last = undos[undos.length - 1];
-        if (!last) return;
+        if (!toast) return;
         event.preventDefault();
-        runUndo(last);
+        runUndo(toast);
         return;
       }
       if (event.key !== "Escape" || docked) return;
@@ -268,7 +263,7 @@ export function IdeasView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undos, runUndo, docked]);
+  }, [toast, runUndo, docked]);
 
   useEffect(() => {
     if (!toast) return;
@@ -337,6 +332,8 @@ export function IdeasView({
       if (!board) return;
       const { title, labelIds } = parseQuickIdea(text, board.labels);
       if (!title) return;
+      // A new idea is a live one: leave the Archived view so it shows.
+      setFilter((current) => (current.archived ? { ...current, archived: false } : current));
       const id = newIdeaId();
       const now = Date.now();
       const card: IdeaCard = {
@@ -533,7 +530,7 @@ export function IdeasView({
     );
   }
 
-  const projects = boardProjects(board);
+  const projects = boardProjects(board, Boolean(filter.archived));
   const openFound = openCardId ? findCard(state, openCardId) : null;
   const dragged = drag ? findCard(state, drag.cardId)?.card : undefined;
 
@@ -704,7 +701,11 @@ export function IdeasView({
           error={error}
           onDismissError={() => setError(null)}
           bridges={bridgesFor(openFound.card.id)}
-          onSave={saveCard}
+          onSave={(input) => {
+            // An edit makes the last undo notice stale.
+            setToast(null);
+            saveCard(input);
+          }}
           onMove={(listId) => {
             if (listId === openFound.list.id) return;
             const target = state.boards
@@ -1021,7 +1022,7 @@ function ListColumn({
   const [adding, setAdding] = useState(false);
   const [mode, setMode] = useState<"idle" | "rename" | "menu" | "confirm">("idle");
   const shown = list.cards.filter((card) => matchesFilter(card, filter));
-  const live = list.cards.filter((card) => !card.archived).length;
+  const total = list.cards.filter((card) => card.archived === Boolean(filter.archived)).length;
   const visible = drag ? shown.filter((card) => card.id !== drag.cardId) : shown;
   const placeholderAt = drag?.slot.listId === list.id ? drag.slot.index : -1;
 
@@ -1055,7 +1056,7 @@ function ListColumn({
           </h2>
         )}
         <span className="shrink-0 text-[11px] tabular-nums text-content/40">
-          {filterActive(filter) ? `${shown.length}/${live}` : live}
+          {filterActive(filter) ? `${shown.length}/${total}` : total}
         </span>
         <div className="relative shrink-0">
           <button
@@ -1456,6 +1457,7 @@ function IdeaSearch({
                   <span className="truncate text-[11px] text-content/45">
                     {found!.board.title} · {found!.list.title}
                     {found!.card.project ? ` · ${projectLabel(found!.card.project)}` : ""}
+                    {found!.card.archived ? " · archived" : ""}
                   </span>
                 </button>
               </li>

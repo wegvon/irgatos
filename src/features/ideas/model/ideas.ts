@@ -308,7 +308,14 @@ export function applyInput(card: IdeaCard, input: IdeaCardInput): IdeaCard {
     project: input.project,
     tasks: input.tasks,
     dueAt: input.dueAt,
-    sourceType: link("sourceType", card.sourceType) as IdeaSourceType | null,
+    // Only a known kind, as the backend accepts; anything else keeps the old one.
+    sourceType: ((): IdeaSourceType | null => {
+      const value = link("sourceType", card.sourceType)?.toLowerCase() ?? null;
+      if (value === null) return null;
+      return (IDEA_SOURCE_TYPES as readonly string[]).includes(value)
+        ? (value as IdeaSourceType)
+        : card.sourceType;
+    })(),
     sourceUrl: link("sourceUrl", card.sourceUrl),
     sourceAuthor: link("sourceAuthor", card.sourceAuthor),
     assignedIrgatId: link("assignedIrgatId", card.assignedIrgatId),
@@ -406,7 +413,7 @@ export function sanitizeFilter(filter: IdeaFilter, board: IdeaBoard): IdeaFilter
   const project =
     filter.project === "" ||
     filter.project === "none" ||
-    boardProjects(board).includes(filter.project)
+    boardProjects(board, Boolean(filter.archived)).includes(filter.project)
       ? filter.project
       : "";
   return labelIds.length === filter.labelIds.length && project === filter.project
@@ -494,10 +501,12 @@ export function matchesFilter(card: IdeaCard, filter: IdeaFilter): boolean {
 }
 
 /** Distinct projects on a board's cards, by path. */
-export function boardProjects(board: IdeaBoard): string[] {
+export function boardProjects(board: IdeaBoard, archived = false): string[] {
   const projects = new Set<string>();
   for (const list of board.lists) {
-    for (const card of list.cards) if (card.project) projects.add(card.project);
+    // Only the ideas the view shows: live ones, or archived ones.
+    for (const card of list.cards)
+      if (card.project && card.archived === archived) projects.add(card.project);
   }
   return [...projects].sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)));
 }
