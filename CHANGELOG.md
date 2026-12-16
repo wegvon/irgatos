@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.28.3] - 2026-12-16
+
 ### Fixed
 
 - **The message box in the Vigil look no longer draws a second box around its text field when you type.** The same goes for search fields.
