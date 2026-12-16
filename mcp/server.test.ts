@@ -93,6 +93,7 @@ describe('protocol', () => {
       'irgatos_board',
       'irgatos_chat_permissions',
       'irgatos_delete',
+      'irgatos_deploy',
       'irgatos_feed',
       'irgatos_group_delete',
       'irgatos_ideas',
@@ -813,6 +814,86 @@ describe('tools', () => {
     const result = await callTool(ctx, 'irgatos_irgat_new_chat', { irgat: 'LocalAI', title: 'Rerank v2' });
     expect(result.data.title).toBe('Rerank v2');
     expect(calls.at(-1)).toMatchObject({ url: expect.stringContaining('/api/renameChat'), body: { id: 'n1', title: 'Rerank v2' } });
+  });
+});
+
+describe('waits the app keeps outside requests', () => {
+  it('counts secret cards and deploys as needing input, with the ids to answer them', () => {
+    const shaped = shapeSession(
+      session({
+        secrets: [
+          { kind: 'secretApproval', blockId: 'b7', approval: { label: 'Stripe key', action: 'run', program: 'gh' } },
+          { kind: 'secretRequest', blockId: 'b8', request: { name: 'API_KEY', label: 'API key', description: 'For deploys' } },
+        ],
+        deploys: [{ id: 'd1', target: 'prod', branch: 'main', commit: 'abcdef1234567890', dirty: false }],
+        workCwd: '/Users/me/app-wt/x',
+      }),
+    );
+    expect(shaped.state).toBe('needsInput');
+    expect(shaped.workCwd).toBe('/Users/me/app-wt/x');
+    expect(shaped.waitingOn).toMatchObject([
+      { kind: 'secretApproval', blockId: 'b7', secret: 'Stripe key', detail: 'run: gh' },
+      { kind: 'secretRequest', blockId: 'b8', secret: 'API key', detail: 'For deploys' },
+      { kind: 'deploy', requestId: 'd1', target: 'prod', detail: 'branch main, commit abcdef123456' },
+    ]);
+    expect(shaped.waitingOn?.[0].howToAnswer).toContain('always');
+    expect(shaped.waitingOn?.[1].howToAnswer).toContain('Only the user');
+  });
+
+  it('keeps message ids and times, and a long last reply whole', () => {
+    const reply = 'r'.repeat(15_000);
+    const shaped = shapeSession(
+      session({ blocks: [{ id: 'b1', at: 5, role: 'user', text: 'go', files: ['spec.md'] }, { id: 'b2', role: 'assistant', text: reply }] }),
+    );
+    expect(shaped.transcript[0]).toMatchObject({ id: 'b1', at: 5, files: ['spec.md'] });
+    expect(shaped.lastReply).toBe(reply);
+  });
+
+  it('shows waits, review turns and Irgat tasks waiting on the user in the overview', () => {
+    const overview = shapeOverview({
+      needsYou: [{ sessionId: 'a', bucket: 'needsYou', deploys: [{ id: 'd1', target: 'staging' }] }],
+      review: [{ sessionId: 'b', bucket: 'review', turnAt: 42 }],
+      waitingTasks: [{ irgatName: 'Infra', sessionId: 'c', task: { id: 't1', title: 'Renew cert', nextStep: 'Ask user' } }],
+    });
+    expect(overview.needsYou?.[0].waitingOn).toMatchObject([{ kind: 'deploy', requestId: 'd1' }]);
+    expect(overview.review?.[0].turnAt).toBe(42);
+    expect(overview.irgatTasksWaitingOnUser).toEqual([
+      { irgat: 'Infra', sessionId: 'c', taskId: 't1', title: 'Renew cert', nextStep: 'Ask user' },
+    ]);
+  });
+});
+
+describe('waiting for several chats', () => {
+  it('returns the first chat that settles, with the state of the others', async () => {
+    let reads = 0;
+    const { ctx } = fakeApp({
+      session: () => {
+        reads++;
+        return undefined;
+      },
+    });
+    const states: Record<string, boolean[]> = { s1: [true, true, true], s2: [true, false, false] };
+    const seen: Record<string, number> = { s1: 0, s2: 0 };
+    const real = ctx.client;
+    ctx.client = (name) => {
+      const client = real(name);
+      client.read = (async (_action: string, params: Record<string, string> = {}) => {
+        const id = params.id;
+        const busy = states[id][Math.min(seen[id]++, 2)];
+        return session({ id, title: id, busy, activity: busy ? 'Working' : undefined });
+      }) as typeof client.read;
+      return client;
+    };
+    const result = await callTool(ctx, 'irgatos_wait', { sessionIds: ['s1', 's2'], timeoutSeconds: 30 });
+    expect(reads).toBe(0);
+    expect(result.data).toMatchObject({ sessionId: 's2', state: 'idle', timedOut: false });
+    expect(result.data.others).toEqual([{ sessionId: 's1', title: 's1', state: 'running', doing: 'Working' }]);
+
+    states.s2 = [true, true, true];
+    seen.s1 = seen.s2 = 0;
+    const timedOut = await callTool(ctx, 'irgatos_wait', { sessionIds: ['s1', 's2'], timeoutSeconds: 3 });
+    expect(timedOut.data).toMatchObject({ timedOut: true, sessions: [{ sessionId: 's1' }, { sessionId: 's2' }] });
+    expect(timedOut.data.transcript).toBeUndefined();
   });
 });
 

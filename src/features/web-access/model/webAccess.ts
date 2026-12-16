@@ -35,6 +35,7 @@ import {
   buildFleet,
   fleetActivity,
   fleetRequests,
+  fleetSecretRequests,
 } from "../../fleet/model/fleet";
 import {
   isFreeChatCwd,
@@ -876,6 +877,17 @@ export function webBlock(block: Block, cwd: string): WebSecretBlock {
   };
 }
 
+/** Vault cards and deploys a chat waits on, which `requests` leaves out. */
+function waitsOutsideRequests(session: Session) {
+  if (session.worktreeRemoved) return {};
+  const secrets = fleetSecretRequests(session);
+  const deploys = pendingDeploys(session.deployRequests);
+  return {
+    ...(secrets.length ? { secrets } : {}),
+    ...(deploys.length ? { deploys } : {}),
+  };
+}
+
 function placeLabel(session: Session): string {
   if (isFreeChatCwd(session.cwd)) return "Chat";
   return irgatName(session.id) ?? projectName(session.cwd);
@@ -1045,6 +1057,8 @@ export async function handleWebAccess(
         busy: !!session.busy,
         ...(session.busy ? { activity: fleetActivity(session) } : {}),
         requests: fleetRequests(session),
+        ...waitsOutsideRequests(session),
+        ...(cwd !== session.cwd ? { workCwd: cwd } : {}),
         omitted: Math.max(0, blocks.length - limit),
         blocks: blocks.slice(-limit).map((block) => webBlock(block, cwd)),
         deletable: irgat?.sessionId !== session.id,

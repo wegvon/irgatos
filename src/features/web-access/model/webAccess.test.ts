@@ -873,6 +873,41 @@ describe("handleWebAccess", () => {
     expect(d.setRuntimeMode).toHaveBeenCalledWith("a", "full-access");
   });
 
+  it("shows the vault cards and deploys a chat waits on in its view", async () => {
+    const secretRequest = {
+      requestId: "q1",
+      sessionId: "a",
+      name: "API_KEY",
+      label: "API key",
+      description: "For deploys",
+      hosts: ["api.example.com"],
+      allowIn: ["header"],
+      once: false,
+      state: "pending" as const,
+    };
+    const card: Block = { id: "b-ask", role: "system", text: "", secretRequest };
+    const deploy = {
+      id: "d1",
+      target: "prod" as const,
+      branch: "main",
+      commit: "abc",
+      dirty: false,
+      status: "pending_approval" as const,
+      requestedAt: 1,
+      updatedAt: 1,
+    };
+    const d = deps([
+      chat("a", { blocks: [sent, card], deployRequests: [deploy, { ...deploy, id: "d0", status: "succeeded" }] }),
+    ]);
+    const view = (await handleWebAccess(d, "session", { id: "a" })) as WebSession;
+    expect(view.secrets).toEqual([{ kind: "secretRequest", blockId: "b-ask", request: secretRequest }]);
+    expect(view.deploys?.map((entry) => entry.id)).toEqual(["d1"]);
+    const quiet = (await handleWebAccess(deps([chat("b", { blocks: [sent] })]), "session", { id: "b" })) as WebSession;
+    expect(quiet.secrets).toBeUndefined();
+    expect(quiet.deploys).toBeUndefined();
+    expect(quiet.workCwd).toBeUndefined();
+  });
+
   it("answers a vault approval like the card on the Mac", async () => {
     const secretApproval = {
       requestId: "r1",

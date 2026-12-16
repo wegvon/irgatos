@@ -10,7 +10,12 @@ import type {
 } from "../../agent-tree/model/agentTree";
 import type { AgentTreeWindow } from "../../agent-tree/model/agentTreeStore";
 import type { AutomationRunStatus } from "../../automations/model/automations";
-import type { FleetEntry, FleetRequest } from "../../fleet/model/fleet";
+import type {
+  FleetEntry,
+  FleetRequest,
+  FleetSecretRequest,
+} from "../../fleet/model/fleet";
+import type { DeployRequest } from "../../connections/model/deployRequest";
 import type { IdeasState } from "../../ideas/model/ideas";
 import type { InboxKind, InboxProvider } from "../../inbox/model/githubTasks";
 import type { AccountStatusTone } from "../../providers/model/accountUsage";
@@ -119,6 +124,12 @@ export type WebSession = {
   busy: boolean;
   activity?: string;
   requests: FleetRequest[];
+  /** Open vault cards: the turn ended and waits on them. */
+  secrets?: FleetSecretRequest[];
+  /** Deploys a remote agent asked this Mac to run. */
+  deploys?: DeployRequest[];
+  /** The linked worktree the chat works in, when not the project folder. */
+  workCwd?: string;
   /** Older messages left on the Mac. */
   omitted: number;
   blocks: WebBlock[];

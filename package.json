@@ -22,6 +22,7 @@
     "test:host": "vitest run --config host/vitest.config.ts",
     "mcp:build": "tsc --noEmit -p mcp/tsconfig.json && node mcp/build.mjs",
     "test:mcp": "vitest run --config mcp/vitest.config.ts",
+    "mcp:http:install": "bash scripts/install-mcp-http-macos.sh",
     "check": "npm run check:web && npm run check:rust",
     "lint": "eslint src --max-warnings 0",
     "check:web": "vitest run && tsc --noEmit && npm run lint",

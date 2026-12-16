@@ -165,6 +165,44 @@ export type WebAutoReviewOverviewWire = {
   pipelines?: WebPipelineRunWire[];
 };
 
+/** An open vault card: a value to use (approval) or to type in (request). */
+export type WebSecretWaitWire = {
+  kind?: "secretApproval" | "secretRequest";
+  blockId?: string;
+  approval?: {
+    name?: string;
+    label?: string;
+    action?: string;
+    target?: string;
+    program?: string;
+    interpreter?: boolean;
+    chatScope?: string;
+  };
+  request?: {
+    name?: string;
+    label?: string;
+    description?: string;
+    hosts?: string[];
+  };
+};
+
+/** A deploy a remote agent asked this Mac to run, still waiting. */
+export type WebDeployWaitWire = {
+  id?: string;
+  target?: string;
+  note?: string;
+  branch?: string | null;
+  commit?: string | null;
+  dirty?: boolean;
+};
+
+export type WebWaitingTaskWire = {
+  irgatId?: string;
+  irgatName?: string;
+  sessionId?: string;
+  task?: { id?: string; title?: string; nextStep?: string; target?: string };
+};
+
 export type WebFleetEntryWire = {
   sessionId?: string;
   bucket?: string;
@@ -177,15 +215,21 @@ export type WebFleetEntryWire = {
   irgat?: string;
   activity?: string;
   requests?: WebRequestWire[];
+  secrets?: WebSecretWaitWire[];
+  deploys?: WebDeployWaitWire[];
   editedPaths?: string[];
+  turnAt?: number;
   autoReview?: WebAutoReviewStatusWire;
 };
 
 export type WebOverviewWire = Partial<
   Record<WebOverviewBucket, WebFleetEntryWire[]>
->;
+> & { waitingTasks?: WebWaitingTaskWire[] };
 
 export type WebBlockWire = {
+  id?: string;
+  at?: number;
+  files?: string[];
   role?: string;
   text?: string;
   streaming?: boolean;
@@ -205,6 +249,9 @@ export type WebSessionWire = {
   busy?: boolean;
   activity?: string;
   requests?: WebRequestWire[];
+  secrets?: WebSecretWaitWire[];
+  deploys?: WebDeployWaitWire[];
+  workCwd?: string;
   omitted?: number;
   blocks?: WebBlockWire[];
   autoReview?: WebAutoReviewInfoWire;

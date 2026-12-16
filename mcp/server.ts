@@ -30,6 +30,7 @@ import {
   type WebAutoReviewOverviewWire,
   type WebAutoReviewStatusWire,
   type WebBlockWire,
+  type WebDeployWaitWire,
   type WebFleetEntryWire,
   type WebIrgatChatWire,
   type WebIrgatNewChatResult,
@@ -43,6 +44,7 @@ import {
   type WebQuestionWire,
   type WebReadAction,
   type WebRequestWire,
+  type WebSecretWaitWire,
   type WebSessionWire,
   type WebWriteAction,
 } from '../src/contracts';
@@ -60,6 +62,7 @@ import {
   type Tool,
   WRITE_ANNOTATIONS,
 } from './tools/shared';
+import { filesProp, uploadFiles, WORK_TOOLS } from './tools/work';
 import { WORKSPACE_TOOLS } from './tools/workspace';
 
 export {
@@ -76,7 +79,9 @@ export {
 };
 
 export const SERVER_NAME = 'irgatos';
-export const SERVER_VERSION = '0.1.0';
+declare const __IRGATOS_VERSION__: string | undefined;
+/** The app version the bundle was built with (set by mcp/build.mjs). */
+export const SERVER_VERSION = typeof __IRGATOS_VERSION__ === 'string' ? __IRGATOS_VERSION__ : 'dev';
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_URL = 'http://127.0.0.1:47620';
 const REMOTE_PREFIX = 'remote://';
@@ -94,6 +99,8 @@ const START_GRACE_MS = 6_000;
 /** How long the change stream may take to answer before the wait polls without it. */
 const STREAM_OPEN_MS = 3_000;
 const TEXT_LIMIT = 4_000;
+/** The app sends a reply up to 20,000 characters; a report should arrive whole. */
+const REPLY_LIMIT = 20_000;
 const TOOL_OUTPUT_LIMIT = 600;
 
 // ---------------------------------------------------------------- config --
@@ -317,9 +324,10 @@ export class ChangeStream {
     this.changed.delete(sessionId);
   }
 
-  /** Resolves once `sessionId` has changed since `clear`, the stream ends, or `timeout` does. */
-  async wait(sessionId: string, timeout: Promise<unknown>): Promise<void> {
-    while (!this.closed && !this.changed.has(sessionId)) {
+  /** Resolves once one of `sessionIds` has changed since `clear`, the stream ends, or `timeout` does. */
+  async wait(sessionIds: string | string[], timeout: Promise<unknown>): Promise<void> {
+    const ids = typeof sessionIds === 'string' ? [sessionIds] : sessionIds;
+    while (!this.closed && !ids.some((id) => this.changed.has(id))) {
       const woken = new Promise<'note'>((resolve) => (this.wake = () => resolve('note')));
       const why = await Promise.race([woken, timeout.then(() => 'timeout' as const)]);
       this.wake = null;
@@ -378,7 +386,9 @@ export type McpQuestion = {
 };
 export type McpRequest =
   | { kind: 'approval'; requestId?: number; label?: string; detail?: string; howToAnswer: string }
-  | { kind: 'question'; requestId?: number; title?: string; questions: McpQuestion[]; howToAnswer: string };
+  | { kind: 'question'; requestId?: number; title?: string; questions: McpQuestion[]; howToAnswer: string }
+  | { kind: 'secretApproval' | 'secretRequest'; blockId?: string; secret?: string; detail?: string; howToAnswer: string }
+  | { kind: 'deploy'; requestId?: string; target?: string; detail?: string; howToAnswer: string };
 export type McpEntry = {
   sessionId?: string;
   state?: string;
@@ -391,10 +401,17 @@ export type McpEntry = {
   doing?: string;
   waitingOn?: McpRequest[];
   edited?: string[];
+  turnAt?: number;
   autoReview?: WebAutoReviewStatusWire;
 };
-export type McpOverview = Partial<Record<WebOverviewBucket, McpEntry[]>> & { idleCount?: number };
+export type McpOverview = Partial<Record<WebOverviewBucket, McpEntry[]>> & {
+  idleCount?: number;
+  irgatTasksWaitingOnUser?: JsonObject[];
+};
 export type McpBlock = {
+  id?: string;
+  at?: number;
+  files?: string[];
   role?: string;
   text?: string;
   tool?: { label?: string; status?: string; detail?: string; output?: string };
@@ -410,6 +427,7 @@ export type McpSession = {
   project?: string;
   host: string;
   cwd?: string;
+  workCwd?: string;
   branch?: string;
   state: 'needsInput' | 'running' | 'idle';
   doing?: string;
@@ -476,6 +494,54 @@ function shapeRequest(request: WebRequestWire): McpRequest {
       'irgatos_answer with answers {"q1":["2"]} (question key -> option keys; labels work too), ' +
       'free text in custom {"q1":"..."} when allowsFreeText, or skip:true',
   };
+}
+
+/**
+ * Vault cards and deploys: the agent ended its turn and waits on them, so
+ * the chat is not finished. Only the user may type a secret in.
+ */
+export function shapeWaits(secrets: unknown, deploys: unknown): McpRequest[] {
+  const cards = (Array.isArray(secrets) ? secrets : []) as WebSecretWaitWire[];
+  const asked = (Array.isArray(deploys) ? deploys : []) as WebDeployWaitWire[];
+  return [
+    ...cards.map((card): McpRequest => {
+      if (card.kind === 'secretRequest')
+        return {
+          kind: 'secretRequest',
+          blockId: card.blockId,
+          secret: card.request?.label || card.request?.name,
+          ...(card.request?.description ? { detail: card.request.description } : {}),
+          howToAnswer:
+            'Only the user can type this value, on the card in Irgatos (Mac or phone). Tell them; ' +
+            'never ask for or send the secret in a message.',
+        };
+      const approval = card.approval ?? {};
+      return {
+        kind: 'secretApproval',
+        blockId: card.blockId,
+        secret: approval.label || approval.name,
+        detail: [approval.action, approval.program ?? approval.target].filter(Boolean).join(': '),
+        howToAnswer:
+          'irgatos_chat_permissions action secret_approval with this blockId and answer once, chat, ' +
+          `${approval.program && !approval.interpreter ? 'always, ' : ''}or deny — only if the user ` +
+          'allowed it; otherwise ask the user.',
+      };
+    }),
+    ...asked.map((deploy): McpRequest => ({
+      kind: 'deploy',
+      requestId: deploy.id,
+      target: deploy.target,
+      detail: [
+        deploy.branch && `branch ${deploy.branch}`,
+        deploy.commit && `commit ${deploy.commit.slice(0, 12)}`,
+        deploy.dirty && 'uncommitted changes',
+        deploy.note,
+      ]
+        .filter(Boolean)
+        .join(', '),
+      howToAnswer: 'irgatos_deploy with decision deploy or deny — only when the user asked for this deploy.',
+    })),
+  ];
 }
 
 const norm = (text: unknown) =>
@@ -546,7 +612,10 @@ export function resolveAnswers(
 }
 
 export function shapeEntry(entry: WebFleetEntryWire, names: HostNames = {}): McpEntry {
-  const requests = Array.isArray(entry.requests) ? entry.requests : [];
+  const requests = [
+    ...(Array.isArray(entry.requests) ? entry.requests : []).map(shapeRequest),
+    ...shapeWaits(entry.secrets, entry.deploys),
+  ];
   const project = typeof entry.project === 'string' ? entry.project : '';
   return {
     sessionId: entry.sessionId,
@@ -558,10 +627,11 @@ export function shapeEntry(entry: WebFleetEntryWire, names: HostNames = {}): Mcp
     ...(entry.branch ? { branch: entry.branch } : {}),
     ...(entry.irgat ? { irgat: entry.irgat } : {}),
     ...(entry.activity ? { doing: clip(entry.activity, 300) } : {}),
-    ...(requests.length ? { waitingOn: requests.map(shapeRequest) } : {}),
+    ...(requests.length ? { waitingOn: requests } : {}),
     ...(Array.isArray(entry.editedPaths) && entry.editedPaths.length
       ? { edited: entry.editedPaths }
       : {}),
+    ...(entry.bucket === 'review' && entry.turnAt ? { turnAt: entry.turnAt } : {}),
     ...(entry.autoReview ? { autoReview: entry.autoReview } : {}),
   };
 }
@@ -582,12 +652,23 @@ export function shapeOverview(
     if (bucket === 'idle' && !includeIdle) out.idleCount = rows.length;
     else out[bucket] = rows;
   }
+  const tasks = Array.isArray(overview.waitingTasks) ? overview.waitingTasks : [];
+  if (tasks.length && !host)
+    out.irgatTasksWaitingOnUser = tasks.map((entry) => ({
+      irgat: entry.irgatName ?? entry.irgatId ?? '',
+      ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+      taskId: entry.task?.id ?? '',
+      title: entry.task?.title ?? '',
+      ...(entry.task?.nextStep ? { nextStep: entry.task.nextStep } : {}),
+    }));
   return out;
 }
 
 export function shapeBlock(block: WebBlockWire): McpBlock {
   const tool = block.tool;
   return {
+    ...(block.id ? { id: block.id } : {}),
+    ...(block.at ? { at: block.at } : {}),
     role: block.role,
     ...(clip(block.text, TEXT_LIMIT) ? { text: clip(block.text, TEXT_LIMIT) } : {}),
     ...(tool
@@ -601,13 +682,17 @@ export function shapeBlock(block: WebBlockWire): McpBlock {
         }
       : {}),
     ...(block.approval ? { approval: block.approval } : {}),
+    ...(Array.isArray(block.files) && block.files.length ? { files: block.files } : {}),
     ...(block.streaming ? { streaming: true } : {}),
   };
 }
 
 export function shapeSession(session: WebSessionWire, names: HostNames = {}): McpSession {
   const blocks = Array.isArray(session.blocks) ? session.blocks : [];
-  const requests = Array.isArray(session.requests) ? session.requests : [];
+  const requests = [
+    ...(Array.isArray(session.requests) ? session.requests : []).map(shapeRequest),
+    ...shapeWaits(session.secrets, session.deploys),
+  ];
   const lastReply = [...blocks].reverse().find((block) => block.role === 'assistant' && block.text);
   const reviewStatus = session.autoReview?.status;
   const reviewActive = isAutoReviewActive(reviewStatus);
@@ -630,12 +715,13 @@ export function shapeSession(session: WebSessionWire, names: HostNames = {}): Mc
     project: session.projectLabel,
     host: hostOf(String(session.cwd ?? ''), names),
     cwd: session.cwd,
+    ...(session.workCwd ? { workCwd: session.workCwd } : {}),
     ...(session.branch ? { branch: session.branch } : {}),
     state,
     ...(doing ? { doing } : {}),
-    ...(requests.length ? { waitingOn: requests.map(shapeRequest) } : {}),
+    ...(requests.length ? { waitingOn: requests } : {}),
     ...(session.autoReview ? { autoReview: session.autoReview } : {}),
-    ...(lastReply ? { lastReply: clip(lastReply.text, TEXT_LIMIT) } : {}),
+    ...(lastReply ? { lastReply: clip(lastReply.text, REPLY_LIMIT) } : {}),
     olderMessagesOmitted: session.omitted,
     transcript: blocks.map(shapeBlock),
   };
@@ -757,6 +843,8 @@ export type Context = {
   hostNames: (name?: string) => HostNames;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  /** Set when the client can be told a chat settled (a stdio channel). */
+  watch?: (instance: string | undefined, sessionId: string) => void;
 };
 
 const sessionProps = {
@@ -884,6 +972,7 @@ export const TOOLS: Tool[] = [
             'irgatos_remove_worktree.',
         },
         plan: { type: 'boolean', description: 'Ask the agent to plan first instead of editing.' },
+        ...filesProp,
         autoReview: {
           type: 'string',
           enum: ['inherit', 'on', 'off'],
@@ -925,6 +1014,8 @@ export const TOOLS: Tool[] = [
         body.worktree ??= 'auto';
       }
       if (args.plan === true) body.plan = true;
+      const files = await uploadFiles(client, args.files);
+      if (files.length) body.files = files;
       const { sessionId } = await client.write<WebNewChatResult>('newChat', body);
       const title = str(args, 'title', false);
       if (title) await client.write('renameChat', { id: sessionId, title }).catch(() => undefined);
@@ -1138,15 +1229,23 @@ export const TOOLS: Tool[] = [
   {
     name: 'irgatos_wait',
     description:
-      'Block until a chat stops running or needs input (approval/question), or until the timeout ' +
-      `(max ${WAIT_MAX_SECONDS}s). By default also waits while per-chat Auto Review is reviewing ` +
-      'or bouncing a patch round (set waitForAutoReview:false to return as soon as the chat turn ' +
-      'itself finishes). Returns its status with only the latest messages. Call again while state ' +
-      'is still "running".',
+      'Block until a chat stops running or needs input (approval, question, secret or deploy card), ' +
+      `or until the timeout (max ${WAIT_MAX_SECONDS}s). Give sessionIds instead of sessionId to wait ` +
+      'for several chats at once: it returns as soon as any of them settles (pass only chats still ' +
+      'running), with that chat\'s status and the state of the others. By default also waits while ' +
+      'per-chat Auto Review is reviewing or bouncing a patch round (waitForAutoReview:false returns ' +
+      'as soon as the chat turn itself finishes). Returns only the latest messages. Call again while ' +
+      'state is still "running".',
     inputSchema: {
       type: 'object',
       properties: {
         ...sessionProps,
+        sessionIds: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 20,
+          description: 'Several chat ids: wait until any one of them settles.',
+        },
         timeoutSeconds: { type: 'number', description: `0-${WAIT_MAX_SECONDS}, default 40.` },
         waitForAutoReview: {
           type: 'boolean',
@@ -1154,7 +1253,6 @@ export const TOOLS: Tool[] = [
             'Wait while Auto Review is actively reviewing or patching this chat. Default true.',
         },
       },
-      required: ['sessionId'],
       additionalProperties: false,
     },
     annotations: READ_ONLY_ANNOTATIONS,
@@ -1162,34 +1260,51 @@ export const TOOLS: Tool[] = [
       const seconds = Math.min(WAIT_MAX_SECONDS, Math.max(0, Number(args.timeoutSeconds ?? 40) || 0));
       const waitForAutoReview = args.waitForAutoReview !== false;
       const deadline = ctx.now() + seconds * 1000;
-      const sessionId = str(args, 'sessionId');
+      const listed = Array.isArray(args.sessionIds)
+        ? args.sessionIds.filter((id): id is string => typeof id === 'string' && !!id.trim())
+        : [];
+      const ids = [...new Set(listed.length ? listed : [str(args, 'sessionId')])];
+      if (ids.length > 20) throw new Error('Wait for at most 20 chats at once.');
+      const client = ctx.client(instanceArg(args));
       // Woken by the app's change stream once it is open, polled until then
       // and without it. The first read never waits for the stream.
       const abort = new AbortController();
       const live: { stream: ChangeStream | null } = { stream: null };
-      if (seconds > 0)
-        void ctx
-          .client(instanceArg(args))
-          .events(abort.signal)
-          .then((opened) => void (live.stream = opened));
+      if (seconds > 0) void client.events(abort.signal).then((opened) => void (live.stream = opened));
       // A chat just delegated may not be busy yet; give it a moment to start.
-      let seenRunning = false;
+      const seenRunning = new Set<string>();
       const startedAt = ctx.now();
       const names = ctx.hostNames(instanceArg(args));
       try {
         for (;;) {
-          live.stream?.clear(sessionId);
+          for (const id of ids) live.stream?.clear(id);
           const readAt = ctx.now();
-          const raw = await readSessionRaw(ctx, args, 8);
-          const status = shapeSession(raw, names);
-          const effectiveState: McpSession['state'] =
-            !waitForAutoReview && !raw.busy && status.state === 'running' ? 'idle' : status.state;
-          if (effectiveState === 'running') seenRunning = true;
-          const settled =
-            effectiveState === 'needsInput' ||
-            (effectiveState === 'idle' && (seenRunning || ctx.now() - startedAt > START_GRACE_MS));
-          if (settled || ctx.now() >= deadline)
-            return { ...status, state: effectiveState, timedOut: !settled };
+          const read = await Promise.all(
+            ids.map(async (id) => {
+              const raw = await client.read<WebSessionWire>('session', { id, limit: '8' });
+              const status = shapeSession(raw, names);
+              const state: McpSession['state'] =
+                !waitForAutoReview && !raw.busy && status.state === 'running' ? 'idle' : status.state;
+              if (state === 'running') seenRunning.add(id);
+              const settled =
+                state === 'needsInput' ||
+                (state === 'idle' && (seenRunning.has(id) || ctx.now() - startedAt > START_GRACE_MS));
+              return { id, status: { ...status, state }, settled };
+            }),
+          );
+          const done = read.find((entry) => entry.settled);
+          const brief = (entry: (typeof read)[number]) => ({
+            sessionId: entry.id,
+            title: entry.status.title,
+            state: entry.status.state,
+            ...(entry.status.doing ? { doing: entry.status.doing } : {}),
+          });
+          if (done || ctx.now() >= deadline) {
+            if (ids.length === 1) return { ...read[0].status, timedOut: !done };
+            if (!done) return { timedOut: true, sessions: read.map(brief) };
+            const others = read.filter((entry) => entry !== done).map(brief);
+            return { ...done.status, timedOut: false, others };
+          }
           const left = Math.max(0, deadline - ctx.now());
           // A stream that opened during the read kept every note since.
           const stream = live.stream;
@@ -1198,8 +1313,10 @@ export const TOOLS: Tool[] = [
             continue;
           }
           // Still in its grace: look again when it ends, if no note comes first.
-          const grace = seenRunning ? Infinity : startedAt + START_GRACE_MS + 1 - ctx.now();
-          await stream.wait(sessionId, ctx.sleep(Math.max(0, Math.min(STREAM_RECHECK_MS, left, grace))));
+          const grace = ids.every((id) => seenRunning.has(id))
+            ? Infinity
+            : startedAt + START_GRACE_MS + 1 - ctx.now();
+          await stream.wait(ids, ctx.sleep(Math.max(0, Math.min(STREAM_RECHECK_MS, left, grace))));
           const gap = readAt + STREAM_READ_GAP_MS - ctx.now();
           if (gap > 0) await ctx.sleep(Math.min(gap, Math.max(0, deadline - ctx.now())));
         }
@@ -1325,17 +1442,22 @@ export const TOOLS: Tool[] = [
         ...sessionProps,
         text: { type: 'string' },
         plan: { type: 'boolean', description: 'Ask for a plan instead of edits.' },
+        ...filesProp,
       },
       required: ['sessionId', 'text'],
       additionalProperties: false,
     },
     annotations: WRITE_ANNOTATIONS,
-    run: async (args, ctx) =>
-      ctx.client(instanceArg(args)).write('send', {
+    run: async (args, ctx) => {
+      const client = ctx.client(instanceArg(args));
+      const files = await uploadFiles(client, args.files);
+      return client.write('send', {
         id: str(args, 'sessionId'),
         text: str(args, 'text'),
         ...(args.plan === true ? { plan: true } : {}),
-      }),
+        ...(files.length ? { files } : {}),
+      });
+    },
   },
   {
     name: 'irgatos_respond',
@@ -1463,6 +1585,7 @@ export const TOOLS: Tool[] = [
     run: async (args, ctx) =>
       ctx.client(instanceArg(args)).write('deleteChat', { id: str(args, 'sessionId') }),
   },
+  ...WORK_TOOLS,
   ...IRGAT_MANAGEMENT_TOOLS,
   ...WORKSPACE_TOOLS,
   ...OPERATIONS_TOOLS,
@@ -1498,7 +1621,14 @@ const INSTRUCTIONS =
   `you name a model or harness it starts on the latest Opus, ${DEFAULT_MODEL} (currently Opus 5.5), at ` +
   `${DEFAULT_EFFORT} effort when that machine offers it), then ` +
   'loop irgatos_wait until state is idle or needsInput (irgatos_wait also waits through active Auto ' +
-  'Review rounds by default); unblock with irgatos_respond / irgatos_answer, steer with irgatos_send. ' +
+  'Review rounds by default, and takes sessionIds to wait for several parallel chats at once); ' +
+  'unblock what waitingOn lists with irgatos_respond / irgatos_answer / irgatos_deploy / ' +
+  'irgatos_chat_permissions (a secretRequest only the user can fill), steer with irgatos_send ' +
+  '(files attach to it and to irgatos_delegate). Judge finished code with irgatos_changes; keep it ' +
+  'by telling the chat to commit, merge or open a PR, or drop it with irgatos_remove_worktree. ' +
+  'A <channel source="irgatos"> event means a chat you started or wrote to finished or needs input: ' +
+  'read it with irgatos_status; it needs no reply. irgatos_project_manage adds new projects; ' +
+  'irgatos_irgat_habits schedules recurring work. ' +
   'irgatos_overview shows live runs, and irgatos_auto_review / irgatos_set_auto_review control Auto ' +
   'Review & Code Pipeline. For named Irgats (e.g. Infra, LocalAI, Asistan), call irgatos_irgats ' +
   'first to see main and topic chats, then irgatos_irgat_open or irgatos_irgat_new_chat; manage ' +
@@ -1507,6 +1637,27 @@ const INSTRUCTIONS =
   'Manage workspace surfaces with irgatos_board, irgatos_notes, irgatos_ideas, irgatos_feed, and ' +
   'irgatos_artifacts, and operations/group rooms with irgatos_mail, irgatos_inbox, ' +
   'irgatos_automations, irgatos_goals, irgatos_system, irgatos_groups, and irgatos_group_delete.';
+
+/** Tools after which a chat works on its own, and so may settle later. */
+const WATCHED_TOOLS = new Set([
+  'irgatos_delegate',
+  'irgatos_send',
+  'irgatos_respond',
+  'irgatos_answer',
+  'irgatos_irgat_new_chat',
+  'irgatos_deploy',
+  'irgatos_chat_permissions',
+]);
+
+function watchedChat(tool: string, args: JsonObject, result: unknown): string | undefined {
+  if (!WATCHED_TOOLS.has(tool)) return undefined;
+  const out = isJsonObject(result) ? result : {};
+  if (tool === 'irgatos_irgat_new_chat' && out.sent !== true) return undefined;
+  // A mode change starts nothing; an answered secret card lets the chat go on.
+  if (tool === 'irgatos_chat_permissions' && args.action !== 'secret_approval') return undefined;
+  const id = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : out.sessionId;
+  return typeof id === 'string' && id ? id : undefined;
+}
 
 /** Handles one JSON-RPC message; returns the response, or null for notifications. */
 export async function handleMessage(message: JsonRpcRequest, ctx: Context): Promise<JsonRpcResponse | null> {
@@ -1524,7 +1675,10 @@ export async function handleMessage(message: JsonRpcRequest, ctx: Context): Prom
       const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
       return reply({
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          ...(ctx.watch ? { experimental: { 'claude/channel': {} } } : {}),
+        },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions: INSTRUCTIONS,
       });
@@ -1544,7 +1698,10 @@ export async function handleMessage(message: JsonRpcRequest, ctx: Context): Prom
       const tool = TOOLS.find((entry) => entry.name === params.name);
       if (!tool) return fail(JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params.name)}`);
       try {
-        const result = await tool.run((params.arguments ?? {}) as JsonObject, ctx);
+        const args = (params.arguments ?? {}) as JsonObject;
+        const result = await tool.run(args, ctx);
+        const started = watchedChat(tool.name, args, result);
+        if (started) ctx.watch?.(instanceArg(args), started);
         return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] });
       } catch (error) {
         return reply({
@@ -1559,9 +1716,10 @@ export async function handleMessage(message: JsonRpcRequest, ctx: Context): Prom
   }
 }
 
-export function serve(ctx = createContext()): void {
+/** Serves stdio; the returned `notify` sends the client a notification. */
+export function serve(ctx = createContext()): { notify: (method: string, params: JsonObject) => void } {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const write = (value: JsonRpcResponse) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const write = (value: JsonRpcResponse | JsonObject) => process.stdout.write(`${JSON.stringify(value)}\n`);
   lines.on('line', (line) => {
     if (!line.trim()) return;
     let decoded: unknown;
@@ -1590,4 +1748,5 @@ export function serve(ctx = createContext()): void {
     );
   });
   lines.on('close', () => process.exit(0));
+  return { notify: (method, params) => write({ jsonrpc: '2.0', method, params }) };
 }

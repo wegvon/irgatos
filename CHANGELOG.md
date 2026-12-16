@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An orchestrator can reach Irgatos over HTTP from another place.** `npm run mcp:http:install` keeps the MCP server running on port 47621 for other machines on your Tailscale network, or for web clients through Tailscale Funnel. It needs its own token and refuses addresses outside this Mac and Tailscale.
+- **Claude Code is told when a delegated chat finishes.** Loaded as a channel, the MCP server sends an event when a chat the orchestrator started or wrote to finishes or needs input, so it no longer has to keep polling.
+- **The MCP server can wait for several chats at once and read what a chat changed.** `irgatos_wait` takes `sessionIds` and returns the first chat that settles. `irgatos_changes` shows a chat's branch, commits, uncommitted files and diff.
+- **The MCP server can add projects, answer deploys and attach files.** New tools: `irgatos_project_manage` and `irgatos_deploy`. `irgatos_delegate` and `irgatos_send` now take `files`.
+
+### Fixed
+
+- **The MCP server no longer reports a chat as finished while it waits on a secret card or a deploy.** These waits now show in `waitingOn`, with the ids needed to answer them.
+- **Forking a chat from a message and marking a turn reviewed work from the MCP server.** Message ids and review times are no longer dropped.
+- **A long final reply reaches the orchestrator whole, up to 20,000 characters.** It used to be cut at 4,000.
+- **The MCP server is rebuilt on every local update and reports the app's version.** Before, orchestrators kept running an old build.
+
 ## [2.27.0] - 2026-12-16
 
 ### Added

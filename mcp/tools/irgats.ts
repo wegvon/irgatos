@@ -291,8 +291,8 @@ const chatTool: Tool = {
       sessionId: { type: 'string', description: 'The chat id (rename, fork, set_mode, secret_approval, review_mark).' },
       query: { type: 'string', description: 'search: the text to find (max 500).' },
       title: { type: 'string', description: 'rename: the new name (max 200).' },
-      blockId: { type: 'string', description: 'fork: fork up to this message.' },
-      turnAt: { type: 'number', description: 'review_mark: the turn timestamp.' },
+      blockId: { type: 'string', description: 'fork: fork up to this message (a transcript id from irgatos_status).' },
+      turnAt: { type: 'number', description: 'review_mark: the turnAt of the chat\'s review row in irgatos_overview.' },
       state: {
         type: ['string', 'null'],
         enum: ['reviewed', 'later', null],
@@ -347,7 +347,7 @@ const chatPermissionsTool: Tool = {
       action: { type: 'string', enum: [...PERMISSION_ACTIONS] },
       sessionId: { type: 'string', description: 'The chat id.' },
       mode: { type: 'string', description: 'set_mode: a permission mode id (see irgatos_irgat_manage options).' },
-      blockId: { type: 'string', description: 'secret_approval: the approval block id.' },
+      blockId: { type: 'string', description: 'secret_approval: the blockId waitingOn lists for it.' },
       answer: {
         type: 'string',
         enum: ['once', 'chat', 'always', 'deny'],

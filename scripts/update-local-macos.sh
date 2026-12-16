@@ -42,6 +42,12 @@ if [[ ! -f "$STAMP" || "$(cat "$STAMP")" != "$LOCK_HASH" ]]; then
   printf '%s\n' "$LOCK_HASH" > "$STAMP"
 fi
 npm run version:check >> "$BUILD_LOG" 2>&1
+# Orchestrators run the MCP server from this checkout; keep it in step.
+if ! npm run mcp:build >> "$BUILD_LOG" 2>&1; then
+  echo "MCP sunucusu derlenemedi. Ayrıntılar: $BUILD_LOG" >&2
+  tail -n 20 "$BUILD_LOG"
+  exit 1
+fi
 VERSION="$(node -p "require('./package.json').version")"
 echo "Kurulacak sürüm: Irgatos $VERSION"
 export CARGO_TARGET_DIR="$ROOT/target"
@@ -163,5 +169,7 @@ if [[ -n "$BACKUP" ]]; then
   BACKUP=""
 fi
 refresh_launch_services "$DEST"
+# The HTTP endpoint (scripts/install-mcp-http-macos.sh), when installed, loads the new build.
+launchctl kickstart -k "gui/$(id -u)/com.irgatos.mcp-http" >/dev/null 2>&1 || true
 echo "Irgatos $VERSION kuruldu. Sohbetler ve ayarlar korundu."
 open "$DEST"
