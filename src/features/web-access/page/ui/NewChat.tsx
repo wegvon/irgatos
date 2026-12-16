@@ -113,6 +113,16 @@ function rememberMode(mode: RuntimeMode) {
   }
 }
 
+/** Opens a new chat with `cwd` picked, e.g. from a tap on a project. */
+export function startNewChatIn(cwd: string) {
+  Object.assign(draft, { cwd, pick: null, worktree: "" });
+  leaveSheetFor({ name: "new" });
+}
+
+/** "app · Mini" for a project on a connected machine. */
+const where = (entry: { label: string; machine?: string }) =>
+  entry.machine ? `${entry.label} · ${entry.machine}` : entry.label;
+
 /** The composer's field, so a "New chat" button elsewhere can focus it. */
 export const NEW_CHAT_FIELD = "new-chat-field";
 
@@ -297,7 +307,7 @@ export function NewChat({
                   <MessageSquare className="size-4 text-(--ink-2)" />
                 )
               }
-              value={project?.label ?? (projects ? "Chat" : "…")}
+              value={project ? where(project) : projects ? "Chat" : "…"}
             >
               <select
                 aria-label="Where"
@@ -310,10 +320,29 @@ export function NewChat({
                 }}
                 className="absolute inset-0 size-full cursor-pointer opacity-0"
               >
-                {projects?.projects.map((entry) => (
-                  <option key={entry.path || "chat"} value={entry.path}>
-                    {entry.label}
-                  </option>
+                {projects?.projects
+                  .filter((entry) => !entry.machine)
+                  .map((entry) => (
+                    <option key={entry.path || "chat"} value={entry.path}>
+                      {entry.label}
+                    </option>
+                  ))}
+                {[
+                  ...new Set(
+                    projects?.projects.flatMap((entry) =>
+                      entry.machine ? [entry.machine] : [],
+                    ),
+                  ),
+                ].map((machine) => (
+                  <optgroup key={machine} label={`On ${machine}`}>
+                    {projects?.projects
+                      .filter((entry) => entry.machine === machine)
+                      .map((entry) => (
+                        <option key={entry.path} value={entry.path}>
+                          {where(entry)}
+                        </option>
+                      ))}
+                  </optgroup>
                 ))}
               </select>
             </PickerPill>

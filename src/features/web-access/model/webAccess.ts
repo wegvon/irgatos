@@ -100,6 +100,8 @@ import {
 import { loadRecents } from "../../projects/model/recents";
 import type { QuickLaunch } from "../../quick-composer/model/quickComposer";
 import { remoteMachineServices } from "../../connections/model/remoteMachineServices";
+import { remoteMachineFor } from "../../connections/model/connections";
+import { parseRemotePath } from "../../connections/model/remoteProjects";
 import {
   checkServices,
   serviceIds,
@@ -317,6 +319,8 @@ export type WebAccessDeps = {
   remove: (sessionId: string) => Promise<boolean>;
   /** Recent project folders, newest first. */
   projects: () => readonly string[];
+  /** The name of the connected machine a `remote://` project lives on. */
+  machineName?: (cwd: string) => Promise<string | undefined>;
   freeChatDir: () => Promise<string>;
   choice: (cwd?: string) => { harness: HarnessId; model: string };
   harnesses: () => HarnessId[];
@@ -426,6 +430,12 @@ export const webAccessDefaults: Omit<
   attach: async (file) => (await attachmentsFromFiles([file]))[0] ?? null,
   answerSecretApproval: settleSecretApproval,
   projects: () => loadRecents().map((project) => project.path),
+  machineName: async (cwd) => {
+    const environmentId = parseRemotePath(cwd)?.environmentId;
+    return environmentId
+      ? (await remoteMachineFor(environmentId).catch(() => undefined))?.name
+      : undefined;
+  },
   freeChatDir: resolveFreeChatDir,
   choice: (cwd) => defaultSessionChoice(cwd),
   harnesses: () =>
@@ -1622,18 +1632,24 @@ export async function handleWebAccess(
             label: "Chat",
             choice: harnessChoice(deps, chat.harness, chat.model),
           },
-          ...deps
-            .projects()
-            .slice(0, PROJECTS_LIMIT)
-            .map((path) => {
-              const choice = deps.choice(path);
-              return {
-                path,
-                label: projectName(path),
-                choice: harnessChoice(deps, choice.harness, choice.model),
-                autoReview: loadProjectAutoReview(path),
-              };
-            }),
+          ...(await Promise.all(
+            deps
+              .projects()
+              .slice(0, PROJECTS_LIMIT)
+              .map(async (path) => {
+                const choice = deps.choice(path);
+                const machine = isRemotePath(path)
+                  ? await deps.machineName?.(path)
+                  : undefined;
+                return {
+                  path,
+                  label: projectName(path),
+                  choice: harnessChoice(deps, choice.harness, choice.model),
+                  autoReview: loadProjectAutoReview(path),
+                  ...(isRemotePath(path) ? { machine: machine ?? "Remote" } : {}),
+                };
+              }),
+          )),
         ],
         mode: deps.defaultMode?.() ?? DEFAULT_RUNTIME_MODE,
         harnesses: deps

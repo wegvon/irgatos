@@ -1119,6 +1119,18 @@ describe("handleWebAccess", () => {
     expect(result.mode).toBe("full-access");
   });
 
+  it("names the machine a remote project lives on", async () => {
+    const d = deps([]);
+    d.projects = () => ["/Users/me/app", "remote://env1/home/me/api"];
+    d.machineName = async () => "Mini";
+    const result = (await handleWebAccess(d, "projects", {})) as WebProjects;
+    expect(result.projects.map((entry) => entry.machine)).toEqual([
+      undefined,
+      undefined,
+      "Mini",
+    ]);
+  });
+
   it("takes a file in pieces and sends it with the next message", async () => {
     const d = deps([chat("a")]);
     const first = (await handleWebAccess(d, "upload", {

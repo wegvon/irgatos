@@ -228,6 +228,7 @@ export type WebProjectsWire = {
     label?: string;
     choice?: { harness?: string; model?: string };
     autoReview?: boolean;
+    machine?: string;
   }[];
   mode?: string;
 };

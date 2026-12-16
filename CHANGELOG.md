@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The phone page shows where each project lives.** Projects lists "This Mac" or the connected machine's name under each project, and a tap on a project starts a new chat in it. New chat's "Where" picker groups projects by machine and shows the machine next to the picked one.
+
 ## [2.25.0] - 2026-12-16
 
 ### Added

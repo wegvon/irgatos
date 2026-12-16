@@ -191,6 +191,8 @@ export type WebProject = {
   choice: WebHarnessChoice;
   /** Whether Auto Review is enabled by default for chats in this project. */
   autoReview?: boolean;
+  /** Set for a project on a connected machine: that machine's name. */
+  machine?: string;
 };
 
 export type WebProjects = {

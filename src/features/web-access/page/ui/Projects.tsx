@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { WebProjects } from "../../model/protocol";
 import type { WebProjectBrowse } from "../../model/webAccessProjects";
 import { read, usePoll, write } from "../client";
+import { startNewChatIn } from "./NewChat";
 import {
   Archive,
   ArrowUp,
@@ -20,9 +21,7 @@ import {
   useAction,
 } from "./parts";
 
-const isRemote = (path: string) => path.startsWith("remote://");
-
-/** The Mac's project list: add a folder from the Mac or a connected machine, or archive one. */
+/** The Mac's projects: tap one for a new chat there, add a folder from the Mac or a connected machine, or archive one. */
 export function ProjectsSheet() {
   const projects = usePoll(
     "projects",
@@ -58,20 +57,29 @@ export function ProjectsSheet() {
       ) : list.length ? (
         <Group>
           {list.map((project) => (
-            <div key={project.path} className="flex items-center gap-3 px-4 py-3">
-              {isRemote(project.path) ? (
-                <Globe className="size-4 shrink-0 text-(--ink-3)" />
-              ) : (
-                <Folder className="size-4 shrink-0 text-(--ink-3)" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[15px] font-semibold text-(--ink)">
-                  {project.label}
+            <div key={project.path} className="flex items-center gap-1 pr-2">
+              <button
+                aria-label={`New chat in ${project.label}`}
+                onClick={() => startNewChatIn(project.path)}
+                className="web-press flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left active:bg-content/6"
+              >
+                {project.machine ? (
+                  <Globe className="size-4 shrink-0 text-(--ink-3)" />
+                ) : (
+                  <Folder className="size-4 shrink-0 text-(--ink-3)" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[15px] font-semibold text-(--ink)">
+                    {project.label}
+                  </div>
+                  <div className="truncate text-[12px] text-(--ink-3)">
+                    {project.machine ?? "This Mac"} ·{" "}
+                    <span className="font-mono">
+                      {project.path.replace(/^remote:\/\/[^/]+/, "")}
+                    </span>
+                  </div>
                 </div>
-                <div className="truncate font-mono text-[12px] text-(--ink-3)">
-                  {project.path.replace(/^remote:\/\/[^/]+/, "")}
-                </div>
-              </div>
+              </button>
               <button
                 aria-label={`Archive ${project.label}`}
                 className={plainButton}
