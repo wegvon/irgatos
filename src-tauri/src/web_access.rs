@@ -89,7 +89,7 @@ const PUBLIC_FILES: [&str; 5] = [
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://generativelanguage.googleapis.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Reads relayed with GET; everything else changes state and needs POST.
-const READ_ACTIONS: [&str; 28] = [
+const READ_ACTIONS: [&str; 29] = [
     "overview",
     "session",
     "projects",
@@ -122,8 +122,10 @@ const READ_ACTIONS: [&str; 28] = [
     // Irgat group chat rooms and their transcripts.
     "irgatGroups",
     "irgatGroup",
+    // Add a project from the phone: folders on this Mac or a connected machine.
+    "projectBrowse",
 ];
-const WRITE_ACTIONS: [&str; 48] = [
+const WRITE_ACTIONS: [&str; 50] = [
     "upload",
     "send",
     "approval",
@@ -174,6 +176,8 @@ const WRITE_ACTIONS: [&str; 48] = [
     "irgatGroupSend",
     "irgatGroupStop",
     "irgatGroupDelete",
+    "projectAdd",
+    "projectRemove",
 ];
 
 /// Feed, Notes, Board and Artifacts, as the desktop rail shows them.

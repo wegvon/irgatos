@@ -584,4 +584,6 @@ pub(super) fn apply(app: &AppHandle, host: &WebAccess) {
         },
         || start(app, host),
     );
+    let running = host.inner.lock().is_ok_and(|state| state.running.is_some());
+    crate::duty::keep_awake(running);
 }

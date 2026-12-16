@@ -52,6 +52,14 @@ pub fn init(app: &AppHandle) {
     });
 }
 
+/// Stops or allows idle system sleep, for browser access; a no-op off macOS.
+pub fn keep_awake(on: bool) {
+    #[cfg(target_os = "macos")]
+    app_nap::keep_awake(on);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+}
+
 fn status() -> DutyStatus {
     DutyStatus {
         active: ACTIVE.load(Ordering::SeqCst),
@@ -88,10 +96,12 @@ mod app_nap {
 
     impl Activity {
         pub fn begin(reason: &str) -> Self {
-            let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-                &NSString::from_str(reason),
-            );
+            Self::begin_with(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, reason)
+        }
+
+        fn begin_with(options: NSActivityOptions, reason: &str) -> Self {
+            let token = NSProcessInfo::processInfo()
+                .beginActivityWithOptions_reason(options, &NSString::from_str(reason));
             Self(token)
         }
     }
@@ -110,6 +120,22 @@ mod app_nap {
         let mut slot = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_none() {
             *slot = Some(Activity::begin(REASON));
+        }
+    }
+
+    /// Held while browser access serves other devices: they cannot wake a
+    /// sleeping Mac. The display may still sleep; a closed lid still sleeps.
+    static AWAKE: Mutex<Option<Activity>> = Mutex::new(None);
+
+    pub fn keep_awake(on: bool) {
+        let mut slot = AWAKE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !on {
+            *slot = None;
+        } else if slot.is_none() {
+            *slot = Some(Activity::begin_with(
+                NSActivityOptions::UserInitiated,
+                "Irgatos browser access keeps this Mac reachable from your other devices",
+            ));
         }
     }
 
@@ -137,6 +163,17 @@ mod app_nap {
             let second = Activity::begin("irgatos test activity, nested");
             drop(first);
             drop(second);
+        }
+
+        #[test]
+        fn keeping_awake_blocks_idle_system_sleep_and_lets_go() {
+            assert!(NSActivityOptions::UserInitiated
+                .contains(NSActivityOptions::IdleSystemSleepDisabled));
+            keep_awake(true);
+            keep_awake(true);
+            assert!(AWAKE.lock().unwrap().is_some());
+            keep_awake(false);
+            assert!(AWAKE.lock().unwrap().is_none());
         }
 
         #[test]

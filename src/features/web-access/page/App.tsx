@@ -32,6 +32,7 @@ import {
   macSummary,
   macTone,
 } from "./ui/Services";
+import { ProjectsSheet } from "./ui/Projects";
 import { Sheet } from "./ui/Sheet";
 import { SwipeBack } from "./ui/SwipeBack";
 import { Today } from "./ui/Today";
@@ -53,6 +54,7 @@ import {
 import {
   Bot,
   CircleDot,
+  Folder,
   FolderTree,
   Idea,
   Inbox as InboxIcon,
@@ -262,6 +264,8 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
       ? "New chat"
       : sheet?.name === "services"
         ? "Your Mac"
+        : sheet?.name === "projects"
+          ? "Projects"
         : sheet?.name === "automation"
           ? "Automation"
           : sheet?.name === "irgat"
@@ -289,6 +293,8 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
             />
             <UsageSection />
           </>
+        ) : sheet.name === "projects" ? (
+          <ProjectsSheet />
         ) : sheet.name === "inboxItem" ? (
           <InboxItemSheet id={sheet.id} now={now} onSeen={inbox.reload} />
         ) : (
@@ -547,6 +553,13 @@ export function WebApp({ triedToken }: { triedToken: boolean }) {
                 />
               </div>
               <div className="shrink-0 border-t border-(--hairline) p-2">
+                <button
+                  onClick={() => openSheet({ name: "projects" })}
+                  className="web-press flex h-11 w-full items-center gap-3 rounded-[12px] px-3.5 text-[15px] font-medium text-(--ink-2) active:bg-content/8"
+                >
+                  <Folder className="size-5" />
+                  Projects
+                </button>
                 <button
                   onClick={() => openSheet({ name: "services" })}
                   className="web-press flex h-11 w-full items-center gap-3 rounded-[12px] px-3.5 text-[15px] font-medium text-(--ink-2) active:bg-content/8"

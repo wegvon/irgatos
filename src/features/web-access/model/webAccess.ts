@@ -178,6 +178,11 @@ import {
   type WebGroupsRunner,
 } from "./webAccessGroups";
 import {
+  handleWebProjects,
+  isWebProjectsAction,
+  webProjectsHost,
+} from "./webAccessProjects";
+import {
   handleWorkspaceAction,
   type WorkspaceDeps,
 } from "./webAccessWorkspace";
@@ -2028,6 +2033,8 @@ export async function handleWebAccess(
           input,
         );
       if (isWebGroupsAction(action)) return handleWebGroups(deps, action, input);
+      if (isWebProjectsAction(action))
+        return handleWebProjects(webProjectsHost, action, input);
       if (isWebAgentsAction(action))
         return handleWebAgents(
           { ...deps, findSession: (given) => findSession(deps, given) },

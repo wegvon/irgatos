@@ -13,6 +13,7 @@ import { WORKSPACE_SCREENS } from "./Workspace";
 import {
   Bot,
   CircleDot,
+  Folder,
   FolderTree,
   Idea,
   Inbox,
@@ -199,6 +200,12 @@ export function Drawer({
                 <entry.Icon className="size-[21px]" />
               </Tile>
             ))}
+            <Tile
+              label="Projects"
+              onClick={() => openSheet({ name: "projects" })}
+            >
+              <Folder className="size-[21px]" />
+            </Tile>
             <Tile
               label="Mac"
               title={macLabel}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Manage projects from the phone page.** The menu has a Projects page (a Projects row in the iPad sidebar): browse folders on the Mac or on a connected machine and add one, or archive a project. Archived projects can be brought back on the Mac as before.
+
+### Fixed
+
+- **The phone page no longer drops while the Mac idles.** While Browser access is on, Irgatos keeps the Mac from idle sleep, so other devices can still reach it. The display may still turn off; closing the lid still sleeps the Mac.
+
 ## [2.24.0] - 2026-12-16
 
 ### Removed

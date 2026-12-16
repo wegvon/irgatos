@@ -21,6 +21,8 @@ export type Route =
   | { name: "mailThread"; id: string }
   | { name: "new" }
   | { name: "services" }
+  /** Add or archive the Mac's projects, on it or on a connected machine. */
+  | { name: "projects" }
   /** Fleet's Agent Tree, and Claude Code running outside Irgatos. */
   | { name: "agents" }
   /** The desktop's Goals: each request with its progress and result. */
@@ -92,6 +94,7 @@ export function parseRoute(hash: string): Route {
       return value ? { name, id: value } : { name: "mail" };
     case "new":
     case "services":
+    case "projects":
     case "agents":
     case "goals":
     case "automations":
@@ -120,6 +123,7 @@ export function isSheet(route: Route): route is Sheet {
   return (
     route.name === "new" ||
     route.name === "services" ||
+    route.name === "projects" ||
     route.name === "idea" ||
     route.name === "automation" ||
     route.name === "irgat" ||
