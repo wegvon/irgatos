@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.28.2] - 2026-12-16
+
 ### Fixed
 
 - **ADHD and Ponytail modes no longer fade in long chats.** When Claude Code compacts a conversation, the next turn hands the ADHD, Ponytail and standing-prompt rules over again instead of trusting they survived the summary.
