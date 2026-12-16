@@ -135,6 +135,7 @@ export const REMOTE_RPC_METHODS = [
   "projects.gitSync",
   "deploy.instructions",
   "deploy.resolve",
+  "browser.instructions",
   "models.list",
   "providers.refresh",
   "sessions.list",
@@ -168,7 +169,12 @@ export const REMOTE_RPC_METHODS = [
 ] as const;
 
 /** Host methods only a host's own clients call; the desktop never forwards them. */
-export const HOST_ONLY_RPC_METHODS = ["sessions.get", "events.read"] as const;
+export const HOST_ONLY_RPC_METHODS = [
+  "sessions.get",
+  "events.read",
+  // Sent by the Mac's native side only, with the Browser's answer.
+  "browser.resolve",
+] as const;
 
 /** Every method the Irgatos Host answers. */
 export const HOST_RPC_METHODS = [

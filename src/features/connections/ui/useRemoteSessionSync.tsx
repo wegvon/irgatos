@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DeployRequest } from "../model/deployRequest";
 import { deployInstructions, registerRemoteDeploy, type RemoteDeployContext } from "../model/remoteDeploy";
+import { browserInstructions } from "../model/remoteBrowser";
 import type { RemoteProject } from "../model/remoteProjects";
 import {
   BEFORE_TURN_TIMEOUT_MS,
@@ -75,11 +76,18 @@ export function useRemoteSessionSync({
   /** Mac → remote before a turn: a quick fast-forward of the remote copy. */
   const beforeTurn = () => pullRemoteBeforeTurn(machineId, remote);
 
-  /** First-turn context telling the agent how to ask for a Mac deploy. */
-  const deployContext = (sessionId: string) =>
-    withTimeout(deployInstructions(machineId, remote, sessionId), BEFORE_TURN_TIMEOUT_MS).catch(
-      () => undefined,
-    );
+  /** First-turn context telling the agent how to ask for a Mac deploy and use the Mac's Browser. */
+  const deployContext = async (sessionId: string) => {
+    const parts = await Promise.all([
+      withTimeout(deployInstructions(machineId, remote, sessionId), BEFORE_TURN_TIMEOUT_MS).catch(
+        () => undefined,
+      ),
+      withTimeout(browserInstructions(machineId, sessionId), BEFORE_TURN_TIMEOUT_MS).catch(
+        () => undefined,
+      ),
+    ]);
+    return parts.filter(Boolean).join("\n\n") || undefined;
+  };
 
   const element: ReactNode = (
     <>

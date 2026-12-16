@@ -53,6 +53,7 @@ import {
   useRemoteMachines,
 } from "../model/connections";
 import { notifyCodeGraphChanged } from "../../code-graph/model/codeGraph";
+import { runRemoteBrowserRequest } from "../model/remoteBrowser";
 import { parseRemotePath, remotePath, remoteProjectFor, type RemoteProject } from "../model/remoteProjects";
 import {
   carryModelSettings,
@@ -451,6 +452,8 @@ function ConnectedRemoteSession({
       }
       // A code graph build or install on this machine started or ended.
       if (event === "code-graph") return notifyCodeGraphChanged();
+      // An agent in this chat asked for the Mac's Browser.
+      if (event === "browser") return void runRemoteBrowserRequest(machine.id, sessionId, data);
       if (event !== "session") return serially(poll);
       serially(async () => {
         if (stale()) return;

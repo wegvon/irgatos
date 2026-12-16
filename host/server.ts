@@ -27,6 +27,7 @@ import { browseHostDirectories } from "./browse";
 import { copyGitProject, ProjectCopies } from "./project-copy";
 import { gitSync } from "./project-sync";
 import { DeployBridge } from "./deploy-bridge";
+import { BrowserBridge } from "./browser-bridge";
 import {
   createHostBranch,
   hostBranches,
@@ -188,6 +189,7 @@ function serveEvents(
   serialized: WeakMap<HostLiveEvent, string>,
   keepaliveMs: number,
   codeGraph?: HostCodeGraph,
+  browser?: BrowserBridge,
 ): void {
   const deny = (status: number, error: string) =>
     response
@@ -287,6 +289,15 @@ function serveEvents(
     if (behind || !engine.store.authenticated(token)) return;
     write(`event: code-graph\ndata: ${JSON.stringify(event)}\n\n`);
   });
+  // The Mac's Browser, for agents in this chat (session streams only).
+  const stopBrowser =
+    sessionId && browser
+      ? browser.subscribe(sessionId, (request) => {
+          if (behind || response.destroyed || !engine.store.authenticated(token)) return false;
+          write(`event: browser\ndata: ${JSON.stringify(request)}\n\n`);
+          return true;
+        })
+      : undefined;
   const onDrain = () => {
     if (!behind) return;
     behind = false;
@@ -303,6 +314,7 @@ function serveEvents(
     clearInterval(keepalive);
     unsubscribe();
     stopGraph?.();
+    stopBrowser?.();
     response.off("drain", onDrain);
   });
 
@@ -386,6 +398,7 @@ export function createHostServer(
   const transfers = new SyncTransfers();
   const projectCopies = new ProjectCopies();
   const deploys = new DeployBridge(engine);
+  const browser = new BrowserBridge(engine.store);
   const openCopiedProject = (cwd: string) => engine.openProject(cwd);
   const serialized = new WeakMap<HostLiveEvent, string>();
   const workspace = new WorkspaceCommands(
@@ -450,6 +463,11 @@ export function createHostServer(
         await deploys.handle(request, response);
         return;
       }
+      // Agents on this host use the Mac's Browser here (loopback + session token).
+      if (request.url?.startsWith("/browser/")) {
+        await browser.handle(request, response);
+        return;
+      }
       if (request.url?.split("?")[0] === "/events") {
         serveEvents(
           engine,
@@ -458,6 +476,7 @@ export function createHostServer(
           serialized,
           options.keepaliveMs ?? EVENT_KEEPALIVE_MS,
           codeGraph,
+          browser,
         );
         return;
       }
@@ -523,6 +542,8 @@ export function createHostServer(
                 "projects.gitSync",
                 // `deploy.instructions` / `deploy.resolve` and the agents' `/deploy/*` endpoint.
                 "deploy.bridge",
+                // `browser.instructions` / `browser.resolve`, `/browser/*` and `browser` events.
+                "browser.bridge",
                 "models.list",
                 "providers.refresh",
                 "approvals",
@@ -607,6 +628,15 @@ export function createHostServer(
             break;
           case "deploy.resolve":
             result = deploys.resolve(params);
+            break;
+          case "browser.instructions":
+            engine.store.session(String(params.sessionId ?? ""));
+            result = {
+              text: browser.instructions(String(params.sessionId), request.socket.localPort ?? 0),
+            };
+            break;
+          case "browser.resolve":
+            result = await browser.resolve(params);
             break;
           case "models.list":
             result = await models(params.projectId);

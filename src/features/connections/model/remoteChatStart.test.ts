@@ -13,6 +13,9 @@ vi.mock("./remoteAttachments", () => ({
 vi.mock("./remoteDeploy", () => ({
   deployInstructions: vi.fn(async () => "Ask the Mac to deploy."),
 }));
+vi.mock("./remoteBrowser", () => ({
+  browserInstructions: vi.fn(async () => "Use the Mac's Browser."),
+}));
 vi.mock("./remoteSync", () => ({
   BEFORE_TURN_TIMEOUT_MS: 1000,
   pullRemoteBeforeTurn: vi.fn(async () => {}),
@@ -84,7 +87,7 @@ it("creates the worktree, the host session and the first turn before resolving",
     sessionId: "host-1",
     text: "Fix the tests",
     intent: "plan",
-    context: "Standing rules.\n\nAsk the Mac to deploy.",
+    context: "Standing rules.\n\nAsk the Mac to deploy.\n\nUse the Mac's Browser.",
   });
   expect(connections.rememberRemoteSession).toHaveBeenCalledWith("shell-1", "host-1");
   expect(connections.rememberRemotePendingWorktree).toHaveBeenCalledWith("shell-1", "/repo-wt");

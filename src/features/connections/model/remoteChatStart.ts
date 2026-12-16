@@ -20,6 +20,7 @@ import {
 } from "./protocol";
 import { uploadRemoteAttachments } from "./remoteAttachments";
 import { deployInstructions } from "./remoteDeploy";
+import { browserInstructions } from "./remoteBrowser";
 import type { RemoteProject } from "./remoteProjects";
 import {
   BEFORE_TURN_TIMEOUT_MS,
@@ -94,7 +95,11 @@ export async function startRemoteChat(
         deployInstructions(machine.id, project, hostId),
         BEFORE_TURN_TIMEOUT_MS,
       ).catch(() => undefined);
-      const context = [withStandingPrompt(start.shellId).context, deploy]
+      const browser = await withTimeout(
+        browserInstructions(machine.id, hostId),
+        BEFORE_TURN_TIMEOUT_MS,
+      ).catch(() => undefined);
+      const context = [withStandingPrompt(start.shellId).context, deploy, browser]
         .filter(Boolean)
         .join("\n\n");
       await dispatch(machine.id, {

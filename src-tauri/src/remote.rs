@@ -893,6 +893,7 @@ pub(crate) fn supported_remote_method(method: &str) -> bool {
             | "projects.gitSync"
             | "deploy.instructions"
             | "deploy.resolve"
+            | "browser.instructions"
             | "models.list"
             | "providers.refresh"
             | "sessions.list"

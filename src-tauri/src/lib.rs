@@ -79,6 +79,7 @@ mod rate_limits;
 mod reminders;
 mod apple_reminders;
 mod remote;
+mod remote_browser;
 mod remote_copy;
 mod remote_deploy;
 mod remote_ssh;
@@ -377,6 +378,7 @@ pub fn run() {
             remote::remote_ssh_cancel,
             remote_copy::remote_copy_inspect,
             remote_copy::remote_copy_project,
+            remote_browser::remote_browser_run,
             remote_deploy::remote_deploy_config_get,
             remote_deploy::remote_deploy_config_set,
             remote_deploy::remote_deploy_link,
