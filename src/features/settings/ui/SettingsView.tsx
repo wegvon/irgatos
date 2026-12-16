@@ -349,6 +349,12 @@ import {
 import { resetIrgatDefaults } from "../../irgats/model/irgatFiles";
 import { ConfirmReset } from "../../irgats/ui/ConfirmReset";
 import {
+  loadTabAutoClose,
+  saveTabAutoClose,
+  TAB_AUTO_CLOSE_CHOICES,
+  type TabAutoClose,
+} from "../../workspace/model/tabAutoClose";
+import {
   loadClaudeHooks,
   loadIdleAgentLimit,
   loadCloseToTray,
@@ -859,6 +865,8 @@ function GeneralPage({
     loadTabAnimationsEnabled,
   );
   const [closeToTray, setCloseToTray] = useState(loadCloseToTray);
+  const [tabAutoClose, setTabAutoClose] =
+    useState<TabAutoClose>(loadTabAutoClose);
   const [quickComposerEnabled, setQuickComposerEnabled] = useState(
     loadQuickComposerEnabled,
   );
@@ -919,6 +927,11 @@ function GeneralPage({
   const onTabAnimationsEnabled = (next: boolean) => {
     saveTabAnimationsEnabled(next);
     setTabAnimationsEnabled(next);
+  };
+
+  const onTabAutoClose = (next: TabAutoClose) => {
+    saveTabAutoClose(next);
+    setTabAutoClose(next);
   };
 
   const onCloseToTray = (next: boolean) => {
@@ -992,6 +1005,21 @@ function GeneralPage({
             label="Tab animations"
             on={tabAnimationsEnabled}
             onChange={onTabAnimationsEnabled}
+          />
+        </Row>
+        <Row
+          id="tab-auto-close"
+          label="Auto-close idle tabs"
+          description="Close tabs left idle this long, and the oldest ones once more than 30 are open. Their chats stay in the sidebar. Tabs that are active, working, waiting on you, unread, or holding a draft, files or terminals stay open."
+        >
+          <Segmented
+            label="Auto-close idle tabs"
+            value={tabAutoClose}
+            options={TAB_AUTO_CLOSE_CHOICES.map(({ value, label }) => ({
+              value,
+              label,
+            }))}
+            onChange={onTabAutoClose}
           />
         </Row>
         <Row

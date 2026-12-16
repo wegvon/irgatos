@@ -798,6 +798,29 @@ describe("settings pages", () => {
     expect(localStorage.getItem("irgat.fileTabMode")).toBe("workspace");
   });
 
+  it("auto-closes idle tabs after 24 hours unless changed", async () => {
+    await render("general");
+    const control = container.querySelector<HTMLElement>(
+      '[role="radiogroup"][aria-label="Auto-close idle tabs"]',
+    )!;
+    const options = Array.from(
+      control.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    );
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Off",
+      "8 hours",
+      "24 hours",
+      "3 days",
+      "7 days",
+    ]);
+    expect(options[2]?.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => options[0]?.click());
+
+    expect(options[0]?.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("irgat.tabAutoClose")).toBe("off");
+  });
+
   it("offers tab animations as an opt-in", async () => {
     await render("general");
     const control = container.querySelector<HTMLButtonElement>(

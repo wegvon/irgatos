@@ -24,6 +24,7 @@ import {
   revokeAttachment,
 } from "../model/attachments";
 import { resizeComposer } from "../model/composerResize";
+import { setComposerHasAttachments } from "../model/draftCache";
 import { useFileDrop } from "../hooks/useFileDrop";
 import {
   peekProjectFiles,
@@ -842,6 +843,13 @@ export function Composer({
   useEffect(() => {
     onDraftChange?.(draft);
   }, [draft, onDraftChange]);
+  // Idle-tab cleanup must not close a tab holding attachments not yet sent.
+  const hasAttachments = attachments.length > 0;
+  useEffect(() => {
+    if (!sessionId || !hasAttachments) return;
+    setComposerHasAttachments(sessionId, true);
+    return () => setComposerHasAttachments(sessionId, false);
+  }, [sessionId, hasAttachments]);
   useEffect(() => {
     if (
       draftResetToken == null ||

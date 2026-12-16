@@ -502,6 +502,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Tab animations",
     keywords: "motion open close resize transition",
   },
+  {
+    id: "tab-auto-close",
+    section: "general",
+    label: "Auto-close idle tabs",
+    keywords: "tabs idle close memory clean up tidy limit",
+  },
   ...(IS_WIN
     ? [
         {

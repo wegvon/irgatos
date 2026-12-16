@@ -51,3 +51,21 @@ export function clearComposerDraft(sessionId: string): void {
   drafts.delete(sessionId);
   mcpTags.delete(sessionId);
 }
+
+/** Sessions whose mounted composer holds unsent attachments. */
+const attachmentHolders = new Set<string>();
+
+export function setComposerHasAttachments(
+  sessionId: string,
+  has: boolean,
+): void {
+  if (has) attachmentHolders.add(sessionId);
+  else attachmentHolders.delete(sessionId);
+}
+
+/** Unsent composer text or attachments for this session. */
+export function hasUnsentComposerInput(sessionId: string): boolean {
+  return (
+    !!drafts.get(sessionId)?.trim() || attachmentHolders.has(sessionId)
+  );
+}

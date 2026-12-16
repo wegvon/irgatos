@@ -20,6 +20,7 @@ import {
   type OpenTerminalInWorkspaceContext,
   type RevealTerminalTabContext,
 } from "../controllers/workspaceLayoutController";
+import { useTabAutoClose } from "./useTabAutoClose";
 
 const tabCloseScope = "project" as const;
 
@@ -36,7 +37,10 @@ type Options = Omit<
   projectTerminalFocusedRef: RefObject<boolean>;
   projectTerminalsRef: RevealTerminalTabContext["projectTerminalsRef"];
   viewDockRef: OpenTerminalInWorkspaceContext["viewDockRef"];
-};
+} & Pick<
+    Parameters<typeof useTabAutoClose>[0],
+    "unseenFinishedIds" | "openingSessionIds" | "remoteRunningRef"
+  >;
 
 /** Closing workspace tabs, panes and files, and the focus-aware ⌘T / ⌘W. */
 export function useWorkspaceTabClosing({
@@ -50,11 +54,13 @@ export function useWorkspaceTabClosing({
   onCloseProjectTerminal,
   onNew,
   onNewTerminal,
+  openingSessionIds,
   persistSession,
   projectCwd,
   projectTerminalFocusedRef,
   projectTerminalsRef,
   refreshHistory,
+  remoteRunningRef,
   sessionsRef,
   setComposerFocused,
   setDirtyFiles,
@@ -65,6 +71,7 @@ export function useWorkspaceTabClosing({
   tabsRef,
   tabWorkspace,
   tabWorktreeOf,
+  unseenFinishedIds,
   viewDockRef,
 }: Options) {
   const onCloseTab = useCallback(
@@ -134,6 +141,18 @@ export function useWorkspaceTabClosing({
       tabsRef,
     ],
   );
+
+  const tabAutoCloseNotice = useTabAutoClose({
+    tabs,
+    activeTabId,
+    tabsRef,
+    sessionsRef,
+    activeTabIdRef,
+    unseenFinishedIds,
+    openingSessionIds,
+    remoteRunningRef,
+    onCloseTabs,
+  });
 
   const onCloseOtherTabs = useCallback(() => {
     const current = tabsRef.current;
@@ -390,5 +409,6 @@ export function useWorkspaceTabClosing({
     onCloseTitleTab,
     onNewFocused,
     onRemoteSessionDeleted,
+    tabAutoCloseNotice,
   };
 }

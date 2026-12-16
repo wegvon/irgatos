@@ -16,6 +16,7 @@ import {
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useWorkspaceTerminals } from "./hooks/useWorkspaceTerminals";
 import { useWorkspaceTabClosing } from "./hooks/useWorkspaceTabClosing";
+import { useIsolatedTerminalPanes } from "../features/workspace/hooks/useIsolatedTerminalPanes";
 import { useChangesViews } from "./hooks/useChangesViews";
 import { useTabLayoutActions } from "./hooks/useTabLayoutActions";
 import { useSessionWorkspaceSettings } from "./hooks/useSessionWorkspaceSettings";
@@ -125,7 +126,6 @@ import {
 import {
   findSurfacePane,
   focusedFileTab,
-  isolateTerminalPanes,
   isFilesystemTab,
   leafIds,
   neighborLeafId,
@@ -1471,17 +1471,7 @@ function Workspace({
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    setTabs((prev) => {
-      let changed = false;
-      const next = prev.map((tab) => {
-        const isolated = isolateTerminalPanes(tab);
-        if (isolated !== tab) changed = true;
-        return isolated;
-      });
-      return changed ? next : prev;
-    });
-  }, [tabs]);
+  useIsolatedTerminalPanes(tabs, setTabs);
 
   // Tabs are views. Hidden idle sessions drop their child. A visible session
   // keeps its child for a few minutes after a turn so follow-ups stay instant,
@@ -1746,6 +1736,7 @@ function Workspace({
     onCloseTitleTab,
     onNewFocused,
     onRemoteSessionDeleted,
+    tabAutoCloseNotice,
   } = useWorkspaceTabClosing({
     activateTab,
     activeTab,
@@ -1757,11 +1748,13 @@ function Workspace({
     onCloseProjectTerminal,
     onNew,
     onNewTerminal,
+    openingSessionIds,
     persistSession,
     projectCwd,
     projectTerminalFocusedRef,
     projectTerminalsRef,
     refreshHistory,
+    remoteRunningRef,
     sessionsRef,
     setComposerFocused,
     setDirtyFiles,
@@ -1772,6 +1765,7 @@ function Workspace({
     tabsRef,
     tabWorkspace,
     tabWorktreeOf,
+    unseenFinishedIds,
     viewDockRef,
   });
 
@@ -4530,6 +4524,7 @@ function Workspace({
           </div>
 
           <WorkspaceOverlays {...overlays} />
+          {tabAutoCloseNotice}
         </div>
         <TranscriptPoolOutlet pool={transcriptPool} />
       </OrchestrationWorkers.Provider>
