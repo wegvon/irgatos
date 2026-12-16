@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const disk = new Map<string, unknown>();
+let maxSaved = Infinity;
+let failSave = "";
 const calls: string[] = [];
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -17,6 +19,9 @@ vi.mock("@tauri-apps/api/core", () => ({
         return disk.has(key) ? disk.get(key) : null;
       }
       case "irgat_group_transcript_save":
+        if (failSave) throw new Error(failSave);
+        if ((args.messages as unknown[]).length > maxSaved)
+          throw new Error("The transcript is too large to save.");
         disk.set(`t:${args.groupId}`, args.messages);
         return;
       case "irgat_group_delete":
@@ -32,6 +37,8 @@ beforeEach(() => {
   vi.resetModules();
   disk.clear();
   calls.length = 0;
+  maxSaved = Infinity;
+  failSave = "";
   stored = new Map([["irgat:irgat-roster", "[]"]]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -107,4 +114,37 @@ it("drops deleted Irgats from every room's members", async () => {
   expect(groups.findIrgatGroup("g4")?.memberIds).toEqual(["a", "b"]);
   await settle();
   expect(disk.get("groups")).toMatchObject([{ id: "g4", memberIds: ["a", "b"] }]);
+});
+
+it("lets the oldest half go when disk refuses a transcript, never the newest line", async () => {
+  disk.set("groups", [{ id: "g5", memberIds: ["a", "b"], mode: "round", autoHandoff: true, createdAt: 1 }]);
+  disk.set("t:g5", [1, 2, 3, 4, 5].map((n) => ({ id: `m${n}`, role: "user", text: `line ${n}`, at: n })));
+  const groups = await import("./irgatGroups");
+  await groups.ensureIrgatGroupsLoaded("g5");
+  maxSaved = 4;
+  groups.appendIrgatGroupMessage("g5", { role: "user", text: "newest" });
+  await settle();
+  await settle();
+  const saved = (disk.get("t:g5") as { text: string }[]).map((m) => m.text);
+  expect(saved).toEqual(["line 4", "line 5", "newest"]);
+  expect(groups.loadIrgatGroupMessages("g5").map((m) => m.text)).toEqual(saved);
+});
+
+it("keeps the whole room when a save fails for any other reason", async () => {
+  disk.set("groups", [{ id: "g6", memberIds: ["a", "b"], mode: "round", autoHandoff: true, createdAt: 1 }]);
+  disk.set("t:g6", [1, 2, 3].map((n) => ({ id: `m${n}`, role: "user", text: `line ${n}`, at: n })));
+  const groups = await import("./irgatGroups");
+  await groups.ensureIrgatGroupsLoaded("g6");
+  failSave = "No space left on device (os error 28)";
+  groups.appendIrgatGroupMessage("g6", { role: "user", text: "newest" });
+  await settle();
+  await settle();
+  expect(groups.loadIrgatGroupMessages("g6").map((m) => m.text)).toEqual([
+    "line 1",
+    "line 2",
+    "line 3",
+    "newest",
+  ]);
+  // The last good copy on disk is untouched.
+  expect((disk.get("t:g6") as unknown[]).length).toBe(3);
 });
