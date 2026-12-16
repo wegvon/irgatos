@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.26.1] - 2026-12-16
+
 ### Changed
 
 - **Vigil's phone tab bar has Irgats in place of Inbox.** Inbox, with its count, is under More, which now lists only the pages the tab bar does not show.
