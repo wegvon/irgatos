@@ -348,3 +348,16 @@ html.web-companion button {
     background: none;
   }
 }
+
+/* A goal card's lines are short: no paragraph gaps around each. */
+.goal-note .web-markdown,
+.goal-note .web-markdown > * {
+  margin-block: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* A code block's copy button sits on a hairline chip, not a heavy frame. */
+.web-markdown [data-streamdown="code-block"] .border-sidebar {
+  border-color: var(--hairline);
+}

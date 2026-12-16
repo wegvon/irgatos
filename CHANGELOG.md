@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A goal's checklists stand out in chats on the web page.** The raw `<criteria_check>`, `<known_limitations>` and `<completion_criteria>` tags become colored cards. Each point in the check gets a green, red or amber mark, with a "2/3 met" summary. Known limitations sit in an amber card with their count.
+
+### Fixed
+
+- **A code block's copy button on the web page no longer has a heavy frame in the dark look.**
+
 ## [2.28.0] - 2026-12-16
 
 ### Added

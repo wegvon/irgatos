@@ -127,6 +127,7 @@ const RESULTS: Record<string, unknown> = {
       { id: "b4", role: "tool", text: "", tool: { label: "git log --oneline -20", kind: "execute", status: "completed", output: "75ad4c6a release: v2.26.1" } },
       { id: "b5", role: "assistant", text: "Here are the notes for **2.26**:\n\n## Vigil interface\n\n- A new light look for the phone and iPad page, with a tab bar and a sidebar.\n- Overview shows what needs you, what is running and your usage.\n\n## Fixes\n\n- An open chat stays at the end when the agent finishes.\n\n```bash\nnpm run version:bump -- minor\n```", at: now - 6 * MIN, durationMs: 42000 },
       { id: "b6", role: "user", text: "Shorter please, three bullets.", at: now - 4 * MIN },
+      { id: "b8", role: "assistant", text: "All done. Web tests: 8328 passed.\n\n<criteria_check>\n- [met] It's clear which sessions get the modes — `remoteTurnCommand.test.ts`\n- [met] The missing cases are fixed — the tests for each case pass\n- [unverified] Works on the real Mac — not tried yet\n</criteria_check>\n\n<known_limitations>\n- A wrong `/i-have-adhd` argument in a remote chat still goes to the remote agent.\n- If a remote message fails to send, its notice is lost.\n</known_limitations>", at: now - 2 * MIN, durationMs: 30000 },
       { id: "b7", role: "assistant", text: "- New Vigil look for phone and iPad\n- Overview of what needs you\n- Chats stay scrolled to the end", at: now - 3 * MIN, durationMs: 8000 },
     ],
   },

@@ -17,6 +17,7 @@ import { SignedOut, quietWrite, read, usePoll, write } from "../client";
 import type { WebWriteAction } from "../../../../contracts/actions";
 import { clock, duration } from "../format";
 import { AttachButton, UploadChips, pastedFiles, useUploads } from "./Attach";
+import { GoalReply } from "./GoalNotes";
 import { Markdown } from "./Markdown";
 import { ChatOptions, forkChat } from "./ChatOptions";
 import {
@@ -562,7 +563,7 @@ function BlockView({
       return (
         <div className="flex min-w-0 flex-col items-start gap-1.5">
           <div className="min-w-0 max-w-full px-1">
-            <Markdown text={block.text} streaming={block.streaming} />
+            <GoalReply text={block.text} streaming={block.streaming} />
           </div>
           {block.durationMs && block.at ? (
             <div className="flex items-center gap-2 px-1 text-[11.5px] font-medium text-(--ink-3)">
