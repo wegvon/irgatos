@@ -135,7 +135,8 @@ fn shell_changes_in_a_real_worktree_integrate_into_the_lead() {
     assert_eq!(read(&f.lead.join("src/new.txt")), "brand new\n");
     assert!(!f.lead.join("src/old.txt").exists());
     #[cfg(unix)]
-    assert_eq!(mode(&f.lead.join("src/tool.sh")) & 0o111, 0o111);
+    // Only the owner bit: a 077 umask (as in Irgatos agents) drops the rest.
+    assert_eq!(mode(&f.lead.join("src/tool.sh")) & 0o100, 0o100);
 
     // Integration is idempotent, so a crash mid-way can simply be retried.
     let retried = f

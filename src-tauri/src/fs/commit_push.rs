@@ -666,6 +666,9 @@ mod tests {
     #[cfg(unix)]
     fn hook(repo: &Path, name: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt;
+        // Inside an Irgatos agent, GIT_CONFIG_COUNT sets the commit guard's
+        // core.hooksPath, which outranks the one this test sets below.
+        std::env::remove_var("GIT_CONFIG_COUNT");
         let hooks = repo.join("test-hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let path = hooks.join(name);

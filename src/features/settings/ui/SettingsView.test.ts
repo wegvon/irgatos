@@ -122,7 +122,10 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   onSelectSection = vi.fn();
-  vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  // The Semantic search page reads code graph statuses: an empty list, never undefined.
+  vi.mocked(invoke)
+    .mockReset()
+    .mockImplementation(async (command) => (command === "code_graph_status" ? [] : undefined));
 });
 
 afterEach(async () => {
@@ -176,6 +179,7 @@ describe("settings pages", () => {
         return settings;
       }
       if (command === "semantic_index_status") return [];
+      if (command === "code_graph_status") return [];
       return undefined;
     });
     await render("semantic-search");
@@ -214,6 +218,7 @@ describe("settings pages", () => {
 
   it("renders periodic schedule controls and update-all button on semantic search page", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "code_graph_status") return [];
       if (command === "semantic_index_settings") {
         return {
           enabled: true,
