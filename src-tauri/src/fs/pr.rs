@@ -2149,7 +2149,31 @@ pub(super) fn parse_github_rate_limit_backoff(json: &str) -> Result<Option<Syste
         .ok_or_else(|| "Invalid GitHub rate-limit reset".into())
 }
 
+/// A missing or remote working directory makes spawning fail with NotFound,
+/// which would otherwise read as "gh is not installed".
+fn validate_gh_cwd(root: &Path) -> Result<(), String> {
+    if root.to_string_lossy().starts_with("remote://") {
+        return Err(
+            "Remote GitHub Inbox requests must run on the project’s connected machine.".into(),
+        );
+    }
+    let metadata = std::fs::metadata(root).map_err(|error| {
+        format!(
+            "Cannot access GitHub working directory `{}`: {error}",
+            root.display()
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "GitHub working directory `{}` is not a directory.",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn gh_run_raw(root: &Path, args: &[&str], allow_empty: bool) -> Result<String, String> {
+    validate_gh_cwd(root)?;
     let program = crate::harness::resolve_gui_binary("gh")
         .ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
     let mut cmd = Command::new(&program);
