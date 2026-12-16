@@ -50,6 +50,13 @@ it("lets a group seat look at projects and read its soul, as its Irgat", async (
     { path: "/code/site", name: "site", access: false },
   ]);
   expect(await run("soul.read")).toMatchObject({ file: "SOUL.md", hash: "s@0" });
+  // Changing its soul or playbook stays with the Irgat's own chat.
+  await expect(run("soul.update", { text: "x", expectedHash: "s@0" })).rejects.toThrow(
+    /own conversation can change its soul/,
+  );
+  await expect(run("playbook.update", { text: "x", expectedHash: "p@0" })).rejects.toThrow(
+    /own conversation can change its playbook/,
+  );
   // Asking for access happens in the Irgat's own chat, not from a seat.
   await expect(run("projects.requestAccess", { project: "/code/site" })).rejects.toThrow(
     /Irgat chat/,
