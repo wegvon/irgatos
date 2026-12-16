@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.28.0] - 2026-12-16
+
 ### Added
 
 - **An orchestrator can reach Irgatos over HTTP from another place.** `npm run mcp:http:install` keeps the MCP server running on port 47621 for other machines on your Tailscale network, or for web clients through Tailscale Funnel. It needs its own token and refuses addresses outside this Mac and Tailscale.
@@ -20,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Forking a chat from a message and marking a turn reviewed work from the MCP server.** Message ids and review times are no longer dropped.
 - **A long final reply reaches the orchestrator whole, up to 20,000 characters.** It used to be cut at 4,000.
 - **The MCP server is rebuilt on every local update and reports the app's version.** Before, orchestrators kept running an old build.
+- **GitHub Inbox works for projects on connected machines.** Issues, pull requests, threads, comments, diffs and checks load through that machine's own `gh` sign-in instead of failing with "GitHub CLI is not installed".
+- **Group chat seats can read their Irgat's soul and playbook but no longer change them.** Only the Irgat's own chat can.
+- **A group room whose transcript gets too large to save keeps its newest messages** instead of losing the save.
+- **Ideas: adding an idea leaves the Archived view, and Cmd+Z only undoes the action whose notice is showing.** Search results mark archived ideas, and the project filter and list counts follow the Archived view.
+- **Turning on Semantic search indexes existing ideas right away.**
+- **A note image that is still loading keeps its description for screen readers.**
 
 ## [2.27.0] - 2026-12-16
 
