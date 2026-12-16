@@ -244,6 +244,13 @@ export function FilePicker({
             />
           </label>
         </div>
+        {/* A failed refresh (e.g. a remote machine went offline) keeps the
+            last list; say so instead of passing it off as current. */}
+        {error && files.length > 0 && !paletteMode ? (
+          <p role="status" className="px-3 pb-1 text-[11px] text-content/50">
+            Showing the last file list. {error}
+          </p>
+        ) : null}
         {empty ? (
           <p className="px-3 pb-3 pt-1 text-[12px] text-content/50">{empty}</p>
         ) : paletteMode ? (

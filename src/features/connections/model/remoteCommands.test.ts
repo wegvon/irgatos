@@ -80,6 +80,24 @@ it("maps path results back and leaves file contents alone", async () => {
   });
 });
 
+it("lists a remote checkout's files for Go to File under remote paths", async () => {
+  remoteRequest.mockResolvedValueOnce([
+    { name: "App.tsx", path: "/home/me/repo/src/App.tsx", relative: "src/App.tsx" },
+  ]);
+  expect(
+    await runRemoteCommand("list_project_files", { cwd: "remote://env/home/me/repo" }),
+  ).toEqual([
+    { name: "App.tsx", path: "remote://env/home/me/repo/src/App.tsx", relative: "src/App.tsx" },
+  ]);
+  expect(remoteRequest).toHaveBeenLastCalledWith("machine", "workspace.run", {
+    command: "list_project_files",
+    args: { cwd: "/home/me/repo" },
+  });
+  await expect(
+    runRemoteCommand("list_project_files", { cwd: "remote://gone/home/me/repo" }),
+  ).rejects.toThrow("isn’t connected");
+});
+
 it("decodes remote binary reads", async () => {
   remoteRequest.mockResolvedValueOnce("AAEC/w==");
   expect(await readBinaryFile("remote://env/home/me/image.png")).toEqual(

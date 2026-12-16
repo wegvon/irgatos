@@ -47,6 +47,7 @@ vi.mock("../../projects/model/recents", () => ({
 }));
 
 import { FilePicker, reloadActionHint } from "./FilePicker";
+import { peekProjectFiles } from "../model/fileIndex";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -227,5 +228,29 @@ describe("file picker on a remote project", () => {
       ),
     );
     expect(document.body.textContent).toContain("Machine is not connected");
+  });
+
+  it("keeps the cached list but says the refresh failed", async () => {
+    vi.mocked(peekProjectFiles).mockImplementation(() => remoteFiles);
+    loadProjectFiles.mockRejectedValueOnce(new Error("Home isn’t reachable"));
+    await act(async () =>
+      root.render(
+        createElement(FilePicker, {
+          open: true,
+          cwd,
+          onOpenFile: vi.fn(),
+          onRunAction: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>("[data-file-picker]")!;
+    expect(dialog.textContent).toContain("App.tsx");
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+      "Showing the last file list. Home isn’t reachable",
+    );
+    vi.mocked(peekProjectFiles).mockImplementation(
+      (path: string) => (path.startsWith("remote://") ? null : projectFiles),
+    );
   });
 });

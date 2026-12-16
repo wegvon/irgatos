@@ -151,6 +151,22 @@ describe("loadProjectFiles", () => {
     expect(await second).toEqual(files);
   });
 
+  it("caches a remote project's listing and keeps it when the machine is unreachable", async () => {
+    const remote = "remote://env/home/me/repo";
+    const remoteFiles = [
+      { name: "App.tsx", path: `${remote}/src/App.tsx`, relative: "src/App.tsx" },
+    ];
+    list.mockResolvedValueOnce(remoteFiles);
+    expect(await loadProjectFiles(remote)).toBe(remoteFiles);
+    expect(await loadProjectFiles(remote)).toBe(remoteFiles);
+    expect(list).toHaveBeenCalledExactlyOnceWith(remote);
+    expect(peekProjectFiles(remote)).toBe(remoteFiles);
+
+    list.mockRejectedValueOnce(new Error("Home isn’t reachable"));
+    await expect(loadProjectFiles(remote, true)).rejects.toThrow("isn’t reachable");
+    expect(peekProjectFiles(remote)).toBe(remoteFiles);
+  });
+
   it("keeps both worktree indexes during repeated tab switches", async () => {
     const other = "/Users/me/project-worktree";
     const otherFiles = [{ ...extra, path: `${other}/pasted.ts` }];

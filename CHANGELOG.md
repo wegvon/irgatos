@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Go to File says when a remote project's file list is out of date.** If the machine can't be reached while Go to File refreshes, it keeps the last list and shows the connection error above it instead of passing the old list off as current.
+
 ## [2.28.4] - 2026-12-16
 
 ### Changed
