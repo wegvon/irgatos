@@ -504,8 +504,9 @@ function NoteAssetImage({
 
   if (!src) {
     // Until the path resolves there is nothing worth showing, and an <img>
-    // without a src paints a broken-image glyph.
-    return <span data-note-image={asset} aria-hidden="true" />;
+    // without a src paints a broken-image glyph. The description still
+    // reaches screen readers meanwhile.
+    return <span data-note-image={asset} role="img" aria-label={alt ?? ""} />;
   }
 
   return (

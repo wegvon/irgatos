@@ -171,6 +171,9 @@ describe("AgentMarkdown note images", () => {
     // An <img> with no src yet paints a broken-image glyph, so the reference
     // waits in a placeholder until the resolver hands over a path.
     expect(markup).not.toContain("<img");
+    // Screen readers still get its description meanwhile.
+    expect(markup).toContain('role="img"');
+    expect(markup).toContain('aria-label="Diagram"');
   });
 });
 
