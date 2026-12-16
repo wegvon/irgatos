@@ -155,6 +155,10 @@ pub fn semantic_index_save_settings(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     crate::state_file::write_json_atomic(&dir.join(CONFIG_FILE), &config, true)?;
     crate::feed::scoring_changed(&app);
+    if config.enabled {
+        // Ideas embed on change; ones saved while search was off catch up now.
+        crate::ideas::refresh_index(&app);
+    }
     if !config.enabled {
         if let Ok(jobs) = JOBS.lock() {
             for job in jobs.iter().flat_map(|jobs| jobs.values()) {
