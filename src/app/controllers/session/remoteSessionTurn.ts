@@ -9,6 +9,14 @@ import {
   remoteSessionActions,
   submitWhenRemoteReady,
 } from "../../../features/connections/model/remoteSessionActions";
+import {
+  applyAdhdCommand,
+  parseAdhdCommand,
+} from "../../../features/adhd/model/adhdMode";
+import {
+  applyPonytailCommand,
+  parsePonytailCommand,
+} from "../../../features/ponytail/model/ponytailMode";
 import type { SubmitOptions } from "./sessionHelpers";
 import type { SessionTurnContext } from "./sessionTurnContext";
 
@@ -24,6 +32,7 @@ export function submitRemoteSessionTurn(
   options?: SubmitOptions,
 ): SubmissionAcceptance {
   const { sessionsRef, turnGen, autoReview } = ctx;
+  if (remoteModeCommand(sessionId, text, attachments, options)) return true;
   const remoteGen = (turnGen.current.get(sessionId) ?? 0) + 1;
   turnGen.current.set(sessionId, remoteGen);
   if (!options?.autoReviewBounce) autoReview?.noteUserTurn(sessionId);
@@ -66,4 +75,34 @@ export function submitRemoteSessionTurn(
   return submitWhenRemoteReady(sessionId, (ready) =>
     ready.submit(text, attachments, wrappedOptions),
   );
+}
+
+/**
+ * ADHD and Ponytail commands only change this app's per-chat state, which the
+ * next remote turn carries to the host; the remote agent never sees them.
+ * The status-bar chips show the change.
+ */
+function remoteModeCommand(
+  sessionId: string,
+  text: string,
+  attachments: Attachment[],
+  options?: SubmitOptions,
+): boolean {
+  if (
+    options?.managed ||
+    options?.internal ||
+    options?.irgatSessionCompletion ||
+    options?.queuedMessageId ||
+    options?.resendEdited ||
+    (options?.intent ?? "default") !== "default" ||
+    attachments.length
+  )
+    return false;
+  const adhd = parseAdhdCommand(text);
+  if (adhd && adhd.action !== "usage")
+    return applyAdhdCommand(sessionId, adhd) !== null;
+  const ponytail = parsePonytailCommand(text);
+  if (ponytail && ponytail.action !== "usage")
+    return applyPonytailCommand(sessionId, ponytail) !== null;
+  return false;
 }

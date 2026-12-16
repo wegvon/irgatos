@@ -366,6 +366,8 @@ export class HostEngine {
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The turn context each session's provider conversation last received (in memory: a restart hands it again). */
   private handedContext = new Map<string, string>();
+  /** The turn context the user's app last offered, for sends it does not make (queued follow-ups, edits). */
+  private lastContext = new Map<string, string>();
   private closing = false;
   private listeners = new Set<(event: HostLiveEvent) => void>();
   /** Extra turn context only the provider sees (the code graph hint). */
@@ -979,12 +981,20 @@ export class HostEngine {
             },
           };
           // The turn context goes over on the first turn, when it changes,
-          // and after a compaction may have dropped it.
-          const context =
-            command.type === "send" &&
-            command.context &&
-            (firstTurn || this.handedContext.get(sessionId) !== command.context)
+          // after a compaction or failed turn may have dropped it, and with an
+          // edit, whose rewind may remove the turn that carried it.
+          if (command.type === "send")
+            this.lastContext.set(sessionId, command.context ?? "");
+          const offered =
+            command.type === "send"
               ? command.context
+              : command.type === "editLastUserMessage"
+                ? this.lastContext.get(sessionId)
+                : undefined;
+          const context =
+            offered &&
+            (firstTurn || editing || this.handedContext.get(sessionId) !== offered)
+              ? offered
               : undefined;
           if (command.type === "compact") this.handedContext.delete(sessionId);
           else if (context) this.handedContext.set(sessionId, context);
@@ -1249,6 +1259,8 @@ export class HostEngine {
         } catch (reason) {
           error = reason instanceof Error ? reason.message : String(reason);
         }
+        // The provider may not have kept a turn it failed or was stopped in.
+        if (error || active.cancelled) this.handedContext.delete(session.id);
         // Keep the session running until the old process has stopped. Otherwise
         // a follow-up can race cleanup and have its newly spawned child killed.
         await provider.stop(session.id);
@@ -1370,12 +1382,14 @@ export class HostEngine {
         value.session.queueStatus === "paused"
       )
         return;
+      const context = this.lastContext.get(id);
       this.execute(
         {
           type: "send",
           commandId: next.id,
           sessionId: id,
           text: next.text,
+          ...(context ? { context } : {}),
           ...(next.intent === "plan" || next.intent === "build"
             ? { intent: next.intent }
             : {}),

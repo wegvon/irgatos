@@ -62,3 +62,15 @@ export function recordGoalContext(sessionId: string, version: string): void {
     // Not remembered: the next turn hears the criteria again.
   }
 }
+
+/** Drop the receipt, so the next turn hands the criteria again. */
+export function forgetGoalContext(sessionId: string): void {
+  const handed = readHanded();
+  if (!(sessionId in handed)) return;
+  delete handed[sessionId];
+  try {
+    localStorage.setItem(HANDED_KEY, JSON.stringify(handed));
+  } catch {
+    // Unchanged: the criteria stay as handed.
+  }
+}

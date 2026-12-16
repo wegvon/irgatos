@@ -1040,7 +1040,8 @@ function ConnectedRemoteSession({
           ...(draftBlockId ? { draftBlockId } : {}),
           ...(planBlockId ? { planBlockId } : {}),
           // The host hands it over on the first turn, when it changes, and after a compaction.
-          ...withStandingPrompt(id),
+          // Per-chat ADHD/Ponytail choices are keyed by this app's chat id, not the host's.
+          ...withStandingPrompt(shell.id),
         };
 
   const submit = (

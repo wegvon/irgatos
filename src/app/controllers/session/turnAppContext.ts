@@ -136,6 +136,8 @@ export async function buildTurnAppContext(
     workCwd,
   } = turn;
   let sendText = turn.sendText;
+  // Before any plan below reads its receipt.
+  rehandRulesAfterCompaction(current);
   // The Irgat whose MemoryBear memory this turn is written into once it settles.
   let memoryBearIrgat:
     | { id: string; name: string; conversationId: string; userText: string }
@@ -274,7 +276,6 @@ export async function buildTurnAppContext(
   }
   const recalled = await memoryRecall;
   if (recalled) appContext.push(recalled);
-  rehandRulesAfterCompaction(current);
   // A command owns its arguments, and a plan proposal has a fixed shape.
   const adhdPlan =
     rawCommand || proposalDraft

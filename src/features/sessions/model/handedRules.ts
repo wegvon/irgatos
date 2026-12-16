@@ -1,4 +1,6 @@
 import { forgetAdhdHanded } from "../../adhd/model/adhdMode";
+import { forgetGoalContext } from "../../goals/model/goalContext";
+import { forgetAgentContext } from "../../irgats/model/irgatFiles";
 import { forgetPonytailHanded } from "../../ponytail/model/ponytailMode";
 import { COMPACTED_STATUS_KEY } from "../../../integrations/harness/core/types";
 import type { Session } from "./session";
@@ -18,8 +20,9 @@ function readSeen(): Record<string, string> {
 }
 
 /**
- * Rules handed once per provider conversation (ADHD, Ponytail, the standing
- * prompt) may not survive a compaction. When the transcript shows a
+ * Context handed once per provider conversation (ADHD, Ponytail, the
+ * standing prompt, goal criteria, an Irgat's soul and memory) may not
+ * survive a compaction. When the transcript shows a
  * compaction this chat has not answered yet, drop their receipts so this
  * turn hands them again. A new hand-once context adds its forget call here.
  */
@@ -36,6 +39,8 @@ export function rehandRulesAfterCompaction(
   forgetAdhdHanded(session.id);
   forgetPonytailHanded(session.id);
   forgetStandingPrompt(session.id);
+  forgetGoalContext(session.id);
+  forgetAgentContext(session.id);
   try {
     localStorage.setItem(
       SEEN_KEY,
@@ -43,5 +48,17 @@ export function rehandRulesAfterCompaction(
     );
   } catch {
     // private mode / quota: the rules go over again next turn, which is harmless
+  }
+}
+
+/** Drop a deleted chat's compaction marker. */
+export function forgetCompactionSeen(sessionId: string) {
+  const seen = readSeen();
+  if (!(sessionId in seen)) return;
+  delete seen[sessionId];
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+  } catch {
+    // A deleted chat id is never reused.
   }
 }

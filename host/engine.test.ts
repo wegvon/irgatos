@@ -283,6 +283,34 @@ describe("headless session ownership", () => {
     await settle(afterManual);
   });
 
+  it("hands the turn context again after a failed turn, to a queued follow-up and with an edit", async () => {
+    const { engine, store, turns, provider, id } = setup();
+    const context = "<adhd_mode/>";
+    const idle = () => vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    vi.mocked(provider.send).mockImplementationOnce(async () => {
+      throw new Error("provider refused");
+    });
+    engine.command({ type: "send", commandId: "failed", sessionId: id, text: "Hi", context });
+    await idle();
+    engine.command({ type: "send", commandId: "retry", sessionId: id, text: "Hi", context });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].input.text).toBe(`Hi\n\n${context}`);
+    // A compaction mid-turn, then a follow-up the host sends from the queue.
+    turns[0].input.onEvent({ type: "status", text: "Compacted context", key: COMPACTED_STATUS_KEY });
+    engine.command({ type: "queue", commandId: "q1", sessionId: id, text: "Next" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toBe(`Next\n\n${context}`);
+    turns[1].finish();
+    await idle();
+    provider.rewindLastTurn = vi.fn(async () => undefined);
+    engine.command({ type: "editLastUserMessage", commandId: "edit", sessionId: id, text: "Nxt" });
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    expect(turns[2].input.text).toBe(`Nxt\n\n${context}`);
+    turns[2].finish();
+    await idle();
+  });
+
   it("rejects a turn context that is not a string or too long", () => {
     for (const context of [42, "x".repeat(32_001), "a\0b"])
       expect(() =>

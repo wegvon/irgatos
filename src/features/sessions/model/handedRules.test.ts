@@ -11,7 +11,7 @@ import {
   recordPonytailContext,
 } from "../../ponytail/model/ponytailMode";
 import { COMPACTED_STATUS_KEY } from "../../../integrations/harness/core/types";
-import { rehandRulesAfterCompaction } from "./handedRules";
+import { forgetCompactionSeen, rehandRulesAfterCompaction } from "./handedRules";
 import type { Session } from "./session";
 import {
   planStandingPrompt,
@@ -49,6 +49,9 @@ describe("rehandRulesAfterCompaction", () => {
     record("s1");
     rehandRulesAfterCompaction({ id: "s1", blocks: [marker] as Session["blocks"] });
     expect(planAdhdContext("s1", "p-s1", true)).toEqual({});
+    // A deleted chat leaves no marker behind.
+    forgetCompactionSeen("s1");
+    expect(localStorage.getItem("irgat.handedRules.compactionSeen")).toBe("{}");
   });
 
   it("puts ADHD rules in a remote session's context while it is on", () => {
