@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.26.0] - 2026-12-16
+
 ### Added
 
 - **Vigil interface for the phone page.** Your Mac › Vigil interface switches this device to a light dashboard design built on Ingot UI's Vigil system. On iPad it has a grouped sidebar and a top bar with breadcrumb, search and New chat. On the phone it has a top bar and tabs for Overview, Chats, Projects, Inbox and More. Overview shows four status numbers, the approvals and questions waiting on you (answerable in place), active chats and each provider's usage limits as pill meters. Chats has status tabs with counts and a filter. Other pages open inside the same shell in Vigil's colours and Geist type and will move to Vigil's own layouts in later updates.
