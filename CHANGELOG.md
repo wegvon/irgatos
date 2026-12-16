@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-16
+
 ### Added
 
 - **Idle tabs close on their own.** A tab left untouched longer than the chosen time (24 hours by default) closes, and once more than 30 tabs are open the oldest idle ones close until 30 remain. The active tab never closes, and neither does a tab with open files or terminals, a chat that is working, waiting on an approval or question, holding queued messages, a draft or attachments, a reply you have not read yet, or a running orchestration. Closed chats stay in the sidebar and reopen with one click. Choose 8 hours, 24 hours, 3 days, 7 days or Off in Settings → General → Workspace → **Auto-close idle tabs**. Tabs already open are tidied on the first launch after updating.
