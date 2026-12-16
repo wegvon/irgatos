@@ -11,7 +11,7 @@ import {
 } from "./ponytailRules";
 
 const KEY = "irgat.ponytailMode";
-const HANDED_KEY = "irgat.ponytailMode.handed";
+export const HANDED_KEY = "irgat.ponytailMode.handed";
 
 export const PONYTAIL_MODE_CHANGE_EVENT = "irgat:ponytail-mode-change";
 

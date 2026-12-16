@@ -12,6 +12,7 @@ import type {
 } from "../../../../features/sessions/model/session";
 import { loadClaudeHooks } from "../../../../features/settings/model/settings";
 import { handoffTranscriptAllowRules } from "../../../../features/sessions/data/handoffTranscriptFile";
+import { forgetHandedRules } from "../../../../features/sessions/model/handedRules";
 import {
   killChild,
   reattachChild,
@@ -975,6 +976,7 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     if (text) {
       if ((stringField(rec, "subtype") ?? "").startsWith("compact")) {
         live.compactionConfirmed = true;
+        forgetHandedRules(live.claudeSessionId);
       }
       live.onEvent({ type: "status", text });
     }

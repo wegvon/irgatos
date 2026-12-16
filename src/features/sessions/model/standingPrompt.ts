@@ -11,9 +11,11 @@ import {
   ponytailLevelFor,
 } from "../../ponytail/model/ponytailMode";
 import { ponytailRulesContext } from "../../ponytail/model/ponytailRules";
+import { adhdEnabledFor } from "../../adhd/model/adhdMode";
+import { adhdRulesContext } from "../../adhd/model/adhdRules";
 
 const KEY = "irgat.standingPrompt";
-const HANDED_KEY = "irgat.standingPrompt.handed";
+export const HANDED_KEY = "irgat.standingPrompt.handed";
 
 export const STANDING_PROMPT_CHANGE_EVENT = "irgat:standing-prompt-change";
 export const STANDING_PROMPT_MAX_CHARS = 8_000;
@@ -66,10 +68,11 @@ export function standingPromptContext(
   return `<standing_prompt>\nThe user's standing instructions for every conversation, set in Irgatos settings. Follow them unless the user asks otherwise in this chat.\n\n${body}\n</standing_prompt>`;
 }
 
-/** The `context` field of a remote host's send command, while there is a prompt or Ponytail is on. */
+/** The `context` field of a remote host's send command, while there is a prompt or ADHD/Ponytail is on. */
 export function withStandingPrompt(sessionId?: string): { context?: string } {
   const parts = [
     standingPromptContext(),
+    adhdEnabledFor(sessionId) ? adhdRulesContext() : undefined,
     ponytailEnabledFor(sessionId)
       ? ponytailRulesContext(ponytailLevelFor(sessionId))
       : undefined,

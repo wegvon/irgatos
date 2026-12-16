@@ -7,7 +7,7 @@ import {
 } from "./adhdRules";
 
 const KEY = "irgat.adhdMode";
-const HANDED_KEY = "irgat.adhdMode.handed";
+export const HANDED_KEY = "irgat.adhdMode.handed";
 
 export const ADHD_MODE_CHANGE_EVENT = "irgat:adhd-mode-change";
 
