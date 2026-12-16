@@ -241,6 +241,8 @@ export class IrgatGroupRunner {
   private listeners = new Set<() => void>();
   private version = 0;
   private progress: ProgressTracker = createProgressTracker();
+  /** Members whose SOUL.md role has been read since the app started. */
+  private warmed = new Set<string>();
 
   constructor(
     private host: () => IrgatGroupHost,
@@ -286,7 +288,8 @@ export class IrgatGroupRunner {
       id: irgat.id,
       name: irgatLook(irgat).name,
     }));
-    void this.warm(groupId);
+    // The room warmed its members when it opened; only a newcomer is read.
+    if (group.memberIds.some((id) => !this.warmed.has(id))) void this.warm(groupId);
     const named = mentionedMembers(text, members).length > 0;
     let speakers = resolveGroupSpeakers({ text, members, picked });
     let mayPass = false;
@@ -359,7 +362,10 @@ export class IrgatGroupRunner {
       group.memberIds.map((id) =>
         host
           .files(id)
-          .then((files) => void cacheSoulRole(id, files.soul))
+          .then((files) => {
+            cacheSoulRole(id, files.soul);
+            this.warmed.add(id);
+          })
           .catch(() => undefined),
       ),
     );
