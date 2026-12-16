@@ -1,7 +1,7 @@
 {
   "name": "irgat-desktop",
   "private": true,
-  "version": "2.28.3",
+  "version": "2.28.4",
   "type": "module",
   "engines": {
     "node": ">=20"
