@@ -9,6 +9,7 @@ import {
   type MemoryBearStrategy,
   type MemoryBearTestResult,
 } from "../model/memoryBear";
+import { MemoryBearIrgats } from "./MemoryBearIrgats";
 import { SwitchRow } from "./irgatPanelParts";
 
 const input =
@@ -260,6 +261,7 @@ export function MemoryBearSettings() {
           onChange={(on) => void save({ enableRerank: on })}
         />
       </div>
+      <MemoryBearIrgats />
       {test ? (
         <p
           role="status"

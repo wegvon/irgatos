@@ -15,6 +15,7 @@ import {
   removeIrgatProject,
   reorderIrgats,
   setIrgatPaused,
+  updateIrgat,
 } from "./irgat";
 import { irgatBackgroundKey, irgatChatBackground } from "./irgatBackground";
 import { saveProjectChatBackgroundSettings } from "../../projects/model/projectChatBackground";
@@ -136,4 +137,26 @@ it("finds the Irgat owning a chat and follows a roster change", () => {
   expect(irgatForSession("a-child")?.id).toBe(second.id);
   expect(isIrgatSession("shared")).toBe(false);
   expect(irgatForSession("a-old")?.id).toBe(first.id);
+});
+
+it("loads an old roster without the MemoryBear choice and keeps one once made", () => {
+  localStorage.setItem(
+    "irgat:irgat-roster",
+    JSON.stringify([
+      { id: "old-1", mascot: "crab", color: "red", projects: ["/code/app"] },
+    ]),
+  );
+  expect(findIrgat("old-1")).toEqual({
+    id: "old-1",
+    mascot: "crab",
+    color: "red",
+    projects: ["/code/app"],
+  });
+  updateIrgat("old-1", (irgat) => ({ ...irgat, memoryBear: true }));
+  expect(findIrgat("old-1")?.memoryBear).toBe(true);
+  updateIrgat("old-1", (irgat) => ({ ...irgat, memoryBear: false }));
+  expect(findIrgat("old-1")?.memoryBear).toBe(false);
+  expect(JSON.parse(localStorage.getItem("irgat:irgat-roster")!)[0]).toMatchObject({
+    memoryBear: false,
+  });
 });

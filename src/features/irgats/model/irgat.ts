@@ -88,6 +88,12 @@ export type Irgat = {
   allowTools?: boolean;
   /** May read and add to the Feed (feed.*) without being its collector. */
   allowFeed?: boolean;
+  /**
+   * Keeps its own long-term memory in MemoryBear. Unset: the main assistant
+   * and Irgats with no projects do, project specialists do not (see
+   * `irgatMemoryBearOn`).
+   */
+  memoryBear?: boolean;
   /** May read and change the user's Apple Reminders (reminders.*); Asistan always may. */
   allowReminders?: boolean;
   /**
@@ -341,6 +347,7 @@ function parseIrgat(value: unknown): Irgat | undefined {
     ...parseToolsAccess(entry.toolsAccess),
     ...(typeof entry.allowTools === "boolean" ? { allowTools: entry.allowTools } : {}),
     ...(typeof entry.allowFeed === "boolean" ? { allowFeed: entry.allowFeed } : {}),
+    ...(typeof entry.memoryBear === "boolean" ? { memoryBear: entry.memoryBear } : {}),
     ...(typeof entry.allowReminders === "boolean" ? { allowReminders: entry.allowReminders } : {}),
     ...parseSecretAccess(entry.secretAccess),
     ...(typeof entry.allowOnePassword === "boolean"

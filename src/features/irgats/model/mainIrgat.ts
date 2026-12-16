@@ -115,6 +115,25 @@ export function irgatToolsAccess(
   return irgat.id === mainId || irgat.projects.length === 0 ? "all" : "none";
 }
 
+/**
+ * Whether MemoryBear keeps the Irgat's own long-term memory. The user's
+ * choice wins; otherwise the main assistant and Irgats with no project do, a
+ * repo's specialist does not, so coding turns are neither recalled for nor written.
+ */
+export function irgatMemoryBearOn(
+  irgat: Pick<Irgat, "id" | "projects" | "memoryBear">,
+  mainId: string | undefined = mainIrgatId(),
+): boolean {
+  if (typeof irgat.memoryBear === "boolean") return irgat.memoryBear;
+  return irgat.id === mainId || irgat.projects.length === 0;
+}
+
+/** {@link irgatMemoryBearOn} by id; an unknown id is not held back. */
+export function irgatUsesMemoryBear(irgatId: string): boolean {
+  const irgat = findIrgat(irgatId);
+  return !irgat || irgatMemoryBearOn(irgat);
+}
+
 function railProjects(cwd: string): string[] {
   return [...collectRailProjects(loadRecents(), cwd).values()].map(
     (project) => project.path,

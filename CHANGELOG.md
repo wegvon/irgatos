@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Choose which Irgats use MemoryBear.** Settings › Connections › MemoryBear now lists every Irgat with a switch for whether it keeps its own long-term memory there. Until you choose, the main assistant and Irgats with no project are on and project specialists are off, so an Irgat that only uses a folder as a knowledge base can be switched back on. The shared team memory works for every Irgat either way.
+
+### Changed
+
+- **A bare "tamam", "devam" or "ok" turn is no longer written to MemoryBear.** Such a message already skipped the recall; now its reply is not stored either, since each write costs the server far more than a recall. A go-ahead with anything else in it, habit reports and task wake-ups are still written.
+- **Project specialists no longer write coding work into MemoryBear by default.** Their turns, habit reports and task wake-ups used to be recalled for and written, which filled the memory with repo work and spent tokens on the server. Turning an Irgat off does not delete what was already written; that stays on the MemoryBear server until you delete it there.
+
 ## [2.22.0] - 2026-12-16
 
 ### Added

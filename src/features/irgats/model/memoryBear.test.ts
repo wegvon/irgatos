@@ -315,3 +315,111 @@ it("mirrors a team fact into MemoryBear's shared memory, scrubbed", async () => 
     expect.anything(),
   );
 });
+
+// Straight into storage: saving through the roster needs a window.
+function roster(...irgats: { id: string; projects: string[]; memoryBear?: boolean }[]) {
+  localStorage.setItem(
+    "irgat:irgat-roster",
+    JSON.stringify(irgats.map((irgat) => ({ mascot: "bear", color: "red", ...irgat }))),
+  );
+}
+
+it("keeps a repo specialist's turns out of MemoryBear by default, but not the team's memory", async () => {
+  roster({ id: "spec-1", projects: ["/code/app"] }, { id: "ops-1", projects: [] });
+  try {
+    backend(settings());
+    const own = { irgatId: "spec-1", irgatName: "App" };
+    expect(await recallForIrgatTurn({ ...own, query: turn.query })).toBeNull();
+    await ingestIrgatTurn({
+      ...own,
+      sessionId: "s1",
+      userText: "fix it",
+      assistantText: "Fixed.",
+    });
+    await ingestHabitReport({
+      ...own,
+      habitId: "h1",
+      habitName: "CI",
+      report: "green",
+    });
+    expect(
+      await searchMemoryBear({ ...own, query: "nginx", deep: false }),
+    ).toBeNull();
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "memory_bear_settings",
+    ]);
+    expect(
+      await searchMemoryBear({
+        ...own,
+        query: "rules",
+        deep: false,
+        team: true,
+      }),
+    ).toMatchObject({ teamAnswer: "Deploys need approval" });
+    expect(
+      await recallForIrgatTurn({ ...turn, irgatId: "ops-1" }),
+    ).toContain("web-1 runs nginx");
+  } finally {
+    localStorage.clear();
+  }
+});
+
+it("follows the user's choice over the default, either way", async () => {
+  roster(
+    { id: "notes-1", projects: ["/notes"], memoryBear: true },
+    { id: "ops-1", projects: [], memoryBear: false },
+  );
+  try {
+    backend(settings());
+    expect(
+      await recallForIrgatTurn({ ...turn, irgatId: "notes-1" }),
+    ).toContain("web-1 runs nginx");
+    await ingestIrgatTurn({
+      irgatId: "notes-1",
+      irgatName: "Notes",
+      sessionId: "s1",
+      userText: "where is the plan?",
+      assistantText: "In plan.md.",
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "memory_bear_ingest",
+      expect.objectContaining({ irgatId: "notes-1" }),
+    );
+    invoke.mockClear();
+    expect(await recallForIrgatTurn({ ...turn, irgatId: "ops-1" })).toBeNull();
+    await ingestIrgatTurn({
+      irgatId: "ops-1",
+      irgatName: "Ops",
+      sessionId: "s2",
+      userText: "restart nginx",
+      assistantText: "Restarted.",
+    });
+    expect(
+      await searchMemoryBear({ irgatId: "ops-1", irgatName: "Ops", query: "nginx", deep: false }),
+    ).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("memory_bear_recall", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("memory_bear_ingest", expect.anything());
+  } finally {
+    localStorage.clear();
+  }
+});
+
+it("does not write a turn whose message is a bare go-ahead, but still writes reports", async () => {
+  backend(settings());
+  const own = { irgatId: "irgat-1", irgatName: "Ops", sessionId: "s1" };
+  for (const userText of ["tamam", "Devam et.", "ok 👍"])
+    await ingestIrgatTurn({ ...own, userText, assistantText: "Done, all of it." });
+  expect(invoke).not.toHaveBeenCalledWith(
+    "memory_bear_ingest",
+    expect.anything(),
+  );
+  await ingestIrgatTurn({ ...own, userText: "", assistantText: "Report: green" });
+  await ingestIrgatTurn({
+    ...own,
+    userText: "devam et, nginx'i de yeniden başlat",
+    assistantText: "Restarted.",
+  });
+  expect(
+    invoke.mock.calls.filter(([command]) => command === "memory_bear_ingest"),
+  ).toHaveLength(2);
+});

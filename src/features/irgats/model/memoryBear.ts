@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isProviderFailureText } from "../../sessions/model/plan";
 import { redactSecrets } from "./irgatMemory";
+import { irgatUsesMemoryBear } from "./mainIrgat";
 
 /**
  * MemoryBear, the self-hosted long-term memory behind every Irgat (see
@@ -343,7 +344,8 @@ export async function recallForIrgatTurn(args: {
   query: string;
 }): Promise<string | null> {
   try {
-    if (!recallable(args.query)) return null;
+    if (!recallable(args.query) || !irgatUsesMemoryBear(args.irgatId))
+      return null;
     const settings = await memoryBearSettingsCached();
     if (!settings?.enabled || !settings.autoRecall) return null;
     const recall = await withTimeout(
@@ -378,6 +380,8 @@ export async function searchMemoryBear(args: {
 > {
   const settings = await memoryBearSettingsCached();
   if (!settings?.enabled || !args.query.trim()) return null;
+  // The team's memory is everyone's; a repo specialist has none of its own.
+  if (!args.team && !irgatUsesMemoryBear(args.irgatId)) return null;
   try {
     const recall = await recallMemoryBear({
       irgatId: args.irgatId,
@@ -423,10 +427,14 @@ export async function ingestIrgatTurn(args: {
 }): Promise<void> {
   try {
     if (!worthIngesting(args.assistantText)) return;
+    if (!irgatUsesMemoryBear(args.irgatId)) return;
+    const user = args.userText.trim();
+    // A bare "tamam" or "devam" turn is not worth a write, which costs far
+    // more on the server than a recall; reports with no user text still go.
+    if (user && !user.startsWith("/") && !recallable(user)) return;
     const settings = await memoryBearSettingsCached();
     if (!settings?.enabled || !settings.autoIngest) return;
     const now = new Date().toISOString();
-    const user = args.userText.trim();
     const reply = args.toolSummary?.trim()
       ? `${args.assistantText.trim()}\n\n(Tools used: ${args.toolSummary.trim()})`
       : args.assistantText.trim();
