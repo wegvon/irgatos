@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-12-16
+
 ### Added
 
 - **Choose which Irgats use MemoryBear.** Settings › Connections › MemoryBear now lists every Irgat with a switch for whether it keeps its own long-term memory there. Until you choose, the main assistant and Irgats with no project are on and project specialists are off, so an Irgat that only uses a folder as a knowledge base can be switched back on. The shared team memory works for every Irgat either way.
