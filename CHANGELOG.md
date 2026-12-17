@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.34.0] - 2026-12-17
+
 ### Added
 
 - **Abotix look for Mail, Inbox, Reminders and Feed.** In the Abotix look these screens get white and #fafafa cards, 1px hairlines, a blue bar on unread mail, inbox items and feed posts, blue triage and filter pills, Geist Mono due times with red overdue chips, and the blue primary button. Light and dark both follow the Abotix colours. Classic, v2 and Studio are unchanged.
