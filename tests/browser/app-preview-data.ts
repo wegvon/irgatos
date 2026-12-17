@@ -240,6 +240,38 @@ const appleReminders = [
   }),
 ];
 
+// Board and Notes, so their Abotix look has cards to show.
+const kcard = (id: string, columnId: string, title: string, extra: Record<string, unknown> = {}) => ({
+  id, columnId, title, notes: "", labels: [], createdAt: now - 2 * HOUR, updatedAt: now - HOUR, ...extra,
+});
+const kanbanBoard = {
+  id: "kb1",
+  project: "/Users/demo/mobile-app",
+  createdAt: now - 30 * 24 * HOUR,
+  columns: [
+    { id: "todo", title: "To do", createdAt: now, updatedAt: now, cards: [
+      kcard("k1", "todo", "Abotix açık tema kontrastı", { priority: "high", dueAt: now + 24 * HOUR }),
+      kcard("k2", "todo", "Mail okunmamış çubuğu", { checklist: [{ id: "a", text: "Çubuk", done: true }, { id: "b", text: "Test", done: false }] }),
+    ] },
+    { id: "doing", title: "In progress", createdAt: now, updatedAt: now, cards: [
+      kcard("k3", "doing", "Kanban kart gölgeleri", { priority: "urgent" }),
+    ] },
+    { id: "review", title: "Review", createdAt: now, updatedAt: now, cards: [
+      kcard("k4", "review", "Notes iki panel düzeni"),
+    ] },
+    { id: "done", title: "Done", createdAt: now, updatedAt: now, cards: [
+      kcard("k5", "done", "Geist tipografi"),
+    ] },
+  ],
+};
+const notes = [
+  ["n1", "Abotix tasarım notları", "# Abotix\n\nAçık zemin, beyaz kartlar, tek mavi vurgu.", ["tasarım"]],
+  ["n2", "Haftalık plan", "- Mail\n- Board\n- Notes", ["plan"]],
+  ["n3", "Toplantı özeti", "Sonraki adımlar ve sorumlular.", []],
+].map(([id, title, body, tags], i) => ({
+  id, slug: id, title, body, tags, slugPending: false, createdAt: now - (i + 1) * HOUR, updatedAt: now - i * HOUR,
+}));
+
 export const PREVIEW_DATA: Record<string, unknown> = {
   code_graph_settings: { enabled: true, autoRefreshMinutes: 30 },
   code_graph_env_status: {
@@ -272,6 +304,9 @@ export const PREVIEW_DATA: Record<string, unknown> = {
   mail_thread: mailThread,
   mail_thread_sessions: [],
   ideas_load: ideas,
+  kanban_board: kanbanBoard,
+  notes_list: notes,
+  notes_get: notes[0],
   feed_overview: feedOverview,
   feed_items: feedItems,
   feed_unread_count: 3,
