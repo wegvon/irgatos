@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.31.0] - 2026-12-17
+
+### Added
+
+- **Abotix interface look.** Settings › Appearance › Interface now offers a fourth look, **Abotix**: white and `#fafafa` surfaces, thin hairlines, 8px corners, Geist type and a blue accent with a blue-gradient primary button, in light and dark. Its Home has a layout of its own: a "today for you" strip with a quick task box that opens an Irgat's chat with the task typed in, four live KPI cards, what waits on you (Allow, Deny, Later, Open), your Irgats with their last topics, what finished while you were away, and on the right the 24/7 duty, machine and provider health, model usage, board and goals, and upcoming habits. Classic, v2 and Studio are unchanged.
+
 ## [2.30.0] - 2026-12-17
 
 ### Added

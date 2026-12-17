@@ -1,12 +1,6 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import {
-  findIrgat,
-  irgatForSession,
-  irgatLook,
-  listIrgats,
-} from "../../irgats/model/irgat";
-import { subscribeIrgatFiles } from "../../irgats/model/irgatFiles";
-import { habitScheduleLabel, loadHabits, type Habit } from "../../irgats/model/irgatHabits";
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { findIrgat, irgatForSession, irgatLook, listIrgats } from "../../irgats/model/irgat";
+import { habitScheduleLabel } from "../../irgats/model/irgatHabits";
 import { loadOutsideActions } from "../../irgats/model/outsideActions";
 import {
   loadTeamMemory,
@@ -14,11 +8,8 @@ import {
 } from "../../irgats/model/teamMemory";
 import { memoryLines } from "../../irgats/model/irgatMemory";
 import { IrgatRailMascot } from "../../irgats/ui/IrgatRailMascot";
-import { getCachedRateLimits } from "../../providers/model/rateLimitsCache";
-import type { RateLimitProvider } from "../../providers/model/rateLimits";
-import { usageShares } from "../../quotas/model/irgatUsageShare";
 import { sessionDisplayTitle, type Session } from "../../sessions/model/session";
-import { fleetRequests, hiddenFromFleet, snoozedRequests } from "../model/fleet";
+import { hiddenFromFleet } from "../model/fleet";
 import {
   addWidget,
   removeWidget,
@@ -29,14 +20,10 @@ import {
   type WidgetKind,
 } from "../model/widgets";
 import { busyNote } from "../../irgats/model/irgatMessaging";
-import { decisionKey } from "../../notifications/model/decisionUrgency";
-import { useDecisionDeferrals } from "../../notifications/hooks/useDecisionDeferrals";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
-import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
-import { projectName } from "../../../shared/lib/paths";
-import { buildShift, lastUserMessageAt, noteWaiting, type LaneOf } from "../model/shift";
+import { buildShift, lastUserMessageAt } from "../model/shift";
 import { ShiftSummary, ShiftTimeline, ShiftTools, type ShiftRange } from "./ShiftPanel";
-import { WaitingCard, type WaitingItem } from "./WaitingCard";
+import { WaitingCard } from "./WaitingCard";
 import { TaskAttentionCard } from "./TaskAttentionCard";
 import { useIrgatTaskLists, waitingUserTasks } from "../../irgats/hooks/useTaskLedger";
 import { taskActions } from "../../irgats/model/irgatTasks";
@@ -44,14 +31,28 @@ import { buildMorningBriefing } from "../model/briefing";
 import { MorningBriefingCard, type BriefingJump } from "./MorningBriefingCard";
 import { PipelineFleetSection } from "../../code-pipeline/ui/PipelineFleetSection";
 import { MailDraftsSection } from "./MailDraftsSection";
-import { loadDutyStatus } from "../../../platform/tauri/duty";
+import {
+  interfaceStyleIsAbotix,
+  subscribeInterfaceStyle,
+} from "../../settings/model/appearance";
+import {
+  laneOf,
+  planShares,
+  upcomingHabits,
+  useDutyStatus,
+  useIrgatHabits,
+  useWaitingItems,
+  when,
+  who,
+} from "../hooks/useHomeData";
+import { AbotixHomeView } from "./AbotixHomeView";
 
 /**
  * Home: what needs the user, what the Irgats are doing, what got done, and
  * the board of widgets the Irgats keep current, on one page. Everything here
  * is read from what the app already keeps; nothing is computed by a model.
  */
-type Props = {
+export type HomeViewProps = {
   sessions: readonly Session[];
   unseenFinishedIds: ReadonlySet<string>;
   now: number;
@@ -67,29 +68,6 @@ type Props = {
 /** Below this, "since you left" is too short to be worth a view of its own. */
 const AWAY_MIN_MS = 30 * 60_000;
 const AWAY_MAX_MS = 3 * 24 * 60 * 60_000;
-
-const laneOf: LaneOf = (session) => {
-  const irgat = irgatForSession(session.id);
-  if (irgat) {
-    const look = irgatLook(irgat);
-    return { key: `irgat:${irgat.id}`, name: look.name, color: look.color };
-  }
-  return { key: `session:${session.id}`, name: sessionDisplayTitle(session.title, session.harness) };
-};
-
-/** When the turn now running in a session began. */
-function turnStart(session: Session): number | undefined {
-  for (let index = session.blocks.length - 1; index >= 0; index--) {
-    const block = session.blocks[index];
-    if (block.role === "user" && !block.draft && block.startedAt != null) return block.startedAt;
-  }
-  return undefined;
-}
-
-function who(session: Session): string {
-  const irgat = irgatForSession(session.id);
-  return irgat ? irgatLook(irgat).name : sessionDisplayTitle(session.title, session.harness);
-}
 
 function Section({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
   return (
@@ -120,31 +98,13 @@ function Row({ children, onClick }: { children: ReactNode; onClick?: () => void 
   );
 }
 
-function when(at: number, now: number): string {
-  const date = new Date(at);
-  const today = new Date(now).toDateString() === date.toDateString();
-  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return today ? time : `${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+/** Home in the chosen interface look: Abotix has a layout of its own. */
+export function HomeView(props: HomeViewProps) {
+  const abotix = useSyncExternalStore(subscribeInterfaceStyle, interfaceStyleIsAbotix, () => false);
+  return abotix ? <AbotixHomeView {...props} /> : <ClassicHomeView {...props} />;
 }
 
-const PROVIDERS: { id: RateLimitProvider; name: string }[] = [
-  { id: "claude", name: "Claude" },
-  { id: "codex", name: "Codex" },
-];
-
-/** Each provider's weekly use, split between the Irgats behind it (an estimate). */
-function planShares(now: number) {
-  return PROVIDERS.flatMap(({ id, name }) => {
-    const limits = getCachedRateLimits(id);
-    const week = limits.status === "ok" ? limits.weekly : null;
-    if (!week || week.resetsAt == null) return [];
-    const since = week.resetsAt - week.windowMinutes * 60_000;
-    const shares = usageShares(id, "default", since).slice(0, 5);
-    return [{ name, used: Math.round(week.usedPercent), shares, resetsAt: week.resetsAt, now }];
-  });
-}
-
-export function HomeView({
+function ClassicHomeView({
   sessions,
   unseenFinishedIds,
   now,
@@ -153,34 +113,9 @@ export function HomeView({
   onQuestionReply,
   onQuestionInteraction,
   onOpenMailDraft,
-}: Props) {
-  const deferrals = useDecisionDeferrals();
+}: HomeViewProps) {
   const visible = sessions.filter((session) => !hiddenFromFleet(session));
-  const waiting = visible.flatMap((session) => {
-    const requests = fleetRequests(session);
-    // A snoozed request waits in Fleet › Sessions, not on Home.
-    if (snoozedRequests(session.id, requests, deferrals, now)) return [];
-    return requests.map((request) => ({ session, request }));
-  });
-  const waitingItems: WaitingItem[] = useMemo(() => {
-    const keys = waiting.map(({ session, request }) => decisionKey(session.id, request.kind, request.requestId));
-    const seen = noteWaiting(keys, now);
-    return waiting.map(({ session, request }, index) => {
-      const first = seen[keys[index]];
-      const start = turnStart(session);
-      const since = first == null ? start : start != null ? Math.max(first, start) : first;
-      return {
-        key: keys[index],
-        session,
-        request,
-        who: who(session),
-        project: isFreeChatCwd(session.cwd) ? "Chat" : projectName(session.cwd),
-        ...(since != null ? { since } : {}),
-      };
-    }).sort((a, b) => (a.since ?? now) - (b.since ?? now));
-    // The list is rebuilt when sessions change or the clock ticks.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, now, deferrals]);
+  const { count: waitingRequests, items: waitingItems } = useWaitingItems(sessions, now);
   const awayAt = useMemo(() => {
     const at = lastUserMessageAt(visible);
     return at != null && now - at >= AWAY_MIN_MS && now - at <= AWAY_MAX_MS ? at : null;
@@ -200,36 +135,12 @@ export function HomeView({
   }, [sessions, now, range, awayAt, waitingItems]);
   const taskLists = useIrgatTaskLists();
   const waitingTasks = useMemo(() => waitingUserTasks(taskLists), [taskLists]);
-  const waitingCount = waiting.length + waitingTasks.length;
+  const waitingCount = waitingRequests + waitingTasks.length;
   const working = visible.filter((session) => session.busy);
   const finished = visible.filter((session) => unseenFinishedIds.has(session.id) && !session.busy);
   const irgats = listIrgats();
-  const [habits, setHabits] = useState<{ irgatId: string; habit: Habit }[]>([]);
-  useEffect(() => {
-    let live = true;
-    const load = () => {
-      void Promise.all(
-        irgats.map(async (irgat) =>
-          (await loadHabits(irgat.id).catch(() => [] as Habit[])).map((habit) => ({ irgatId: irgat.id, habit })),
-        ),
-      ).then((lists) => {
-        if (live) setHabits(lists.flat());
-      });
-    };
-    load();
-    // Starting, editing or finishing a habit shows here at once, not a minute later.
-    const stop = subscribeIrgatFiles(load);
-    return () => {
-      live = false;
-      stop();
-    };
-    // Habits are read again each minute with the clock.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [now, irgats.length]);
-  const nextHabits = habits
-    .filter(({ habit }) => habit.enabled && habit.nextRunAt > now && habit.schedule.scheduleKind !== "event")
-    .sort((a, b) => a.habit.nextRunAt - b.habit.nextRunAt)
-    .slice(0, 4);
+  const habits = useIrgatHabits(now);
+  const nextHabits = upcomingHabits(habits, now);
   const briefing = useMemo(
     () =>
       buildMorningBriefing({
@@ -247,22 +158,13 @@ export function HomeView({
           ];
         }),
         tasks: taskLists,
-        pendingRequests: waiting.length,
+        pendingRequests: waitingRequests,
         from,
         now,
       }),
-    [habits, taskLists, waiting.length, from, now],
+    [habits, taskLists, waitingRequests, from, now],
   );
-  const [dutyActive, setDutyActive] = useState(false);
-  useEffect(() => {
-    let live = true;
-    void loadDutyStatus().then((status) => {
-      if (live) setDutyActive(!!status?.active);
-    });
-    return () => {
-      live = false;
-    };
-  }, [now]);
+  const dutyActive = !!useDutyStatus(now)?.active;
   const jumpTo = (target: BriefingJump) => {
     const section = document.querySelector<HTMLElement>(
       target === "tasks" ? "[data-home-tasks]" : "[data-home-waiting]",

@@ -523,7 +523,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "appearance",
     label: "Interface",
     keywords:
-      "classic v2 studio new look design redesign layout cards floating panels flat hairline minimal style",
+      "classic v2 studio abotix new look design redesign layout cards floating panels flat hairline minimal style",
   },
   {
     id: "palette",

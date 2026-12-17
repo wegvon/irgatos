@@ -41,6 +41,7 @@ import {
   applyDiffPalette,
   applyInterfaceStyle,
   INTERFACE_STYLES,
+  interfaceStyleIsAbotix,
   interfaceStyleIsStudio,
   interfaceStyleIsV2,
   loadInterfaceStyle,
@@ -378,8 +379,25 @@ describe("interface style", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
-  it("offers Classic, v2 and Studio, in that order", () => {
-    expect(INTERFACE_STYLES).toEqual(["classic", "v2", "studio"]);
+  it("offers Classic, v2, Studio and Abotix, in that order", () => {
+    expect(INTERFACE_STYLES).toEqual(["classic", "v2", "studio", "abotix"]);
+  });
+
+  it("keeps a saved Abotix style and turns ui-abotix on alone", () => {
+    const classes = document.documentElement.classList;
+    classes.add("theme-light", "palette-ember");
+    saveInterfaceStyle("abotix");
+    expect(loadInterfaceStyle()).toBe("abotix");
+    applyInterfaceStyle("abotix");
+    expect(interfaceStyleIsAbotix()).toBe(true);
+    expect(interfaceStyleIsStudio()).toBe(false);
+    expect(interfaceStyleIsV2()).toBe(false);
+    applyInterfaceStyle("studio");
+    expect(interfaceStyleIsAbotix()).toBe(false);
+    applyInterfaceStyle("classic");
+    expect(classes.contains("ui-abotix")).toBe(false);
+    expect(classes.contains("theme-light")).toBe(true);
+    expect(classes.contains("palette-ember")).toBe(true);
   });
 
   it("keeps a saved Studio style", () => {
@@ -471,6 +489,31 @@ function splitList(list: string): string[] {
   parts.push(list.slice(start));
   return parts.map((part) => part.replace(/\s+/g, " ").trim());
 }
+
+describe("abotix.css", () => {
+  const abotix = readFileSync("src/styles/abotix.css", "utf8");
+  const index = readFileSync("src/styles/index.css", "utf8");
+
+  it("keeps every rule behind html.ui-abotix", () => {
+    const selectors = selectorsOf(abotix);
+    expect(selectors.length).toBeGreaterThan(40);
+    for (const selector of selectors) {
+      expect(selector, selector).toMatch(/^html\.ui-abotix(?![\w-])/);
+    }
+  });
+
+  it("styles both the light and the dark scheme", () => {
+    const selectors = selectorsOf(abotix);
+    expect(selectors.some((s) => s.startsWith("html.ui-abotix.theme-light"))).toBe(true);
+    expect(selectors.some((s) => s.startsWith("html.ui-abotix:not(.theme-light)"))).toBe(true);
+  });
+
+  it("is imported by index.css right after studio.css", () => {
+    expect(index).toMatch(
+      /@import "\.\/studio\.css";\s*@import "\.\/abotix\.css";/,
+    );
+  });
+});
 
 describe("studio.css", () => {
   const studio = readFileSync("src/styles/studio.css", "utf8");

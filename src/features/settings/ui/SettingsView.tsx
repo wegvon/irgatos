@@ -2144,7 +2144,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
         <Row
           id="interface-style"
           label="Interface"
-          description="Classic is the flat layout divided by lines. v2 floats the same panels as rounded cards. Studio keeps them flat, framed by hairlines with quiet monochrome chrome. Nothing moves."
+          description="Classic is the flat layout divided by lines. v2 floats the same panels as rounded cards. Studio keeps them flat, framed by hairlines with quiet monochrome chrome. Abotix is a clean blue-accented look whose Home shows decisions, Irgats and health at a glance."
         >
           <Segmented
             label="Interface"
@@ -2153,6 +2153,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
               { value: "classic", label: "Classic" },
               { value: "v2", label: "v2" },
               { value: "studio", label: "Studio" },
+              { value: "abotix", label: "Abotix" },
             ]}
             onChange={appearance.onInterfaceStyle}
           />

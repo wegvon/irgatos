@@ -168,14 +168,16 @@ export const DIFF_PALETTE_DEFAULT: DiffPalette = "default";
 
 /** The look of the whole window. "classic" is the flat, line-divided layout;
  *  "v2" floats the same panels as rounded cards on a darker ground; "studio"
- *  draws them as flat, hairline-framed tiers with quiet monochrome chrome.
- *  Only the styling changes: every panel keeps its place. */
-export type InterfaceStyle = "classic" | "v2" | "studio";
+ *  draws them as flat, hairline-framed tiers with quiet monochrome chrome;
+ *  "abotix" is a clean blue-accented look with its own Home layout.
+ *  Otherwise only the styling changes: every panel keeps its place. */
+export type InterfaceStyle = "classic" | "v2" | "studio" | "abotix";
 
 export const INTERFACE_STYLES: readonly InterfaceStyle[] = [
   "classic",
   "v2",
   "studio",
+  "abotix",
 ];
 
 export const INTERFACE_STYLE_DEFAULT: InterfaceStyle = "classic";
@@ -937,13 +939,15 @@ export function saveInterfaceStyle(value: InterfaceStyle) {
   }
 }
 
-/** Turns the v2 or Studio look on via the `ui-v2` / `ui-studio` class on
- *  html; v2.css and studio.css hold every rule behind them. At most one is
+/** Turns the v2, Studio or Abotix look on via the `ui-v2` / `ui-studio` /
+ *  `ui-abotix` class on html; v2.css, studio.css and abotix.css hold every
+ *  rule behind them. At most one is
  *  on, and Classic is neither. */
 export function applyInterfaceStyle(value: InterfaceStyle) {
   const root = document.documentElement.classList;
   root.toggle("ui-v2", value === "v2");
   root.toggle("ui-studio", value === "studio");
+  root.toggle("ui-abotix", value === "abotix");
   window.dispatchEvent(new Event(INTERFACE_STYLE_CHANGE_EVENT));
   return value;
 }
@@ -952,6 +956,11 @@ export function applyInterfaceStyle(value: InterfaceStyle) {
  *  different control in it. */
 export function interfaceStyleIsV2(): boolean {
   return document.documentElement.classList.contains("ui-v2");
+}
+
+/** Whether the Abotix look is on right now; Home draws its own layout then. */
+export function interfaceStyleIsAbotix(): boolean {
+  return document.documentElement.classList.contains("ui-abotix");
 }
 
 /** Whether the Studio look is on right now. */
