@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.29.1] - 2026-12-17
+
 ### Fixed
 
 - **Settings › Connections now offers Update Host for the Mac Browser bridge.** Connected SSH hosts running an older host package without `browser.bridge` show **Update Host** and the "host update needed for Mac Browser" status until updated.
