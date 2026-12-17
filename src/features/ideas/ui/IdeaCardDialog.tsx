@@ -619,6 +619,7 @@ function SendTo({ bridges, card }: { bridges: IdeaBridges; card: IdeaCard }) {
   const action = (label: string, onClick: () => void, disabled = false) => (
     <button
       type="button"
+      data-abx-idea-action
       disabled={busy || disabled}
       onClick={onClick}
       className="rounded-md border border-stroke px-2 py-1 text-left text-[12px] text-content/80 hover:bg-content/5 hover:text-content disabled:opacity-40"

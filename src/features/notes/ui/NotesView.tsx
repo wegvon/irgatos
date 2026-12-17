@@ -426,6 +426,7 @@ export function NotesView({
 
   const list = (
     <div
+      data-abx-notes-list
       ref={narrow ? undefined : resize.setPaneRef}
       className={`relative flex h-full min-h-0 flex-col ${
         narrow ? "min-w-0 flex-1" : "shrink-0 border-r border-stroke"
@@ -706,6 +707,7 @@ function NoteCard({
   return (
     <button
       type="button"
+      data-abx-note-card
       title={hint}
       aria-current={active ? "true" : undefined}
       onClick={onSelect}

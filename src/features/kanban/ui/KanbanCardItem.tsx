@@ -249,6 +249,7 @@ export function KanbanCardItem({
     <div
       data-kanban-card={overlay ? undefined : card.id}
       data-kanban-highlighted={highlighted || undefined}
+      data-kanban-lifted={lifted || undefined}
       data-kanban-attention={attention || undefined}
       data-kanban-waiting={waiting || undefined}
       role={overlay ? undefined : "button"}

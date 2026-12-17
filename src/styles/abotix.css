@@ -1,6 +1,7 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "./abotix/comms.css";
+@import "./abotix/work.css";
 
 /* The Abotix look (Settings > Appearance > Interface). Everything here sits
    behind `html.ui-abotix`, so Classic, v2 and Studio are untouched when the
