@@ -123,4 +123,6 @@ it("advertises the sync and deploy capabilities", async () => {
   const s = await setup();
   const { result } = await s.rpc("environment.describe", {});
   expect(result.capabilities).toEqual(expect.arrayContaining(["projects.gitSync", "deploy.bridge"]));
+  // The GitHub Inbox's workspace.run commands, so Connections can offer Update Host.
+  expect(result.capabilities).toContain("github.inbox");
 });

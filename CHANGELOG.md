@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.33.0] - 2026-12-17
+
+### Added
+
+- **Abotix sidebar.** In the Abotix look, the icon strip, Irgats and Projects columns become one roomy sidebar: search, a blue **New chat** button, a Workspace menu (Home / Fleet, Inbox, Mail, Notes, Board, Ideas, Feed, Automations, Reminders, Artifacts) with live badges, foldable Irgats with their mascot, state and chats, **Projects & Machines** listing this Mac and every connected machine with an online dot and its projects, Chats, and Settings with a light/dark/system switch. The open project's Sessions, Explorer and Changes open beside it on demand. Settings still use the usual rail. Classic, v2 and Studio are unchanged.
+- **Home / Fleet in one click.** The Abotix sidebar and the project rail of the other looks open Fleet straight on its Home tab.
+- **Mail, Notes and recent sessions on the Abotix Home.** Unread mail per account and the drafts Irgats wrote (open a draft in one click), pinned and latest notes, and the latest sessions with their Auto Review state, all read live from the app.
+
+### Fixed
+
+- **Abotix Home names remote machines.** Usage limits of a connected machine read `Claude · claude-ekin` instead of `Claude:remote:<id>`, and each machine's second line shows its project count and connection state instead of repeating its name.
+- **Update Host for the GitHub Inbox.** Irgatos Host now advertises `github.inbox`; a connected machine whose host predates the remote GitHub Inbox shows "host update needed for GitHub Inbox" and an **Update Host** button in Connections instead of failing with "Unsupported workspace command".
+- **Abotix chat polish.** Pane tabs, composer chips, the send button, the Auto Review bar and the side panel follow the Abotix look in light and dark.
+
 ## [2.32.0] - 2026-12-17
 
 ### Added

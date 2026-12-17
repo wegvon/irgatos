@@ -702,3 +702,490 @@ html.ui-abotix .abx-mono {
     box-shadow: inset 0 1px 0 var(--abx-line);
   }
 }
+
+/* ---- Abotix sidebar ----------------------------------------------------
+   One roomy column (AbotixSidebar) in place of the icon strip, the Irgats
+   and the Projects columns: brand, search, New chat, the Workspace menu,
+   then foldable Irgats, Projects & Machines and Chats. */
+
+html.ui-abotix .abx-sb {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 272px;
+  min-height: 0;
+  height: 100%;
+  border-right: 1px solid var(--abx-line);
+  background: var(--abx-sidebar);
+  color: var(--abx-strong);
+  font-size: 13.5px;
+}
+
+html.ui-abotix .abx-sb-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 8px;
+}
+
+html.ui-abotix .abx-sb-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 8px;
+}
+
+html.ui-abotix .abx-sb-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 4px;
+}
+
+html.ui-abotix .abx-sb-brand b {
+  color: var(--abx-ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.ui-abotix .abx-sb-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--abx-primary);
+  box-shadow: 0 0 0 1px var(--abx-primary-ring), inset 0 1px 0 rgb(255 255 255 / 0.22);
+}
+
+html.ui-abotix .abx-sb-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  box-shadow: inset 0 0 0 1px var(--abx-field-line);
+  color: var(--abx-faint);
+  text-align: left;
+}
+
+html.ui-abotix .abx-sb-search:hover {
+  box-shadow: inset 0 0 0 1px var(--abx-dash);
+}
+
+html.ui-abotix .abx-sb-search kbd {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--abx-chip);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+  color: var(--abx-muted-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+html.ui-abotix .abx-sb-new {
+  justify-content: center;
+  width: 100%;
+  height: 34px;
+  border-radius: var(--abx-radius);
+}
+
+html.ui-abotix .abx-sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: none;
+  padding: 4px 10px 12px;
+}
+
+html.ui-abotix .abx-sb-lbl,
+html.ui-abotix .abx-sb-sec-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--abx-faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+html.ui-abotix .abx-sb-sec {
+  margin-top: 12px;
+}
+
+html.ui-abotix .abx-sb-sec-head {
+  display: flex;
+  align-items: center;
+}
+
+html.ui-abotix .abx-sb-sec-h {
+  flex: 1;
+  border-radius: 6px;
+  text-align: left;
+}
+
+html.ui-abotix .abx-sb-sec-h:hover {
+  color: var(--abx-muted);
+}
+
+html.ui-abotix .abx-sb-chev {
+  transition: transform 150ms var(--abx-ease);
+}
+
+html.ui-abotix .abx-sb-sec:not([data-open]) .abx-sb-chev,
+html.ui-abotix .abx-sb-grp[aria-expanded="false"] .abx-sb-chev {
+  transform: rotate(-90deg);
+}
+
+html.ui-abotix .abx-sb-cnt {
+  color: var(--abx-faint);
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html.ui-abotix .abx-sb-add,
+html.ui-abotix .abx-sb-qa {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--abx-muted-2);
+}
+
+html.ui-abotix .abx-sb-add:hover,
+html.ui-abotix .abx-sb-qa:hover {
+  background: var(--abx-hover);
+  color: var(--abx-ink);
+}
+
+html.ui-abotix .abx-sb-qa[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+html.ui-abotix .abx-sb-nav-item,
+html.ui-abotix .abx-sb-row,
+html.ui-abotix .abx-sb-grp {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--abx-radius);
+  color: var(--abx-strong);
+  text-align: left;
+}
+
+html.ui-abotix .abx-sb-nav-item {
+  height: 34px;
+  padding: 0 8px 0 10px;
+  font-size: 14px;
+}
+
+html.ui-abotix .abx-sb-nav-item svg,
+html.ui-abotix .abx-sb-row > svg,
+html.ui-abotix .abx-sb-grp > svg {
+  flex-shrink: 0;
+  color: var(--abx-muted-2);
+}
+
+html.ui-abotix .abx-sb-row {
+  height: 32px;
+  padding: 0 6px 0 10px;
+  gap: 9px;
+}
+
+html.ui-abotix .abx-sb-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+html.ui-abotix .abx-sb-nav-item:hover,
+html.ui-abotix .abx-sb-row:hover,
+html.ui-abotix .abx-sb-grp:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix .abx-sb-nav-item[aria-current],
+html.ui-abotix .abx-sb-row[aria-current] {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+  font-weight: 500;
+}
+
+html.ui-abotix .abx-sb-nav-item[aria-current] svg,
+html.ui-abotix .abx-sb-row[aria-current] > svg {
+  color: var(--abx-accent);
+}
+
+html.ui-abotix .abx-sb-ell {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html.ui-abotix .abx-sb-meta {
+  color: var(--abx-faint);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+html.ui-abotix .abx-sb-state {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--abx-chip);
+  color: var(--abx-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+html.ui-abotix .abx-sb-state[data-state="working"] {
+  background: var(--abx-accent-soft);
+  color: var(--abx-badge-ink);
+}
+
+html.ui-abotix .abx-sb-state[data-state="needs-you"] {
+  background: var(--abx-warn-soft);
+  color: var(--abx-warn-ink);
+}
+
+html.ui-abotix .abx-sb-nb {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--abx-chip);
+  color: var(--abx-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+html.ui-abotix .abx-sb-nb[data-tone="blue"] {
+  background: var(--abx-accent);
+  color: #fff;
+}
+
+html.ui-abotix .abx-sb-nb[data-tone="red"] {
+  background: var(--abx-bad);
+  color: #fff;
+}
+
+html.ui-abotix .abx-sb-dot,
+html.ui-abotix .abx-sb-pdot,
+html.ui-abotix .abx-sb-cdot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--abx-accent);
+}
+
+html.ui-abotix .abx-sb-pdot,
+html.ui-abotix .abx-sb-cdot[data-state="running"] {
+  margin-left: auto;
+  box-shadow: 0 0 0 3px var(--abx-accent-soft);
+}
+
+html.ui-abotix .abx-sb-cdot[data-state="needs-input"] {
+  background: var(--abx-warn);
+}
+
+html.ui-abotix .abx-sb-grp {
+  height: 30px;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  color: var(--abx-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+html.ui-abotix .abx-sb-grp small {
+  color: var(--abx-faint);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+html.ui-abotix .abx-sb-online {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--abx-faint);
+}
+
+html.ui-abotix .abx-sb-online[data-state="on"] {
+  background: var(--abx-ok);
+  box-shadow: 0 0 0 2px var(--abx-ok-soft);
+}
+
+html.ui-abotix .abx-sb-online[data-state="off"] {
+  background: var(--abx-bad);
+}
+
+html.ui-abotix .abx-sb-proj {
+  padding-left: 14px;
+}
+
+html.ui-abotix .abx-sb-proj .abx-sb-row {
+  height: 30px;
+  font-size: 13px;
+}
+
+html.ui-abotix .abx-sb-sub {
+  margin: 1px 0 4px 20px;
+  padding-left: 6px;
+  border-left: 1px solid var(--abx-line);
+}
+
+html.ui-abotix .abx-sb-row-sub {
+  height: 28px;
+  color: var(--abx-muted);
+  font-size: 13px;
+}
+
+html.ui-abotix .abx-sb-row-new,
+html.ui-abotix .abx-sb-more {
+  color: var(--abx-faint);
+}
+
+html.ui-abotix .abx-sb-empty {
+  margin: 0;
+  padding: 4px 10px 6px;
+  color: var(--abx-faint);
+  font-size: 12.5px;
+}
+
+html.ui-abotix .abx-sb-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px;
+  border-top: 1px solid var(--abx-line);
+}
+
+html.ui-abotix .abx-sb-tool {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--abx-surface);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+  color: var(--abx-muted);
+  font-size: 12.5px;
+}
+
+html.ui-abotix .abx-sb-tool:hover {
+  box-shadow: inset 0 0 0 1px var(--abx-line-2);
+  color: var(--abx-ink);
+}
+
+/* ---- Chat: tabs, composer and the side panel -------------------------- */
+
+html.ui-abotix [data-title-tab],
+html.ui-abotix [data-surface-tabs] [role="tab"] {
+  border-radius: var(--abx-radius);
+  transition: background-color 120ms var(--abx-ease), color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-title-tab=""]:hover,
+html.ui-abotix [data-surface-tabs] [role="tab"][aria-selected="false"]:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix [data-title-tab="active"],
+html.ui-abotix [data-surface-tabs] [role="tab"][aria-selected="true"] {
+  background: var(--abx-surface);
+  box-shadow: inset 0 0 0 1px var(--abx-line-2), var(--abx-shadow);
+  color: var(--abx-ink);
+}
+
+html.ui-abotix [data-title-tab]:focus-visible,
+html.ui-abotix [data-surface-tabs] [role="tab"]:focus-visible {
+  outline: 2px solid var(--abx-accent);
+  outline-offset: -2px;
+}
+
+/* Model, effort, access, context: hairline chips, filled while open. */
+html.ui-abotix [data-composer-box] .composer-toolbar button[aria-haspopup] {
+  border-radius: 7px;
+  background: var(--abx-surface);
+  box-shadow: inset 0 0 0 1px var(--abx-line-2);
+  color: var(--abx-muted);
+}
+
+html.ui-abotix [data-composer-box] .composer-toolbar button[aria-haspopup]:hover,
+html.ui-abotix [data-composer-box] .composer-toolbar button[aria-haspopup][aria-expanded="true"] {
+  background: var(--abx-hover);
+  color: var(--abx-ink);
+}
+
+html.ui-abotix [data-composer-box] .composer-send:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+html.ui-abotix [data-composer-box] .composer-send:disabled {
+  background: var(--abx-chip);
+  color: var(--abx-faint);
+}
+
+html.ui-abotix [data-auto-review-bar] {
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+}
+
+html.ui-abotix [data-voice-mode-strip] {
+  border-radius: var(--abx-radius);
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+html.ui-abotix [data-side-pane],
+html.ui-abotix [data-artifacts-list] {
+  background: var(--abx-main);
+}
+
+html.ui-abotix [data-artifacts-list] [data-artifact-id] {
+  border-radius: var(--abx-radius);
+}
+
+html.ui-abotix [data-diff-file] > header {
+  background: var(--abx-card);
+}
+
+/* The shared chat list, sized and tinted like the sidebar's own rows. */
+html.ui-abotix .abx-sb-chats [data-free-chat-row] {
+  height: 32px;
+  border-radius: var(--abx-radius);
+  color: var(--abx-strong);
+  font-size: 13.5px;
+}
+
+html.ui-abotix .abx-sb-chats [data-free-chat-row]:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix .abx-sb-chats [data-free-chat-row].bg-selection {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}

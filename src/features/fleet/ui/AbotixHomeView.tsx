@@ -10,6 +10,7 @@ import { laneOf, planShares, useDutyStatus, useIrgatHabits, useWaitingItems } fr
 import type { HomeViewProps } from "./HomeView";
 import { AbotixDecisions, AbotixFinished, AbotixTeam } from "./AbotixHomeLeft";
 import { AbotixBoard, AbotixHabits, AbotixHealth, AbotixUsage } from "./AbotixHomeRight";
+import { AbotixMail, AbotixNotes, AbotixRecentSessions } from "./AbotixHomeDigest";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -25,6 +26,7 @@ export function AbotixHomeView({
   now,
   onOpenSession,
   onApproval,
+  onOpenMailDraft,
 }: HomeViewProps) {
   const visible = sessions.filter((session) => !hiddenFromFleet(session));
   const { count: requestCount, items: waitingItems } = useWaitingItems(sessions, now);
@@ -88,10 +90,13 @@ export function AbotixHomeView({
         <div className="abx-grid">
           <div className="abx-col">
             <AbotixDecisions items={waitingItems} tasks={waitingTasks} now={now} onOpenSession={onOpenSession} onApproval={onApproval} />
+            <AbotixRecentSessions sessions={visible} now={now} onOpenSession={onOpenSession} />
             <AbotixTeam irgats={irgats} sessions={sessions} habits={habits} onOpenSession={onOpenSession} />
             <AbotixFinished finished={finished} now={now} onOpenSession={onOpenSession} />
           </div>
           <div className="abx-col">
+            <AbotixMail now={now} onOpenMailDraft={onOpenMailDraft} />
+            <AbotixNotes now={now} />
             <AbotixHealth duty={duty} now={now} />
             <AbotixUsage plans={plans} sessions={visible} now={now} />
             <AbotixBoard working={working} onOpenSession={onOpenSession} />

@@ -18,6 +18,8 @@ import type { useSidePanes } from "../hooks/useSidePanes";
 import type { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
 import { FleetView } from "../lazySurfaces";
 import { Sidebar } from "../shell/Sidebar";
+import { AbotixSidebar, useAbotixWorkspacePanel } from "../../features/abotix/ui/AbotixSidebar";
+import { useAbotixLook } from "../../features/abotix/model/useAbotixLook";
 import { answerHabitApproval } from "./surfaceViews";
 
 export const NEW_CHAT_SHORTCUT = `${MOD}${SHIFT}H`;
@@ -182,169 +184,172 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     openSettings, freeChatList, freeChatId, onNewChat, onRenameFreeChat, onPinFreeChat,
     onDeleteFreeChat, onFreeChatBoard, kanbanSessions, openFreeChat, sidePaneKey,
   } = props;
+  const abotix = useAbotixLook();
+  const abotixPanel = useAbotixWorkspacePanel(sidebarTab, setSidebarTab, sessionSidebarOpen);
+  const sidebarProps: SP = {
+    cwd: sidebarCwd,
+    gitCwd,
+    worktreeTabStats,
+    onSelectWorkspace,
+    workspaceSwitchPending: workspaceNavigation.pending?.project === sidebarCwd,
+    workspaceSwitchError:
+      workspaceNavigation.error?.project === sidebarCwd
+        ? workspaceNavigation.error.message
+        : undefined,
+    explorerRootLabel,
+    open: sessionSidebarOpen,
+    tab: sidebarTab,
+    onTabChange: setSidebarTab,
+    filesSearchOpen,
+    onFilesSearchOpenChange: setFilesSearchOpen,
+    onOpenFilesSearch: onFindInProject,
+    searchFocusToken,
+    sessions: sidebarHistory,
+    busySessionIds,
+    approvalSessionIds,
+    interruptedSessionIds,
+    activeSessionId,
+    status: historyFailed ? "error" : "idle",
+    pending: historyPending,
+    onSelectSession: onSelectHistorySession,
+    onSelectRemoteSession,
+    onRemoteSessionDeleted,
+    onPrefetchSession: onPrefetchHistorySession,
+    onSessionNavigationOrder,
+    onPlaceSessionOnPane,
+    onRenameSession: onRenameHistorySession,
+    onArchiveSession: onArchiveHistorySession,
+    onArchiveSessions: onArchiveHistorySessions,
+    onPinSession: onPinHistorySession,
+    onPinSessions: onPinHistorySessions,
+    onSetSessionLinkedWorkItem: onSetHistorySessionLinkedWorkItem,
+    reminders: sessionReminders.reminders,
+    onSetReminders: sessionReminders.schedule,
+    onCancelReminders: sessionReminders.cancel,
+    onDeleteSession: onDeleteHistorySession,
+    onDeleteSessions: onDeleteHistorySessions,
+    onOpenFile,
+    onOpenTerminal,
+    onFileMoved,
+    onFileDeleted,
+    canGoBack: !!irgatViewId || tabVisitNav.canBack || chromeSurfaceOpen,
+    canGoForward: tabVisitNav.canForward,
+    onGoBack: onRailBack,
+    onGoForward: onRailForward,
+    onOpenDiff: onOpenWorkingTreeDiff,
+    onOpenAllChanges,
+    onOpenCommit,
+    selectedDiffPath: activeTab ? selectedChangePath(activeTab, gitCwd) : undefined,
+    selectedDiffKind: activeTab ? selectedChangeKind(activeTab) : undefined,
+    selectedCommitSha: activeTab ? selectedCommitSha(activeTab) : undefined,
+    textHarness: pickTextHarness(active?.harness),
+    recents,
+    busyProjectPaths,
+    projectAlerts,
+    liveAgents,
+    onSelectAgent: onSelectLiveAgent,
+    onSelectProject,
+    onOpenProject: pickProject,
+    onRemoveProject,
+    irgats: sidebarIrgats,
+    irgatViewActive: irgatCovers,
+    artifactsPanel,
+    artifactCount: projectArtifacts.artifacts.length,
+    onOpenArtifacts,
+    onNew,
+    openSessions: openProjectSessions,
+    onNewTerminal,
+    onSearch: openSurface.search,
+    onOpenInbox: openSurface.inbox,
+    onOpenInboxItem: onOpenLinkedWorkItem,
+    onOpenNotes: notesEnabled ? openSurface.notes : undefined,
+    onOpenAutomations: openSurface.automations,
+    onOpenKanban: openSurface.kanban,
+    fleetPanel: (
+      <FleetView
+        sidebar
+        sessions={fleetSessions}
+        unseenFinishedIds={unseenFinishedIds}
+        interruptedSessionIds={interruptedSessionIds}
+        actions={fleetActions}
+        onClose={onLeaveFleet}
+        onOpenSession={onOpenFleetSession}
+        projects={pipelineProjectPaths}
+        onOpenPipelineSettings={() => openSettings("code-pipeline")}
+        onOpenMailDraft={onOpenMailDraft}
+        onApproval={onApproval}
+        onQuestionReply={onQuestionReply}
+        onQuestionInteraction={onQuestionInteraction}
+        habitApprovals={habitApprovals}
+        onHabitApproval={answerHabitApproval}
+      />
+    ),
+    onOpenFleet: openSurface.fleet,
+    onOpenMail: openSurface.mail,
+    mailActive: mailViewOpen,
+    onOpenIdeas: openSurface.ideas,
+    ideasActive: ideasViewOpen,
+    onOpenFeed: openSurface.feed,
+    feedActive: feedViewOpen,
+    onOpenChat: openSurface.chat,
+    chatActive: chatViewOpen,
+    chatIndicator: freeChatIndicator,
+    chatShortcut: NEW_CHAT_SHORTCUT,
+    chats: {
+      rows: freeChatList,
+      activeId: chatViewOpen ? freeChatId : undefined,
+      boardIds: kanbanSessions.linkedIds,
+      onSelect: openFreeChat,
+      onNew: () => void onNewChat(),
+      onRename: (id, title) => void onRenameFreeChat(id, title),
+      onPin: (id, pinned) => void onPinFreeChat(id, pinned),
+      onDelete: (id) => void onDeleteFreeChat(id),
+      onBoard: (id) => void onFreeChatBoard(id),
+      onOpenBeside: sidePaneKey
+        ? (id) => void onOpenBeside(id)
+        : undefined,
+      onOpenInPanel: onOpenChatInPanel,
+    },
+    fleetNeedsYou: fleetNeedsYouCount,
+    onSessionBoard,
+    onOpenSessionBeside: onOpenBeside,
+    boardSessionIds: kanbanSessions.linkedIds,
+    onGoToFile,
+    searchActive: searchViewOpen,
+    inboxActive: inboxViewOpen,
+    notesActive: notesViewOpen,
+    automationsActive: automationsViewOpen,
+    kanbanActive: kanbanViewOpen,
+    fleetActive: fleetViewOpen,
+    notesEnabled,
+    projectRailOpen,
+    compactProjectRail,
+    titleBarAbove: compactTitleBar,
+    onToggleProjectRail,
+    unseenFinishedIds,
+    inboxUnseen,
+    mailUnreadCount,
+    linkedSessionUpdateIds,
+    settingsOpen,
+    settingsSection,
+    onOpenSettings,
+    onOpenNotificationSettings,
+    onSelectSettingsSection,
+    onCloseSettings,
+    updateNotice,
+    onOpenWhatsNew,
+    onDismissUpdate,
+  };
+  // Abotix draws its own rail and keeps the classic sidebar for its panel;
+  // Settings keep the classic rail, which holds their section list.
+  const abotixRail = abotix && !settingsOpen;
   return (
-    <Sidebar
-      cwd={sidebarCwd}
-      gitCwd={gitCwd}
-      worktreeTabStats={worktreeTabStats}
-      onSelectWorkspace={onSelectWorkspace}
-      workspaceSwitchPending={
-        workspaceNavigation.pending?.project === sidebarCwd
-      }
-      workspaceSwitchError={
-        workspaceNavigation.error?.project === sidebarCwd
-          ? workspaceNavigation.error.message
-          : undefined
-      }
-      explorerRootLabel={explorerRootLabel}
-      open={sessionSidebarOpen}
-      tab={sidebarTab}
-      onTabChange={setSidebarTab}
-      filesSearchOpen={filesSearchOpen}
-      onFilesSearchOpenChange={setFilesSearchOpen}
-      onOpenFilesSearch={onFindInProject}
-      searchFocusToken={searchFocusToken}
-      sessions={sidebarHistory}
-      busySessionIds={busySessionIds}
-      approvalSessionIds={approvalSessionIds}
-      interruptedSessionIds={interruptedSessionIds}
-      activeSessionId={activeSessionId}
-      status={historyFailed ? "error" : "idle"}
-      pending={historyPending}
-      onSelectSession={onSelectHistorySession}
-      onSelectRemoteSession={onSelectRemoteSession}
-      onRemoteSessionDeleted={onRemoteSessionDeleted}
-      onPrefetchSession={onPrefetchHistorySession}
-      onSessionNavigationOrder={onSessionNavigationOrder}
-      onPlaceSessionOnPane={onPlaceSessionOnPane}
-      onRenameSession={onRenameHistorySession}
-      onArchiveSession={onArchiveHistorySession}
-      onArchiveSessions={onArchiveHistorySessions}
-      onPinSession={onPinHistorySession}
-      onPinSessions={onPinHistorySessions}
-      onSetSessionLinkedWorkItem={onSetHistorySessionLinkedWorkItem}
-      reminders={sessionReminders.reminders}
-      onSetReminders={sessionReminders.schedule}
-      onCancelReminders={sessionReminders.cancel}
-      onDeleteSession={onDeleteHistorySession}
-      onDeleteSessions={onDeleteHistorySessions}
-      onOpenFile={onOpenFile}
-      onOpenTerminal={onOpenTerminal}
-      onFileMoved={onFileMoved}
-      onFileDeleted={onFileDeleted}
-      canGoBack={!!irgatViewId || tabVisitNav.canBack || chromeSurfaceOpen}
-      canGoForward={tabVisitNav.canForward}
-      onGoBack={onRailBack}
-      onGoForward={onRailForward}
-      onOpenDiff={onOpenWorkingTreeDiff}
-      onOpenAllChanges={onOpenAllChanges}
-      onOpenCommit={onOpenCommit}
-      selectedDiffPath={
-        activeTab ? selectedChangePath(activeTab, gitCwd) : undefined
-      }
-      selectedDiffKind={
-        activeTab ? selectedChangeKind(activeTab) : undefined
-      }
-      selectedCommitSha={
-        activeTab ? selectedCommitSha(activeTab) : undefined
-      }
-      textHarness={pickTextHarness(active?.harness)}
-      recents={recents}
-      busyProjectPaths={busyProjectPaths}
-      projectAlerts={projectAlerts}
-      liveAgents={liveAgents}
-      onSelectAgent={onSelectLiveAgent}
-      onSelectProject={onSelectProject}
-      onOpenProject={pickProject}
-      onRemoveProject={onRemoveProject}
-      irgats={sidebarIrgats}
-      irgatViewActive={irgatCovers}
-      artifactsPanel={artifactsPanel}
-      artifactCount={projectArtifacts.artifacts.length}
-      onOpenArtifacts={onOpenArtifacts}
-      onNew={onNew}
-      openSessions={openProjectSessions}
-      onNewTerminal={onNewTerminal}
-      onSearch={openSurface.search}
-      onOpenInbox={openSurface.inbox}
-      onOpenInboxItem={onOpenLinkedWorkItem}
-      onOpenNotes={notesEnabled ? openSurface.notes : undefined}
-      onOpenAutomations={openSurface.automations}
-      onOpenKanban={openSurface.kanban}
-      fleetPanel={
-        <FleetView
-          sidebar
-          sessions={fleetSessions}
-          unseenFinishedIds={unseenFinishedIds}
-          interruptedSessionIds={interruptedSessionIds}
-          actions={fleetActions}
-          onClose={onLeaveFleet}
-          onOpenSession={onOpenFleetSession}
-          projects={pipelineProjectPaths}
-          onOpenPipelineSettings={() => openSettings("code-pipeline")}
-          onOpenMailDraft={onOpenMailDraft}
-          onApproval={onApproval}
-          onQuestionReply={onQuestionReply}
-          onQuestionInteraction={onQuestionInteraction}
-          habitApprovals={habitApprovals}
-          onHabitApproval={answerHabitApproval}
-        />
-      }
-      onOpenFleet={openSurface.fleet}
-      onOpenMail={openSurface.mail}
-      mailActive={mailViewOpen}
-      onOpenIdeas={openSurface.ideas}
-      ideasActive={ideasViewOpen}
-      onOpenFeed={openSurface.feed}
-      feedActive={feedViewOpen}
-      onOpenChat={openSurface.chat}
-      chatActive={chatViewOpen}
-      chatIndicator={freeChatIndicator}
-      chatShortcut={NEW_CHAT_SHORTCUT}
-        chats={{
-          rows: freeChatList,
-          activeId: chatViewOpen ? freeChatId : undefined,
-          boardIds: kanbanSessions.linkedIds,
-          onSelect: openFreeChat,
-          onNew: () => void onNewChat(),
-          onRename: (id, title) => void onRenameFreeChat(id, title),
-          onPin: (id, pinned) => void onPinFreeChat(id, pinned),
-          onDelete: (id) => void onDeleteFreeChat(id),
-          onBoard: (id) => void onFreeChatBoard(id),
-          onOpenBeside: sidePaneKey
-            ? (id) => void onOpenBeside(id)
-            : undefined,
-          onOpenInPanel: onOpenChatInPanel,
-        }}
-      fleetNeedsYou={fleetNeedsYouCount}
-      onSessionBoard={onSessionBoard}
-      onOpenSessionBeside={onOpenBeside}
-      boardSessionIds={kanbanSessions.linkedIds}
-      onGoToFile={onGoToFile}
-      searchActive={searchViewOpen}
-      inboxActive={inboxViewOpen}
-      notesActive={notesViewOpen}
-      automationsActive={automationsViewOpen}
-      kanbanActive={kanbanViewOpen}
-      fleetActive={fleetViewOpen}
-      notesEnabled={notesEnabled}
-      projectRailOpen={projectRailOpen}
-      compactProjectRail={compactProjectRail}
-      titleBarAbove={compactTitleBar}
-      onToggleProjectRail={onToggleProjectRail}
-      unseenFinishedIds={unseenFinishedIds}
-      inboxUnseen={inboxUnseen}
-      mailUnreadCount={mailUnreadCount}
-      linkedSessionUpdateIds={linkedSessionUpdateIds}
-      settingsOpen={settingsOpen}
-      settingsSection={settingsSection}
-      onOpenSettings={onOpenSettings}
-      onOpenNotificationSettings={onOpenNotificationSettings}
-      onSelectSettingsSection={onSelectSettingsSection}
-      onCloseSettings={onCloseSettings}
-      updateNotice={updateNotice}
-      onOpenWhatsNew={onOpenWhatsNew}
-      onDismissUpdate={onDismissUpdate}
-    />
+    <>
+      {abotixRail ? <AbotixSidebar {...sidebarProps} panel={abotixPanel} /> : null}
+      <Sidebar
+        {...sidebarProps}
+        {...(abotixRail ? { onSelectProject: undefined, onOpenProject: undefined, open: abotixPanel.open } : {})}
+      />
+    </>
   );
 }

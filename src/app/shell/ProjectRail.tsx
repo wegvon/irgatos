@@ -3,6 +3,7 @@ import {
   BellOff,
   ChevronDown,
   ChevronRight,
+  DashboardSquare,
   FolderPlus,
   Internet,
   Inbox,
@@ -115,6 +116,7 @@ import { GithubStarPrompt } from "./GithubStarPrompt";
 import { ChatsRailSection, type ChatsRailProps } from "./ChatsRailSection";
 import { Popover } from "../../shared/ui/Popover";
 import { OPEN_REMOTE_PROJECT_EVENT } from "../../features/connections/model/connections";
+import { requestOpenSurface } from "../../features/abotix/model/navigation";
 import {
   useRemoteMachineOnline,
   useRemoteMachines,
@@ -510,6 +512,12 @@ export function ProjectRail({
         className="flex w-12 shrink-0 flex-col items-center border-r border-stroke"
       >
         <div className="flex w-full flex-col items-center gap-1.5 py-1.5">
+          <CompactRailAction
+            label="Home / Fleet"
+            icon={DashboardSquare}
+            active={fleetActive}
+            onClick={() => requestOpenSurface("fleet-home")}
+          />
           {onOpenInbox ? (
             <CompactRailAction
               label={inboxUnseen ? "Inbox, new items" : "Inbox"}

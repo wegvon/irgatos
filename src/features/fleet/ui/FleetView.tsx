@@ -16,6 +16,7 @@ import {
 } from "../model/reviewMarks";
 import { FleetTeamPanel } from "./FleetTeam";
 import { HomeView } from "./HomeView";
+import { FLEET_HOME_EVENT, FLEET_MODE_KEY } from "../../abotix/model/navigation";
 import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
@@ -227,7 +228,6 @@ const FLEET_MODE_LABEL: Record<FleetMode, string> = {
   sessions: "Sessions",
   agents: "Agents",
 };
-const FLEET_MODE_KEY = "irgatos.fleet.mode.v1";
 
 function loadFleetMode(): FleetMode {
   try {
@@ -281,6 +281,12 @@ export function FleetView({
   useEffect(() => {
     if (focusGoalId && !sidebar) setModeState("goals");
   }, [focusGoalId, sidebar]);
+  useEffect(() => {
+    if (sidebar) return;
+    const home = () => setModeState("home");
+    window.addEventListener(FLEET_HOME_EVENT, home);
+    return () => window.removeEventListener(FLEET_HOME_EVENT, home);
+  }, [sidebar]);
   const setMode = (next: FleetMode) => {
     setModeState(next);
     try {

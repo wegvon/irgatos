@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from "react";
 import { OPEN_GOAL_EVENT } from "../../features/goals/ui/GoalLine";
+import { showFleetHome, subscribeOpenSurface } from "../../features/abotix/model/navigation";
 import type { KanbanFocusRequest } from "../../features/kanban/ui/KanbanView";
 import type { MailOpenTarget } from "../../features/mail/ui/MailView";
 import { loadNotesEnabled } from "../../features/settings/model/settings";
@@ -349,6 +350,18 @@ export function useSurfacePageNavigation({
   const onLeaveFeed = useCallback(() => {
     setFeedViewOpen(false);
   }, [setFeedViewOpen]);
+
+  // Home's cards and the Abotix sidebar open pages through one event.
+  useEffect(
+    () =>
+      subscribeOpenSurface((surface) => {
+        if (surface === "mail") return onOpenMail();
+        if (surface === "notes") return onOpenNotes();
+        showFleetHome();
+        onOpenFleet();
+      }),
+    [onOpenFleet, onOpenMail, onOpenNotes],
+  );
 
   return {
     onOpenSearch,

@@ -589,6 +589,8 @@ export function createHostServer(
                 "usage.claudeCode",
                 // `GET /events`: live session changes as server-sent events.
                 "events.sse",
+                // `workspace.run` git_github_* commands: the GitHub Inbox on this machine.
+                "github.inbox",
                 // `codeGraph.*`: Graphify code graphs built on this machine.
                 ...(codeGraph ? ["codeGraph"] : []),
               ],

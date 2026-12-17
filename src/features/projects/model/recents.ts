@@ -34,6 +34,18 @@ export function sameProjectPath(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
 }
 
+/**
+ * The saved recents as raw text: a cheap value for `useSyncExternalStore`
+ * that changes whenever the list does.
+ */
+export function recentsSnapshot(): string {
+  try {
+    return localStorage.getItem(KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function loadRecents(): RecentProject[] {
   try {
     const raw = localStorage.getItem(KEY);

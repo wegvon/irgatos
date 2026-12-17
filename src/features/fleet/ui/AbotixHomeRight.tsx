@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+import { friendlyLimitName, machineDetail, machineGroups } from "../../abotix/model/machines";
+import { loadRecents, recentsSnapshot, subscribeProjectPathsChanged } from "../../projects/model/recents";
 import { useRemoteMachines, useRemoteMachinesOnline } from "../../connections/model/connections";
 import { useGoals } from "../../goals/model/goalStore";
 import { habitScheduleLabel } from "../../irgats/model/irgatHabits";
@@ -32,6 +34,15 @@ export function AbotixHealth({ duty, now }: { duty: DutyStatus | null; now: numb
   const online = useRemoteMachinesOnline(machines.map((machine) => machine.id));
   const limits = useSyncExternalStore(subscribeRateLimits, getAllRateLimits, getAllRateLimits);
   const providers = Object.entries(limits).filter(([, value]) => value.status !== "idle");
+  // Bumped whenever a project is added, removed or reordered, so counts stay live.
+  const recentsVersion = useSyncExternalStore(subscribeProjectPathsChanged, recentsSnapshot, recentsSnapshot);
+  const groups = useMemo(
+    // No cwd: Home lists only connected machines, and opening a remote
+    // project always saves it to recents first (rememberProject).
+    () => machineGroups(loadRecents(), "", machines),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [machines, recentsVersion],
+  );
   // The native heartbeat ticks every 30 s; two missed ticks read as stalled.
   const stale = duty?.active && now - duty.lastTickMs > 90_000;
   return (
@@ -45,20 +56,21 @@ export function AbotixHealth({ duty, now }: { duty: DutyStatus | null; now: numb
         />
         {machines.map((machine) => {
           const up = online[machine.id];
+          const projects = groups.find((group) => group.machine?.id === machine.id)?.projects.length ?? 0;
           return (
             <HealthRow
               key={machine.id}
               name={machine.name}
               tone={up == null ? undefined : up ? "ok" : "bad"}
               state={up == null ? "Checking" : up ? "Online" : "Offline"}
-              detail={machine.ssh?.target ?? machine.endpoint}
+              detail={machineDetail(projects, up)}
             />
           );
         })}
         {providers.map(([key, value]) => (
           <HealthRow
             key={key}
-            name={key.replace(/:default$/, "").replace(/^\w/, (first) => first.toUpperCase())}
+            name={friendlyLimitName(key, machines)}
             tone={value.status === "ok" ? "ok" : value.status === "fetching" ? "accent" : "warn"}
             state={value.status === "ok" ? "Limits OK" : value.status === "fetching" ? "Checking" : "No data"}
             detail={value.weekly ? `${Math.round(value.weekly.usedPercent)}% of the week used` : "Usage limits"}
