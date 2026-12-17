@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.35.0] - 2026-12-17
+
+### Added
+
+- **Abotix Settings rail.** Opening Settings in the Abotix look now keeps the Abotix sidebar aesthetic via `AbotixSettingsRail` (`< Back`, live setting search filter, grouped 32px rows with blue active highlight, and theme toggle) instead of falling back to the classic Settings rail.
+
+### Changed
+
+- **High-contrast Abotix canvas and elevated cards across Settings and workspace screens.** Settings, Search (`⌘K`), Artifacts, Irgats, Mail, Inbox, Reminders, Feed, Board, Notes, Ideas, Automations, Goals, and Fleet now render on a distinct light (`#f5f6f8`) / dark (`#0f1014`) canvas with elevated `#ffffff` / `#18191f` cards, 10px corners, soft shadows, recessed segmented controls, blue switches, and blue-gradient primary buttons — verified visually in light and dark without affecting Classic, v2 or Studio.
+
 ## [2.34.0] - 2026-12-17
 
 ### Added
