@@ -179,6 +179,9 @@ export function followUpBusySession(
     operatorMatched,
     irgat,
   } = turn;
+  // Internal prompts (e.g. follow-through nudges) must never be queued or
+  // appended as visible user bubbles when a turn is still busy.
+  if (options?.internal) return false;
   if (
     operatorMatched &&
     options?.queuedMessageId &&

@@ -24,14 +24,16 @@ const PROMISE = [
   /\b(i'?m going to|next,?\s+i'?ll)\b/i,
 ];
 
-/** Waiting on purpose: a report, a session, another Irgat or the user. */
+/** Waiting on purpose: a report, a session, another Irgat, a future time, or the user. */
 const WAITING = [
-  /(?<!\p{L})(haber verece[gğ]im|rapor|bitince|tamamlan[ıi]nca|sonu[cç]lar gelince|bekliyorum)(?!\p{L})/iu,
-  /\b(report back|let you know|when (it|they|the session) finish|once (it|they) (finish|report)|i'?ll wait)\b/i,
+  /(?<!\p{L})(haber (verece[gğ]im|veririm)|rapor|bitince|tamamlan[ıi]nca|sonu[cç]lar gelince|bekliyorum|yar[ıi]n|haftaya|imzalad[ıi]ktan sonra|geldi[gğ]inde|d[oö]n[uü]nce|d[oö]nd[uü][gğ][uü]nde|onaylan[ıi]nca)(?!\p{L})/iu,
+  /\b\d+\s*(dakika|dk|saat|g[uü]n|hafta)\s*sonra\b/iu,
+  /\b(report back|let you know|when (it|they|the session) finish|once (it|they) (finish|report)|i'?ll wait|tomorrow|next\s+(week|month))\b/i,
+  /\bin\s+\d+\s*(min(ute)?s?|hours?|days?|weeks?)\b/i,
 ];
 
-/** Tools that hand the work on: the turn rightly ends and waits for a report. */
-const HANDS_ON = /\b(sessions\.(start|send)|irgats\.send|habits\.(add|run)|claude\.send)\b/;
+/** Tools that hand the work on or schedule it for later: the turn rightly ends. */
+const HANDS_ON = /\b(sessions\.(start|send)|irgats\.send|habits\.(add|run)|tasks\.(add|snooze|update)|claude\.send)\b/;
 
 function endsAsking(text: string): boolean {
   const lines = text

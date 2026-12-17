@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.35.1] - 2026-12-17
+
+### Fixed
+
+- **Hidden `<follow_through>` nudges no longer leak into chat or freeze Irgats in Thinking.** Deferred `settleSessionTurn`'s follow-through dispatch until after React commits the settled non-busy session state, guarded busy-session queueing against internal prompts so `<follow_through>` never renders as a visible "Not sent · Resume" bubble or restores `busy: true`, and updated `followThroughNudge` to recognise scheduled `tasks.add`/`tasks.snooze`/`tasks.update` calls and future-timed Turkish/English replies.
+
 ## [2.35.0] - 2026-12-17
 
 ### Added

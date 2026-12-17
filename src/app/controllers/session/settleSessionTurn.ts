@@ -204,7 +204,8 @@ export function settleSessionTurn(
       ),
     );
   }
-  // An Irgat that ended on "I'll check…" gets one hidden nudge.
+  // An Irgat that ended on "I'll check…" gets one hidden nudge once React
+  // has committed the settled, non-busy session state.
   if (
     ended &&
     controlOutcome.status === "completed" &&
@@ -214,10 +215,15 @@ export function settleSessionTurn(
     !options?.appRequestId &&
     isIrgatSession(sessionId)
   ) {
-    const nudge = followThroughNudge(ended.blocks);
-    if (nudge)
+    globalThis.setTimeout(() => {
+      if (turnGen.current.get(sessionId) !== gen) return;
+      const latest = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!latest || latest.busy || latest.queuedMessages?.length) return;
+      const nudge = followThroughNudge(latest.blocks);
+      if (!nudge) return;
       void Promise.resolve(
         submitSessionRef.current(sessionId, nudge, [], { internal: true }),
       ).catch(() => undefined);
+    }, 0);
   }
 }

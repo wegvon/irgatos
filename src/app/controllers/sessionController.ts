@@ -570,7 +570,12 @@ export function submitSessionTurn(
 
   // A Irgat accepts consecutive messages before its provider is connected.
   // The pending head is delivered once ready; later messages cannot overtake it.
-  if (irgat && !options?.queuedMessageId && typedMessageWaits(current)) {
+  if (
+    irgat &&
+    !options?.queuedMessageId &&
+    !options?.internal &&
+    typedMessageWaits(current)
+  ) {
     const next = sessionsRef.current.map((session) =>
       session.id === sessionId
         ? enqueueIrgatMessage(

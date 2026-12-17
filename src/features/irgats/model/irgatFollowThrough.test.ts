@@ -28,6 +28,31 @@ describe("following through", () => {
     expect(
       followThroughNudge([user("x"), say("Penduses'e sordum, cevap gelince haber vereceğim.")]),
     ).toBeUndefined();
+    expect(
+      followThroughNudge([
+        user("x"),
+        tool('/Applications/Irgatos.app/Contents/MacOS/irgat app tasks.add --json \'{"wakeAt":"45m"}\''),
+        say("45 dakika sonra AS0'ın yayılıp yayılmadığını kontrol edip sana yazacağım."),
+      ]),
+    ).toBeUndefined();
+    expect(
+      followThroughNudge([
+        user("x"),
+        say("45 dakika sonra blokların internetten düşüp düşmediğini kontrol edip sana yazacağım."),
+      ]),
+    ).toBeUndefined();
+    expect(
+      followThroughNudge([
+        user("x"),
+        say("Müşteri imzaladıktan sonra kirayı ben açacağım. Yarın kendim kontrol edeceğim. İmza gelmişse bloğu açıp sana haber veririm."),
+      ]),
+    ).toBeUndefined();
+    expect(
+      followThroughNudge([user("x"), say("I'll check again in 30 minutes.")]),
+    ).toBeUndefined();
+    expect(
+      followThroughNudge([user("x"), say("I'll check tomorrow.")]),
+    ).toBeUndefined();
     expect(followThroughNudge([user("x"), say("Done: the tests pass.")])).toBeUndefined();
   });
 
