@@ -10,6 +10,7 @@ import {
   saveThemePreference,
   type InterfaceStyle,
 } from "../../settings/model/appearance";
+import { toggleProjectPin } from "../../projects/model/recents";
 import { FLEET_MODE_KEY } from "../model/navigation";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -170,6 +171,28 @@ describe("AbotixSidebar", () => {
     const menu = document.body.querySelector('[role="menu"]')?.textContent ?? "";
     expect(menu).toContain("Archive");
     expect(menu).toContain("Delete");
+  });
+
+  it("re-orders the projects at once when one is pinned or unpinned", async () => {
+    await render({
+      recents: [
+        { path: "/work/app", openedAt: 3 },
+        { path: "/work/one", openedAt: 2 },
+        { path: "/work/two", openedAt: 1 },
+      ],
+      onSelectProject: vi.fn(),
+    });
+    await act(async () => {});
+    const order = () =>
+      [...container.querySelectorAll('[data-abx-sb-machine="local"] [data-abx-sb-project]')].map(
+        (row) => row.getAttribute("data-abx-sb-project"),
+      );
+    const before = order();
+    expect(before.indexOf("/work/two")).toBeGreaterThan(0);
+    await act(async () => toggleProjectPin("/work/two"));
+    expect(order()[0]).toBe("/work/two");
+    await act(async () => toggleProjectPin("/work/two"));
+    expect(order()).toEqual(before);
   });
 
   it("lists free chats with their rename, pin and delete menu, and starts a new one", async () => {

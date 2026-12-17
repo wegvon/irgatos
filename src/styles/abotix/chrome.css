@@ -1,0 +1,281 @@
+/* Abotix chrome: Settings, Search (⌘K), Artifacts, the Irgat profile and the
+   shared modals, popovers, toasts and status bar. Every rule sits behind
+   `html.ui-abotix` (enforced by chromeCss.test.ts), so Classic, v2 and Studio
+   never see it. Colours come from the `--abx-*` tokens in abotix.css, which
+   switch between the light and dark scheme on their own. Selectors carry an
+   extra `:not(#abx-chrome)` (counts as an id) where they must out-rank the
+   Tailwind utilities on the same element. */
+
+/* ---- Settings ---------------------------------------------------------- */
+
+html.ui-abotix [data-app-settings] {
+  background: var(--abx-main);
+}
+
+html.ui-abotix [data-app-settings] h1 {
+  letter-spacing: -0.02em;
+  color: var(--abx-ink);
+}
+
+html.ui-abotix [data-app-settings] h2 {
+  letter-spacing: -0.01em;
+  color: var(--abx-strong);
+}
+
+/* The border colour stays: a setting found by search flashes it. */
+html.ui-abotix [data-setting-group]:not(#abx-chrome) {
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+  box-shadow: var(--abx-shadow);
+}
+
+html.ui-abotix [data-setting-group] .settings-row:not(#abx-chrome) {
+  border-bottom-color: var(--abx-line);
+}
+
+html.ui-abotix [data-setting-group] .settings-row:hover {
+  background: color-mix(in srgb, var(--abx-hover) 55%, transparent);
+}
+
+html.ui-abotix [data-app-settings] input:not([type="checkbox"], [type="radio"], [type="range"]),
+html.ui-abotix [data-app-settings] select,
+html.ui-abotix [data-app-settings] textarea {
+  border-radius: 6px;
+  border-color: var(--abx-field-line);
+}
+
+/* Text fields only: checkboxes, radios and sliders keep their own focus cue. */
+html.ui-abotix
+  [data-app-settings]
+  input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
+html.ui-abotix [data-app-settings] select:focus-visible,
+html.ui-abotix [data-app-settings] textarea:focus-visible {
+  border-color: var(--abx-accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--abx-accent);
+}
+
+/* Switches: blue when on, a soft grey track when off. */
+html.ui-abotix [role="switch"][aria-checked="true"]:not(#abx-chrome) {
+  background: var(--abx-accent);
+}
+
+html.ui-abotix [role="switch"][aria-checked="false"]:not(#abx-chrome) {
+  background: var(--abx-dash);
+}
+
+html.ui-abotix [role="switch"] > span {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+
+html.ui-abotix [data-segmented]:not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-chip);
+}
+
+html.ui-abotix [data-segmented] > [role="radio"]:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix [data-segmented] > [role="radio"][aria-checked="true"]:not(#abx-chrome) {
+  background: var(--abx-surface);
+  color: var(--abx-ink);
+  box-shadow: var(--abx-shadow);
+}
+
+/* ---- Search and ⌘K ----------------------------------------------------- */
+
+html.ui-abotix [data-app-search] {
+  background: var(--abx-main);
+}
+
+html.ui-abotix [data-app-search] button[aria-pressed]:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix [data-app-search] button[aria-pressed="true"]:not(#abx-chrome) {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+html.ui-abotix [data-app-search] [role="option"]:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix [data-app-search] [role="option"][aria-selected="true"]:not(#abx-chrome) {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+  box-shadow: inset 2px 0 0 var(--abx-accent);
+}
+
+/* ---- Artifacts --------------------------------------------------------- */
+
+html.ui-abotix [data-artifact-card]:not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+  box-shadow: var(--abx-shadow);
+}
+
+html.ui-abotix [data-artifact-card]:not(#abx-chrome):hover {
+  border-color: var(--abx-field-line);
+  background: var(--abx-hover);
+}
+
+html.ui-abotix [data-artifact-kind]:not(#abx-chrome) {
+  border-radius: 4px;
+  background: var(--abx-badge);
+  color: var(--abx-badge-ink);
+  font-weight: 600;
+}
+
+html.ui-abotix [data-artifacts-list] [role="option"][aria-selected="true"]:not(#abx-chrome) {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+html.ui-abotix [data-artifact-detail] {
+  background: var(--abx-surface);
+}
+
+/* ---- Irgat profile, habits, group chat --------------------------------- */
+
+html.ui-abotix [role="tablist"][aria-label="Overview"] > [role="tab"]:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix
+  [role="tablist"][aria-label="Overview"]
+  > [role="tab"][aria-selected="true"]:not(#abx-chrome) {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+html.ui-abotix [data-irgat-card="pr"]:not(#abx-chrome),
+html.ui-abotix [data-irgat-card="session"]:not(#abx-chrome),
+html.ui-abotix [data-irgat-card="habit"]:not(#abx-chrome),
+html.ui-abotix [data-irgat-card="playbook_rule"]:not(#abx-chrome),
+html.ui-abotix [data-group-approval]:not(#abx-chrome),
+html.ui-abotix [data-group-question]:not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+  box-shadow: var(--abx-shadow);
+}
+
+/* Choices is a row of reply chips, not a card. */
+html.ui-abotix [data-irgat-card="choices"] > button:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix [data-habit]:not(#abx-chrome) {
+  border-radius: var(--abx-radius);
+}
+
+html.ui-abotix [data-habit][data-habit-running] {
+  box-shadow: inset 2px 0 0 var(--abx-ok);
+}
+
+html.ui-abotix [data-habit][data-habit-approval] {
+  box-shadow: inset 2px 0 0 var(--abx-warn);
+}
+
+html.ui-abotix [data-model-pill]:not(#abx-chrome),
+html.ui-abotix [data-group-status]:not(#abx-chrome) {
+  border-radius: 999px;
+}
+
+/* ---- Modals ------------------------------------------------------------ */
+
+html.ui-abotix [role="dialog"][aria-modal="true"]:not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.02),
+    0 12px 32px -8px rgb(0 0 0 / 0.18),
+    0 4px 10px -4px rgb(0 0 0 / 0.08);
+}
+
+html.ui-abotix:not(.theme-light) [role="dialog"][aria-modal="true"]:not(#abx-chrome) {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.04),
+    0 16px 40px -8px rgb(0 0 0 / 0.6);
+}
+
+/* The modal's glass layer: a solid white sheet in light. */
+html.ui-abotix.theme-light [role="dialog"][aria-modal="true"] > [aria-hidden="true"]:first-child {
+  background: var(--abx-surface);
+}
+
+html.ui-abotix .modal-backdrop:not(#abx-chrome) {
+  background: rgb(15 15 20 / 0.32);
+}
+
+/* ---- Popovers and menus ------------------------------------------------ */
+
+html.ui-abotix [data-popover-side]:has(> .popover-backdrop):not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: 10px;
+  box-shadow:
+    0 8px 24px -6px rgb(0 0 0 / 0.16),
+    0 2px 6px -2px rgb(0 0 0 / 0.08);
+}
+
+html.ui-abotix.theme-light .popover-backdrop:not(#abx-chrome) {
+  background: color-mix(in srgb, var(--abx-surface) 96%, transparent);
+}
+
+html.ui-abotix:not(.theme-light):not(.has-native-glass) .popover-backdrop:not(#abx-chrome) {
+  background: color-mix(in srgb, var(--abx-surface) 94%, transparent);
+}
+
+/* Native glass already shows vibrancy behind the popover: tint, don't cover. */
+html.ui-abotix.has-native-glass:not(.theme-light) .popover-backdrop:not(#abx-chrome) {
+  background: color-mix(in srgb, var(--color-content) 5%, transparent);
+}
+
+html.ui-abotix [role="menu"] [role="menuitem"],
+html.ui-abotix [role="listbox"] [role="option"] {
+  border-radius: 6px;
+}
+
+/* ---- Toasts (approval decisions) --------------------------------------- */
+
+html.ui-abotix [data-decision]:not(#abx-chrome) {
+  border-color: var(--abx-line);
+  border-radius: 12px;
+  background: var(--abx-surface);
+  box-shadow:
+    0 10px 28px -8px rgb(0 0 0 / 0.2),
+    0 2px 6px -2px rgb(0 0 0 / 0.08);
+}
+
+/* ---- Status bar and its chips (Services, ADHD, Ponytail) --------------- */
+
+html.ui-abotix footer:has([data-ponytail-mode], [data-adhd-mode]):not(#abx-chrome) {
+  border-top-color: var(--abx-line);
+  background: var(--abx-sidebar);
+  color: var(--abx-muted-2);
+}
+
+html.ui-abotix [data-ponytail-mode]:not(#abx-chrome),
+html.ui-abotix [data-adhd-mode]:not(#abx-chrome) {
+  border-radius: 6px;
+}
+
+html.ui-abotix [data-ponytail-mode][aria-pressed="true"]:not(#abx-chrome),
+html.ui-abotix [data-adhd-mode][aria-pressed="true"]:not(#abx-chrome) {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+/* ---- Browser and terminal panels --------------------------------------- */
+
+html.ui-abotix [data-browser-panel] {
+  background: var(--abx-main);
+}
+
+html.ui-abotix [data-terminal-agent-state] {
+  border-radius: 999px;
+}

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Abotix look for Mail, Inbox, Reminders and Feed.** In the Abotix look these screens get white and #fafafa cards, 1px hairlines, a blue bar on unread mail, inbox items and feed posts, blue triage and filter pills, Geist Mono due times with red overdue chips, and the blue primary button. Light and dark both follow the Abotix colours. Classic, v2 and Studio are unchanged.
 - **Abotix look for Board, Notes, Ideas, Automations, Goals and Fleet.** In the Abotix look these screens get white cards with 1px hairlines and 8px corners on airy column floors, soft priority and status badges, a blue drop placeholder, a calm Notes list with tag pills, clear Ideas "Send to" buttons, modern Automations on/off switches with Geist Mono run times, and a segmented Fleet tab bar with matching search and session cards, in light and dark. Classic, v2 and Studio are unchanged.
+- **Abotix look for Settings, Search, Artifacts, Irgats and overlays.** Settings and all subpages (Connections, Providers, Quotas, Service Status, Secrets, Web Access), the `⌘K` command palette, Artifacts, Irgat profiles/habits/group cards, and dialogs/popovers/toasts follow the Abotix design language in light and dark, while preserving the settings search-reveal flash, visible keyboard focus rings, and native macOS glass.
+- **Live pin refresh in the Abotix sidebar.** Pinning, unpinning or reordering projects in the Abotix sidebar updates immediately.
 
 ## [2.33.0] - 2026-12-17
 
