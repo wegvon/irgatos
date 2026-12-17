@@ -6,53 +6,208 @@
    extra `:not(#abx-chrome)` (counts as an id) where they must out-rank the
    Tailwind utilities on the same element. */
 
-/* ---- Settings ---------------------------------------------------------- */
+/* ---- Page / panel surfaces --------------------------------------------
+   Settings, Search, Artifacts and the Irgat profile sit on a tinted page
+   with solid white (dark: raised) panels, so a card reads at first glance. */
 
-html.ui-abotix [data-app-settings] {
-  background: var(--abx-main);
+html.ui-abotix.theme-light {
+  --abx-page: #f5f6f8;
+  --abx-panel: #ffffff;
+  --abx-edge: #e6e7eb;
+  --abx-field: #ffffff;
+  --abx-field-edge: #d9dbe1;
+  --abx-seg: #f1f2f5;
+  --abx-seg-on: #ffffff;
+  --abx-panel-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 3px rgb(16 24 40 / 0.04);
+  --abx-focus: rgb(37 99 235 / 0.35);
 }
 
-html.ui-abotix [data-app-settings] h1 {
-  letter-spacing: -0.02em;
+html.ui-abotix:not(.theme-light) {
+  --abx-page: #0f1014;
+  --abx-panel: #18191f;
+  --abx-edge: rgb(255 255 255 / 0.08);
+  --abx-field: #131419;
+  --abx-field-edge: rgb(255 255 255 / 0.12);
+  --abx-seg: #0f1014;
+  --abx-seg-on: #2a2c35;
+  --abx-panel-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(0 0 0 / 0.2);
+  --abx-focus: rgb(91 140 255 / 0.55);
+}
+
+/* ---- Settings rail (AbotixSettingsRail) -------------------------------- */
+
+html.ui-abotix .abx-sbs-back {
+  color: var(--abx-muted);
+  font-weight: 500;
+}
+
+html.ui-abotix .abx-sbs-back:hover {
   color: var(--abx-ink);
 }
 
-html.ui-abotix [data-app-settings] h2 {
-  letter-spacing: -0.01em;
-  color: var(--abx-strong);
+html.ui-abotix .abx-sbs-filter {
+  cursor: text;
 }
 
-/* The border colour stays: a setting found by search flashes it. */
+html.ui-abotix .abx-sbs-filter:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--abx-accent),
+    0 0 0 2px var(--abx-focus);
+}
+
+html.ui-abotix .abx-sbs-filter input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--abx-ink);
+  font-size: 13px;
+  outline: none;
+}
+
+html.ui-abotix .abx-sbs-filter input::placeholder {
+  color: var(--abx-faint);
+}
+
+html.ui-abotix .abx-sbs-filter button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--abx-muted-2);
+}
+
+html.ui-abotix .abx-sbs-filter button:hover {
+  background: var(--abx-hover);
+  color: var(--abx-ink);
+}
+
+html.ui-abotix .abx-sbs-group + .abx-sbs-group {
+  margin-top: 14px;
+}
+
+html.ui-abotix .abx-sbs-group .abx-sb-lbl {
+  padding-top: 6px;
+}
+
+html.ui-abotix .abx-sb-foot.abx-sbs-foot {
+  grid-template-columns: 1fr;
+}
+
+html.ui-abotix:not(.theme-light) [data-abotix-settings-rail] .abx-sb-row[aria-current] {
+  background: rgb(37 99 235 / 0.24);
+  color: #dbe6ff;
+}
+
+html.ui-abotix:not(.theme-light) [data-abotix-settings-rail] .abx-sb-row[aria-current] > svg {
+  color: #7aa2ff;
+}
+
+/* ---- Settings ---------------------------------------------------------- */
+
+html.ui-abotix [data-app-settings] {
+  background: var(--abx-page);
+}
+
+/* The breadcrumb bar on top: a white strip over the tinted page. */
+html.ui-abotix [data-app-settings] > div:first-child:not(#abx-chrome) {
+  height: 44px;
+  border-bottom-color: var(--abx-edge);
+  background: var(--abx-panel);
+}
+
+html.ui-abotix [data-app-settings] > div:first-child label:not(#abx-chrome) {
+  height: 30px;
+  border-color: var(--abx-field-edge);
+  border-radius: 8px;
+  background: var(--abx-field);
+}
+
+html.ui-abotix [data-app-settings] > div:first-child label:focus-within:not(#abx-chrome) {
+  border-color: var(--abx-accent);
+  box-shadow: 0 0 0 2px var(--abx-focus);
+}
+
+html.ui-abotix [data-app-settings] header:has(> h1):not(#abx-chrome) {
+  margin-bottom: 0;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--abx-edge);
+}
+
+html.ui-abotix [data-app-settings] h1:not(#abx-chrome) {
+  color: var(--abx-ink);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+html.ui-abotix [data-app-settings] header:has(> h1) > p:not(#abx-chrome) {
+  margin-top: 8px;
+  color: var(--abx-muted-2);
+  font-size: 14px;
+}
+
+html.ui-abotix [data-app-settings] h2:not(#abx-chrome) {
+  color: var(--abx-ink);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.ui-abotix [data-app-settings] h2 + p:not(#abx-chrome) {
+  color: var(--abx-muted-2);
+  font-size: 12.5px;
+}
+
+/* Cards: white on the tinted page. The border colour stays with the
+   Tailwind class: a setting found by search flashes it. */
 html.ui-abotix [data-setting-group]:not(#abx-chrome) {
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
-  box-shadow: var(--abx-shadow);
+  border-radius: 10px;
+  background: var(--abx-panel);
+  box-shadow: var(--abx-panel-shadow);
 }
 
 html.ui-abotix [data-setting-group] .settings-row:not(#abx-chrome) {
-  border-bottom-color: var(--abx-line);
+  padding: 16px 20px;
+  border-bottom-color: var(--abx-edge);
 }
 
 html.ui-abotix [data-setting-group] .settings-row:hover {
-  background: color-mix(in srgb, var(--abx-hover) 55%, transparent);
+  background: color-mix(in srgb, var(--abx-page) 60%, transparent);
 }
 
-html.ui-abotix [data-app-settings] input:not([type="checkbox"], [type="radio"], [type="range"]),
-html.ui-abotix [data-app-settings] select,
-html.ui-abotix [data-app-settings] textarea {
-  border-radius: 6px;
-  border-color: var(--abx-field-line);
+html.ui-abotix [data-setting-group] .settings-row > div:first-child > div:not(#abx-chrome) {
+  color: var(--abx-ink);
+  font-size: 13.5px;
+}
+
+html.ui-abotix [data-setting-group] .settings-row > div:first-child > p:not(#abx-chrome) {
+  color: var(--abx-muted-2);
+}
+
+html.ui-abotix [data-app-settings] input:not([type="checkbox"], [type="radio"], [type="range"]):not(#abx-chrome),
+html.ui-abotix [data-app-settings] select:not(#abx-chrome),
+html.ui-abotix [data-app-settings] textarea:not(#abx-chrome) {
+  border-radius: 7px;
+  border-color: var(--abx-field-edge);
+  background-color: var(--abx-field);
+  color: var(--abx-ink);
+}
+
+/* The bar's search box draws its own frame around a bare input. */
+html.ui-abotix [data-app-settings] > div:first-child input:not(#abx-chrome) {
+  background-color: transparent;
 }
 
 /* Text fields only: checkboxes, radios and sliders keep their own focus cue. */
 html.ui-abotix
   [data-app-settings]
-  input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
-html.ui-abotix [data-app-settings] select:focus-visible,
-html.ui-abotix [data-app-settings] textarea:focus-visible {
+  input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible:not(#abx-chrome),
+html.ui-abotix [data-app-settings] select:focus-visible:not(#abx-chrome),
+html.ui-abotix [data-app-settings] textarea:focus-visible:not(#abx-chrome) {
   border-color: var(--abx-accent);
   outline: none;
-  box-shadow: 0 0 0 2px var(--abx-accent);
+  box-shadow: 0 0 0 2px var(--abx-focus);
 }
 
 /* Switches: blue when on, a soft grey track when off. */
@@ -68,26 +223,75 @@ html.ui-abotix [role="switch"] > span {
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 
+/* Segmented groups (Theme, Interface, File tabs, …): a recessed track with
+   a raised white pill for the choice. */
 html.ui-abotix [data-segmented]:not(#abx-chrome) {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-chip);
+  padding: 3px;
+  border-color: var(--abx-edge);
+  border-radius: 9px;
+  background: var(--abx-seg);
 }
 
 html.ui-abotix [data-segmented] > [role="radio"]:not(#abx-chrome) {
+  padding: 5px 12px;
   border-radius: 6px;
+  color: var(--abx-muted-2);
+  font-weight: 500;
+  transition: background-color 120ms var(--abx-ease), color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-segmented] > [role="radio"]:hover:not(#abx-chrome) {
+  color: var(--abx-ink);
 }
 
 html.ui-abotix [data-segmented] > [role="radio"][aria-checked="true"]:not(#abx-chrome) {
-  background: var(--abx-surface);
+  background: var(--abx-seg-on);
   color: var(--abx-ink);
-  box-shadow: var(--abx-shadow);
+  box-shadow:
+    0 0 0 1px var(--abx-edge),
+    0 1px 2px rgb(16 24 40 / 0.08);
+}
+
+/* Primary actions: the Abotix blue gradient button. */
+html.ui-abotix [data-app-settings] button[class~="bg-accent"]:not(#abx-chrome) {
+  border-radius: 8px;
+  background: var(--abx-primary);
+  box-shadow:
+    0 0 0 1px var(--abx-primary-ring),
+    inset 0 1px 0 rgb(255 255 255 / 0.28),
+    0 1px 1.5px rgb(13 13 18 / 0.09);
+  color: #fff;
+  font-weight: 500;
+}
+
+html.ui-abotix [data-app-settings] button[class~="bg-accent"]:hover:not(:disabled):not(#abx-chrome) {
+  filter: brightness(1.07);
+}
+
+/* Secondary actions: a framed white button. */
+html.ui-abotix [data-app-settings] button[class~="bg-content/10"]:not(#abx-chrome) {
+  border-radius: 7px;
+  background: var(--abx-panel);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-field-edge),
+    0 1px 1px rgb(16 24 40 / 0.04);
+  color: var(--abx-ink);
+}
+
+html.ui-abotix [data-app-settings] button[class~="bg-content/10"]:hover:not(:disabled):not(#abx-chrome) {
+  background: var(--abx-hover);
 }
 
 /* ---- Search and ⌘K ----------------------------------------------------- */
 
 html.ui-abotix [data-app-search] {
-  background: var(--abx-main);
+  background: var(--abx-page);
+}
+
+html.ui-abotix [data-app-search] > div:first-child:not(#abx-chrome) {
+  height: 44px;
+  border-bottom-color: var(--abx-edge);
+  background: var(--abx-panel);
 }
 
 html.ui-abotix [data-app-search] button[aria-pressed]:not(#abx-chrome) {
@@ -100,27 +304,43 @@ html.ui-abotix [data-app-search] button[aria-pressed="true"]:not(#abx-chrome) {
 }
 
 html.ui-abotix [data-app-search] [role="option"]:not(#abx-chrome) {
-  border-radius: 6px;
+  border-radius: 8px;
+}
+
+html.ui-abotix [data-app-search] [role="option"]:hover:not(#abx-chrome) {
+  background: var(--abx-panel);
+  box-shadow: 0 0 0 1px var(--abx-edge);
 }
 
 html.ui-abotix [data-app-search] [role="option"][aria-selected="true"]:not(#abx-chrome) {
-  background: var(--abx-accent-soft);
-  color: var(--abx-accent-deep);
-  box-shadow: inset 2px 0 0 var(--abx-accent);
+  background: var(--abx-panel);
+  color: var(--abx-ink);
+  box-shadow:
+    0 0 0 1px var(--abx-edge),
+    inset 3px 0 0 var(--abx-accent),
+    var(--abx-panel-shadow);
 }
 
 /* ---- Artifacts --------------------------------------------------------- */
 
+html.ui-abotix [data-artifacts-list]:not(#abx-chrome) {
+  background: var(--abx-page);
+}
+
+html.ui-abotix [data-artifacts-list] [data-artifact-id]:hover:not(#abx-chrome) {
+  background: var(--abx-panel);
+  box-shadow: 0 0 0 1px var(--abx-edge);
+}
+
 html.ui-abotix [data-artifact-card]:not(#abx-chrome) {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
-  box-shadow: var(--abx-shadow);
+  border-color: var(--abx-edge);
+  border-radius: 10px;
+  background: var(--abx-panel);
+  box-shadow: var(--abx-panel-shadow);
 }
 
 html.ui-abotix [data-artifact-card]:not(#abx-chrome):hover {
-  border-color: var(--abx-field-line);
-  background: var(--abx-hover);
+  border-color: var(--abx-field-edge);
 }
 
 html.ui-abotix [data-artifact-kind]:not(#abx-chrome) {
@@ -131,12 +351,15 @@ html.ui-abotix [data-artifact-kind]:not(#abx-chrome) {
 }
 
 html.ui-abotix [data-artifacts-list] [role="option"][aria-selected="true"]:not(#abx-chrome) {
-  background: var(--abx-accent-soft);
-  color: var(--abx-accent-deep);
+  background: var(--abx-panel);
+  color: var(--abx-ink);
+  box-shadow:
+    0 0 0 1px var(--abx-edge),
+    inset 3px 0 0 var(--abx-accent);
 }
 
 html.ui-abotix [data-artifact-detail] {
-  background: var(--abx-surface);
+  background: var(--abx-panel);
 }
 
 /* ---- Irgat profile, habits, group chat --------------------------------- */
@@ -158,10 +381,10 @@ html.ui-abotix [data-irgat-card="habit"]:not(#abx-chrome),
 html.ui-abotix [data-irgat-card="playbook_rule"]:not(#abx-chrome),
 html.ui-abotix [data-group-approval]:not(#abx-chrome),
 html.ui-abotix [data-group-question]:not(#abx-chrome) {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
-  box-shadow: var(--abx-shadow);
+  border-color: var(--abx-edge);
+  border-radius: 10px;
+  background: var(--abx-panel);
+  box-shadow: var(--abx-panel-shadow);
 }
 
 /* Choices is a row of reply chips, not a card. */

@@ -27,7 +27,7 @@ import {
   type SettingsSectionId,
 } from "../../features/settings/model/settings";
 
-const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
+export const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   general: SlidersHorizontal,
   connections: Internet,
   appearance: Palette,

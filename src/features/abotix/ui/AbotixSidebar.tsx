@@ -43,15 +43,8 @@ const FIRST_CHATS = 8;
  */
 export function AbotixSidebar(props: AbotixSidebarProps) {
   const { chats } = props;
-  // Live with Settings: applying a theme anywhere fires the scheme event.
-  const theme = useSyncExternalStore(subscribeScheme, loadThemePreference, loadThemePreference);
   const [allChats, setAllChats] = useState(false);
   const newChat = chats?.onNew ?? props.onOpenChat;
-  const nextTheme = () => {
-    const next = THEME_NEXT[theme];
-    saveThemePreference(next);
-    applyThemePreference(next);
-  };
   const chatRows = chats ? (allChats ? chats.rows : chats.rows.slice(0, FIRST_CHATS)) : [];
   return (
     <aside className="abx-sb" aria-label="Sidebar" data-abotix-sidebar>
@@ -125,18 +118,32 @@ export function AbotixSidebar(props: AbotixSidebarProps) {
           <Settings className="size-4" />
           <span>Settings</span>
         </button>
-        <button
-          type="button"
-          className="abx-sb-tool"
-          data-abx-sb-theme={theme}
-          title="Switch light, dark or system theme"
-          onClick={nextTheme}
-        >
-          <Palette className="size-4" />
-          <span>{THEME_LABEL[theme]}</span>
-        </button>
+        <AbotixThemeSwitch />
       </div>
     </aside>
+  );
+}
+
+/** The footer's light / dark / system switch, shared with the Settings rail. */
+export function AbotixThemeSwitch() {
+  // Live with Settings: applying a theme anywhere fires the scheme event.
+  const theme = useSyncExternalStore(subscribeScheme, loadThemePreference, loadThemePreference);
+  const nextTheme = () => {
+    const next = THEME_NEXT[theme];
+    saveThemePreference(next);
+    applyThemePreference(next);
+  };
+  return (
+    <button
+      type="button"
+      className="abx-sb-tool"
+      data-abx-sb-theme={theme}
+      title="Switch light, dark or system theme"
+      onClick={nextTheme}
+    >
+      <Palette className="size-4" />
+      <span>{THEME_LABEL[theme]}</span>
+    </button>
   );
 }
 

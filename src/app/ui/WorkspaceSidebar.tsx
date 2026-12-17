@@ -19,6 +19,7 @@ import type { useWorkspaceNavigation } from "../hooks/useWorkspaceNavigation";
 import { FleetView } from "../lazySurfaces";
 import { Sidebar } from "../shell/Sidebar";
 import { AbotixSidebar, useAbotixWorkspacePanel } from "../../features/abotix/ui/AbotixSidebar";
+import { AbotixSettingsRail } from "../../features/abotix/ui/AbotixSettingsRail";
 import { useAbotixLook } from "../../features/abotix/model/useAbotixLook";
 import { answerHabitApproval } from "./surfaceViews";
 
@@ -340,15 +341,21 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     onOpenWhatsNew,
     onDismissUpdate,
   };
-  // Abotix draws its own rail and keeps the classic sidebar for its panel;
-  // Settings keep the classic rail, which holds their section list.
-  const abotixRail = abotix && !settingsOpen;
+  // Abotix draws its own rail (a Settings one while Settings are open) and
+  // keeps the classic sidebar only for its panel.
   return (
     <>
-      {abotixRail ? <AbotixSidebar {...sidebarProps} panel={abotixPanel} /> : null}
+      {abotix && settingsOpen ? (
+        <AbotixSettingsRail
+          section={settingsSection}
+          onSelect={(next) => onSelectSettingsSection?.(next)}
+          onClose={() => onCloseSettings?.()}
+          titleBarAbove={compactTitleBar}
+        />
+      ) : abotix ? <AbotixSidebar {...sidebarProps} panel={abotixPanel} /> : null}
       <Sidebar
         {...sidebarProps}
-        {...(abotixRail ? { onSelectProject: undefined, onOpenProject: undefined, open: abotixPanel.open } : {})}
+        {...(abotix ? { onSelectProject: undefined, onOpenProject: undefined, open: abotixPanel.open } : {})}
       />
     </>
   );

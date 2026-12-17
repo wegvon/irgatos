@@ -324,15 +324,26 @@ describe("WorkspaceSidebar", () => {
     }
   });
 
-  it("draws the Abotix sidebar alone in Abotix, and the classic rail for Settings", async () => {
+  it("draws the Abotix sidebar alone in Abotix, and the Abotix Settings rail for Settings", async () => {
     await renderShell("abotix");
     expect(q("[data-abotix-sidebar]")).not.toBeNull();
+    expect(q("[data-abotix-settings-rail]")).toBeNull();
     // The classic sidebar stays mounted only for its Sessions panel, folded.
     expect(classic.props?.onSelectProject).toBeUndefined();
     expect(classic.props?.open).toBe(false);
 
     await renderShell("abotix", true);
     expect(q("[data-abotix-sidebar]")).toBeNull();
-    expect(classic.props?.onSelectProject).toBeTypeOf("function");
+    expect(q("[data-abotix-settings-rail]")).not.toBeNull();
+    // The classic Settings rail stays hidden behind the Abotix one.
+    expect(classic.props?.onSelectProject).toBeUndefined();
+  });
+
+  it("keeps the classic Settings rail in Classic, v2 and Studio", async () => {
+    for (const look of ["classic", "v2", "studio"] as const) {
+      await renderShell(look, true);
+      expect(q("[data-abotix-settings-rail]"), look).toBeNull();
+      expect(classic.props?.onSelectProject, look).toBeTypeOf("function");
+    }
   });
 });
