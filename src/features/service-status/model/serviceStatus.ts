@@ -25,6 +25,7 @@ const LABEL: Record<string, string> = {
   "tts:drama": "Voice · Drama",
   "tts:ema": "Voice · EMA",
   "tts:kahya": "Voice · Kahya",
+  "tts:zonos": "Voice · Zonos",
 };
 
 export const serviceLabel = (id: string) => LABEL[id] ?? id;

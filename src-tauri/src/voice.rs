@@ -30,6 +30,7 @@ mod speech;
 mod summary;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod transcription;
+pub(crate) mod zonos;
 
 /// The fixed voice services, for the service status chip.
 pub(crate) fn speech_endpoint(provider: &str) -> Option<&'static str> {
@@ -358,6 +359,7 @@ pub fn voice_speak(
     if text.is_empty() {
         return Err("Nothing to read aloud".into());
     }
+    zonos::remember_dir(&app)?;
     SPEAKER.speak(provider.unwrap_or_default(), id, text, move |ended| {
         let _ = app.emit(speech::EVENT, ended);
     })
@@ -372,11 +374,13 @@ pub fn voice_speech_parts(text: String, provider: Option<speech::SpeechProvider>
 /// One piece as base64 WAV, for the browser companion to play on the phone.
 #[tauri::command]
 pub async fn voice_synthesize(
+    app: AppHandle,
     text: String,
     provider: Option<speech::SpeechProvider>,
 ) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let provider = provider.unwrap_or_default();
+    zonos::remember_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || speech::synthesize(provider, &text))
         .await
         .map_err(|error| error.to_string())?

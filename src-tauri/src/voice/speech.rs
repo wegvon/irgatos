@@ -19,6 +19,7 @@ pub enum SpeechProvider {
     Drama,
     Ema,
     Kahya,
+    Zonos,
 }
 
 impl SpeechProvider {
@@ -27,6 +28,7 @@ impl SpeechProvider {
             Self::Drama => "https://drama.turel.se/v1/audio/speech",
             Self::Ema => "https://ema.turel.se/v1/tts",
             Self::Kahya => "https://tts.turel.se/api/tts",
+            Self::Zonos => super::zonos::ENDPOINT,
         }
     }
 
@@ -35,6 +37,7 @@ impl SpeechProvider {
             Self::Drama => "Drama",
             Self::Ema => "EMA Lightning",
             Self::Kahya => "Kahya TTS",
+            Self::Zonos => "Zonos3-Mini",
         }
     }
 
@@ -43,6 +46,8 @@ impl SpeechProvider {
             // Drama caps generation at 512 tokens; short chunks leave room to finish.
             Self::Drama => 60,
             Self::Ema | Self::Kahya => 2000,
+            // Zonos allows 2000 tokens, about two minutes of speech.
+            Self::Zonos => 1200,
         }
     }
 
@@ -53,6 +58,7 @@ impl SpeechProvider {
             }),
             Self::Ema => serde_json::json!({ "text": text, "speed": 1.0, "seed": 42 }),
             Self::Kahya => serde_json::json!({ "text": text, "seed": 42 }),
+            Self::Zonos => unreachable!("Zonos builds its own requests"),
         }
     }
 }
@@ -212,9 +218,14 @@ fn speech_chunks(mut text: &str, limit: usize) -> Vec<&str> {
     let mut chunks = Vec::new();
     text = text.trim();
     while let Some((limit, _)) = text.char_indices().nth(limit) {
-        let end = text[..limit]
-            .rfind(char::is_whitespace)
-            .filter(|i| *i > 0)
+        let window = &text[..limit];
+        // A sentence end in the second half of the window reads better than any space.
+        let end = window
+            .rmatch_indices(['.', '!', '?', '…'])
+            .map(|(i, mark)| i + mark.len())
+            .find(|end| window[*end..].starts_with(char::is_whitespace))
+            .filter(|end| *end > limit / 2)
+            .or_else(|| window.rfind(char::is_whitespace).filter(|i| *i > 0))
             .unwrap_or(limit);
         chunks.push(text[..end].trim());
         text = text[end..].trim_start();
@@ -258,6 +269,23 @@ fn generate(
 }
 
 fn wav_audio(provider: SpeechProvider, endpoint: &str, text: &str) -> Result<Vec<u8>, String> {
+    let bytes = if provider == SpeechProvider::Zonos {
+        let base = endpoint.strip_suffix("/v2/generate").unwrap_or(endpoint);
+        super::zonos::wav(base, super::zonos::data_dir()?, text, MAX_AUDIO_BYTES)?
+    } else {
+        download(provider, endpoint, text)?
+    };
+    if bytes.len() as u64 > MAX_AUDIO_BYTES
+        || bytes.len() < 44
+        || &bytes[..4] != b"RIFF"
+        || &bytes[8..12] != b"WAVE"
+    {
+        return Err(format!("{} returned invalid WAV audio", provider.name()));
+    }
+    Ok(bytes)
+}
+
+fn download(provider: SpeechProvider, endpoint: &str, text: &str) -> Result<Vec<u8>, String> {
     let body = provider.body(text);
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(120))
@@ -296,13 +324,6 @@ fn wav_audio(provider: SpeechProvider, endpoint: &str, text: &str) -> Result<Vec
         bytes = STANDARD
             .decode(response.wav_b64)
             .map_err(|error| format!("Kahya TTS returned invalid audio: {error}"))?;
-    }
-    if bytes.len() as u64 > MAX_AUDIO_BYTES
-        || bytes.len() < 44
-        || &bytes[..4] != b"RIFF"
-        || &bytes[8..12] != b"WAVE"
-    {
-        return Err(format!("{} returned invalid WAV audio", provider.name()));
     }
     Ok(bytes)
 }
@@ -635,6 +656,26 @@ mod tests {
             .all(|part| part.chars().count() <= 60 && !part.contains('\u{7}')));
         assert_eq!(parts(SpeechProvider::Ema, text).len(), 1);
         assert!(parts(SpeechProvider::Drama, " \n ").is_empty());
+    }
+
+    #[test]
+    fn zonos_pieces_are_long_and_end_at_sentences() {
+        let sentence = "Bu cümle Zonos için yazılmış uzunca bir deneme cümlesidir. ";
+        let text = sentence.repeat(60);
+        let pieces = parts(SpeechProvider::Zonos, &text);
+        assert!(pieces.len() > 1);
+        assert!(pieces
+            .iter()
+            .all(|p| p.chars().count() <= 1200 && p.ends_with('.')));
+        assert_eq!(pieces.join(" "), text.trim());
+        assert_eq!(
+            SpeechProvider::Zonos.endpoint(),
+            "https://zonos.turel.se/v2/generate"
+        );
+        assert_eq!(
+            serde_json::from_value::<SpeechProvider>(serde_json::json!("zonos")).unwrap(),
+            SpeechProvider::Zonos
+        );
     }
 
     #[test]

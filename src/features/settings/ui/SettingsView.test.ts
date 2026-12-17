@@ -58,7 +58,10 @@ vi.mock("../../../platform/tauri/liveVoice", () => ({
   liveKeyStatus: live.status,
   saveLiveKey: live.save,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  ask: vi.fn(async () => true),
+  open: vi.fn(async () => "/Users/me/Downloads/turel.npy"),
+}));
 vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: (id: string) => id === "claude" || id === "cursor",
   hasProbedHarnessAvailability: () => true,
@@ -874,6 +877,44 @@ describe("settings pages", () => {
       (node) => node.textContent === message && !speech.contains(node),
     );
     expect(others).toHaveLength(0);
+  });
+
+  it("shows Zonos voice file, seed and language only for Zonos3-Mini", async () => {
+    let zonos = { voiceFileName: null as string | null, seed: null as number | null, language: "tr" };
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      const a = args as { seed?: number | null; language?: string } | undefined;
+      if (command === "zonos_voice_get") return zonos;
+      if (command === "zonos_voice_import") zonos = { ...zonos, voiceFileName: "turel.npy" };
+      if (command === "zonos_voice_clear") zonos = { ...zonos, voiceFileName: null };
+      if (command === "zonos_voice_save")
+        zonos = { ...zonos, seed: a!.seed ?? null, language: a!.language! };
+      return command.startsWith("zonos_") ? zonos : undefined;
+    });
+    await render("voice");
+    expect(container.textContent).not.toContain("Zonos voice file");
+    localStorage.setItem("irgat.voice", JSON.stringify({ speechProvider: "zonos" }));
+    await act(async () => window.dispatchEvent(new Event("irgat:voice-settings-change")));
+    await act(async () => {});
+    expect(container.textContent).toContain("Default voice");
+    const button = (text: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === text)!;
+    expect(button("Test voice")).toBeTruthy();
+    await act(async () => button("Choose voice file…").click());
+    expect(invoke).toHaveBeenCalledWith("zonos_voice_import", {
+      path: "/Users/me/Downloads/turel.npy",
+    });
+    expect(container.textContent).toContain("turel.npy");
+    const seed = container.querySelector<HTMLInputElement>('[aria-label="Zonos seed"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(seed, "557885487");
+      seed.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => seed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(invoke).toHaveBeenCalledWith("zonos_voice_save", { seed: 557885487, language: "tr" });
+    await act(async () => button("Clear").click());
+    expect(invoke).toHaveBeenCalledWith("zonos_voice_clear");
+    expect(container.textContent).toContain("Default voice");
   });
 
   it("keeps the Live voice choices", async () => {

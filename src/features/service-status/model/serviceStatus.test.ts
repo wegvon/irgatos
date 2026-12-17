@@ -28,6 +28,9 @@ describe("serviceIds", () => {
       serviceIds({ engine: "qwen", readReplies: true, speechProvider: "ema" }),
     ).toEqual(["embed", "executor", "asr", "tts:ema"]);
     expect(
+      serviceIds({ engine: "qwen", readReplies: true, speechProvider: "zonos" }),
+    ).toContain("tts:zonos");
+    expect(
       serviceIds({ engine: "apple", readReplies: false, speechProvider: "drama" }),
     ).toEqual(["embed", "executor"]);
   });
@@ -43,6 +46,7 @@ describe("chip text", () => {
       chipText([status("embed", "offline"), status("executor", "offline")]),
     ).toBe("2 services offline");
     expect(chipText([status("tts:drama", "slow")])).toBe("Voice · Drama slow");
+    expect(chipText([status("tts:zonos", "offline")])).toBe("Voice · Zonos offline");
   });
 
   it("colors by the worst state", () => {

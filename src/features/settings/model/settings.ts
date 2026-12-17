@@ -732,7 +732,8 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     id: "voice-mode-voice",
     section: "voice",
     label: "Speech model",
-    keywords: "drama ema lightning kahya turkish speech voice tts provider",
+    keywords:
+      "drama ema lightning kahya zonos clone npy npz seed turkish speech voice tts provider",
   },
   {
     id: "voice-live-key",

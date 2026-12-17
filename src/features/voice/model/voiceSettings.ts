@@ -38,6 +38,7 @@ export const SPEECH_PROVIDERS: {
   { value: "drama", label: "Drama", host: "drama.turel.se" },
   { value: "ema", label: "EMA Lightning", host: "ema.turel.se" },
   { value: "kahya", label: "Kahya TTS", host: "tts.turel.se" },
+  { value: "zonos", label: "Zonos3-Mini", host: "zonos.turel.se" },
 ];
 
 export const CONVERSATION_PAUSES = [800, 1200, 2000] as const;

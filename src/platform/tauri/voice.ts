@@ -159,7 +159,23 @@ export function openVoicePrivacySettings(pane: "microphone" | "speech") {
 /** Rust reports here when an utterance stops, for whatever reason. */
 export const SPEECH_EVENT = "irgat:voice-speech";
 
-export type SpeechProvider = "drama" | "ema" | "kahya";
+export type SpeechProvider = "drama" | "ema" | "kahya" | "zonos";
+
+/** The Zonos3-Mini cloned voice saved in app data. */
+export type ZonosVoice = {
+  /** The copied `.npy`/`.npz` file, or null for the default Zonos voice. */
+  voiceFileName: string | null;
+  seed: number | null;
+  language: string;
+};
+
+export const zonosVoice = () => invoke<ZonosVoice>("zonos_voice_get");
+/** Copies a `.npy`/`.npz` embedding into app data and selects it. */
+export const importZonosVoice = (path: string) =>
+  invoke<ZonosVoice>("zonos_voice_import", { path });
+export const clearZonosVoice = () => invoke<ZonosVoice>("zonos_voice_clear");
+export const saveZonosVoice = (seed: number | null, language: string) =>
+  invoke<ZonosVoice>("zonos_voice_save", { seed, language });
 
 export type SpeechHandle = {
   id: string;

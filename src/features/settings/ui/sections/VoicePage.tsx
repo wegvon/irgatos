@@ -31,6 +31,7 @@ import {
 } from "../../../voice/model/voiceSettings";
 import { Group, Row, Segmented, Select, Toggle } from "./primitives";
 import { LiveVoiceGroup } from "./LiveVoiceGroup";
+import { ZonosVoiceSettings } from "../../../voice/ui/ZonosVoiceSettings";
 
 export function voiceAccessLabel(
   status: VoiceStatus,
@@ -267,6 +268,9 @@ export function VoicePage() {
             </span>
           ) : null}
         </Row>
+        {voice.speechProvider === "zonos" ? (
+          <ZonosVoiceSettings fieldClass={fieldClass} inputClass={inputClass} />
+        ) : null}
       </Group>
 
       <LiveVoiceGroup fieldClass={fieldClass} inputClass={inputClass} />

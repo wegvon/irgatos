@@ -46,7 +46,7 @@ describe("voice settings", () => {
       speechProvider: "drama",
       readReplies: false,
     });
-    for (const speechProvider of ["ema", "kahya", "drama"] as const) {
+    for (const speechProvider of ["ema", "kahya", "zonos", "drama"] as const) {
       saveVoiceSettings({ speechProvider });
       expect(loadVoiceSettings().speechProvider).toBe(speechProvider);
       expect(
