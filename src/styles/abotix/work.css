@@ -18,16 +18,16 @@ html.ui-abotix [data-goals-view] {
 
 html.ui-abotix [data-app-kanban] [data-tauri-drag-region="deep"],
 html.ui-abotix [data-app-notes] [data-tauri-drag-region="deep"],
-html.ui-abotix [data-app-ideas] [data-tauri-drag-region],
+html.ui-abotix [data-app-ideas] [data-tauri-drag-region="deep"],
 html.ui-abotix [data-app-automations] [data-tauri-drag-region="deep"],
-html.ui-abotix [data-app-fleet] [data-tauri-drag-region] {
+html.ui-abotix [data-app-fleet] [data-tauri-drag-region="deep"] {
   border-color: var(--abx-line);
   color: var(--abx-ink);
   font-weight: 500;
   letter-spacing: -0.01em;
 }
 
-html.ui-abotix [data-app-notes] input[placeholder],
+html.ui-abotix [data-app-notes] input[aria-label="Filter notes"],
 html.ui-abotix [data-app-automations] aside input[placeholder],
 html.ui-abotix [data-app-fleet] input[placeholder],
 html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"] {
@@ -39,7 +39,7 @@ html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"] {
   transition: box-shadow 120ms var(--abx-ease);
 }
 
-html.ui-abotix [data-app-notes] input[placeholder]:focus,
+html.ui-abotix [data-app-notes] input[aria-label="Filter notes"]:focus,
 html.ui-abotix [data-app-automations] aside input[placeholder]:focus,
 html.ui-abotix [data-app-fleet] input[placeholder]:focus,
 html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"]:focus {
@@ -48,22 +48,18 @@ html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"]:focus {
     0 0 0 3px var(--abx-accent-soft);
 }
 
-/* Modern on/off switch (Automations, Goals and anything else using
-   role="switch" on these screens). */
-html.ui-abotix [data-app-automations] [role="switch"],
-html.ui-abotix [data-goals-view] [role="switch"] {
+/* Modern on/off switch on Automations. */
+html.ui-abotix [data-app-automations] [role="switch"] {
   background: var(--abx-dash);
   box-shadow: inset 0 0 0 1px var(--abx-line);
 }
 
-html.ui-abotix [data-app-automations] [role="switch"][aria-checked="true"],
-html.ui-abotix [data-goals-view] [role="switch"][aria-checked="true"] {
+html.ui-abotix [data-app-automations] [role="switch"][aria-checked="true"] {
   background: var(--abx-accent);
   box-shadow: none;
 }
 
-html.ui-abotix [data-app-automations] [role="switch"] > span,
-html.ui-abotix [data-goals-view] [role="switch"] > span {
+html.ui-abotix [data-app-automations] [role="switch"] > span {
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 
@@ -79,8 +75,7 @@ html.ui-abotix [data-kanban-column] {
   box-shadow: inset 0 0 0 1px var(--abx-line);
 }
 
-html.ui-abotix [data-kanban-column] > header,
-html.ui-abotix [data-kanban-column] > div:first-child {
+html.ui-abotix [data-kanban-column] > header {
   color: var(--abx-ink);
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -102,10 +97,18 @@ html.ui-abotix [data-kanban-card]:hover {
 }
 
 html.ui-abotix [data-kanban-card]:focus-visible,
-html.ui-abotix [data-kanban-card][data-kanban-highlighted] {
+html.ui-abotix [data-kanban-card][data-kanban-highlighted],
+html.ui-abotix [data-kanban-card][data-kanban-lifted] {
   border-color: var(--abx-primary-ring);
   box-shadow: 0 0 0 3px var(--abx-accent-soft);
   outline: none;
+}
+
+/* The card being dragged keeps its lift: ring plus a deeper shadow. */
+html.ui-abotix [data-kanban-card][data-kanban-lifted] {
+  box-shadow:
+    0 0 0 3px var(--abx-accent-soft),
+    0 10px 24px rgb(0 0 0 / 0.16);
 }
 
 html.ui-abotix [data-kanban-card][data-kanban-attention] {

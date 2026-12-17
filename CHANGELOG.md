@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Abotix look for Board, Notes, Ideas, Automations, Goals and Fleet.** In the Abotix look these screens get white cards with 1px hairlines and 8px corners on airy column floors, soft priority and status badges, a blue drop placeholder, a calm Notes list with tag pills, clear Ideas "Send to" buttons, modern on/off switches with Geist Mono run times, and a segmented Fleet tab bar with matching search and session cards, in light and dark. Classic, v2 and Studio are unchanged.
+- **Abotix look for Board, Notes, Ideas, Automations, Goals and Fleet.** In the Abotix look these screens get white cards with 1px hairlines and 8px corners on airy column floors, soft priority and status badges, a blue drop placeholder, a calm Notes list with tag pills, clear Ideas "Send to" buttons, modern Automations on/off switches with Geist Mono run times, and a segmented Fleet tab bar with matching search and session cards, in light and dark. Classic, v2 and Studio are unchanged.
 
 ## [2.33.0] - 2026-12-17
 
