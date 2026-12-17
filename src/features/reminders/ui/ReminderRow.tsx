@@ -107,6 +107,7 @@ export function ReminderRow({
     <li
       className="group relative flex items-start gap-2.5 rounded-lg px-2 py-2 hover:bg-content/[0.04]"
       data-reminder-row
+      data-completed={reminder.completed || undefined}
     >
       <button
         type="button"
@@ -145,7 +146,11 @@ export function ReminderRow({
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-content/50">
           {due ? (
-            <span className={overdue ? "font-medium text-red-400" : ""}>
+            <span
+              data-abx-due
+              data-overdue={overdue || undefined}
+              className={overdue ? "font-medium text-red-400" : ""}
+            >
               {due}
             </span>
           ) : null}

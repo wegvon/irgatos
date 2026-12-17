@@ -957,6 +957,7 @@ export function InboxView({
   const list = (
     <div
       ref={resize.setPaneRef}
+      data-abx-inbox-list
       className="relative flex h-full min-h-0 shrink-0 flex-col border-r border-stroke"
     >
       <div className="flex h-9 shrink-0 items-center gap-px border-b border-stroke px-2">
@@ -1632,6 +1633,8 @@ function InboxCard({
         item,
       )}: ${item.title}${attentionLabel ? `, ${attentionLabel}` : ""}${unseen ? ", new" : ""}${resurfaced ? ", back from snooze" : ""}${snoozedUntil != null ? `, snoozed until ${formatSnoozeUntil(snoozedUntil)}` : ""}${hasDraft ? ", unsent reply" : ""}${relatedSessionCount > 0 ? `, ${relatedSessionCount} related ${relatedSessionCount === 1 ? "thread" : "threads"}` : ""}`}
       onClick={onSelect}
+      data-abx-item
+      data-unseen={unseen || undefined}
       className={`flex w-full flex-col rounded-md border px-2.5 py-2 text-left ${
         active
           ? "border-transparent bg-selection text-content"
@@ -3383,6 +3386,7 @@ function InboxLabel({
   const color = labelColor(label.color);
   return (
     <span
+      data-abx-label
       className={`inline-flex min-w-0 items-center gap-1 rounded px-1.5 py-px text-content/50 bg-content/8 ${
         compact ? "max-w-20 text-[10px]" : "text-[11px]"
       }`}

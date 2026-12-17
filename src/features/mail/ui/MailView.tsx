@@ -747,6 +747,7 @@ export function MailView({
 
   const list = (
     <div
+      data-abx-mail-list
       className={`flex min-h-0 min-w-0 flex-col ${
         narrow ? "flex-1" : "w-[340px] shrink-0 border-r border-stroke"
       }`}
@@ -1431,6 +1432,8 @@ function ThreadRow({
       type="button"
       aria-current={active ? "true" : undefined}
       onClick={onSelect}
+      data-abx-thread
+      data-unread={thread.unread || undefined}
       className={`flex w-full flex-col rounded-md px-2.5 py-2 text-left ${
         active
           ? "bg-selection text-content"
@@ -2068,7 +2071,7 @@ function ThreadDetail({
       : draft?.to || senderName(replyTo) || replyTo || "the latest sender";
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-abx-reader className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-stroke px-4 py-2">
         {onBack ? (
           <button
@@ -2357,7 +2360,7 @@ function ThreadDetail({
           </div>
         ))}
 
-        <section className="mb-3 rounded-md border border-stroke px-3 py-2">
+        <section data-abx-card className="mb-3 rounded-md border border-stroke px-3 py-2">
           <div className="flex items-center gap-2 text-[12px] font-medium">
             <MessageSquare
               className="size-3.5 text-content/50"
@@ -2521,7 +2524,7 @@ function ThreadDetail({
           </div>
         </section>
 
-        <section className="rounded-md border border-stroke px-3 py-2">
+        <section data-abx-card className="rounded-md border border-stroke px-3 py-2">
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <Send className="size-3.5 shrink-0 text-content/50" strokeWidth={1.75} />
             <span className="font-medium">{MODE_TITLE[mode]}</span>
@@ -2870,7 +2873,7 @@ function ComposePane({
   const canSend = !!to.trim() && !!body.trim() && !saving;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-abx-reader className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-stroke px-4 py-2">
         <button
           type="button"

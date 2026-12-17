@@ -84,6 +84,8 @@ export function MailMessageCard({
 
   return (
     <article
+      data-abx-message
+      data-mine={mine || undefined}
       className={`mb-3 rounded-lg border px-3 py-2 ${
         mine
           ? "ml-10 border-accent/30 bg-accent/[0.09]"

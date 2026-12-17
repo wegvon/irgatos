@@ -411,6 +411,7 @@ export function FeedView({
     <Shell header={header} rootRef={rootRef}>
       <div className="relative flex min-h-0 min-w-0 flex-1">
         <aside
+          data-abx-feed-side
           className={`${asideShown ? "flex" : "hidden"} ${
             narrow
               ? "absolute inset-y-0 left-0 z-20 w-[min(300px,90%)] bg-background-base shadow-lg"
@@ -538,7 +539,10 @@ export function FeedView({
             </button>
           ) : null}
           {view !== "github" ? (
-            <div className="flex shrink-0 flex-col gap-1.5 border-b border-stroke px-4 py-2">
+            <div
+              data-abx-filter
+              className="flex shrink-0 flex-col gap-1.5 border-b border-stroke px-4 py-2"
+            >
               <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                 <input
                   type="search"
@@ -741,6 +745,8 @@ function PostCard({
   };
   return (
     <article
+      data-abx-post
+      data-unread={!item.read || undefined}
       className={`group rounded-lg border px-3.5 py-3 ${
         item.read
           ? "border-stroke/60 text-content/75"
