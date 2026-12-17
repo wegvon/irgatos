@@ -72,5 +72,28 @@ test("Notes: canvas and raised panes, also under the error banner", async ({ pag
   const alertPadding = await page
     .locator('[data-app-notes] [role="alert"]')
     .evaluate((el) => getComputedStyle(el).paddingTop);
-  expect(alertPadding).not.toBe("12px");
+  expect(alertPadding).toBe("6px"); // its own py-1.5, not the panel gutter
+});
+
+test("Inbox: raised list and detail, blue unseen bar", async ({ page }) => {
+  await open(page, "Inbox", "&scheme=light");
+  await expect(page.locator("[data-abx-item][data-unseen]").first()).toBeVisible();
+  expect(await bg(page, ":has(> [data-abx-inbox-list])")).toBe(CANVAS);
+  expect(await bg(page, "[data-abx-inbox-list]")).toBe(WHITE);
+  expect(await bg(page, "[data-abx-inbox-list] + div")).toBe(WHITE);
+  const bar = await page
+    .locator("[data-abx-item][data-unseen]")
+    .last()
+    .evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+  expect(bar).toBe("rgb(37, 99, 235)");
+});
+
+test("Fleet: canvas with raised session cards", async ({ page }) => {
+  await page.goto("/tests/browser/fleet.html");
+  await page.evaluate(() => document.documentElement.classList.add("ui-abotix", "theme-light"));
+  await expect(page.locator("article[data-fleet-session]").first()).toBeVisible();
+  expect(await bg(page, "[data-app-fleet]")).toBe(CANVAS);
+  // Polled: the look is switched on after load and the card eases its colour.
+  await expect.poll(() => bg(page, "article[data-fleet-session]")).toBe(WHITE);
+  expect(await radius(page, "article[data-fleet-session]")).toBe("10px");
 });

@@ -24,6 +24,8 @@ if (withProject) {
     JSON.stringify([{ path: PROJECT, openedAt: 1 }]),
   );
   localStorage.setItem("irgat.developerMode", "1");
+  // A seeded, empty seen-list, so the sample Inbox items show as unseen.
+  localStorage.setItem("irgat.inboxSeen", JSON.stringify({ seeded: true, items: {} }));
 }
 const TREE: Record<string, [name: string, isDir: boolean][]> = {
   "": [["docs", true], ["src", true], ["package.json", false], ["README.md", false]],

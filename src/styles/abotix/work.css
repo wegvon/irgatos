@@ -29,7 +29,7 @@ html.ui-abotix:not(#abx-s)
     [data-app-fleet]
   )
   > [data-tauri-drag-region="deep"] {
-  height: 44px;
+  height: 2.5rem;
   border-bottom: 1px solid var(--abx-raised-line);
   background: var(--abx-raised);
   color: var(--abx-ink);
@@ -335,11 +335,14 @@ html.ui-abotix:not(#abx-s) [data-app-notes] [role="tab"][aria-selected="true"] >
   background: var(--abx-accent);
 }
 
-html.ui-abotix:not(#abx-s) [data-app-notes] button[aria-pressed][aria-label$="note"] {
+/* The pin toggle only; "Delete note" must keep its own look. */
+html.ui-abotix:not(#abx-s) [data-app-notes] button:is([aria-label="Pin note"], [aria-label="Unpin note"]) {
   border-radius: 999px;
 }
 
-html.ui-abotix:not(#abx-s) [data-app-notes] button[aria-pressed="true"][aria-label$="note"] {
+html.ui-abotix:not(#abx-s)
+  [data-app-notes]
+  button:is([aria-label="Pin note"], [aria-label="Unpin note"])[aria-pressed="true"] {
   background: var(--abx-accent-soft);
   color: var(--abx-accent-deep);
 }
@@ -442,6 +445,6 @@ html.ui-abotix:not(#abx-s) .agent-tree-card {
 }
 
 html.ui-abotix:not(#abx-s) [data-agent-duration] {
-  color: var(--abx-faint);
+  color: var(--abx-muted-2);
   font-family: var(--font-mono);
 }

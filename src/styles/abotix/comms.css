@@ -20,7 +20,7 @@ html.ui-abotix:not(#abx-s)
 html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
   > [data-tauri-drag-region] {
-  height: 44px;
+  height: 2.5rem;
   border-bottom: 1px solid var(--abx-raised-line);
   background: var(--abx-raised);
 }
@@ -192,8 +192,9 @@ html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-item]) .tabular-nums
   font-size: 10.5px;
 }
 
+/* muted-2, not faint: small times need AA contrast on the raised panel. */
 html.ui-abotix:not(#abx-s) [data-abx-thread] .tabular-nums {
-  color: var(--abx-faint);
+  color: var(--abx-muted-2);
 }
 
 /* ---- Mail: reader on the canvas, raised message and action cards -------- */
