@@ -1,10 +1,13 @@
 /* Abotix look for the planning, knowledge and automation screens: Kanban,
    Notes, Ideas, Automations, Goals and Fleet (Sessions / Goals / Agents).
    Every selector sits behind `html.ui-abotix`, so Classic, v2 and Studio
-   never see these rules (abotixWorkStyle.test.ts enforces it). Colours come
-   from the --abx-* tokens in ../abotix.css, which switch for light and dark. */
+   never see these rules (abotixWorkStyle.test.ts enforces it). Each screen
+   is a grey canvas with tinted column floors and raised cards; colours come
+   from the --abx-* tokens in ../abotix.css, which switch for light and dark.
+   `:not(#abx-s)` counts as an id, so these rules out-rank Tailwind
+   utilities and the app's own sheets. */
 
-/* ---- Shared: screen surfaces, title bars, filters, switches ------------ */
+/* ---- Shared: canvas, title strips, filters, buttons, switches ---------- */
 
 html.ui-abotix:not(#abx-s) [data-app-kanban],
 html.ui-abotix:not(#abx-s) [data-app-notes],
@@ -12,19 +15,43 @@ html.ui-abotix:not(#abx-s) [data-app-ideas],
 html.ui-abotix:not(#abx-s) [data-app-automations],
 html.ui-abotix:not(#abx-s) [data-app-fleet],
 html.ui-abotix:not(#abx-s) [data-goals-view] {
-  background: var(--abx-main);
+  background: var(--abx-canvas);
   color: var(--abx-strong);
 }
 
-html.ui-abotix:not(#abx-s) [data-app-kanban] [data-tauri-drag-region="deep"],
-html.ui-abotix:not(#abx-s) [data-app-notes] [data-tauri-drag-region="deep"],
-html.ui-abotix:not(#abx-s) [data-app-ideas] [data-tauri-drag-region="deep"],
-html.ui-abotix:not(#abx-s) [data-app-automations] [data-tauri-drag-region="deep"],
-html.ui-abotix:not(#abx-s) [data-app-fleet] [data-tauri-drag-region="deep"] {
-  border-color: var(--abx-line);
+/* Sharp title strip: raised surface, hairline, 14px semibold title. */
+html.ui-abotix:not(#abx-s)
+  :is(
+    [data-app-kanban],
+    [data-app-notes],
+    [data-app-ideas],
+    [data-app-automations],
+    [data-app-fleet]
+  )
+  > [data-tauri-drag-region="deep"] {
+  height: 44px;
+  border-bottom: 1px solid var(--abx-raised-line);
+  background: var(--abx-raised);
   color: var(--abx-ink);
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+/* Filter / tab strips under the title: raised too, one hairline. */
+html.ui-abotix:not(#abx-s) [data-kanban-all-filters],
+html.ui-abotix:not(#abx-s) [data-kanban-all-summary],
+html.ui-abotix:not(#abx-s) [data-app-ideas] > [data-tauri-drag-region] + div {
+  border-bottom: 1px solid var(--abx-raised-line);
+  background: var(--abx-raised);
+}
+
+html.ui-abotix:not(#abx-s) [data-kanban-all-filters] :is(input, select, button.border),
+html.ui-abotix:not(#abx-s) [data-kanban-controls] :is(input, select) {
+  border: 1px solid var(--abx-field-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-raised);
+  color: var(--abx-ink);
 }
 
 html.ui-abotix:not(#abx-s) [data-app-notes] input[aria-label="Filter notes"],
@@ -33,7 +60,7 @@ html.ui-abotix:not(#abx-s) [data-app-fleet] input[placeholder],
 html.ui-abotix:not(#abx-s) [data-app-ideas] input[aria-label="Search ideas"] {
   border: 0;
   border-radius: var(--abx-radius);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
   color: var(--abx-ink);
   box-shadow: inset 0 0 0 1px var(--abx-field-line);
   transition: box-shadow 120ms var(--abx-ease);
@@ -48,13 +75,42 @@ html.ui-abotix:not(#abx-s) [data-app-ideas] input[aria-label="Search ideas"]:foc
     0 0 0 3px var(--abx-accent-soft);
 }
 
-/* Modern on/off switch on Automations. */
+/* Primary action: the Abotix blue gradient. */
+html.ui-abotix:not(#abx-s)
+  :is(
+    [data-app-kanban],
+    [data-app-notes],
+    [data-app-ideas],
+    [data-app-automations],
+    [data-app-fleet],
+    [data-goals-view]
+  )
+  button:is(.bg-content, .bg-accent):is(.text-background-base, .text-on-accent) {
+  border-radius: var(--abx-radius);
+  background: var(--abx-primary);
+  color: #fff;
+  font-weight: 500;
+  box-shadow:
+    inset 0 0 0 1px var(--abx-primary-ring),
+    0 1px 2px rgb(15 97 243 / 0.25);
+}
+
+/* On/off switches: blue when on. */
 html.ui-abotix:not(#abx-s) [data-app-automations] [role="switch"] {
   background: var(--abx-dash);
   box-shadow: inset 0 0 0 1px var(--abx-line);
 }
 
-html.ui-abotix:not(#abx-s) [data-app-automations] [role="switch"][aria-checked="true"] {
+html.ui-abotix:not(#abx-s)
+  :is(
+    [data-app-kanban],
+    [data-app-notes],
+    [data-app-ideas],
+    [data-app-automations],
+    [data-app-fleet],
+    [data-goals-view]
+  )
+  [role="switch"][aria-checked="true"] {
   background: var(--abx-accent);
   box-shadow: none;
 }
@@ -63,43 +119,93 @@ html.ui-abotix:not(#abx-s) [data-app-automations] [role="switch"] > span {
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 
-/* ---- Kanban ------------------------------------------------------------ */
-
-html.ui-abotix:not(#abx-s) [data-kanban-board] {
-  background: var(--abx-main);
-}
-
-html.ui-abotix:not(#abx-s) [data-kanban-column] {
-  border-radius: 10px;
-  background: var(--abx-card);
+/* Segmented tab bars (Fleet modes, Ideas boards). */
+html.ui-abotix:not(#abx-s) :is([data-app-fleet], [data-app-ideas]) [role="tablist"] {
+  gap: 2px;
+  border-radius: var(--abx-radius);
+  background: var(--abx-chip);
+  padding: 2px;
   box-shadow: inset 0 0 0 1px var(--abx-line);
 }
 
-html.ui-abotix:not(#abx-s) [data-kanban-column] > header {
+html.ui-abotix:not(#abx-s) :is([data-app-fleet], [data-app-ideas]) [role="tab"] {
+  border-radius: 6px;
+  color: var(--abx-muted);
+}
+
+html.ui-abotix:not(#abx-s) :is([data-app-fleet], [data-app-ideas]) [role="tab"][aria-selected="true"] {
+  background: var(--abx-raised);
   color: var(--abx-ink);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-raised-line),
+    var(--abx-shadow);
+}
+
+/* ---- Two-pane screens: Notes and Automations ---------------------------
+   The body row is found by the panes it holds, so an error banner above it
+   or a docked screen without a title bar keeps the canvas and gutter. */
+
+html.ui-abotix:not(#abx-s) [data-app-notes] :has(> [data-abx-notes-list]),
+html.ui-abotix:not(#abx-s) [data-app-automations] :has(> aside + main) {
+  gap: 12px;
+  padding: 12px;
+  background: var(--abx-canvas);
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-notes-list],
+html.ui-abotix:not(#abx-s) [data-abx-notes-list] + div,
+html.ui-abotix:not(#abx-s) [data-app-automations] aside,
+html.ui-abotix:not(#abx-s) [data-app-automations] aside + main {
+  overflow: hidden;
+  border: 1px solid var(--abx-raised-line);
+  border-radius: 10px;
+  background: var(--abx-raised);
+  box-shadow: var(--abx-raised-shadow);
+}
+
+/* ---- Kanban and Ideas: tinted column floors, raised cards -------------- */
+
+html.ui-abotix:not(#abx-s) :is([data-kanban-board], [data-kanban-all], [data-idea-scroller]) {
+  background: var(--abx-canvas);
+}
+
+html.ui-abotix:not(#abx-s) :is([data-kanban-column], [data-kanban-all-column], [data-idea-list]) {
+  border: 1px solid var(--abx-raised-line);
+  border-radius: 10px;
+  background: var(--abx-column);
+  box-shadow: none;
+}
+
+html.ui-abotix:not(#abx-s) :is([data-kanban-column], [data-kanban-all-column]) > header {
+  color: var(--abx-ink);
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-html.ui-abotix:not(#abx-s) [data-kanban-card] {
-  border: 1px solid var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-surface);
+html.ui-abotix:not(#abx-s) :is([data-kanban-card], [data-idea-card]) {
+  border: 1px solid var(--abx-raised-line);
+  border-radius: 10px;
+  background: var(--abx-raised-2);
   color: var(--abx-strong);
-  box-shadow: var(--abx-shadow);
+  box-shadow: var(--abx-raised-shadow);
   transition:
     border-color 120ms var(--abx-ease),
     box-shadow 120ms var(--abx-ease);
 }
 
-html.ui-abotix:not(#abx-s) [data-kanban-card]:hover {
-  border-color: var(--abx-line-2);
+/* Hover: an accent-tinted edge in light, a brighter hairline in dark. */
+html.ui-abotix.theme-light :is([data-kanban-card], [data-idea-card]):not(#abx-s):hover {
+  border-color: color-mix(in srgb, var(--abx-accent) 35%, var(--abx-raised-line));
 }
 
-html.ui-abotix:not(#abx-s) [data-kanban-card]:focus-visible,
-html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-highlighted],
-html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-lifted] {
-  border-color: var(--abx-primary-ring);
+html.ui-abotix:not(.theme-light) :is([data-kanban-card], [data-idea-card]):not(#abx-s):hover {
+  border-color: rgb(255 255 255 / 0.16);
+}
+
+html.ui-abotix:not(#abx-s) :is([data-kanban-card], [data-idea-card]):focus-visible,
+html.ui-abotix:not(#abx-s) [data-kanban-card]:is([data-kanban-highlighted], [data-kanban-lifted]) {
+  border-color: var(--abx-accent);
   box-shadow: 0 0 0 3px var(--abx-accent-soft);
   outline: none;
 }
@@ -108,7 +214,7 @@ html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-lifted] {
 html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-lifted] {
   box-shadow:
     0 0 0 3px var(--abx-accent-soft),
-    0 10px 24px rgb(0 0 0 / 0.16);
+    0 12px 28px rgb(16 24 40 / 0.18);
 }
 
 html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-attention] {
@@ -149,12 +255,23 @@ html.ui-abotix:not(#abx-s) [data-kanban-boards] button {
   border-radius: var(--abx-radius);
 }
 
-/* ---- Notes ------------------------------------------------------------- */
-
-html.ui-abotix:not(#abx-s) [data-abx-notes-list] {
-  border-color: var(--abx-line);
-  background: var(--abx-sidebar);
+/* "Send to" actions in the idea dialog: clear, blue-edged buttons. */
+html.ui-abotix:not(#abx-s) [data-abx-idea-action] {
+  border-color: var(--abx-field-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-raised);
+  color: var(--abx-ink);
+  font-weight: 500;
+  box-shadow: var(--abx-shadow);
 }
+
+html.ui-abotix:not(#abx-s) [data-abx-idea-action]:hover:not(:disabled) {
+  border-color: var(--abx-primary-ring);
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+/* ---- Notes ------------------------------------------------------------- */
 
 html.ui-abotix:not(#abx-s) [data-abx-notes-list] > div {
   border-color: var(--abx-line);
@@ -166,16 +283,18 @@ html.ui-abotix:not(#abx-s) [data-abx-note-card] {
   transition: background-color 120ms var(--abx-ease);
 }
 
-html.ui-abotix:not(#abx-s) [data-abx-note-card]:hover {
+html.ui-abotix:not(#abx-s) [data-abx-note-card]:hover,
+html.ui-abotix:not(#abx-s) [data-abx-automation-row]:hover,
+html.ui-abotix:not(#abx-s) [data-goal]:hover {
   background: var(--abx-hover);
 }
 
-html.ui-abotix:not(#abx-s) [data-abx-note-card][aria-current="true"] {
-  background: var(--abx-surface);
+/* Selected note / automation: Abotix blue. */
+html.ui-abotix:not(#abx-s) [data-abx-note-card][aria-current="true"],
+html.ui-abotix:not(#abx-s) [data-abx-automation-row]:has(> button[aria-current="true"]) {
+  background: var(--abx-accent-soft);
   color: var(--abx-ink);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-line),
-    var(--abx-shadow);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--abx-accent) 32%, transparent);
 }
 
 /* Tag filter pills. */
@@ -205,6 +324,17 @@ html.ui-abotix:not(#abx-s) [data-app-notes] .agent-markdown h3 {
   letter-spacing: -0.02em;
 }
 
+/* Underlined tabs (Edit / Preview): blue, semibold. */
+html.ui-abotix:not(#abx-s) [data-app-notes] [role="tab"][aria-selected="true"] {
+  color: var(--abx-accent);
+  font-weight: 600;
+}
+
+html.ui-abotix:not(#abx-s) [data-app-notes] [role="tab"][aria-selected="true"] > span.absolute {
+  border-radius: 2px;
+  background: var(--abx-accent);
+}
+
 html.ui-abotix:not(#abx-s) [data-app-notes] button[aria-pressed][aria-label$="note"] {
   border-radius: 999px;
 }
@@ -214,55 +344,7 @@ html.ui-abotix:not(#abx-s) [data-app-notes] button[aria-pressed="true"][aria-lab
   color: var(--abx-accent-deep);
 }
 
-/* ---- Ideas ------------------------------------------------------------- */
-
-html.ui-abotix:not(#abx-s) [data-idea-list] {
-  border-radius: 10px;
-  background: var(--abx-card);
-  box-shadow: inset 0 0 0 1px var(--abx-line);
-}
-
-html.ui-abotix:not(#abx-s) [data-idea-card] {
-  border: 1px solid var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-surface);
-  color: var(--abx-strong);
-  box-shadow: var(--abx-shadow);
-  transition: border-color 120ms var(--abx-ease);
-}
-
-html.ui-abotix:not(#abx-s) [data-idea-card]:hover {
-  border-color: var(--abx-dash);
-}
-
-html.ui-abotix:not(#abx-s) [data-idea-card]:focus-visible {
-  border-color: var(--abx-primary-ring);
-  box-shadow: 0 0 0 3px var(--abx-accent-soft);
-  outline: none;
-}
-
-/* "Send to" actions in the idea dialog: clear, blue-edged buttons. */
-html.ui-abotix:not(#abx-s) [data-abx-idea-action] {
-  border-color: var(--abx-field-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-surface);
-  color: var(--abx-ink);
-  font-weight: 500;
-  box-shadow: var(--abx-shadow);
-}
-
-html.ui-abotix:not(#abx-s) [data-abx-idea-action]:hover:not(:disabled) {
-  border-color: var(--abx-primary-ring);
-  background: var(--abx-accent-soft);
-  color: var(--abx-accent-deep);
-}
-
 /* ---- Automations ------------------------------------------------------- */
-
-html.ui-abotix:not(#abx-s) [data-app-automations] aside {
-  border-color: var(--abx-line);
-  background: var(--abx-sidebar);
-}
 
 html.ui-abotix:not(#abx-s) [data-app-automations] aside > div:first-child {
   border-color: var(--abx-line);
@@ -271,17 +353,6 @@ html.ui-abotix:not(#abx-s) [data-app-automations] aside > div:first-child {
 html.ui-abotix:not(#abx-s) [data-abx-automation-row] {
   border-radius: var(--abx-radius);
   transition: background-color 120ms var(--abx-ease);
-}
-
-html.ui-abotix:not(#abx-s) [data-abx-automation-row]:hover {
-  background: var(--abx-hover);
-}
-
-html.ui-abotix:not(#abx-s) [data-abx-automation-row]:has(> button[aria-current="true"]) {
-  background: var(--abx-surface);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-line),
-    var(--abx-shadow);
 }
 
 html.ui-abotix:not(#abx-s) [data-app-automations] [data-abx-mono] {
@@ -306,17 +377,6 @@ html.ui-abotix:not(#abx-s) [data-goal] {
   transition: background-color 120ms var(--abx-ease);
 }
 
-html.ui-abotix:not(#abx-s) [data-goal]:hover {
-  background: var(--abx-hover);
-}
-
-html.ui-abotix:not(#abx-s) [data-goal-detail],
-html.ui-abotix:not(#abx-s) [data-goal-review] {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
-}
-
 html.ui-abotix:not(#abx-s) [data-goal-progress] {
   color: var(--abx-muted);
   font-family: var(--font-mono);
@@ -329,12 +389,14 @@ html.ui-abotix:not(#abx-s) [data-goal-limitations] {
   border-radius: var(--abx-radius);
 }
 
-/* ---- Fleet: tab bar, sessions, agents ---------------------------------- */
+/* ---- Fleet and Goals: raised cards on the canvas ----------------------- */
 
-html.ui-abotix:not(#abx-s) [data-app-fleet] [role="tablist"] {
-  border-radius: var(--abx-radius);
-  background: var(--abx-chip);
-  box-shadow: inset 0 0 0 1px var(--abx-line);
+html.ui-abotix:not(#abx-s) [data-app-fleet] article[data-fleet-session],
+html.ui-abotix:not(#abx-s) :is([data-goal-detail], [data-goal-review], [data-agent-tree-summary]) {
+  border: 1px solid var(--abx-raised-line);
+  border-radius: 10px;
+  background: var(--abx-raised);
+  box-shadow: var(--abx-raised-shadow);
 }
 
 html.ui-abotix:not(#abx-s) [data-fleet-mode] {
@@ -343,22 +405,15 @@ html.ui-abotix:not(#abx-s) [data-fleet-mode] {
 }
 
 html.ui-abotix:not(#abx-s) [data-fleet-mode][aria-selected="true"] {
-  background: var(--abx-surface);
+  background: var(--abx-raised);
   color: var(--abx-ink);
   box-shadow:
-    inset 0 0 0 1px var(--abx-line),
+    inset 0 0 0 1px var(--abx-raised-line),
     var(--abx-shadow);
 }
 
 html.ui-abotix:not(#abx-s) [data-fleet-bucket] {
   color: var(--abx-muted);
-}
-
-/* Session cards out-rank abotix.css's `[data-app-fleet] article` rule. */
-html.ui-abotix:not(#abx-s) [data-app-fleet] article[data-fleet-session] {
-  border-color: var(--abx-line);
-  background: var(--abx-surface);
-  box-shadow: var(--abx-shadow);
 }
 
 /* Footer and divider rows inside a session card: hairlines only. */
@@ -369,261 +424,24 @@ html.ui-abotix:not(#abx-s) [data-fleet-review] {
 
 /* The agent tree draws from its own --at-* palette; point it at Abotix. */
 html.ui-abotix:not(#abx-s) .agent-tree[data-agent-tree] {
-  --at-bg: var(--abx-main);
-  --at-card: var(--abx-surface);
+  --at-bg: var(--abx-canvas);
+  --at-card: var(--abx-raised);
   --at-text: var(--abx-ink);
   --at-muted: var(--abx-muted);
   --at-faint: var(--abx-faint);
-  --at-line: var(--abx-line);
+  --at-line: var(--abx-raised-line);
   --at-running: var(--abx-accent);
   --at-done: var(--abx-ok);
   --at-needs: var(--abx-warn);
   --at-failed: var(--abx-bad);
-  --at-popover: var(--abx-surface);
-}
-
-html.ui-abotix:not(#abx-s) [data-agent-tree-summary] {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
+  --at-popover: var(--abx-raised);
 }
 
 html.ui-abotix:not(#abx-s) .agent-tree-card {
-  box-shadow: var(--abx-shadow);
+  box-shadow: var(--abx-raised-shadow);
 }
 
 html.ui-abotix:not(#abx-s) [data-agent-duration] {
   color: var(--abx-faint);
   font-family: var(--font-mono);
-}
-
-/* ---- Canvas, columns and raised cards (v2.35) ---------------------------
-   Grey canvas, tinted column floors and white (dark: #18191f) raised cards,
-   so each screen reads as Abotix at first glance. The tokens are re-pointed
-   on the screen root, so every rule above picks them up. `:not(#abx-s)`
-   counts as an id: these rules out-rank Tailwind and the app's own sheets. */
-
-html.ui-abotix.theme-light
-  :is(
-    [data-app-kanban],
-    [data-app-notes],
-    [data-app-ideas],
-    [data-app-automations],
-    [data-app-fleet],
-    [data-goals-view]
-  ):not(#abx-s) {
-  --abx-canvas: #f5f6f8;
-  --abx-column: #eceef2;
-  --abx-raised: #ffffff;
-  --abx-raised-line: #e6e7eb;
-  --abx-raised-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 3px rgb(16 24 40 / 0.06);
-  --abx-main: #f5f6f8;
-  --abx-sidebar: #ffffff;
-  --abx-surface: #ffffff;
-  --abx-card: #eceef2;
-  --abx-line: #e6e7eb;
-  --abx-line-2: #dfe1e6;
-  --abx-field-line: #dfe1e6;
-  --abx-hover: #f2f4f7;
-  --abx-chip: #eef0f3;
-  --abx-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 3px rgb(16 24 40 / 0.06);
-}
-
-html.ui-abotix:not(.theme-light)
-  :is(
-    [data-app-kanban],
-    [data-app-notes],
-    [data-app-ideas],
-    [data-app-automations],
-    [data-app-fleet],
-    [data-goals-view]
-  ):not(#abx-s) {
-  --abx-canvas: #0f1014;
-  --abx-column: #121317;
-  --abx-raised: #18191f;
-  --abx-raised-line: rgb(255 255 255 / 0.08);
-  --abx-raised-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
-  --abx-main: #0f1014;
-  --abx-sidebar: #18191f;
-  --abx-surface: #1d1e25;
-  --abx-card: #121317;
-  --abx-line: rgb(255 255 255 / 0.08);
-  --abx-line-2: rgb(255 255 255 / 0.12);
-  --abx-field-line: rgb(255 255 255 / 0.12);
-  --abx-hover: rgb(255 255 255 / 0.05);
-  --abx-chip: rgb(255 255 255 / 0.07);
-  --abx-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
-}
-
-/* Sharp title strip: raised surface, hairline, 14px semibold title. */
-html.ui-abotix:not(#abx-s)
-  :is(
-    [data-app-kanban],
-    [data-app-notes],
-    [data-app-ideas],
-    [data-app-automations],
-    [data-app-fleet]
-  )
-  > [data-tauri-drag-region="deep"] {
-  height: 44px;
-  border-bottom: 1px solid var(--abx-raised-line);
-  background: var(--abx-raised);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-/* Filter / tab strips under the title: raised too, one hairline. */
-html.ui-abotix:not(#abx-s) [data-kanban-all-filters],
-html.ui-abotix:not(#abx-s) [data-kanban-all-summary],
-html.ui-abotix:not(#abx-s) [data-app-ideas] > [data-tauri-drag-region] + div {
-  border-bottom: 1px solid var(--abx-raised-line);
-  background: var(--abx-raised);
-}
-
-html.ui-abotix:not(#abx-s) [data-kanban-all-filters] :is(input, select, button.border),
-html.ui-abotix:not(#abx-s) [data-kanban-controls] :is(input, select) {
-  border: 1px solid var(--abx-field-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-raised);
-  color: var(--abx-ink);
-}
-
-/* Two-pane screens: panels float on the canvas with a 12px gutter. */
-html.ui-abotix:not(#abx-s) :is([data-app-notes], [data-app-automations]) > [data-tauri-drag-region] + div {
-  gap: 12px;
-  padding: 12px;
-  background: var(--abx-canvas);
-}
-
-html.ui-abotix:not(#abx-s) [data-abx-notes-list],
-html.ui-abotix:not(#abx-s) [data-abx-notes-list] + div,
-html.ui-abotix:not(#abx-s) [data-app-automations] aside,
-html.ui-abotix:not(#abx-s) [data-app-automations] aside + main {
-  overflow: hidden;
-  border: 1px solid var(--abx-raised-line);
-  border-radius: 10px;
-  background: var(--abx-raised);
-  box-shadow: var(--abx-raised-shadow);
-}
-
-/* Board and Ideas: tinted column floors, crisp raised cards. */
-html.ui-abotix:not(#abx-s) :is([data-kanban-board], [data-kanban-all], [data-idea-scroller]) {
-  background: var(--abx-canvas);
-}
-
-html.ui-abotix:not(#abx-s) :is([data-kanban-column], [data-kanban-all-column], [data-idea-list]) {
-  border: 1px solid var(--abx-raised-line);
-  border-radius: 10px;
-  background: var(--abx-column);
-  box-shadow: none;
-}
-
-html.ui-abotix:not(#abx-s) :is([data-kanban-column], [data-kanban-all-column]) > header {
-  font-size: 13px;
-}
-
-html.ui-abotix:not(#abx-s) :is([data-kanban-card], [data-idea-card]) {
-  border: 1px solid var(--abx-raised-line);
-  border-radius: 10px;
-  background: var(--abx-raised);
-  box-shadow: var(--abx-raised-shadow);
-}
-
-html.ui-abotix:not(.theme-light) :is([data-kanban-card], [data-idea-card]):not(#abx-s) {
-  border-color: rgb(255 255 255 / 0.11);
-  background: #1b1c23;
-}
-
-html.ui-abotix:not(#abx-s) :is([data-kanban-card], [data-idea-card]):hover {
-  border-color: color-mix(in srgb, #2563eb 35%, var(--abx-raised-line));
-}
-
-html.ui-abotix:not(#abx-s) :is([data-kanban-card], [data-idea-card]):focus-visible,
-html.ui-abotix:not(#abx-s) [data-kanban-card]:is([data-kanban-highlighted], [data-kanban-lifted]) {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgb(37 99 235 / 0.2);
-}
-
-html.ui-abotix:not(#abx-s) [data-kanban-card][data-kanban-lifted] {
-  box-shadow:
-    0 0 0 3px rgb(37 99 235 / 0.2),
-    0 12px 28px rgb(16 24 40 / 0.18);
-}
-
-/* Notes list: selected note in Abotix blue. */
-html.ui-abotix:not(#abx-s) [data-abx-note-card][aria-current="true"],
-html.ui-abotix:not(#abx-s) [data-abx-automation-row]:has(> button[aria-current="true"]) {
-  background: color-mix(in srgb, #2563eb 9%, var(--abx-raised));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #2563eb 32%, transparent);
-}
-
-/* Underlined tabs (Notes Edit / Preview): blue, semibold. */
-html.ui-abotix:not(#abx-s) [data-app-notes] [role="tab"][aria-selected="true"] {
-  color: #2563eb;
-  font-weight: 600;
-}
-
-html.ui-abotix:not(#abx-s) [data-app-notes] [role="tab"][aria-selected="true"] > span.absolute {
-  border-radius: 2px;
-  background: #2563eb;
-}
-
-/* Segmented tab bars (Fleet modes, Ideas boards). */
-html.ui-abotix:not(#abx-s) :is([data-app-fleet], [data-app-ideas]) [role="tablist"] {
-  gap: 2px;
-  border-radius: var(--abx-radius);
-  background: var(--abx-chip);
-  padding: 2px;
-}
-
-html.ui-abotix:not(#abx-s) :is([data-app-fleet], [data-app-ideas]) [role="tab"][aria-selected="true"] {
-  border-radius: 6px;
-  background: var(--abx-raised);
-  color: var(--abx-ink);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-raised-line),
-    0 1px 2px rgb(16 24 40 / 0.08);
-}
-
-/* Primary action: the Abotix blue gradient. */
-html.ui-abotix:not(#abx-s)
-  :is(
-    [data-app-kanban],
-    [data-app-notes],
-    [data-app-ideas],
-    [data-app-automations],
-    [data-app-fleet],
-    [data-goals-view]
-  )
-  button:is(.bg-content, .bg-accent):is(.text-background-base, .text-on-accent) {
-  border-radius: var(--abx-radius);
-  background: var(--abx-primary);
-  color: #fff;
-  font-weight: 500;
-  box-shadow:
-    inset 0 0 0 1px var(--abx-primary-ring),
-    0 1px 2px rgb(15 97 243 / 0.25);
-}
-
-html.ui-abotix:not(#abx-s)
-  :is(
-    [data-app-kanban],
-    [data-app-notes],
-    [data-app-ideas],
-    [data-app-automations],
-    [data-app-fleet],
-    [data-goals-view]
-  )
-  [role="switch"][aria-checked="true"] {
-  background: #2563eb;
-  box-shadow: none;
-}
-
-/* Fleet and Goals cards: raised on the canvas. */
-html.ui-abotix:not(#abx-s) [data-app-fleet] article[data-fleet-session],
-html.ui-abotix:not(#abx-s) :is([data-goal-detail], [data-goal-review], [data-agent-tree-summary]) {
-  border: 1px solid var(--abx-raised-line);
-  border-radius: 10px;
-  background: var(--abx-raised);
-  box-shadow: var(--abx-raised-shadow);
 }

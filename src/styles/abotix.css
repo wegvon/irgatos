@@ -81,6 +81,13 @@ html.ui-abotix.theme-light:not(#abotix-tokens) {
   --abx-bad-soft: #fde4e4;
   --abx-bad-ink: #c42b2b;
   --abx-shadow: 0 1px 2px rgb(79 79 79 / 0.12);
+  /* Workspace screens: grey canvas, raised panels, tinted column floors. */
+  --abx-canvas: #f5f6f8;
+  --abx-raised: #ffffff;
+  --abx-raised-2: #ffffff;
+  --abx-raised-line: #e6e7eb;
+  --abx-raised-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 3px rgb(16 24 40 / 0.06);
+  --abx-column: #eceef2;
 }
 
 html.ui-abotix:not(.theme-light):not(#abotix-tokens) {
@@ -117,6 +124,12 @@ html.ui-abotix:not(.theme-light):not(#abotix-tokens) {
   --abx-bad-soft: rgb(229 72 77 / 0.16);
   --abx-bad-ink: #ff7a7e;
   --abx-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --abx-canvas: #0f1014;
+  --abx-raised: #18191f;
+  --abx-raised-2: #1b1c23;
+  --abx-raised-line: rgb(255 255 255 / 0.08);
+  --abx-raised-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  --abx-column: #121317;
 }
 
 /* ---- Shell ------------------------------------------------------------- */

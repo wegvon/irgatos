@@ -124,8 +124,11 @@ dismissIrgatIntro();
 mockWindows("main");
 const seen = new Set<string>();
 (window as unknown as { ipcSeen: Set<string> }).ipcSeen = seen;
+// ?notesError=1 makes Notes fail to load, to check its error banner layout.
+const notesError = new URLSearchParams(location.search).has("notesError");
 mockIPC((cmd, args) => {
   seen.add(cmd);
+  if (notesError && cmd === "notes_list") throw new Error("Notes could not load");
   if (withProject) {
     const reply = projectReply(cmd, (args ?? {}) as Record<string, unknown>);
     if (reply !== undefined) return reply;
