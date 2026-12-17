@@ -1,6 +1,6 @@
 /* Abotix chrome: Settings, Search (⌘K), Artifacts, the Irgat profile and the
    shared modals, popovers, toasts and status bar. Every rule sits behind
-   `html.ui-abotix` (enforced by chrome.test.ts), so Classic, v2 and Studio
+   `html.ui-abotix` (enforced by chromeCss.test.ts), so Classic, v2 and Studio
    never see it. Colours come from the `--abx-*` tokens in abotix.css, which
    switch between the light and dark scheme on their own. Selectors carry an
    extra `:not(#abx-chrome)` (counts as an id) where they must out-rank the

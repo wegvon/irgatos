@@ -24,11 +24,15 @@ function selectors(): string[] {
 
 describe("abotix/chrome.css", () => {
   it("keeps every rule behind html.ui-abotix", () => {
-    // shortcut: flat rules only; an at-rule would need the full parser in appearance.test.ts.
-    expect(css).not.toContain("@");
     const all = selectors();
+    // shortcut: flat rules only; an @media block would need the full parser in appearance.test.ts.
+    expect(all.filter((s) => s.startsWith("@"))).toEqual([]);
     expect(all.length).toBeGreaterThan(30);
     for (const selector of all) expect(selector, selector).toMatch(/^html\.ui-abotix(?![\w-])/);
+  });
+
+  it("is imported by abotix.css", () => {
+    expect(readFileSync("src/styles/abotix.css", "utf8")).toMatch(/@import "\.\/abotix\/chrome\.css";/);
   });
 
   it("styles both the light and the dark scheme", () => {
