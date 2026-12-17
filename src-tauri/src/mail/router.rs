@@ -6,6 +6,21 @@ pub(super) enum Conn {
     Executor(Executor),
 }
 
+pub(super) fn bloop_status(dir: &Path) -> (Option<bloop::Bloop>, BloopStatus) {
+    let Some(bloop) = bloop::find(dir) else {
+        return (None, BloopStatus::default());
+    };
+    let mut status = BloopStatus {
+        path: bloop.path(),
+        ..BloopStatus::default()
+    };
+    match bloop.accounts() {
+        Ok(accounts) => status.accounts = accounts,
+        Err(error) => status.error = Some(error),
+    }
+    (Some(bloop), status)
+}
+
 pub(super) fn gog_status() -> (Option<gog::Gog>, GogStatus) {
     let Some(gog) = gog::find() else {
         return (None, GogStatus::default());
@@ -192,7 +207,9 @@ impl Conn {
 /// routes on the account it names and the page never has to know which
 /// backend it is talking to.
 pub(super) struct Router {
-    /// None when gog has no account and no Executor was saved.
+    /// Bloop.email CLI when installed with at least one connected account.
+    pub(super) bloop: Option<bloop::Bloop>,
+    /// None when Bloop is active, or when gog has no account and no Executor was saved.
     pub(super) gmail: Option<Conn>,
     pub(super) imap: Vec<ImapAccountConfig>,
 }
@@ -213,18 +230,35 @@ impl Router {
             .ok_or_else(|| "This mailbox is no longer connected".to_string())
     }
 
-    /// Every connected mailbox: Gmail's, then the IMAP ones, each once.
+    /// Every connected mailbox: Bloop's (when active), else Gmail's, plus any
+    /// standalone IMAP mailboxes not already covered, each once.
     pub(super) fn accounts(&self) -> Result<Vec<Account>, String> {
         let mut accounts: Vec<Account> = Vec::new();
+        if let Some(bloop) = &self.bloop {
+            match bloop.accounts() {
+                Ok(found) => accounts.extend(found),
+                Err(error) if self.imap.is_empty() && self.gmail.is_none() => return Err(error),
+                Err(_) => {}
+            }
+        }
         if let Some(conn) = &self.gmail {
             match conn.accounts() {
                 Ok(found) => accounts.extend(found),
                 // A Gmail sign-in that broke must not hide the IMAP mailboxes.
-                Err(error) if self.imap.is_empty() => return Err(error),
+                Err(error) if self.imap.is_empty() && accounts.is_empty() => return Err(error),
                 Err(_) => {}
             }
         }
-        accounts.extend(self.imap.iter().map(imap_smtp::account));
+        for imap in &self.imap {
+            // If Bloop already manages this email address, avoid showing a duplicate.
+            let covered_by_bloop = self.bloop.is_some()
+                && accounts
+                    .iter()
+                    .any(|a| a.email.eq_ignore_ascii_case(&imap.email));
+            if !covered_by_bloop {
+                accounts.push(imap_smtp::account(imap));
+            }
+        }
         // One mailbox typed in another case must not be listed twice.
         let mut seen = HashSet::new();
         accounts.retain(|account| seen.insert(account.id.to_lowercase()));
@@ -232,20 +266,36 @@ impl Router {
     }
 
     /// The account `id` names, as its own backend spells it. Nothing named is
-    /// the first Gmail account, else the first IMAP one.
+    /// the first Bloop/Gmail account, else the first IMAP one.
     pub(super) fn account(&self, id: &str) -> Result<String, String> {
         let id = id.trim();
         if !id.is_empty() {
+            if imap_smtp::is_imap_id(id) {
+                return self
+                    .imap_config(id)
+                    .map(|account| account.id.clone())
+                    .ok_or_else(|| "This IMAP mailbox is no longer saved".into());
+            }
+            if let Some(bloop) = &self.bloop {
+                if let Ok(found) = bloop.account(id) {
+                    return Ok(found);
+                }
+            }
             if let Some(account) = self.imap_config(id) {
                 return Ok(account.id.clone());
             }
-            if imap_smtp::is_imap_id(id) {
-                return Err("This IMAP mailbox is no longer saved".into());
+            if let Some(conn) = &self.gmail {
+                return conn.account(id);
             }
-            return match &self.gmail {
-                Some(conn) => conn.account(id),
-                None => Err("This mailbox is no longer connected".into()),
-            };
+            if let Some(bloop) = &self.bloop {
+                return bloop.account(id);
+            }
+            return Err("This mailbox is no longer connected".into());
+        }
+        if let Some(bloop) = &self.bloop {
+            if let Ok(account) = bloop.account("") {
+                return Ok(account);
+            }
         }
         if let Some(conn) = &self.gmail {
             if let Ok(account) = conn.account("") {
@@ -260,6 +310,14 @@ impl Router {
 
     /// The address `id` names, as people write it.
     pub(super) fn address_of(&self, id: &str) -> String {
+        if imap_smtp::is_imap_id(id) {
+            if let Some(account) = self.imap_config(id) {
+                return account.email.clone();
+            }
+        }
+        if self.bloop.is_some() {
+            return id.to_string();
+        }
         match self.imap_config(id) {
             Some(account) => account.email.clone(),
             None => match &self.gmail {
@@ -301,14 +359,29 @@ impl Router {
             next_page_tokens: HashMap::new(),
             errors: Vec::new(),
         };
-        let gmail: Vec<String> = wanted
+        let primary: Vec<String> = wanted
             .iter()
-            .filter(|id| self.imap_config(id).is_none())
+            .filter(|id| !imap_smtp::is_imap_id(id) && (self.bloop.is_some() || self.imap_config(id).is_none()))
             .cloned()
             .collect();
-        if let (Some(conn), false) = (&self.gmail, gmail.is_empty()) {
-            let imap_asked = wanted.iter().any(|id| self.imap_config(id).is_some());
-            match conn.list(query, &gmail, page_tokens.clone(), paged, per_account) {
+        let imap_asked = wanted.iter().any(|id| {
+            imap_smtp::is_imap_id(id) || (self.bloop.is_none() && self.imap_config(id).is_some())
+        });
+        if let (Some(bloop), false) = (&self.bloop, primary.is_empty()) {
+            match bloop.list(query, &primary, &page_tokens, paged, per_account) {
+                Ok(found) => {
+                    page.threads.extend(found.threads);
+                    page.next_page_tokens.extend(found.next_page_tokens);
+                    page.errors.extend(found.errors);
+                }
+                Err(error) if !imap_asked => return Err(error),
+                Err(error) => page.errors.extend(primary.iter().map(|account| AccountError {
+                    account: account.clone(),
+                    message: error.clone(),
+                })),
+            }
+        } else if let (Some(conn), false) = (&self.gmail, primary.is_empty()) {
+            match conn.list(query, &primary, page_tokens.clone(), paged, per_account) {
                 Ok(answer) => {
                     let found = merge_pages(&answer);
                     page.threads.extend(found.threads);
@@ -318,7 +391,7 @@ impl Router {
                 // A Gmail sign-in that broke must not hide the IMAP mailboxes.
                 Err(error) if !imap_asked => return Err(error),
                 // Each mailbox asked for says why it came back empty.
-                Err(error) => page.errors.extend(gmail.iter().map(|account| AccountError {
+                Err(error) => page.errors.extend(primary.iter().map(|account| AccountError {
                     account: account.clone(),
                     message: error.clone(),
                 })),
@@ -327,6 +400,7 @@ impl Router {
         // Each IMAP mailbox is its own server, so they are read side by side.
         let imap: Vec<(&ImapAccountConfig, Option<String>)> = wanted
             .iter()
+            .filter(|id| imap_smtp::is_imap_id(id) || self.bloop.is_none())
             .filter_map(|id| {
                 let account = self.imap_config(id)?;
                 let token = page_tokens.get(&account.id).cloned();
@@ -380,7 +454,11 @@ impl Router {
     /// Every account's own folders, each name once, sorted.
     pub(super) fn labels(&self, accounts: &[String]) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
-        if let Some(conn) = &self.gmail {
+        if let Some(bloop) = &self.bloop {
+            if let Ok(found) = bloop.labels() {
+                names.extend(found);
+            }
+        } else if let Some(conn) = &self.gmail {
             let gmail: Vec<String> = accounts
                 .iter()
                 .filter(|id| self.imap_config(id).is_none())
@@ -393,7 +471,11 @@ impl Router {
                 }
             }
         }
-        for account in accounts.iter().filter_map(|id| self.imap_config(id)) {
+        for account in accounts
+            .iter()
+            .filter(|id| imap_smtp::is_imap_id(id) || self.bloop.is_none())
+            .filter_map(|id| self.imap_config(id))
+        {
             // A mailbox that cannot be listed adds no folder, the way a
             // broken gog account does.
             if let Ok(found) = imap_smtp::labels(account) {
@@ -404,6 +486,14 @@ impl Router {
     }
 
     pub(super) fn read(&self, account: &str, thread_id: &str) -> Result<Thread, String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::read(config, thread_id);
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.read(account, thread_id);
+        }
         match self.imap_config(account) {
             Some(config) => imap_smtp::read(config, thread_id),
             None => read_gmail_thread(self.gmail_conn()?, account, thread_id),
@@ -417,6 +507,14 @@ impl Router {
         draft_id: Option<&str>,
         mime: &str,
     ) -> Result<Draft, String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::save_draft(config, thread_id, draft_id, mime);
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.save_draft(account, thread_id, draft_id, mime);
+        }
         match self.imap_config(account) {
             Some(config) => imap_smtp::save_draft(config, thread_id, draft_id, mime),
             None => {
@@ -429,6 +527,14 @@ impl Router {
     }
 
     pub(super) fn delete_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::delete_draft(config, draft_id);
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.delete_draft(account, draft_id);
+        }
         match self.imap_config(account) {
             Some(config) => imap_smtp::delete_draft(config, draft_id),
             None => self.gmail_conn()?.delete_draft(account, draft_id),
@@ -436,6 +542,14 @@ impl Router {
     }
 
     pub(super) fn send_draft(&self, account: &str, draft_id: &str) -> Result<(), String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::send_draft(config, draft_id);
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.send_draft(account, draft_id);
+        }
         match self.imap_config(account) {
             Some(config) => imap_smtp::send_draft(config, draft_id),
             None => self.gmail_conn()?.send_draft(account, draft_id),
@@ -448,6 +562,14 @@ impl Router {
         thread_id: &str,
         action: &str,
     ) -> Result<(), String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::modify(config, thread_id, action);
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.modify(account, thread_id, action);
+        }
         match self.imap_config(account) {
             Some(config) => imap_smtp::modify(config, thread_id, action),
             None => self.gmail_conn()?.modify(account, thread_id, action),
@@ -463,6 +585,20 @@ impl Router {
         filename: &str,
         dir: &Path,
     ) -> Result<String, String> {
+        if imap_smtp::is_imap_id(account) {
+            if let Some(config) = self.imap_config(account) {
+                return imap_smtp::download_attachment(
+                    config,
+                    message_id,
+                    attachment_id,
+                    filename,
+                    dir,
+                );
+            }
+        }
+        if let Some(bloop) = &self.bloop {
+            return bloop.download_attachment(account, message_id, attachment_id, filename, dir);
+        }
         match self.imap_config(account) {
             Some(config) => {
                 imap_smtp::download_attachment(config, message_id, attachment_id, filename, dir)
@@ -477,11 +613,26 @@ impl Router {
         }
     }
 
-    /// The unread mail of each mailbox: IMAP answers exactly, Gmail by the
-    /// first unread page since gog has no count call.
+    /// The unread mail of each mailbox: Bloop and IMAP answer exactly, Gmail
+    /// by the first unread page since gog has no count call.
     pub(super) fn unread(&self, accounts: &[String]) -> MailUnreadSummary {
         let mut summary = MailUnreadSummary::default();
+        if let Some(bloop) = &self.bloop {
+            let bloop_ids: Vec<String> = accounts
+                .iter()
+                .filter(|id| !imap_smtp::is_imap_id(id))
+                .cloned()
+                .collect();
+            if !bloop_ids.is_empty() {
+                let bloop_summary = bloop.unread(&bloop_ids);
+                summary.total = summary.total.saturating_add(bloop_summary.total);
+                summary.by_account.extend(bloop_summary.by_account);
+            }
+        }
         for id in accounts {
+            if self.bloop.is_some() && !imap_smtp::is_imap_id(id) {
+                continue;
+            }
             let count = match self.imap_config(id) {
                 Some(config) => imap_smtp::unread_count(config).unwrap_or_default(),
                 None => match self.gmail_conn() {

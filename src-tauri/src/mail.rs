@@ -15,6 +15,7 @@
 //! goes out only from the Send button on the Mail page, on every backend.
 
 mod agent;
+mod bloop;
 mod executor;
 mod gmail;
 mod gog;
@@ -23,6 +24,7 @@ mod imap_smtp;
 mod quoted;
 mod router;
 mod store;
+mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use executor::{Account, Executor};
 pub use gmail::{Draft, Thread, ThreadSummary};
 use imap_smtp::{ImapAccountConfig, ImapAccountInput, ImapAccountView, TestResult};
-use router::{gog_status, Conn, Router};
+use router::{bloop_status, gog_status, Conn, Router};
 use store::{
     agent_drafts_changed, clip, forget_agent_draft, link_of, load_agent_drafts, load_links,
     mail_access, now_millis, record_access, record_agent_draft, record_session_access,
@@ -45,6 +47,13 @@ use store::{
 
 pub(crate) use agent::agent_action;
 pub use agent::AGENT_ACTIONS;
+pub use bloop::FollowUp;
+
+/// Starts Mail's fault-isolated background watcher (Bloop.email live inbox
+/// stream). Safe to call unconditionally on app startup.
+pub fn init(app: &AppHandle) {
+    watch::init(app);
+}
 
 const CONFIG_FILE: &str = "mail.json";
 const KEY_FILE: &str = "mail-executor-key";
@@ -183,12 +192,24 @@ impl MailAccessPolicy {
 pub struct MailSettings {
     endpoint: String,
     has_key: bool,
-    /// What Mail reads through now: "gog", "executor", "imap", "multi" when
-    /// Gmail and IMAP mailboxes are both set up, or "" when none is.
+    /// What Mail reads through now: "bloop", "gog", "executor", "imap",
+    /// "multi" when multiple backends are set up, or "" when none is.
     backend: &'static str,
+    bloop: BloopStatus,
     gog: GogStatus,
     /// The IMAP/SMTP mailboxes, without their passwords.
     imap_accounts: Vec<ImapAccountView>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BloopStatus {
+    /// Where `bloop` CLI is installed; empty when it is not.
+    path: String,
+    /// Mailboxes connected inside Bloop.email.
+    accounts: Vec<Account>,
+    /// Why Bloop's accounts could not be read.
+    error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -263,8 +284,11 @@ fn load_config(dir: &Path) -> Config {
 fn settings(dir: &Path) -> Result<MailSettings, String> {
     let endpoint = load_config(dir).endpoint;
     let has_key = crate::voice::read_secret(&dir.join(KEY_FILE))?.is_some();
+    let (_, bloop) = bloop_status(dir);
     let (_, gog) = gog_status();
-    let gmail = if !gog.accounts.is_empty() {
+    let primary = if !bloop.accounts.is_empty() {
+        "bloop"
+    } else if !gog.accounts.is_empty() {
         "gog"
     } else if !endpoint.is_empty() && has_key {
         "executor"
@@ -272,10 +296,17 @@ fn settings(dir: &Path) -> Result<MailSettings, String> {
         ""
     };
     let imap_accounts = imap_smtp::views(&imap_smtp::load(dir)?);
+    let extra_imap = imap_accounts.iter().any(|imap| {
+        !bloop
+            .accounts
+            .iter()
+            .any(|b| b.email.eq_ignore_ascii_case(&imap.email))
+    });
     Ok(MailSettings {
         endpoint,
         has_key,
-        backend: backend_of(gmail, !imap_accounts.is_empty()),
+        backend: backend_of(primary, extra_imap),
+        bloop,
         gog,
         imap_accounts,
     })
@@ -283,10 +314,11 @@ fn settings(dir: &Path) -> Result<MailSettings, String> {
 
 /// What the page calls the mail it can read: one name per backend, "multi"
 /// when both are set up, "" when none is. A mailbox is set up whether the
-/// page has Gmail or IMAP, so `mailConnected()` in the page agrees.
-fn backend_of(gmail: &str, has_imap: bool) -> &'static str {
-    match (gmail, has_imap) {
-        (_, true) if !gmail.is_empty() => "multi",
+/// page has Bloop, Gmail or IMAP, so `mailConnected()` in the page agrees.
+fn backend_of(primary: &str, has_imap: bool) -> &'static str {
+    match (primary, has_imap) {
+        (_, true) if !primary.is_empty() => "multi",
+        ("bloop", _) => "bloop",
         ("gog", _) => "gog",
         ("executor", _) => "executor",
         (_, true) => "imap",
@@ -301,9 +333,14 @@ fn executor_endpoint(app: &AppHandle) -> Option<String> {
 }
 
 /// The Executor URL while Mail reads through it, for the service status
-/// chip. None once gog has an account: gog runs on this Mac, so there is
-/// no server to watch.
+/// chip. None once Bloop or gog has an account: both run locally on this Mac,
+/// so there is no server to watch.
 pub(crate) fn status_endpoint(app: &AppHandle) -> Option<String> {
+    if let Ok(dir) = data_dir(app) {
+        if !bloop_status(&dir).1.accounts.is_empty() {
+            return None;
+        }
+    }
     if !gog_status().1.accounts.is_empty() {
         return None;
     }
@@ -337,10 +374,19 @@ fn connect_gmail(dir: &Path) -> Result<Conn, String> {
     }
 }
 
-/// Every mailbox the Mail page reaches: Gmail when it is set up, plus each
-/// IMAP/SMTP mailbox whose password the Keychain holds.
+/// Every mailbox the Mail page reaches: Bloop.email when it has connected
+/// accounts, otherwise Gmail (gog / Executor), plus each IMAP/SMTP mailbox
+/// whose password the Keychain holds.
 fn connect(dir: &Path) -> Result<Router, String> {
     let imap = imap_smtp::load(dir)?;
+    let (bloop, bloop_state) = bloop_status(dir);
+    if let (Some(bloop), false) = (bloop, bloop_state.accounts.is_empty()) {
+        return Ok(Router {
+            bloop: Some(bloop),
+            gmail: None,
+            imap,
+        });
+    }
     let gmail = match connect_gmail(dir) {
         Ok(gmail) => Some(gmail),
         // A mailbox the page can still read must not fail because Gmail is
@@ -348,7 +394,11 @@ fn connect(dir: &Path) -> Result<Router, String> {
         Err(error) if imap.is_empty() => return Err(error),
         Err(_) => None,
     };
-    Ok(Router { gmail, imap })
+    Ok(Router {
+        bloop: None,
+        gmail,
+        imap,
+    })
 }
 
 /// Runs blocking Executor work off the async runtime.
@@ -364,6 +414,7 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 pub async fn mail_settings(app: AppHandle, fresh: Option<bool>) -> Result<MailSettings, String> {
     if fresh.unwrap_or(false) {
+        bloop::forget();
         gog::forget();
     }
     blocking(app, settings).await
@@ -404,6 +455,7 @@ pub async fn mail_save_settings(
 pub async fn mail_accounts(app: AppHandle, fresh: bool) -> Result<Vec<Account>, String> {
     if fresh {
         executor::forget_connection();
+        bloop::forget();
         gog::forget();
     }
     blocking(app, move |dir| connect(dir)?.accounts()).await
@@ -647,11 +699,14 @@ fn valid_id(id: &str) -> Result<String, String> {
     let id = id.trim();
     if id.is_empty()
         || id.len() > 128
+        || id.starts_with('.')
+        || id.ends_with('.')
+        || id.contains("..")
         || !id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
     {
-        return Err("Invalid Gmail id".into());
+        return Err("Invalid mail id".into());
     }
     Ok(id.to_string())
 }
@@ -1113,6 +1168,34 @@ pub fn mail_thread_sessions(
         &account,
         &thread_id,
     ))
+}
+
+/// Sent emails Bloop.email flagged as still waiting for a reply. Returns an
+/// empty list quietly when Bloop is not connected so Fleet stays noise-free.
+#[tauri::command]
+pub async fn mail_follow_ups(app: AppHandle, limit: Option<usize>) -> Result<Vec<FollowUp>, String> {
+    let limit = limit.unwrap_or(15).clamp(1, 50);
+    blocking(app, move |dir| {
+        let Some(bloop) = bloop::find(dir) else {
+            return Ok(Vec::new());
+        };
+        if bloop.accounts().map(|a| a.is_empty()).unwrap_or(true) {
+            return Ok(Vec::new());
+        }
+        Ok(bloop.follow_ups(limit).unwrap_or_default())
+    })
+    .await
+}
+
+/// Marks a Waiting-for-Reply email as done in Bloop.email so it leaves Fleet.
+#[tauri::command]
+pub async fn mail_mark_follow_up_done(app: AppHandle, id: String) -> Result<(), String> {
+    let id = valid_id(&id)?;
+    blocking(app, move |dir| {
+        let bloop = bloop::find(dir).ok_or_else(|| "Bloop.email CLI is not installed".to_string())?;
+        bloop.mark_follow_up_done(&id)
+    })
+    .await
 }
 
 #[cfg(test)]

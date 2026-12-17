@@ -5,13 +5,22 @@ import type { IrgatMailAccess } from "../../irgats/model/irgat";
 /** Gmail through gog on this Mac (or an older Executor connection), plus any
  *  IMAP/SMTP mailbox of the user's own; see src-tauri/src/mail.rs. */
 
+export type BloopStatus = {
+  /** Where `bloop` CLI is installed; "" when it is not. */
+  path: string;
+  /** Mailboxes connected inside Bloop.email. */
+  accounts: MailAccount[];
+  error?: string | null;
+};
+
 export type MailSettings = {
-  /** The older Executor connection, used only until gog is ready. */
+  /** The older Executor connection, used only until Bloop or gog is ready. */
   endpoint: string;
   hasKey: boolean;
-  /** What Mail reads through now: "multi" when Gmail and IMAP mailboxes are
-   *  both set up, "" when nothing is. */
-  backend: "gog" | "executor" | "imap" | "multi" | "";
+  /** What Mail reads through now: "bloop" when Bloop.email is active,
+   *  "multi" when multiple backends are set up, "" when nothing is. */
+  backend: "bloop" | "gog" | "executor" | "imap" | "multi" | "";
+  bloop?: BloopStatus;
   gog: {
     /** Where gog is installed; "" when it is not. */
     path: string;
@@ -436,6 +445,70 @@ export const dismissAgentDraft = (draftId: string) =>
   invoke<void>("mail_dismiss_agent_draft", { draftId });
 
 const AGENT_DRAFTS_EVENT = "mail:agent-drafts-changed";
+const INCOMING_MAIL_EVENT = "mail:incoming";
+
+/** One sent email Bloop.email flagged as still waiting for a reply. */
+export type MailFollowUp = {
+  id: string;
+  account: string;
+  subject: string;
+  to: string;
+  preview: string;
+  waitingSince: number;
+  date: number;
+};
+
+/** Live incoming mail event pushed by `bloop watch inbox --json`. */
+export type IncomingMailEvent = {
+  id: string;
+  account: string;
+  from: string;
+  subject: string;
+  preview: string;
+  date: number;
+  category: string;
+  unread: boolean;
+};
+
+/** Sent emails waiting for a reply (Bloop.email); empty when Bloop is not active. */
+export const loadMailFollowUps = async (limit = 15): Promise<MailFollowUp[]> => {
+  if (!inTauri()) return [];
+  try {
+    const found = await invoke<MailFollowUp[]>("mail_follow_ups", { limit });
+    return Array.isArray(found) ? found : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Stops tracking a sent email in Bloop's Waiting for Reply list. */
+export const markMailFollowUpDone = (id: string) =>
+  invoke<void>("mail_mark_follow_up_done", { id });
+
+/** Runs `onMail` whenever Bloop's live inbox watcher reports a new message. */
+export function subscribeIncomingMail(
+  onMail: (event: IncomingMailEvent) => void,
+): () => void {
+  if (!inTauri()) return () => undefined;
+  let stop: (() => void) | undefined;
+  let disposed = false;
+  try {
+    void listen<IncomingMailEvent>(INCOMING_MAIL_EVENT, (ev) =>
+      onMail(ev.payload),
+    )
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => undefined);
+  } catch {
+    return () => undefined;
+  }
+  return () => {
+    disposed = true;
+    stop?.();
+  };
+}
 
 /** Runs `onChange` whenever any window changes the drafts agents saved. */
 export function subscribeAgentDrafts(onChange: () => void): () => void {

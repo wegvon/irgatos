@@ -31,6 +31,7 @@ import { buildMorningBriefing } from "../model/briefing";
 import { MorningBriefingCard, type BriefingJump } from "./MorningBriefingCard";
 import { PipelineFleetSection } from "../../code-pipeline/ui/PipelineFleetSection";
 import { MailDraftsSection } from "./MailDraftsSection";
+import { MailFollowUpsSection } from "./MailFollowUpsSection";
 import {
   interfaceStyleIsAbotix,
   subscribeInterfaceStyle,
@@ -202,6 +203,8 @@ function ClassicHomeView({
         <PipelineFleetSection compact onOpenSession={onOpenSession} />
 
         <MailDraftsSection now={now} onOpenMail={onOpenMailDraft} />
+
+        <MailFollowUpsSection now={now} onOpenMail={onOpenMailDraft} />
 
         {waitingTasks.length ? (
           <Section title="Tasks waiting on you">

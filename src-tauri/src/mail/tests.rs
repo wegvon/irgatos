@@ -467,6 +467,7 @@ fn backend_names_what_mail_reads() {
 #[test]
 fn an_imap_mailbox_is_reached_by_its_own_id() {
     let router = Router {
+        bloop: None,
         gmail: None,
         imap: vec![imap_account("hub@serverhop.net")],
     };

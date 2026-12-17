@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.32.0] - 2026-12-17
+
+### Added
+
+- **Bloop.email Mail backend, live watcher & Fleet follow-ups.** Mail now detects the local `bloop` CLI (`Bloop.email → Settings → Command Line`) and uses it as the primary backend across Gmail, Outlook, iCloud and IMAP mailboxes. Existing Irgat mail-access policies, prompt-injection fencing and Fleet/iPhone one-click draft approvals work seamlessly on top of Bloop via an atomic local draft store, a fault-isolated `bloop watch inbox --json` listener pushes instant `mail:incoming` updates to the unread badge and Fleet, Mail › Connections shows live Bloop status, and Fleet surfaces Bloop's **Waiting for reply** list with one-click Open and Done actions.
+
 ## [2.31.0] - 2026-12-17
 
 ### Added

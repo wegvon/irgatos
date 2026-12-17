@@ -90,6 +90,7 @@ import {
 } from "../../kanban/model/kanban";
 import { ensureGeneralBoard, GENERAL_BOARD } from "../../kanban/model/generalBoard";
 import { ImapAccountsPanel } from "./ImapAccountsPanel";
+import { BloopStatusCard } from "./BloopStatusCard";
 import { MailMessageCard } from "./MailMessageCard";
 
 export type MailAskRequest = {
@@ -922,12 +923,15 @@ export function MailView({
     </div>
   );
 
+  const fallbackAccounts = settings.bloop?.accounts.length
+    ? settings.bloop.accounts
+    : settings.gog.accounts;
   const composeAccount =
-    account || accounts?.[0]?.id || settings.gog.accounts[0]?.id || "";
+    account || accounts?.[0]?.id || fallbackAccounts[0]?.id || "";
   const detail = composing ? (
     <ComposePane
       key="compose"
-      accounts={accounts ?? settings.gog.accounts}
+      accounts={accounts ?? fallbackAccounts}
       account={composeAccount}
       onClose={() => setComposing(false)}
       onDone={() => {
@@ -1251,6 +1255,12 @@ function ConnectionForm({
             only when you press Send.
           </p>
         </div>
+
+        <BloopStatusCard
+          bloop={settings.bloop}
+          checking={checking}
+          onRecheck={() => void recheck()}
+        />
 
         <ImapAccountsPanel
           accounts={settings.imapAccounts ?? []}

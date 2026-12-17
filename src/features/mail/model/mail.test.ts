@@ -236,6 +236,7 @@ describe("gog connection", () => {
 
   it("is connected only when a backend is in use", () => {
     expect(mailConnected({ ...base, backend: "" })).toBe(false);
+    expect(mailConnected({ ...base, backend: "bloop" })).toBe(true);
     expect(mailConnected({ ...base, backend: "gog" })).toBe(true);
     expect(mailConnected({ ...base, backend: "executor" })).toBe(true);
     expect(mailConnected(null)).toBe(false);

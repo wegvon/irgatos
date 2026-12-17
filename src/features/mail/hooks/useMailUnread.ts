@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { loadMailUnreadSummary } from "../model/mail";
+import { loadMailUnreadSummary, subscribeIncomingMail } from "../model/mail";
 
 /** Often enough to notice new mail, rarely enough to stay invisible. */
 const POLL_MS = 3 * 60_000;
@@ -62,6 +62,7 @@ export function useMailUnread(): number {
     // Mail closing or a thread changing is worth counting at once.
     const onRefresh = () => void count(true);
     listeners.add(onRefresh);
+    const stopIncoming = subscribeIncomingMail(() => void count(true));
     window.addEventListener("focus", onFocus);
     return () => {
       live = false;
@@ -69,6 +70,7 @@ export function useMailUnread(): number {
       window.clearInterval(poll);
       window.removeEventListener("focus", onFocus);
       listeners.delete(onRefresh);
+      stopIncoming();
     };
   }, []);
 

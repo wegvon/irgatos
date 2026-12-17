@@ -337,6 +337,7 @@ pub fn run() {
             reminders::init(app.handle());
             apple_reminders::init(app.handle());
             feed::init(app.handle());
+            mail::init(app.handle());
             checkpoint::init(app.handle())?;
             menu::install(app.handle())?;
             #[cfg(target_os = "windows")]
@@ -718,6 +719,8 @@ pub fn run() {
             mail::mail_delete_draft,
             mail::mail_pending_agent_drafts,
             mail::mail_dismiss_agent_draft,
+            mail::mail_follow_ups,
+            mail::mail_mark_follow_up_done,
             mail::mail_send_draft,
             mail::mail_modify,
             mail::mail_download_attachment,
