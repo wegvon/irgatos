@@ -240,6 +240,49 @@ const appleReminders = [
   }),
 ];
 
+// Board and Notes, so their Abotix look has cards to show.
+const kcard = (id: string, columnId: string, title: string, extra: Record<string, unknown> = {}) => ({
+  id, columnId, title, notes: "", labels: [], createdAt: now - 2 * HOUR, updatedAt: now - HOUR, ...extra,
+});
+const kanbanBoard = {
+  id: "kb1",
+  project: "/Users/demo/mobile-app",
+  createdAt: now - 30 * 24 * HOUR,
+  columns: [
+    { id: "todo", title: "To do", createdAt: now, updatedAt: now, cards: [
+      kcard("k1", "todo", "Abotix açık tema kontrastı", { priority: "high", dueAt: now + 24 * HOUR }),
+      kcard("k2", "todo", "Mail okunmamış çubuğu", { checklist: [{ id: "a", text: "Çubuk", done: true }, { id: "b", text: "Test", done: false }] }),
+    ] },
+    { id: "doing", title: "In progress", createdAt: now, updatedAt: now, cards: [
+      kcard("k3", "doing", "Kanban kart gölgeleri", { priority: "urgent" }),
+    ] },
+    { id: "review", title: "Review", createdAt: now, updatedAt: now, cards: [
+      kcard("k4", "review", "Notes iki panel düzeni"),
+    ] },
+    { id: "done", title: "Done", createdAt: now, updatedAt: now, cards: [
+      kcard("k5", "done", "Geist tipografi"),
+    ] },
+  ],
+};
+const notes = [
+  ["n1", "Abotix tasarım notları", "# Abotix\n\nAçık zemin, beyaz kartlar, tek mavi vurgu.", ["tasarım"]],
+  ["n2", "Haftalık plan", "- Mail\n- Board\n- Notes", ["plan"]],
+  ["n3", "Toplantı özeti", "Sonraki adımlar ve sorumlular.", []],
+].map(([id, title, body, tags], i) => ({
+  id, slug: id, title, body, tags, slugPending: false, createdAt: now - (i + 1) * HOUR, updatedAt: now - i * HOUR,
+}));
+
+// Inbox: a few GitHub work items for the demo project.
+const workItems = [
+  ["issue", 42, "Mail okunmamış çubuğu kayboluyor", 20 * MIN],
+  ["pr", 41, "fix(abotix): raised panels on the canvas", 3 * HOUR],
+  ["issue", 37, "Board sütun zemini koyu temada", 26 * HOUR],
+].map(([kind, number, title, ago]) => ({
+  kind, number, title, url: `https://github.com/demo/mobile-app/issues/${number}`, state: "open",
+  updatedAt: new Date(now - Number(ago)).toISOString(), labels: [], assignees: [], draft: false,
+  repo: "demo/mobile-app",
+}));
+
 export const PREVIEW_DATA: Record<string, unknown> = {
   code_graph_settings: { enabled: true, autoRefreshMinutes: 30 },
   code_graph_env_status: {
@@ -272,6 +315,17 @@ export const PREVIEW_DATA: Record<string, unknown> = {
   mail_thread: mailThread,
   mail_thread_sessions: [],
   ideas_load: ideas,
+  kanban_board: kanbanBoard,
+  notes_list: notes,
+  git_github_repo: "demo/mobile-app",
+  git_github_repositories: ["demo/mobile-app"],
+  git_github_work_items: workItems,
+  git_github_work_item: workItems[0],
+  git_github_work_item_details: { body: "Okunmamış satırın mavi çubuğu açık temada görünmüyor.", author: "ayse" },
+  git_github_work_item_thread: {
+    comments: [], commits: [], truncated: false, reviewDecision: "", baseRefName: "", headRefName: "",
+  },
+  notes_get: notes[0],
   feed_overview: feedOverview,
   feed_items: feedItems,
   feed_unread_count: 3,

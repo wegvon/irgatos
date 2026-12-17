@@ -1,80 +1,119 @@
 /* Abotix look for the communication and triage screens: Mail, Inbox,
    Reminders and Feed. Every selector sits behind `html.ui-abotix`, so
    Classic, v2 and Studio never see these rules (abotixCommsStyle.test.ts).
-   Colours come from the --abx-* tokens in ../abotix.css, which already
-   switch between the light and the dark scheme. The `data-abx-*` hooks are
-   set in each feature's ui/ folder and draw nothing on their own. */
+   Each screen is a grey canvas with raised panels; colours come from the
+   --abx-* tokens in ../abotix.css, which switch between light and dark.
+   `:not(#abx-s)` counts as an id, so these rules out-rank Tailwind
+   utilities and the app's own sheets. The `data-abx-*` hooks are set in
+   each feature's ui/ folder and draw nothing on their own. */
 
 /* ---- Shared frame ------------------------------------------------------- */
 
-html.ui-abotix :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed]) {
-  background: var(--abx-main);
+html.ui-abotix:not(#abx-s)
+  :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed]) {
+  background: var(--abx-canvas);
   color: var(--abx-ink);
   font-family: var(--font-sans);
 }
 
-/* The 40px title bar each screen draws first. */
-html.ui-abotix
+/* Sharp title strip: raised surface, hairline, 14px semibold title. */
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
   > [data-tauri-drag-region] {
-  border-bottom-color: var(--abx-line);
-  background: var(--abx-main);
+  height: 2.5rem;
+  border-bottom: 1px solid var(--abx-raised-line);
+  background: var(--abx-raised);
 }
 
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
   > [data-tauri-drag-region]
   > div.flex-1
   > span:first-of-type {
   color: var(--abx-ink);
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-/* Primary actions (Send, Save, Add, Turn on) get the Abotix blue button. */
-html.ui-abotix
+/* The body row, found by the panel it holds (so an error banner or a docked
+   screen without a title bar keeps it), floats its panels with a gutter. */
+html.ui-abotix:not(#abx-s)
+  :is(
+    :has(> [data-abx-mail-list]),
+    :has(> [data-abx-inbox-list]),
+    :has(> [data-abx-feed-side])
+  ) {
+  gap: 12px;
+  padding: 12px;
+  background: var(--abx-canvas);
+}
+
+/* List panes and the Inbox detail: raised cards. */
+html.ui-abotix:not(#abx-s) :is([data-abx-mail-list], [data-abx-inbox-list], [data-abx-feed-side]),
+html.ui-abotix:not(#abx-s) [data-abx-inbox-list] + div {
+  overflow: hidden;
+  border: 1px solid var(--abx-raised-line);
+  border-radius: 10px;
+  background: var(--abx-raised);
+  box-shadow: var(--abx-raised-shadow);
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-feed-side] {
+  overflow-y: auto;
+}
+
+/* Primary actions (Send, Save, Add, Turn on): the Abotix blue gradient. */
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
-  button:is(.bg-content, .bg-accent).text-background-base {
+  button:is(.bg-content, .bg-accent):is(.text-background-base, .text-on-accent) {
   border-radius: var(--abx-radius);
   background: var(--abx-primary);
   color: #fff;
+  font-weight: 500;
   box-shadow:
     inset 0 0 0 1px var(--abx-primary-ring),
     0 1px 2px rgb(15 97 243 / 0.25);
   transition: filter 120ms var(--abx-ease);
 }
 
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
-  button:is(.bg-content, .bg-accent).text-background-base:hover:not(:disabled) {
+  button:is(.bg-content, .bg-accent):is(.text-background-base, .text-on-accent):hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
-/* Text fields and selects: white field, hairline, blue focus ring. */
-html.ui-abotix
+/* Text fields and selects: raised field, hairline, blue focus ring. */
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
   :is(input:not([type="checkbox"]), textarea, select).border {
   border-color: var(--abx-field-line);
   border-radius: var(--abx-radius);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
 }
 
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
   :is(input, textarea, select):focus-visible {
   border-color: var(--abx-accent);
   box-shadow: 0 0 0 3px var(--abx-accent-soft);
 }
 
+html.ui-abotix:not(#abx-s)
+  :is([data-app-mail], [data-app-inbox], [data-app-reminders], [data-app-feed])
+  [role="switch"][aria-checked="true"] {
+  background: var(--abx-accent);
+}
+
 /* Underlined tab strips (Mail folders, Feed views): blue, not ink. */
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-feed])
   [role="tab"][aria-selected="true"] {
   color: var(--abx-accent-deep);
   font-weight: 600;
 }
 
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   :is([data-app-mail], [data-app-feed])
   [role="tab"][aria-selected="true"]
   > span.absolute {
@@ -82,197 +121,167 @@ html.ui-abotix
   border-radius: 2px;
 }
 
-/* ---- Mail --------------------------------------------------------------- */
-
-html.ui-abotix [data-abx-mail-list] {
-  background: var(--abx-sidebar);
-  border-right-color: var(--abx-line);
+/* Segmented controls: the picked option is a raised chip. */
+html.ui-abotix:not(#abx-s) [data-abx-card] [role="group"],
+html.ui-abotix:not(#abx-s) [data-abx-filter] [aria-label="Source"] {
+  gap: 2px;
+  border-color: var(--abx-line-2);
+  border-radius: var(--abx-radius);
+  background: var(--abx-chip);
+  padding: 2px;
 }
 
-html.ui-abotix [data-abx-thread] {
+html.ui-abotix:not(#abx-s) [data-abx-filter] [aria-label="Source"] > [role="radio"] {
+  border-radius: 6px;
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-card] [role="group"] > [aria-pressed="true"],
+html.ui-abotix:not(#abx-s) [data-abx-filter] [aria-label="Source"] > [role="radio"][aria-checked="true"],
+html.ui-abotix:not(#abx-s) [data-app-inbox] [aria-label="Inbox source"] [role="tab"][aria-selected="true"] {
+  background: var(--abx-raised);
+  color: var(--abx-ink);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-raised-line),
+    var(--abx-shadow);
+}
+
+/* Rows (Mail threads, Inbox items): blue unread bar, blue selected row. */
+html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-item]) {
   position: relative;
   border-radius: var(--abx-radius);
-  padding-left: 0.875rem;
   color: var(--abx-muted);
   transition: background-color 120ms var(--abx-ease);
 }
 
-html.ui-abotix [data-abx-thread]:hover {
+html.ui-abotix:not(#abx-s) [data-abx-thread] {
+  padding-left: 0.875rem;
+}
+
+html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-item]):hover {
   background: var(--abx-hover);
   color: var(--abx-ink);
 }
 
-html.ui-abotix [data-abx-thread][data-unread] {
+html.ui-abotix:not(#abx-s) [data-abx-thread][data-unread] {
   color: var(--abx-ink);
 }
 
-/* Unread: a sharp blue bar on the row's left edge, besides the dot. */
-html.ui-abotix [data-abx-thread][data-unread]::before {
+html.ui-abotix:not(#abx-s) [data-abx-thread][data-unread]::before,
+html.ui-abotix:not(#abx-s) [data-abx-item][data-unseen]::before {
   content: "";
   position: absolute;
-  inset: 10px auto 10px 3px;
+  inset: 8px auto 8px 2px;
   width: 3px;
   border-radius: 2px;
   background: var(--abx-accent);
 }
 
-html.ui-abotix [data-abx-thread][data-unread] [aria-label="Unread"] {
+html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-post])[data-unread] [aria-label="Unread"] {
   background: var(--abx-accent);
 }
 
-html.ui-abotix [data-abx-thread][aria-current="true"] {
-  background: var(--abx-surface);
+html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-item])[aria-current="true"] {
+  border-color: transparent;
+  background: var(--abx-accent-soft);
   color: var(--abx-ink);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-line-2),
-    var(--abx-shadow);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--abx-accent) 32%, transparent);
 }
 
-html.ui-abotix [data-abx-thread] .tabular-nums {
+html.ui-abotix:not(#abx-s) :is([data-abx-thread], [data-abx-item]) .tabular-nums {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--abx-faint);
 }
 
-html.ui-abotix [data-abx-reader] {
-  background: var(--abx-main);
+/* muted-2, not faint: small times need AA contrast on the raised panel. */
+html.ui-abotix:not(#abx-s) [data-abx-thread] .tabular-nums {
+  color: var(--abx-muted-2);
 }
 
-html.ui-abotix [data-abx-reader] h2 {
+/* ---- Mail: reader on the canvas, raised message and action cards -------- */
+
+html.ui-abotix:not(#abx-s) [data-abx-reader] {
+  background: transparent;
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-reader] h2 {
   color: var(--abx-ink);
   letter-spacing: -0.015em;
 }
 
-html.ui-abotix [data-abx-message] {
-  border-color: var(--abx-line);
+html.ui-abotix:not(#abx-s) :is([data-abx-message], [data-abx-card], [data-abx-post]) {
+  border: 1px solid var(--abx-raised-line);
   border-radius: 10px;
-  background: var(--abx-surface);
-  padding: 0.875rem 1rem;
-  box-shadow: var(--abx-shadow);
+  background: var(--abx-raised);
+  box-shadow: var(--abx-raised-shadow);
 }
 
-html.ui-abotix [data-abx-message] > div:first-of-type {
+html.ui-abotix:not(#abx-s) [data-abx-message] {
+  padding: 0.875rem 1rem;
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-card] {
+  padding: 0.75rem 0.875rem;
+}
+
+html.ui-abotix:not(#abx-s) [data-abx-message] > div:first-of-type {
   font-size: 14px;
   line-height: 1.65;
   color: var(--abx-strong);
 }
 
-html.ui-abotix [data-abx-message][data-mine] {
-  border-color: color-mix(in srgb, var(--abx-accent) 28%, transparent);
-  background: var(--abx-accent-soft);
+html.ui-abotix:not(#abx-s) [data-abx-message][data-mine] {
+  border-color: color-mix(in srgb, var(--abx-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--abx-accent) 6%, var(--abx-raised));
 }
 
-html.ui-abotix [data-abx-message][data-mine] header > span:first-child {
+html.ui-abotix:not(#abx-s) [data-abx-message][data-mine] header > span:first-child {
   color: var(--abx-accent-deep);
-}
-
-/* Ask-an-agent and reply / draft cards. */
-html.ui-abotix [data-abx-card] {
-  border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-card);
-  padding: 0.75rem 0.875rem;
-}
-
-html.ui-abotix [data-abx-card] [role="group"] {
-  border-color: var(--abx-line-2);
-  background: var(--abx-chip);
-}
-
-html.ui-abotix [data-abx-card] [role="group"] > [aria-pressed="true"] {
-  background: var(--abx-surface);
-  color: var(--abx-ink);
-  box-shadow: inset 0 0 0 1px var(--abx-line-2);
 }
 
 /* ---- Inbox -------------------------------------------------------------- */
 
-html.ui-abotix [data-abx-inbox-list] {
-  background: var(--abx-sidebar);
-  border-right-color: var(--abx-line);
-}
-
-html.ui-abotix [data-app-inbox] [aria-label="Inbox source"] [role="tab"] {
+html.ui-abotix:not(#abx-s) [data-app-inbox] [aria-label="Inbox source"] [role="tab"] {
   border-radius: 6px;
 }
 
-html.ui-abotix [data-app-inbox] [aria-label="Inbox source"] [role="tab"][aria-selected="true"] {
-  background: var(--abx-surface);
-  color: var(--abx-ink);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-line-2),
-    var(--abx-shadow);
-}
-
 /* Triage pills: neutral chips, the picked one in Abotix blue. */
-html.ui-abotix [data-app-inbox] [aria-label="Triage"] [role="radio"] {
+html.ui-abotix:not(#abx-s) [data-app-inbox] [aria-label="Triage"] [role="radio"] {
   border-color: var(--abx-line-2);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
   color: var(--abx-muted);
 }
 
-html.ui-abotix [data-app-inbox] [aria-label="Triage"] [role="radio"][aria-checked="true"] {
+html.ui-abotix:not(#abx-s) [data-app-inbox] [aria-label="Triage"] [role="radio"][aria-checked="true"] {
   border-color: transparent;
   background: var(--abx-badge);
   color: var(--abx-badge-ink);
   font-weight: 600;
 }
 
-html.ui-abotix [data-abx-item] {
-  position: relative;
-  border-radius: var(--abx-radius);
-  color: var(--abx-muted);
-  transition: background-color 120ms var(--abx-ease);
-}
-
-html.ui-abotix [data-abx-item]:hover {
-  background: var(--abx-hover);
-}
-
-html.ui-abotix [data-abx-item][data-unseen]::before {
-  content: "";
-  position: absolute;
-  inset: 10px auto 10px 2px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--abx-accent);
-}
-
-html.ui-abotix [data-abx-item][aria-current="true"] {
-  border-color: var(--abx-line-2);
-  background: var(--abx-surface);
-  box-shadow: var(--abx-shadow);
-}
-
-html.ui-abotix [data-abx-item] .tabular-nums {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
-
-html.ui-abotix [data-abx-label] {
+html.ui-abotix:not(#abx-s) [data-abx-label] {
   border-radius: 999px;
   background: var(--abx-chip);
   color: var(--abx-muted);
   font-weight: 500;
 }
 
-html.ui-abotix [data-app-inbox] [data-inbox-detail-header] {
-  border-bottom-color: var(--abx-line);
+html.ui-abotix:not(#abx-s) [data-app-inbox] [data-inbox-detail-header] {
+  border-bottom-color: var(--abx-raised-line);
 }
 
-html.ui-abotix [data-app-inbox] [data-inbox-detail-header] h1 {
+html.ui-abotix:not(#abx-s) [data-app-inbox] [data-inbox-detail-header] h1 {
   letter-spacing: -0.02em;
 }
 
 /* ---- Reminders ---------------------------------------------------------- */
 
-html.ui-abotix [data-app-reminders] [role="tablist"][aria-label="Show"] [role="tab"] {
+html.ui-abotix:not(#abx-s) [data-app-reminders] [role="tablist"][aria-label="Show"] [role="tab"] {
   border: 1px solid var(--abx-line-2);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
   color: var(--abx-muted);
 }
 
-html.ui-abotix
+html.ui-abotix:not(#abx-s)
   [data-app-reminders]
   [role="tablist"][aria-label="Show"]
   [role="tab"][aria-selected="true"] {
@@ -282,38 +291,36 @@ html.ui-abotix
   font-weight: 600;
 }
 
-html.ui-abotix [data-app-reminders] [aria-label="Lists"] > button {
+html.ui-abotix:not(#abx-s) [data-app-reminders] [aria-label="Lists"] > button {
   border-color: var(--abx-line-2);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
 }
 
-html.ui-abotix [data-app-reminders] [aria-label="Lists"] > button[aria-pressed="true"] {
+html.ui-abotix:not(#abx-s) [data-app-reminders] [aria-label="Lists"] > button[aria-pressed="true"] {
   border-color: var(--abx-accent);
   background: var(--abx-accent-soft);
   color: var(--abx-accent-deep);
 }
 
-html.ui-abotix [data-reminders-quick-add] {
-  border-color: var(--abx-field-line);
+/* Quick add and the list read as raised cards; rows get hairlines. */
+html.ui-abotix:not(#abx-s) [data-reminders-quick-add],
+html.ui-abotix:not(#abx-s) [data-app-reminders] ul[aria-label="Reminders"] {
+  border: 1px solid var(--abx-raised-line);
   border-radius: 10px;
-  background: var(--abx-surface);
-  box-shadow: var(--abx-shadow);
+  background: var(--abx-raised);
+  box-shadow: var(--abx-raised-shadow);
 }
 
-/* The list reads as one card with hairline rows. */
-html.ui-abotix [data-app-reminders] ul[aria-label="Reminders"] {
-  border: 1px solid var(--abx-line);
-  border-radius: 10px;
-  background: var(--abx-surface);
+html.ui-abotix:not(#abx-s) [data-app-reminders] ul[aria-label="Reminders"] {
   padding: 0.25rem;
 }
 
-html.ui-abotix [data-reminder-row] {
+html.ui-abotix:not(#abx-s) [data-reminder-row] {
   border-radius: var(--abx-radius);
   padding: 0.625rem 0.625rem;
 }
 
-html.ui-abotix [data-reminder-row] + [data-reminder-row]::before {
+html.ui-abotix:not(#abx-s) [data-reminder-row] + [data-reminder-row]::before {
   content: "";
   position: absolute;
   inset: 0 10px auto 38px;
@@ -321,23 +328,23 @@ html.ui-abotix [data-reminder-row] + [data-reminder-row]::before {
   background: var(--abx-line);
 }
 
-html.ui-abotix [data-reminder-row]:hover {
+html.ui-abotix:not(#abx-s) [data-reminder-row]:hover {
   background: var(--abx-hover);
 }
 
 /* Tick-off circle: bigger target, list colour kept from the inline style. */
-html.ui-abotix [data-reminder-row] > [role="checkbox"] {
+html.ui-abotix:not(#abx-s) [data-reminder-row] > [role="checkbox"] {
   width: 20px;
   height: 20px;
   border-width: 2px;
   color: #fff;
 }
 
-html.ui-abotix [data-reminder-row][data-completed] {
+html.ui-abotix:not(#abx-s) [data-reminder-row][data-completed] {
   opacity: 0.7;
 }
 
-html.ui-abotix [data-abx-due] {
+html.ui-abotix:not(#abx-s) [data-abx-due] {
   border-radius: 6px;
   background: var(--abx-chip);
   padding: 1px 6px;
@@ -347,64 +354,32 @@ html.ui-abotix [data-abx-due] {
   font-variant-numeric: tabular-nums;
 }
 
-html.ui-abotix [data-abx-due][data-overdue] {
+html.ui-abotix:not(#abx-s) [data-abx-due][data-overdue] {
   background: var(--abx-bad-soft);
   color: var(--abx-bad-ink);
 }
 
-/* Hover toolbar: a floating Abotix card. */
-html.ui-abotix [data-reminder-row] > div.absolute {
+/* Hover toolbar and menus: floating raised cards. */
+html.ui-abotix:not(#abx-s) [data-reminder-row] > div.absolute,
+html.ui-abotix:not(#abx-s) [data-app-reminders] [role="menu"] {
   border-color: var(--abx-line-2);
   border-radius: var(--abx-radius);
-  background: var(--abx-surface);
+  background: var(--abx-raised);
   box-shadow: var(--abx-shadow);
 }
 
-html.ui-abotix [data-app-reminders] [role="menu"] {
-  border-color: var(--abx-line-2);
-  border-radius: 10px;
-  background: var(--abx-surface);
+/* ---- Feed: posts raised on the canvas ----------------------------------- */
+
+html.ui-abotix:not(#abx-s) [data-abx-filter] {
+  background: transparent;
 }
 
-/* ---- Feed --------------------------------------------------------------- */
-
-html.ui-abotix [data-abx-feed-side] {
-  background: var(--abx-sidebar);
-  border-right-color: var(--abx-line);
-}
-
-html.ui-abotix [data-abx-filter] {
-  background: var(--abx-main);
-}
-
-html.ui-abotix [data-abx-filter] [aria-label="Source"] {
-  gap: 2px;
-  border-radius: var(--abx-radius);
-  background: var(--abx-chip);
-  padding: 2px;
-}
-
-html.ui-abotix [data-abx-filter] [aria-label="Source"] > [role="radio"] {
-  border-radius: 6px;
-}
-
-html.ui-abotix [data-abx-filter] [aria-label="Source"] > [role="radio"][aria-checked="true"] {
-  background: var(--abx-surface);
-  color: var(--abx-ink);
-  box-shadow:
-    inset 0 0 0 1px var(--abx-line-2),
-    var(--abx-shadow);
-}
-
-html.ui-abotix [data-app-feed] :is(input[type="checkbox"], input[type="radio"]) {
+html.ui-abotix:not(#abx-s) [data-app-feed] :is(input[type="checkbox"], input[type="radio"]) {
   accent-color: var(--abx-accent);
 }
 
-html.ui-abotix [data-abx-post] {
+html.ui-abotix:not(#abx-s) [data-abx-post] {
   position: relative;
-  border-color: var(--abx-line);
-  border-radius: 10px;
-  background: var(--abx-surface);
   padding: 1rem 1.125rem;
   color: var(--abx-muted);
   transition:
@@ -412,26 +387,24 @@ html.ui-abotix [data-abx-post] {
     box-shadow 120ms var(--abx-ease);
 }
 
-html.ui-abotix [data-abx-post]:hover {
+html.ui-abotix:not(#abx-s) [data-abx-post]:hover {
   border-color: var(--abx-line-2);
-  box-shadow: var(--abx-shadow);
 }
 
-html.ui-abotix [data-abx-post][data-unread] {
+html.ui-abotix:not(#abx-s) [data-abx-post][data-unread] {
   color: var(--abx-ink);
+  box-shadow:
+    inset 3px 0 0 var(--abx-accent),
+    var(--abx-raised-shadow);
 }
 
-html.ui-abotix [data-abx-post][data-unread] [aria-label="Unread"] {
-  background: var(--abx-accent);
-}
-
-html.ui-abotix [data-abx-post] > p:first-of-type {
+html.ui-abotix:not(#abx-s) [data-abx-post] > p:first-of-type {
   font-size: 14px;
   line-height: 1.65;
 }
 
 /* Interest / score tag and the source line read as quiet pills. */
-html.ui-abotix [data-abx-post] footer > span.rounded {
+html.ui-abotix:not(#abx-s) [data-abx-post] footer > span.rounded {
   border-radius: 999px;
   background: var(--abx-chip);
   padding: 2px 8px;
@@ -439,17 +412,7 @@ html.ui-abotix [data-abx-post] footer > span.rounded {
   font-weight: 500;
 }
 
-html.ui-abotix [data-abx-post] footer > span.rounded.bg-emerald-500\/10 {
+html.ui-abotix:not(#abx-s) [data-abx-post] footer > span.rounded.bg-emerald-500\/10 {
   background: var(--abx-ok-soft);
   color: var(--abx-ok-ink);
-}
-
-/* ---- Scheme tweaks ------------------------------------------------------ */
-
-html.ui-abotix.theme-light [data-abx-post][data-unread] {
-  box-shadow: 0 1px 3px rgb(17 17 17 / 0.06);
-}
-
-html.ui-abotix:not(.theme-light) :is([data-abx-message], [data-abx-post], [data-reminders-quick-add]) {
-  box-shadow: none;
 }
