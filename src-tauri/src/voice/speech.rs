@@ -58,7 +58,8 @@ impl SpeechProvider {
             }),
             Self::Ema => serde_json::json!({ "text": text, "speed": 1.0, "seed": 42 }),
             Self::Kahya => serde_json::json!({ "text": text, "seed": 42 }),
-            Self::Zonos => unreachable!("Zonos builds its own requests"),
+            // Zonos requests are built in zonos.rs; this is its default-voice body.
+            Self::Zonos => super::zonos::default_body(text),
         }
     }
 }
@@ -270,8 +271,12 @@ fn generate(
 
 fn wav_audio(provider: SpeechProvider, endpoint: &str, text: &str) -> Result<Vec<u8>, String> {
     let bytes = if provider == SpeechProvider::Zonos {
-        let base = endpoint.strip_suffix("/v2/generate").unwrap_or(endpoint);
-        super::zonos::wav(base, super::zonos::data_dir()?, text, MAX_AUDIO_BYTES)?
+        super::zonos::wav(
+            super::zonos::BASE,
+            super::zonos::data_dir()?,
+            text,
+            MAX_AUDIO_BYTES,
+        )?
     } else {
         download(provider, endpoint, text)?
     };

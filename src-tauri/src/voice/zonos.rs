@@ -12,6 +12,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+pub const BASE: &str = "https://zonos.turel.se";
+/// What the status chip probes; requests are built from `BASE`.
 pub const ENDPOINT: &str = "https://zonos.turel.se/v2/generate";
 const SETTINGS_FILE: &str = "zonos-voice.json";
 const VOICES_DIR: &str = "voices";
@@ -24,7 +26,6 @@ const USER_AGENT: &str = concat!("Irgatos/", env!("CARGO_PKG_VERSION"));
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub voice_file_name: Option<String>,
-    pub voice_path: Option<String>,
     pub seed: Option<u64>,
     pub language: String,
 }
@@ -33,7 +34,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             voice_file_name: None,
-            voice_path: None,
             seed: None,
             language: "tr".into(),
         }
@@ -188,7 +188,6 @@ pub fn import(dir: &Path, source: &Path) -> Result<Settings, String> {
     crate::state_file::write_atomic(&target, &bytes)?;
     let mut settings = load(dir);
     let previous = settings.voice_file_name.replace(name.clone());
-    settings.voice_path = Some(target.to_string_lossy().into_owned());
     save(dir, &settings)?;
     if let Some(previous) = previous.filter(|previous| *previous != name) {
         remove_voice(dir, &previous);
@@ -203,7 +202,6 @@ pub fn clear(dir: &Path) -> Result<Settings, String> {
     if let Some(name) = settings.voice_file_name.take() {
         remove_voice(dir, &name);
     }
-    settings.voice_path = None;
     save(dir, &settings)?;
     forget_speaker();
     Ok(settings)
@@ -251,7 +249,7 @@ pub fn wav(base: &str, dir: &Path, text: &str, limit: u64) -> Result<Vec<u8>, St
         None => post(
             &agent,
             &format!("{base}/v1/audio/speech"),
-            serde_json::json!({ "model": "zonos3", "input": text, "response_format": "wav" }),
+            with_seed(default_body(text), &settings),
         )
         .map_err(failure)?,
         Some((name, path)) => {
@@ -275,9 +273,42 @@ pub fn wav(base: &str, dir: &Path, text: &str, limit: u64) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+/// The OpenAI-style request for Zonos's own default voice.
+pub fn default_body(text: &str) -> serde_json::Value {
+    serde_json::json!({ "model": "zonos3", "input": text, "response_format": "wav" })
+}
+
+fn with_seed(mut body: serde_json::Value, settings: &Settings) -> serde_json::Value {
+    if let Some(seed) = settings.seed {
+        body["seed"] = seed.into();
+    }
+    body
+}
+
+/// The error with the server's own explanation, such as a wrong embedding size.
 fn failure(error: Box<ureq::Error>) -> String {
     match *error {
         ureq::Error::Status(429, _) => "Zonos3-Mini is busy. Try again shortly.".into(),
+        ureq::Error::Status(status, response) => {
+            let mut body = Vec::new();
+            let _ = response.into_reader().take(300).read_to_end(&mut body);
+            let body = String::from_utf8_lossy(&body);
+            let detail = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|json| json.get("detail").cloned())
+                .map(|detail| match detail {
+                    serde_json::Value::String(text) => text,
+                    other => other.to_string(),
+                })
+                .unwrap_or_else(|| body.into_owned());
+            let detail: String = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+            let detail: String = detail.chars().take(240).collect();
+            if detail.is_empty() {
+                format!("Zonos3-Mini: HTTP {status}")
+            } else {
+                format!("Zonos3-Mini: HTTP {status}: {detail}")
+            }
+        }
         error => format!("Zonos3-Mini: {error}"),
     }
 }
@@ -302,7 +333,7 @@ fn generate(
     speaker: &str,
     text: &str,
 ) -> Result<ureq::Response, Box<ureq::Error>> {
-    let mut body = serde_json::json!({
+    let body = serde_json::json!({
         "text": text,
         "language": settings.language,
         "speaker_mode": "embedding",
@@ -310,10 +341,11 @@ fn generate(
         "stream": false,
         "format": "wav",
     });
-    if let Some(seed) = settings.seed {
-        body["seed"] = seed.into();
-    }
-    post(agent, &format!("{base}/v2/generate"), body)
+    post(
+        agent,
+        &format!("{base}/v2/generate"),
+        with_seed(body, settings),
+    )
 }
 
 /// The Zonos speaker id for this voice file, registering it when needed.
@@ -324,12 +356,13 @@ fn speaker(
     path: &Path,
     fresh: bool,
 ) -> Result<String, String> {
-    let mut cached = SPEAKER.lock().unwrap_or_else(|p| p.into_inner());
     if !fresh {
+        let cached = SPEAKER.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, id)) = cached.as_ref().filter(|(file, _)| file == name) {
             return Ok(id.clone());
         }
     }
+    // Not held across the upload: a slow register must not block other speech.
     #[derive(Deserialize)]
     struct Registered {
         id: String,
@@ -352,7 +385,8 @@ fn speaker(
     .map_err(|e| e.to_string())
     .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
     .map_err(|e| format!("Zonos3-Mini did not accept the voice file: {e}"))?;
-    *cached = Some((name.to_string(), registered.id.clone()));
+    *SPEAKER.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some((name.to_string(), registered.id.clone()));
     Ok(registered.id)
 }
 
@@ -545,6 +579,36 @@ mod tests {
             request.body,
             serde_json::json!({ "model": "zonos3", "input": "Merhaba", "response_format": "wav" })
         );
+    }
+
+    #[test]
+    fn default_voice_sends_the_saved_seed() {
+        let data = tempfile::tempdir().unwrap();
+        set_options(data.path(), Some(557885487), "tr").unwrap();
+        let (base, seen) = server(vec![("200 OK", b"RIFF".to_vec())]);
+        wav(&base, data.path(), "Merhaba", 1024).unwrap();
+        assert_eq!(seen.recv().unwrap().body["seed"], 557885487);
+        assert!(ENDPOINT.starts_with(BASE));
+    }
+
+    #[test]
+    fn server_errors_keep_their_explanation() {
+        let data = tempfile::tempdir().unwrap();
+        let (base, _seen) = server(vec![
+            (
+                "400 Bad Request",
+                br#"{"detail":"Embedding has 128 dims,\n expected 192"}"#.to_vec(),
+            ),
+            ("500 Internal Server Error", b"  upstream   down ".to_vec()),
+            ("503 Service Unavailable", Vec::new()),
+        ]);
+        for expected in [
+            "Zonos3-Mini: HTTP 400: Embedding has 128 dims, expected 192",
+            "Zonos3-Mini: HTTP 500: upstream down",
+            "Zonos3-Mini: HTTP 503",
+        ] {
+            assert_eq!(wav(&base, data.path(), "Hi", 1024).unwrap_err(), expected);
+        }
     }
 
     #[test]
