@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.30.0] - 2026-12-17
+
 ### Added
 
 - **Zonos3-Mini speech with your cloned voice.** Settings › Voice › Speech model now offers **Zonos3-Mini** (`zonos.turel.se`). Choose a `.npy`/`.npz` speaker embedding (up to 2 MB; Irgatos keeps its own copy, so the original can be deleted), set an optional seed and the language (Turkish by default), and press **Test voice**. Replies read aloud on the Mac and on the iPhone use it, in longer pieces split at sentence ends, and the status bar shows **Voice · Zonos** health.
