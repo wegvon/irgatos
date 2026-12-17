@@ -164,6 +164,8 @@ export function ConnectionsSettings() {
                 !host.capabilities?.includes("deploy.bridge");
               const codeGraphOutdated =
                 !host.capabilities?.includes("codeGraph");
+              const browserBridgeOutdated =
+                !host.capabilities?.includes("browser.bridge");
               const update =
                 filesOutdated ||
                 questionsOutdated ||
@@ -172,6 +174,7 @@ export function ConnectionsSettings() {
                 codePipelineOutdated ||
                 remoteSyncDeployOutdated ||
                 codeGraphOutdated ||
+                browserBridgeOutdated ||
                 !host.capabilities?.includes("git.worktreeCreate.busy") ||
                 !host.capabilities?.includes("git.worktreeRemove");
               if (filesOutdated)
@@ -196,6 +199,8 @@ export function ConnectionsSettings() {
                   "Connected · host update needed for project copy, sync and Mac deploy";
               else if (codeGraphOutdated)
                 label = "Connected · host update needed for Code Graph";
+              else if (browserBridgeOutdated)
+                label = "Connected · host update needed for Mac Browser";
               if (!disposed)
                 setNeedsUpdate((current) => ({
                   ...current,

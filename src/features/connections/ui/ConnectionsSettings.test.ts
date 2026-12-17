@@ -222,6 +222,7 @@ it("offers Update Host when an SSH host lacks events.sse or providers.refresh", 
     "projects.gitSync",
     "deploy.bridge",
     "codeGraph",
+    "browser.bridge",
   ];
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
@@ -261,6 +262,7 @@ it("offers Update Host when an SSH host lacks codePipeline.workspace", async () 
     "projects.gitSync",
     "deploy.bridge",
     "codeGraph",
+    "browser.bridge",
   ];
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
@@ -397,6 +399,7 @@ const upToDateCapabilities = [
   "projects.gitSync",
   "deploy.bridge",
   "codeGraph",
+  "browser.bridge",
 ];
 
 async function renderWithCapabilities(capabilities: string[]) {
@@ -438,6 +441,30 @@ it("offers Update Host when an SSH host lacks codeGraph and clears once it has i
     upToDateCapabilities.filter((c) => c !== "codeGraph"),
   );
   expect(container.textContent).toContain("host update needed for Code Graph");
+  expect(button("Update Host")).toBeTruthy();
+
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_request")
+      return {
+        environmentId: "env",
+        providers: ["claude"],
+        capabilities: upToDateCapabilities,
+      };
+    return base(command, args);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(container.textContent).not.toContain("host update needed");
+  expect(button("Update Host")).toBeUndefined();
+});
+
+it("offers Update Host when an SSH host lacks browser.bridge and clears once it has it", async () => {
+  await renderWithCapabilities(
+    upToDateCapabilities.filter((c) => c !== "browser.bridge"),
+  );
+  expect(container.textContent).toContain("host update needed for Mac Browser");
   expect(button("Update Host")).toBeTruthy();
 
   const base = vi.mocked(invoke).getMockImplementation()!;
