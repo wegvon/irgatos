@@ -1,10 +1,14 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import type { RailAlertCounts } from "../../../app/shell/RailAlert";
 import { pathKey, projectName } from "../../../shared/lib/paths";
 import { useProjectMenu } from "../../../app/shell/useProjectMenu";
 import { ChevronDown, Folder, Globe, Monitor, MoreHorizontal, Plus } from "../../../shared/ui/icons";
 import { useRemoteMachines, useRemoteMachinesOnline } from "../../connections/model/connections";
-import { sameProjectPath, type RecentProject } from "../../projects/model/recents";
+import {
+  sameProjectPath,
+  subscribeProjectPathsChanged,
+  type RecentProject,
+} from "../../projects/model/recents";
 import type { SidebarTabId } from "../../settings/model/appearance";
 import { useDeveloperMode } from "../../settings/model/displayPrefs";
 import { machineGroups, type MachineGroup } from "../model/machines";
@@ -36,9 +40,13 @@ export function AbotixSidebarProjects(props: AbotixProjectsProps) {
   const { machines } = useRemoteMachines(true);
   const online = useRemoteMachinesOnline(machines.map((machine) => machine.id));
   const recents = props.recents;
+  // Pins and rail order live in storage, not props: re-group when they change.
+  const [pathsVersion, bumpPaths] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => subscribeProjectPathsChanged(bumpPaths), []);
   const groups = useMemo(
     () => machineGroups(recents ?? [], props.cwd, machines),
-    [recents, props.cwd, machines],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recents, props.cwd, machines, pathsVersion],
   );
   const busy = useMemo(() => [...(props.busyProjectPaths ?? [])], [props.busyProjectPaths]);
   const total = groups.reduce((sum, group) => sum + group.projects.length, 0);
