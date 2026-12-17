@@ -98,7 +98,7 @@ html.ui-abotix [data-kanban-card] {
 }
 
 html.ui-abotix [data-kanban-card]:hover {
-  border-color: var(--abx-line-2, var(--abx-dash));
+  border-color: var(--abx-line-2);
 }
 
 html.ui-abotix [data-kanban-card]:focus-visible,

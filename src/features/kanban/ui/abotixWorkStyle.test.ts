@@ -37,6 +37,13 @@ describe("abotix/work.css", () => {
     expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toContain("@");
   });
 
+  it("is loaded by abotix.css, which index.css imports", () => {
+    expect(readFileSync("src/styles/abotix.css", "utf8")).toMatch(
+      /^(?:@import "[^"]+";\n)*@import "\.\/abotix\/work\.css";/,
+    );
+    expect(readFileSync("src/styles/index.css", "utf8")).toContain('@import "./abotix.css";');
+  });
+
   it("tunes both the light and the dark theme", () => {
     expect(selectors.some((s) => s.startsWith("html.ui-abotix.theme-light "))).toBe(true);
     expect(selectors.some((s) => s.startsWith("html.ui-abotix:not(.theme-light) "))).toBe(true);
