@@ -351,13 +351,17 @@ html.ui-abotix [data-fleet-bucket] {
   color: var(--abx-muted);
 }
 
-html.ui-abotix [data-fleet-session],
+/* Session cards out-rank abotix.css's `[data-app-fleet] article` rule. */
+html.ui-abotix [data-app-fleet] article[data-fleet-session] {
+  border-color: var(--abx-line);
+  background: var(--abx-surface);
+  box-shadow: var(--abx-shadow);
+}
+
+/* Footer and divider rows inside a session card: hairlines only. */
 html.ui-abotix [data-fleet-request],
 html.ui-abotix [data-fleet-review] {
   border-color: var(--abx-line);
-  border-radius: var(--abx-radius);
-  background: var(--abx-surface);
-  box-shadow: var(--abx-shadow);
 }
 
 /* The agent tree draws from its own --at-* palette; point it at Abotix. */
@@ -392,10 +396,10 @@ html.ui-abotix [data-agent-duration] {
 
 /* ---- Theme-specific touches -------------------------------------------- */
 
-/* Light: the airy #fafafa column floor from the Abotix board. */
+/* Light: the airy column floor from the Abotix board. */
 html.ui-abotix.theme-light [data-kanban-column],
 html.ui-abotix.theme-light [data-idea-list] {
-  background: #fafafa;
+  background: var(--abx-sidebar);
 }
 
 /* Dark: lift cards a step above the column so they stay readable. */

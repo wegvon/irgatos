@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /** Every selector in a flat stylesheet (no at-rules), split on top-level commas. */
@@ -42,6 +42,18 @@ describe("abotix/work.css", () => {
       /^(?:@import "[^"]+";\n)*@import "\.\/abotix\/work\.css";/,
     );
     expect(readFileSync("src/styles/index.css", "utf8")).toContain('@import "./abotix.css";');
+  });
+
+  it("only targets data-* attributes some component still renders", () => {
+    const tsx = readdirSync("src", { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".tsx"))
+      .map((file) => readFileSync(`src/${file}`, "utf8"))
+      .join("\n");
+    const attributes = new Set([...css.matchAll(/\[(data-[\w-]+)/g)].map((m) => m[1]));
+    expect(attributes.size).toBeGreaterThan(20);
+    for (const attribute of attributes) {
+      expect(tsx.includes(attribute), attribute).toBe(true);
+    }
   });
 
   it("tunes both the light and the dark theme", () => {
