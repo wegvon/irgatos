@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.29.0] - 2026-12-17
+
 ### Added
 
 - **Remote agents can use the Mac's Browser.** An agent on a connected host (via Irgatos Host) can now read and drive the Mac's Irgatos Browser or Irgatos Chrome (`browser.state`, `read`, `open`, `click`, `type`, `screenshot` and the other `browser.*` actions) while its chat is open on the Mac. It calls a local endpoint on the host with a per-chat token; only `browser.*` actions cross, with the same guards as local agents, and screenshots arrive as files on the host. If the Mac is not connected, the agent is told so instead of waiting. Remote hosts need **Update Host** in Connections to get it.
