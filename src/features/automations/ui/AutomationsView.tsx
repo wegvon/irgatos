@@ -516,6 +516,7 @@ function AutomationCard({
   const model = resolveModel(automation.harness, automation.model);
   return (
     <div
+      data-abx-automation-row
       className={`group relative rounded-md border ${
         active
           ? "border-transparent bg-selection"
@@ -560,7 +561,9 @@ function AutomationCard({
           {lastRun ? (
             <>
               <span className="shrink-0">·</span>
-              <span className="shrink-0">{lastRun}</span>
+              <span data-abx-mono className="shrink-0">
+                {lastRun}
+              </span>
             </>
           ) : null}
           <span

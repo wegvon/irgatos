@@ -1,0 +1,406 @@
+/* Abotix look for the planning, knowledge and automation screens: Kanban,
+   Notes, Ideas, Automations, Goals and Fleet (Sessions / Goals / Agents).
+   Every selector sits behind `html.ui-abotix`, so Classic, v2 and Studio
+   never see these rules (abotixWorkStyle.test.ts enforces it). Colours come
+   from the --abx-* tokens in ../abotix.css, which switch for light and dark. */
+
+/* ---- Shared: screen surfaces, title bars, filters, switches ------------ */
+
+html.ui-abotix [data-app-kanban],
+html.ui-abotix [data-app-notes],
+html.ui-abotix [data-app-ideas],
+html.ui-abotix [data-app-automations],
+html.ui-abotix [data-app-fleet],
+html.ui-abotix [data-goals-view] {
+  background: var(--abx-main);
+  color: var(--abx-strong);
+}
+
+html.ui-abotix [data-app-kanban] [data-tauri-drag-region="deep"],
+html.ui-abotix [data-app-notes] [data-tauri-drag-region="deep"],
+html.ui-abotix [data-app-ideas] [data-tauri-drag-region],
+html.ui-abotix [data-app-automations] [data-tauri-drag-region="deep"],
+html.ui-abotix [data-app-fleet] [data-tauri-drag-region] {
+  border-color: var(--abx-line);
+  color: var(--abx-ink);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+html.ui-abotix [data-app-notes] input[placeholder],
+html.ui-abotix [data-app-automations] aside input[placeholder],
+html.ui-abotix [data-app-fleet] input[placeholder],
+html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"] {
+  border: 0;
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  color: var(--abx-ink);
+  box-shadow: inset 0 0 0 1px var(--abx-field-line);
+  transition: box-shadow 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-app-notes] input[placeholder]:focus,
+html.ui-abotix [data-app-automations] aside input[placeholder]:focus,
+html.ui-abotix [data-app-fleet] input[placeholder]:focus,
+html.ui-abotix [data-app-ideas] input[aria-label="Search ideas"]:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--abx-primary-ring),
+    0 0 0 3px var(--abx-accent-soft);
+}
+
+/* Modern on/off switch (Automations, Goals and anything else using
+   role="switch" on these screens). */
+html.ui-abotix [data-app-automations] [role="switch"],
+html.ui-abotix [data-goals-view] [role="switch"] {
+  background: var(--abx-dash);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+}
+
+html.ui-abotix [data-app-automations] [role="switch"][aria-checked="true"],
+html.ui-abotix [data-goals-view] [role="switch"][aria-checked="true"] {
+  background: var(--abx-accent);
+  box-shadow: none;
+}
+
+html.ui-abotix [data-app-automations] [role="switch"] > span,
+html.ui-abotix [data-goals-view] [role="switch"] > span {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+
+/* ---- Kanban ------------------------------------------------------------ */
+
+html.ui-abotix [data-kanban-board] {
+  background: var(--abx-main);
+}
+
+html.ui-abotix [data-kanban-column] {
+  border-radius: 10px;
+  background: var(--abx-card);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+}
+
+html.ui-abotix [data-kanban-column] > header,
+html.ui-abotix [data-kanban-column] > div:first-child {
+  color: var(--abx-ink);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.ui-abotix [data-kanban-card] {
+  border: 1px solid var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  color: var(--abx-strong);
+  box-shadow: var(--abx-shadow);
+  transition:
+    border-color 120ms var(--abx-ease),
+    box-shadow 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-kanban-card]:hover {
+  border-color: var(--abx-line-2, var(--abx-dash));
+}
+
+html.ui-abotix [data-kanban-card]:focus-visible,
+html.ui-abotix [data-kanban-card][data-kanban-highlighted] {
+  border-color: var(--abx-primary-ring);
+  box-shadow: 0 0 0 3px var(--abx-accent-soft);
+  outline: none;
+}
+
+html.ui-abotix [data-kanban-card][data-kanban-attention] {
+  border-color: var(--abx-warn);
+}
+
+html.ui-abotix [data-kanban-placeholder] {
+  border: 1.5px dashed var(--abx-primary-ring);
+  border-radius: var(--abx-radius);
+  background: var(--abx-accent-soft);
+}
+
+html.ui-abotix [data-kanban-card-priority] {
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+html.ui-abotix [data-kanban-card-priority="urgent"] {
+  background: var(--abx-bad-soft);
+  color: var(--abx-bad-ink);
+}
+
+html.ui-abotix [data-kanban-card-priority="high"] {
+  background: var(--abx-warn-soft);
+  color: var(--abx-warn-ink);
+}
+
+html.ui-abotix [data-kanban-card-due],
+html.ui-abotix [data-kanban-card-checklist],
+html.ui-abotix [data-kanban-card-subtasks] {
+  color: var(--abx-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+html.ui-abotix [data-kanban-controls] button,
+html.ui-abotix [data-kanban-boards] button {
+  border-radius: var(--abx-radius);
+}
+
+/* ---- Notes ------------------------------------------------------------- */
+
+html.ui-abotix [data-abx-notes-list] {
+  border-color: var(--abx-line);
+  background: var(--abx-sidebar);
+}
+
+html.ui-abotix [data-abx-notes-list] > div {
+  border-color: var(--abx-line);
+}
+
+html.ui-abotix [data-abx-note-card] {
+  border-radius: var(--abx-radius);
+  color: var(--abx-strong);
+  transition: background-color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-abx-note-card]:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix [data-abx-note-card][aria-current="true"] {
+  background: var(--abx-surface);
+  color: var(--abx-ink);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-line),
+    var(--abx-shadow);
+}
+
+/* Tag filter pills. */
+html.ui-abotix [data-abx-notes-list] button[aria-pressed] {
+  padding: 3px 8px;
+  background: var(--abx-chip);
+  color: var(--abx-muted);
+  font-size: 11px;
+}
+
+html.ui-abotix [data-abx-notes-list] button[aria-pressed="true"] {
+  background: var(--abx-badge);
+  color: var(--abx-badge-ink);
+}
+
+/* The reading / writing area: calm, roomy, Geist hierarchy. */
+html.ui-abotix [data-app-notes] textarea {
+  color: var(--abx-ink);
+  line-height: 1.65;
+}
+
+html.ui-abotix [data-app-notes] .agent-markdown h1,
+html.ui-abotix [data-app-notes] .agent-markdown h2,
+html.ui-abotix [data-app-notes] .agent-markdown h3 {
+  color: var(--abx-ink);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+html.ui-abotix [data-app-notes] button[aria-pressed][aria-label$="note"] {
+  border-radius: 999px;
+}
+
+html.ui-abotix [data-app-notes] button[aria-pressed="true"][aria-label$="note"] {
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+/* ---- Ideas ------------------------------------------------------------- */
+
+html.ui-abotix [data-idea-list] {
+  border-radius: 10px;
+  background: var(--abx-card);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+}
+
+html.ui-abotix [data-idea-card] {
+  border: 1px solid var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  color: var(--abx-strong);
+  box-shadow: var(--abx-shadow);
+  transition: border-color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-idea-card]:hover {
+  border-color: var(--abx-dash);
+}
+
+html.ui-abotix [data-idea-card]:focus-visible {
+  border-color: var(--abx-primary-ring);
+  box-shadow: 0 0 0 3px var(--abx-accent-soft);
+  outline: none;
+}
+
+/* "Send to" actions in the idea dialog: clear, blue-edged buttons. */
+html.ui-abotix [data-abx-idea-action] {
+  border-color: var(--abx-field-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  color: var(--abx-ink);
+  font-weight: 500;
+  box-shadow: var(--abx-shadow);
+}
+
+html.ui-abotix [data-abx-idea-action]:hover:not(:disabled) {
+  border-color: var(--abx-primary-ring);
+  background: var(--abx-accent-soft);
+  color: var(--abx-accent-deep);
+}
+
+/* ---- Automations ------------------------------------------------------- */
+
+html.ui-abotix [data-app-automations] aside {
+  border-color: var(--abx-line);
+  background: var(--abx-sidebar);
+}
+
+html.ui-abotix [data-app-automations] aside > div:first-child {
+  border-color: var(--abx-line);
+}
+
+html.ui-abotix [data-abx-automation-row] {
+  border-radius: var(--abx-radius);
+  transition: background-color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-abx-automation-row]:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix [data-abx-automation-row]:has(> button[aria-current="true"]) {
+  background: var(--abx-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-line),
+    var(--abx-shadow);
+}
+
+html.ui-abotix [data-app-automations] [data-abx-mono] {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+html.ui-abotix [data-app-automations] h2 {
+  color: var(--abx-muted);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* ---- Goals ------------------------------------------------------------- */
+
+html.ui-abotix [data-goal-section] {
+  border-color: var(--abx-line);
+}
+
+html.ui-abotix [data-goal] {
+  border-radius: var(--abx-radius);
+  transition: background-color 120ms var(--abx-ease);
+}
+
+html.ui-abotix [data-goal]:hover {
+  background: var(--abx-hover);
+}
+
+html.ui-abotix [data-goal-detail],
+html.ui-abotix [data-goal-review] {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+}
+
+html.ui-abotix [data-goal-progress] {
+  color: var(--abx-muted);
+  font-family: var(--font-mono);
+}
+
+html.ui-abotix [data-goal-checks],
+html.ui-abotix [data-goal-criteria],
+html.ui-abotix [data-goal-limitations] {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+}
+
+/* ---- Fleet: tab bar, sessions, agents ---------------------------------- */
+
+html.ui-abotix [data-app-fleet] [role="tablist"] {
+  border-radius: var(--abx-radius);
+  background: var(--abx-chip);
+  box-shadow: inset 0 0 0 1px var(--abx-line);
+}
+
+html.ui-abotix [data-fleet-mode] {
+  border-radius: 6px;
+  color: var(--abx-muted);
+}
+
+html.ui-abotix [data-fleet-mode][aria-selected="true"] {
+  background: var(--abx-surface);
+  color: var(--abx-ink);
+  box-shadow:
+    inset 0 0 0 1px var(--abx-line),
+    var(--abx-shadow);
+}
+
+html.ui-abotix [data-fleet-bucket] {
+  color: var(--abx-muted);
+}
+
+html.ui-abotix [data-fleet-session],
+html.ui-abotix [data-fleet-request],
+html.ui-abotix [data-fleet-review] {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-surface);
+  box-shadow: var(--abx-shadow);
+}
+
+/* The agent tree draws from its own --at-* palette; point it at Abotix. */
+html.ui-abotix .agent-tree[data-agent-tree] {
+  --at-bg: var(--abx-main);
+  --at-card: var(--abx-surface);
+  --at-text: var(--abx-ink);
+  --at-muted: var(--abx-muted);
+  --at-faint: var(--abx-faint);
+  --at-line: var(--abx-line);
+  --at-running: var(--abx-accent);
+  --at-done: var(--abx-ok);
+  --at-needs: var(--abx-warn);
+  --at-failed: var(--abx-bad);
+  --at-popover: var(--abx-surface);
+}
+
+html.ui-abotix [data-agent-tree-summary] {
+  border-color: var(--abx-line);
+  border-radius: var(--abx-radius);
+  background: var(--abx-card);
+}
+
+html.ui-abotix .agent-tree-card {
+  box-shadow: var(--abx-shadow);
+}
+
+html.ui-abotix [data-agent-duration] {
+  color: var(--abx-faint);
+  font-family: var(--font-mono);
+}
+
+/* ---- Theme-specific touches -------------------------------------------- */
+
+/* Light: the airy #fafafa column floor from the Abotix board. */
+html.ui-abotix.theme-light [data-kanban-column],
+html.ui-abotix.theme-light [data-idea-list] {
+  background: #fafafa;
+}
+
+/* Dark: lift cards a step above the column so they stay readable. */
+html.ui-abotix:not(.theme-light) [data-kanban-card],
+html.ui-abotix:not(.theme-light) [data-idea-card] {
+  background: var(--abx-surface);
+  border-color: var(--abx-field-line);
+}
