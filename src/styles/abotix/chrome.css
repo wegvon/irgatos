@@ -29,10 +29,6 @@ html.ui-abotix [data-setting-group]:not(#abx-chrome) {
   box-shadow: var(--abx-shadow);
 }
 
-html.ui-abotix.theme-light [data-setting-group]:not(#abx-chrome) {
-  border-color: var(--abx-line);
-}
-
 html.ui-abotix [data-setting-group] .settings-row:not(#abx-chrome) {
   border-bottom-color: var(--abx-line);
 }
@@ -48,12 +44,15 @@ html.ui-abotix [data-app-settings] textarea {
   border-color: var(--abx-field-line);
 }
 
-html.ui-abotix [data-app-settings] input:focus-visible,
+/* Text fields only: checkboxes, radios and sliders keep their own focus cue. */
+html.ui-abotix
+  [data-app-settings]
+  input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
 html.ui-abotix [data-app-settings] select:focus-visible,
 html.ui-abotix [data-app-settings] textarea:focus-visible {
   border-color: var(--abx-accent);
   outline: none;
-  box-shadow: 0 0 0 3px var(--abx-accent-soft);
+  box-shadow: 0 0 0 2px var(--abx-accent);
 }
 
 /* Switches: blue when on, a soft grey track when off. */
@@ -155,12 +154,19 @@ html.ui-abotix
 
 html.ui-abotix [data-irgat-card="pr"]:not(#abx-chrome),
 html.ui-abotix [data-irgat-card="session"]:not(#abx-chrome),
+html.ui-abotix [data-irgat-card="habit"]:not(#abx-chrome),
+html.ui-abotix [data-irgat-card="playbook_rule"]:not(#abx-chrome),
 html.ui-abotix [data-group-approval]:not(#abx-chrome),
 html.ui-abotix [data-group-question]:not(#abx-chrome) {
   border-color: var(--abx-line);
   border-radius: var(--abx-radius);
   background: var(--abx-card);
   box-shadow: var(--abx-shadow);
+}
+
+/* Choices is a row of reply chips, not a card. */
+html.ui-abotix [data-irgat-card="choices"] > button:not(#abx-chrome) {
+  border-radius: 6px;
 }
 
 html.ui-abotix [data-habit]:not(#abx-chrome) {
@@ -220,8 +226,13 @@ html.ui-abotix.theme-light .popover-backdrop:not(#abx-chrome) {
   background: color-mix(in srgb, var(--abx-surface) 96%, transparent);
 }
 
-html.ui-abotix:not(.theme-light) .popover-backdrop:not(#abx-chrome) {
+html.ui-abotix:not(.theme-light):not(.has-native-glass) .popover-backdrop:not(#abx-chrome) {
   background: color-mix(in srgb, var(--abx-surface) 94%, transparent);
+}
+
+/* Native glass already shows vibrancy behind the popover: tint, don't cover. */
+html.ui-abotix.has-native-glass:not(.theme-light) .popover-backdrop:not(#abx-chrome) {
+  background: color-mix(in srgb, var(--color-content) 5%, transparent);
 }
 
 html.ui-abotix [role="menu"] [role="menuitem"],
