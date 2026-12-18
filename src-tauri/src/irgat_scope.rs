@@ -87,7 +87,7 @@ const STAFF_READ_SUFFIXES: [&str; 14] = [
 
 /// Areas no staff chat may touch: the Vault, Boss's mail and chats, the
 /// Mac itself, other Irgats, backups and the Irgat's own soul and rules.
-const STAFF_BLOCKED_PREFIXES: [&str; 11] = [
+const STAFF_BLOCKED_PREFIXES: [&str; 14] = [
     "secrets.",
     "mail.",
     "sessions.",
@@ -101,12 +101,16 @@ const STAFF_BLOCKED_PREFIXES: [&str; 11] = [
     "browser.",
     // The task ledger; only `tasks.list` reads it.
     "tasks.",
+    // Boss's servers and accounts (Coolify, Cloudflare, Stripe, SSH).
+    "tools.",
+    "servers.",
+    // The Irgat's private memory.
+    "memory.",
 ];
-const STAFF_BLOCKED: [&str; 11] = [
+const STAFF_BLOCKED: [&str; 10] = [
+    "soul.read",
     "soul.update",
-    "memory.add",
-    "memory.replace",
-    "memory.remove",
+    "state.read",
     "state.update",
     "state.patch",
     "playbook.update",
@@ -279,8 +283,8 @@ impl SessionIrgatScope {
         self.is_chief = false;
         self.secret_access = Some(SecretAccess::Mode(SecretAccessMode::None));
         self.allow_one_password = Some(false);
+        self.allow_tools = false;
         if staff.read_only {
-            self.allow_tools = false;
             self.allow_feed = false;
             self.allow_reminders = false;
         }
@@ -734,7 +738,7 @@ mod tests {
         assert!(!scope.is_chief);
         assert!(!scope.allows_secret("STRIPE_KEY"));
         assert!(!scope.allows_one_password());
-        assert!(scope.allow_tools);
+        assert!(!scope.allow_tools);
         // A chat it started inherits the limit.
         assert!(store.resolve("app-staff-1-r1").unwrap().staff.is_some());
     }
@@ -776,11 +780,18 @@ mod tests {
             "browser.read",
             "browser.screenshot",
             "browser.click",
+            "tools.run",
+            "tools.list",
+            "servers.health",
+            "memory.read",
+            "memory.search",
+            "state.read",
+            "soul.read",
         ] {
             assert!(standard.refusal("app", action).is_some(), "{action}");
         }
         assert!(standard.refusal("control", "sessions.list").is_some());
-        for action in ["notes.write", "kanban.add", "tools.run", "playbook.read"] {
+        for action in ["notes.write", "kanban.add", "playbook.read"] {
             assert!(standard.refusal("app", action).is_none(), "{action}");
         }
         for action in ["notes.write", "kanban.add", "tools.run", "browser.click"] {

@@ -34,6 +34,7 @@ import {
   noteTeamPortalSessions,
   NOTIFY_INTERVAL_MS,
   resetTeamPortalBridgeForTest,
+  teamPortalBookkeepingForTest,
 } from "./teamPortalBridge";
 import { recordStaffChat, resetStaffChatsForTest, staffChat } from "./teamPortalSessionStore";
 
@@ -287,6 +288,16 @@ describe("approval policy and notifications", () => {
     expect(deps.approve).toHaveBeenCalledWith("c1", 7, "deny");
     expect(fleetEntry(session)?.requests).toEqual([]);
     expect(pendingInputNotifications([session]).size).toBe(0);
+  });
+
+  it("forgets the bookkeeping of chats that closed", () => {
+    const { deps } = mac([]);
+    resetTeamPortalBridgeForTest(() => deps);
+    staff("c1", "crab", { approvalPolicy: "auto_deny" });
+    noteTeamPortalSessions([waiting("c1")], vi.fn(async () => 0));
+    expect(teamPortalBookkeepingForTest()).toEqual({ signatures: 1, denied: 1 });
+    noteTeamPortalSessions([], vi.fn(async () => 0));
+    expect(teamPortalBookkeepingForTest()).toEqual({ signatures: 0, denied: 0 });
   });
 
   it("read_only denies even when its policy asks Boss", () => {

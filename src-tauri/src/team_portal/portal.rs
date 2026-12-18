@@ -16,6 +16,8 @@ use super::store::{self, Member, MemberInput, MemberView};
 const MAX_SESSIONS: usize = 1000;
 /// Signed-in browsers per member; a new login past this ends their oldest.
 pub(super) const MAX_MEMBER_SESSIONS: usize = 5;
+/// Chats a member owns; past it the oldest drop out of their list.
+pub(super) const MAX_MEMBER_CHATS: usize = 500;
 /// A session unused this long ends.
 pub(super) const SESSION_IDLE_MS: u64 = 12 * 60 * 60 * 1000;
 /// A session ends this long after login, however busy.
@@ -492,6 +494,9 @@ impl Portal {
         self.edit_member(id, |member| {
             if !member.session_ids.iter().any(|known| known == session_id) {
                 member.session_ids.push(session_id.to_string());
+                // The oldest chats go first, so the file and the owned() scan stay bounded.
+                let excess = member.session_ids.len().saturating_sub(MAX_MEMBER_CHATS);
+                member.session_ids.drain(..excess);
             }
             Ok(())
         })

@@ -9,6 +9,22 @@ use super::tests::{cookie_token, input, login, portal, request, FakeBridge};
 use super::*;
 
 #[test]
+fn a_members_chat_list_keeps_the_newest_within_its_cap() {
+    let (_dir, portal) = portal();
+    let (member, _) = portal.create(input("C", &[], 0)).unwrap();
+    let cap = super::portal::MAX_MEMBER_CHATS;
+    for n in 0..cap + 3 {
+        portal
+            .add_session(&member.id, &format!("chat-{n}"))
+            .unwrap();
+    }
+    let ids = &portal.list()[0].session_ids;
+    assert_eq!(ids.len(), cap);
+    assert_eq!(ids[0], "chat-3");
+    assert_eq!(ids[cap - 1], format!("chat-{}", cap + 2));
+}
+
+#[test]
 fn unlimited_quota_never_blocks() {
     let (_dir, portal) = portal();
     let (member, _) = portal.create(input("U", &[], 0)).unwrap();

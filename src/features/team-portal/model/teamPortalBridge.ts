@@ -306,6 +306,10 @@ export function noteTeamPortalSessions(
   sessions: readonly Session[],
   send: (memberIds: string[]) => Promise<unknown> = sendNotify,
 ): void {
+  // Forgets chats no longer open here, so the bookkeeping stays bounded.
+  const open = new Set(sessions.map((session) => session.id));
+  for (const id of signatures.keys()) if (!open.has(id)) signatures.delete(id);
+  for (const key of denied) if (!open.has(key.slice(0, key.lastIndexOf(":")))) denied.delete(key);
   for (const session of sessions) {
     const chat = staffChat(session.id);
     if (!chat) continue;
@@ -358,6 +362,11 @@ export function connectTeamPortal(deps: () => WebAccessDeps): () => void {
     void unlisten.then((stop) => stop());
   };
 }
+
+export const teamPortalBookkeepingForTest = () => ({
+  signatures: signatures.size,
+  denied: denied.size,
+});
 
 export function resetTeamPortalBridgeForTest(deps?: () => WebAccessDeps): void {
   connectedDeps = deps;
