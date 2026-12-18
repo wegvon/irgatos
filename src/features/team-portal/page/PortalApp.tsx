@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ApiError,
   createChat,
   fetchChat,
   fetchChats,
   fetchMe,
+  loginErrorText,
   logout,
   onSignedOut,
   sendMessage,
@@ -46,7 +48,13 @@ export function PortalApp({ createSource }: { createSource?: SourceFactory }) {
         setMe(result);
         setPhase("app");
       },
-      () => setPhase("login"),
+      (failure) => {
+        // Only "not signed in" is quiet; an outage must not look like one.
+        if (!(failure instanceof ApiError && failure.status === 401)) {
+          setNotice(loginErrorText(failure));
+        }
+        setPhase("login");
+      },
     );
   }, []);
 
@@ -167,7 +175,7 @@ export function PortalApp({ createSource }: { createSource?: SourceFactory }) {
       <LoginView
         // A fresh form after a sign-out; an invite code only on first load.
         key={notice}
-        initialCode={notice ? "" : code}
+        initialCode={notice === SESSION_ENDED ? "" : code}
         notice={notice}
         onSignedIn={signedIn}
       />

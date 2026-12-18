@@ -48,7 +48,12 @@ export function ChatSidebar({
               {quotaLabel(member)}
             </span>
             {member.accessLevel === "read_only" && (
-              <span className="tp-badge">Salt Okunur</span>
+              <span
+                className="tp-badge"
+                title="Irgat sizin için yalnızca bilgi okur ve yanıtlar; değişiklik yapmaz."
+              >
+                Salt Okunur
+              </span>
             )}
           </div>
           <button type="button" className="tp-button tp-ghost tp-logout" onClick={onLogout}>

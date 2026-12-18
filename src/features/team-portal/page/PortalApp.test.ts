@@ -268,6 +268,32 @@ describe("team portal page", () => {
     expect(container.querySelector("input[name=code]")).toBeTruthy();
   });
 
+  it("tells an outage apart from a signed-out visitor on first load", async () => {
+    server.meStatus = 503;
+    await render();
+    expect(container.querySelector("input[name=code]")).toBeTruthy();
+    expect(container.querySelector("[role=alert]")?.textContent).toContain(
+      "Irgatos şu anda yanıt vermiyor",
+    );
+  });
+
+  it("opens a plain login screen for a visitor who is not signed in", async () => {
+    server.signedIn = false;
+    await render();
+    expect(container.querySelector("input[name=code]")).toBeTruthy();
+    expect(container.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("lets read-only members chat and explains the badge", async () => {
+    server.member = member({ accessLevel: "read_only" });
+    await render();
+    const badge = [...container.querySelectorAll(".tp-badge")].find((b) =>
+      b.textContent?.includes("Salt Okunur"),
+    );
+    expect(badge?.getAttribute("title")).toContain("değişiklik yapmaz");
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
   it("shows an error instead of hanging when the workspace fails to load after login", async () => {
     server.signedIn = false;
     server.meStatus = 503;
