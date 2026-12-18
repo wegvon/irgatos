@@ -50,7 +50,86 @@ pub struct SessionIrgatScope {
     pub secret_access: Option<SecretAccess>,
     /// Whether it may fill the user's 1Password logins; unset follows `allow_tools`.
     pub allow_one_password: Option<bool>,
+    /// A Team Portal staff chat. Sticky: once set, no later bind or sync
+    /// clears it, so a staff chat never regains Boss's reach.
+    pub staff: Option<StaffLimit>,
     pub updated_at_ms: u64,
+}
+
+/// What a staff member's chat is held to, whatever its Irgat may do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StaffLimit {
+    pub member_id: String,
+    /// `read_only` access: nothing that changes anything.
+    pub read_only: bool,
+}
+
+pub const STAFF_REFUSED: &str = "This chat belongs to a staff member through the Team Portal. That action needs Boss; tell the staff member to ask Boss.";
+
+/// Read actions a read-only staff chat may still call.
+const STAFF_READ_SUFFIXES: [&str; 14] = [
+    "list",
+    "lists",
+    "read",
+    "search",
+    "boards",
+    "state",
+    "find",
+    "screenshot",
+    "tabs",
+    "check",
+    "health",
+    "abilities",
+    "interests",
+    "accounts",
+];
+
+/// Areas no staff chat may touch: the Vault, Boss's mail and chats, the
+/// Mac itself, other Irgats, backups and the Irgat's own soul and rules.
+const STAFF_BLOCKED_PREFIXES: [&str; 9] = [
+    "secrets.",
+    "mail.",
+    "sessions.",
+    "claude.",
+    "computer.",
+    "backups.",
+    "folders.",
+    "widgets.",
+    "habits.",
+];
+const STAFF_BLOCKED: [&str; 14] = [
+    "soul.update",
+    "memory.add",
+    "memory.replace",
+    "memory.remove",
+    "state.update",
+    "state.patch",
+    "playbook.update",
+    "tasks.add",
+    "tasks.update",
+    "irgats.send",
+    "irgats.propose",
+    "irgats.suggest",
+    "projects.requestAccess",
+    "browser.eval",
+];
+
+impl StaffLimit {
+    /// Why a staff chat may not run `action` in `namespace`, if it may not.
+    pub fn refusal(&self, namespace: &str, action: &str) -> Option<&'static str> {
+        if namespace != "app" {
+            return Some(STAFF_REFUSED);
+        }
+        let blocked = STAFF_BLOCKED.contains(&action)
+            || STAFF_BLOCKED_PREFIXES.iter().any(|p| action.starts_with(p));
+        let writes = self.read_only
+            && action != "code.search"
+            && !action
+                .rsplit_once('.')
+                .is_some_and(|(_, verb)| STAFF_READ_SUFFIXES.contains(&verb));
+        (blocked || writes).then_some(STAFF_REFUSED)
+    }
 }
 
 /// Vault access set in an Irgat's Settings: `"all"`, `"none"`, or the names
@@ -189,6 +268,23 @@ impl SessionIrgatScope {
         self
     }
 
+    /// A staff chat never runs as the chief, never opens the Vault or
+    /// 1Password, and read-only reaches no tools, Feed or Reminders.
+    fn staff_limited(mut self) -> Self {
+        let Some(staff) = &self.staff else {
+            return self;
+        };
+        self.is_chief = false;
+        self.secret_access = Some(SecretAccess::Mode(SecretAccessMode::None));
+        self.allow_one_password = Some(false);
+        if staff.read_only {
+            self.allow_tools = false;
+            self.allow_feed = false;
+            self.allow_reminders = false;
+        }
+        self
+    }
+
     fn normalized(mut self) -> Self {
         self.irgat_id = self.irgat_id.trim().chars().take(MAX_ID_CHARS).collect();
         self.projects = normalize_projects(&self.projects);
@@ -308,6 +404,11 @@ impl Store {
     /// The scope `session_id` runs under: its own entry, or the one of the
     /// chat that started it, with its Irgat's current policy on top.
     fn resolve(&self, session_id: &str) -> Option<SessionIrgatScope> {
+        self.resolve_unlimited(session_id)
+            .map(SessionIrgatScope::staff_limited)
+    }
+
+    fn resolve_unlimited(&self, session_id: &str) -> Option<SessionIrgatScope> {
         let id = owning_session(session_id.trim());
         if let Some(scope) = self.sessions.get(id) {
             return Some(self.current(scope.clone()));
@@ -362,6 +463,9 @@ impl Store {
         }
         if let Some(policy) = self.irgats.get(&scope.irgat_id) {
             scope = scope.with_policy(policy);
+        }
+        if scope.staff.is_none() {
+            scope.staff = self.sessions.get(id).and_then(|old| old.staff.clone());
         }
         scope.updated_at_ms = now;
         self.sessions.insert(id.to_string(), scope);
@@ -513,6 +617,21 @@ pub fn chief_irgat_id<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     .flatten()
 }
 
+/// Refuses what a Team Portal staff chat (or a chat it started) may not do.
+pub fn staff_gate<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    namespace: &str,
+    action: &str,
+) -> Result<(), String> {
+    match scope_for_session(app, session_id).and_then(|scope| scope.staff) {
+        Some(staff) => staff
+            .refusal(namespace, action)
+            .map_or(Ok(()), |error| Err(error.into())),
+        None => Ok(()),
+    }
+}
+
 /// Whether a session belongs to an Irgat, so a missing grant elsewhere must
 /// fail closed rather than open.
 pub fn is_irgat_session<R: Runtime>(app: &AppHandle<R>, session_id: &str) -> bool {
@@ -573,6 +692,94 @@ mod tests {
             projects: projects.iter().map(|p| p.to_string()).collect(),
             session_ids: sessions.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
+        }
+    }
+
+    fn staff_bind(store: &mut Store, id: &str, read_only: bool) {
+        store.set_session(
+            id,
+            SessionIrgatScope {
+                irgat_id: "chief".into(),
+                staff: Some(StaffLimit {
+                    member_id: "m1".into(),
+                    read_only,
+                }),
+                ..Default::default()
+            },
+            2,
+        );
+    }
+
+    #[test]
+    fn a_staff_chat_stays_staff_and_never_opens_the_vault() {
+        let mut store = Store::default();
+        let mut chief = entry("chief", &[], &["staff-1"]);
+        chief.is_chief = true;
+        chief.allow_tools = true;
+        store.sync(vec![chief.clone()], 1);
+        staff_bind(&mut store, "staff-1", false);
+        // A later bind before a turn and a roster sync both keep the limit.
+        store.set_session(
+            "staff-1",
+            SessionIrgatScope {
+                irgat_id: "chief".into(),
+                ..Default::default()
+            },
+            3,
+        );
+        store.sync(vec![chief], 4);
+        let scope = store.resolve("staff-1").unwrap();
+        assert!(!scope.is_chief);
+        assert!(!scope.allows_secret("STRIPE_KEY"));
+        assert!(!scope.allows_one_password());
+        assert!(scope.allow_tools);
+        // A chat it started inherits the limit.
+        assert!(store.resolve("app-staff-1-r1").unwrap().staff.is_some());
+    }
+
+    #[test]
+    fn read_only_staff_reach_no_tools() {
+        let mut store = Store::default();
+        let mut ops = entry("chief", &[], &["staff-2"]);
+        ops.allow_tools = true;
+        ops.allow_feed = true;
+        store.sync(vec![ops], 1);
+        staff_bind(&mut store, "staff-2", true);
+        let scope = store.resolve("staff-2").unwrap();
+        assert!(!scope.allow_tools && !scope.allow_feed && !scope.allow_reminders);
+    }
+
+    #[test]
+    fn staff_refusals_follow_access_level() {
+        let standard = StaffLimit {
+            member_id: "m".into(),
+            read_only: false,
+        };
+        let read_only = StaffLimit {
+            read_only: true,
+            ..standard.clone()
+        };
+        for action in [
+            "secrets.list",
+            "mail.read",
+            "sessions.read",
+            "playbook.update",
+            "soul.update",
+            "habits.add",
+            "memory.add",
+            "irgats.send",
+        ] {
+            assert!(standard.refusal("app", action).is_some(), "{action}");
+        }
+        assert!(standard.refusal("control", "sessions.list").is_some());
+        for action in ["notes.write", "kanban.add", "tools.run", "playbook.read"] {
+            assert!(standard.refusal("app", action).is_none(), "{action}");
+        }
+        for action in ["notes.write", "kanban.add", "tools.run", "browser.click"] {
+            assert!(read_only.refusal("app", action).is_some(), "{action}");
+        }
+        for action in ["notes.read", "kanban.list", "code.search", "playbook.read"] {
+            assert!(read_only.refusal("app", action).is_none(), "{action}");
         }
     }
 

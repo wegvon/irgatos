@@ -624,6 +624,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 let host = inner.lock().map_err(|_| "Control service unavailable")?;
                 turn_scope(&host, &request.token, request.session_id.as_deref(), action)?
             };
+            crate::irgat_scope::staff_gate(app, &session, "app", action)?;
             let result = if action == "code.search" {
                 crate::semantic_index::agent_search(app, &session, Path::new(&cwd), &request.input)?
             } else if action.starts_with("browser.") {
@@ -687,6 +688,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
                 &request.token,
                 request.session_id.as_deref(),
             )?;
+            crate::irgat_scope::staff_gate(app, &grant.session, &request.namespace, action)?;
             if host.pending.len() >= 24 {
                 return Err("Too many pending control requests".into());
             }

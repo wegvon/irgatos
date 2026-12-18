@@ -22,6 +22,7 @@ import {
 } from "../../shared/ui/icons";
 import { Popover, type PopoverAnchor } from "../../shared/ui/Popover";
 import { Shimmer } from "../../shared/ui/Shimmer";
+import { StaffChatBadge } from "../../features/team-portal/ui/StaffChatBadge";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
 import {
   dockReorderDrop,
@@ -472,6 +473,7 @@ export function IrgatRailSection({
                             <span className="min-w-0 flex-1 truncate">
                               {title}
                             </span>
+                            <StaffChatBadge sessionId={id} />
                             {state === "needs-input" ? (
                               <span
                                 aria-hidden

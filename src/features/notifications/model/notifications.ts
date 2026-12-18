@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { staffAutoDenies } from "../../team-portal/model/teamPortalSessionStore";
 import { HARNESS_TITLE, type Session } from "../../sessions/model/session";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
 import {
@@ -173,7 +174,12 @@ export function pendingInputNotifications(
         )
       : undefined;
     for (const block of session.blocks) {
-      if (block.approval && !block.approval.decided && !ruled?.has(block.id)) {
+      if (
+        block.approval &&
+        !block.approval.decided &&
+        !ruled?.has(block.id) &&
+        !staffAutoDenies(session.id)
+      ) {
         pending.set(
           decisionKey(session.id, "approval", block.approval.requestId),
           {

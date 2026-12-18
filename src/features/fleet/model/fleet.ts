@@ -1,5 +1,9 @@
 import { pendingDeploys, type DeployRequest } from "../../connections/model/deployRequest";
 import {
+  staffAutoDenies,
+  staffFleetLabel,
+} from "../../team-portal/model/teamPortalSessionStore";
+import {
   sessionApprovalBrief,
   type ApprovalBrief,
 } from "../../sessions/model/approvalBrief";
@@ -276,6 +280,8 @@ const DETAIL_MAX = 400;
 
 function approvalRequest(block: Block, session: Session): FleetRequest | null {
   if (!block.approval || block.approval.decided) return null;
+  // Denied at once by its staff policy (teamPortalBridge); never Boss's to answer.
+  if (staffAutoDenies(session.id)) return null;
   const cwd = sessionWorkCwd(session);
   const label = toolCallLabel(block, cwd);
   const preview = block.tool?.preview;
@@ -518,7 +524,7 @@ export function fleetEntry(
       ? snoozedRequests(session.id, requests, options.deferrals, now)
       : undefined;
   const workCwd = sessionWorkCwd(session);
-  const irgat = options.irgatName?.(session.id);
+  const irgat = staffFleetLabel(session.id, options.irgatName?.(session.id));
   const chat = !irgat && isFreeChatCwd(session.cwd);
   return {
     sessionId: session.id,

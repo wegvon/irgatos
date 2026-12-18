@@ -262,6 +262,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "web browser ipad phone tailscale remote access token",
   },
   {
+    id: "team-access",
+    section: "connections",
+    label: "Team Access (Ekip Erişimi)",
+    keywords: "team staff personel ekip portal cloudflare tunnel access code employee",
+  },
+  {
     id: "secrets",
     section: "secrets",
     label: "Vault",

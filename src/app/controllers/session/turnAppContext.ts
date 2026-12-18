@@ -55,6 +55,7 @@ import {
   irgatTurn,
 } from "../../../features/irgats/model/irgatFiles";
 import { recallForIrgatTurn } from "../../../features/irgats/model/memoryBear";
+import { staffTurnContext } from "../../../features/team-portal/model/staffSecurity";
 import {
   groupMemoryConversation,
   groupSeatOf,
@@ -402,6 +403,9 @@ export async function buildTurnAppContext(
     const cli = `${shellPath(await appCliPath())} app`;
     appContext.push(mailContext(cli, mailLink));
   }
+  // A Team Portal staff chat: who writes, PERSONNEL.md, and the limits; last, so it wins.
+  const staff = staffTurnContext(sessionId, agentFiles?.personnel);
+  if (staff) appContext.push(staff);
   // A Irgat reads who it is ahead of the message, so it never takes it
   // for something the user pasted. A command must stay first.
   const baseText = sendText;

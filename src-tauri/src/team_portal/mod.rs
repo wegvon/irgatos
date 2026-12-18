@@ -296,11 +296,21 @@ pub fn team_portal_config_save(
         host.stop_server();
         return Ok(config_view(&host.portal.dir));
     }
-    if lock(&host.server).is_some() {
-        // Picks up a new port; a no-op otherwise.
+    let running = lock(&host.server).is_some();
+    if running || page_ready(&app).is_ok() {
+        // Starts it when on but not running, or picks up a new port.
         host.start_server(&app);
+        if let Some(error) = lock(&host.error).clone() {
+            return Err(error);
+        }
     }
-    if config.port != old_port && host.tunnel.active() {
+    if config.auto_start_tunnel
+        && !host.tunnel.active()
+        && lock(&host.server).is_some()
+        && store::has_tunnel_token(&host.portal.dir)
+    {
+        host.start_tunnel()?;
+    } else if config.port != old_port && host.tunnel.active() {
         // Reconnects so its status reflects the new port; Boss points the
         // Cloudflare ingress at `tunnelService`.
         host.start_tunnel()?;

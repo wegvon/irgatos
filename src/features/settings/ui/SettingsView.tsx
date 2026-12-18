@@ -6,6 +6,7 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
 import { WebAccessSettings } from "../../web-access/ui/WebAccessSettings";
+import { TeamPortalSettings } from "../../team-portal/ui/TeamPortalSettings";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownCircle,
@@ -653,6 +654,7 @@ export function SettingsView({
                   <LocalEngineSettings />
                   <ConnectionsSettings />
                   <WebAccessSettings />
+                  <TeamPortalSettings />
                 </>
               ) : null}
               {section === "appearance" ? (

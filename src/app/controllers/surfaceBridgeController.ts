@@ -212,6 +212,10 @@ import {
 } from "../../features/web-access/model/webAccess";
 import type { WebGroupsRunner } from "../../features/web-access/model/webAccessGroups";
 import {
+  connectTeamPortal,
+  noteTeamPortalSessions,
+} from "../../features/team-portal/model/teamPortalBridge";
+import {
   runAutomationNow,
   webAgentsDefaults,
 } from "../../features/web-access/model/webAccessAgents";
@@ -2052,11 +2056,12 @@ export function useSurfaceBridge({
   const { persistSession } = agentRequests;
 
   useEffect(() => connectWebAccess(() => webAccessDeps.current), []);
+  useEffect(() => connectTeamPortal(() => webAccessDeps.current), []);
   // Tells the browser page and the MCP server what changed.
-  useEffect(
-    () => noteWebSessions([...sessions, ...fleetSessions]),
-    [sessions, fleetSessions],
-  );
+  useEffect(() => {
+    noteWebSessions([...sessions, ...fleetSessions]);
+    noteTeamPortalSessions(sessions);
+  }, [sessions, fleetSessions]);
   useEffect(
     () =>
       connectSecretRequests({ ...connected.agentRequests, persistSession }, (id) =>
