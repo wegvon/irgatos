@@ -107,6 +107,10 @@ fn config_refuses_the_web_access_port_and_bad_urls() {
         ..ConfigInput::default()
     };
     assert!(save_config(dir.path(), port(crate::web_access::PORT)).is_err());
+    assert!(
+        save_config(dir.path(), port(47621)).is_err(),
+        "the MCP server's port"
+    );
     assert!(save_config(dir.path(), port(80)).is_err());
     let url = ConfigInput {
         public_url: Some("javascript:alert(1)".into()),
@@ -273,4 +277,29 @@ fn a_bad_tunnel_token_saves_nothing() {
     assert!(save_config(dir.path(), bad).is_err());
     assert!(!dir.path().join(store::CONFIG_FILE).exists());
     assert!(!store::has_tunnel_token(dir.path()));
+}
+
+#[test]
+fn deleting_a_member_removes_their_uploads_and_calls_are_capped_per_member() {
+    use super::portal::MEMBER_CALLS;
+    let (_dir, portal) = portal();
+    let (member, _) = portal.create(input("D", &[], 0)).unwrap();
+    let folder = portal.uploads.join(&member.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("x"), b"1").unwrap();
+
+    let held: Vec<_> = (0..MEMBER_CALLS)
+        .map(|_| portal.member_slot(&member.id, false).unwrap())
+        .collect();
+    assert!(portal.member_slot(&member.id, false).is_none());
+    assert!(
+        portal.member_slot(&member.id, true).is_some(),
+        "streams count apart"
+    );
+    assert!(portal.member_slot("someone-else", false).is_some());
+    drop(held);
+    assert!(portal.member_slot(&member.id, false).is_some());
+
+    portal.delete(&member.id).unwrap();
+    assert!(!folder.exists());
 }

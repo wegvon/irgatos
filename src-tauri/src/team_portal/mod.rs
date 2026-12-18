@@ -21,6 +21,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 mod api;
 mod config;
 mod http;
+#[cfg(test)]
+mod http_tests;
 mod limiter;
 mod portal;
 mod store;
@@ -158,34 +160,40 @@ impl TeamPortal {
     fn start_server(&self, app: &AppHandle) {
         let _lifecycle = lock(&self.lifecycle);
         let port = store::read_config(&self.portal.dir).port;
-        let mut server = lock(&self.server);
-        if server.as_ref().is_some_and(|running| running.port == port) {
-            return;
-        }
-        if let Some(running) = server.take() {
+        // The server lock is never held across a stop or listen, which wait
+        // up to two seconds: status reads stay quick during a restart.
+        let old = {
+            let mut server = lock(&self.server);
+            if server.as_ref().is_some_and(|running| running.port == port) {
+                return;
+            }
+            server.take()
+        };
+        if let Some(running) = old {
             running.stop();
         }
-        let (app, portal) = (app.clone(), Arc::clone(&self.portal));
+        let portal = Arc::clone(&self.portal);
+        let assets = http::app_assets(app.clone());
         let bridge = AppBridge {
             app: app.clone(),
             pending: Arc::clone(&self.pending),
         };
         let started = http::listen(port, move |request, stop| {
-            http::serve(request, &app, &portal, &bridge, stop)
+            http::serve(request, &assets, &portal, &bridge, stop)
         });
-        let mut error = lock(&self.error);
         match started {
             Ok(running) => {
-                *server = Some(running);
-                *error = None;
+                *lock(&self.server) = Some(running);
+                *lock(&self.error) = None;
             }
-            Err(message) => *error = Some(message),
+            Err(message) => *lock(&self.error) = Some(message),
         }
     }
 
     fn stop_server(&self) {
         let _lifecycle = lock(&self.lifecycle);
-        if let Some(running) = lock(&self.server).take() {
+        let running = lock(&self.server).take();
+        if let Some(running) = running {
             running.stop();
         }
         *lock(&self.error) = None;
@@ -273,9 +281,18 @@ pub fn team_portal_config_save(
     host: State<'_, TeamPortal>,
     input: ConfigInput,
 ) -> Result<ConfigView, String> {
+    if input.enabled == Some(true) {
+        page_ready(&app)?;
+    }
     let old_port = store::read_config(&host.portal.dir).port;
     let config = save_config(&host.portal.dir, input)?;
-    if config.enabled && lock(&host.server).is_some() {
+    if !config.enabled {
+        // Off means off: nothing listens and nothing is published.
+        host.tunnel.stop();
+        host.stop_server();
+        return Ok(config_view(&host.portal.dir));
+    }
+    if lock(&host.server).is_some() {
         // Picks up a new port; a no-op otherwise.
         host.start_server(&app);
     }

@@ -395,7 +395,7 @@ fn safe_mime(mime: Option<&str>) -> String {
     .unwrap_or_else(|| "application/octet-stream".into())
 }
 
-fn member_dir(root: &Path, member_id: &str) -> Option<PathBuf> {
+pub(super) fn member_dir(root: &Path, member_id: &str) -> Option<PathBuf> {
     uuid::Uuid::parse_str(member_id)
         .ok()
         .map(|id| root.join(id.hyphenated().to_string()))
@@ -474,7 +474,8 @@ fn upload(portal: &Portal, member: &Member, request: &ApiRequest) -> Result<Valu
     make_room(&dir, portal.now(), request.body.len());
     let name = safe_file_name(request.file_name.as_deref().unwrap_or("file"));
     let mime = safe_mime(request.content_type.as_deref());
-    let upload_id = super::store::hex(&super::store::random_bytes::<16>());
+    let upload_id =
+        super::store::hex(&super::store::random_bytes::<16>().map_err(|e| Refusal::new(500, e))?);
     let path = dir.join(format!("{upload_id}-{name}"));
     crate::state_file::write_atomic(&path, &request.body)
         .map_err(|e| Refusal::new(500, format!("Could not save the file: {e}")))?;

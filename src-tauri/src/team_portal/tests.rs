@@ -108,12 +108,18 @@ pub(super) fn cookie_token(response: &ApiResponse) -> String {
 
 #[test]
 fn codes_are_salted_hashes_verified_in_any_typed_form() {
-    let code = store::new_code();
+    let code = store::new_code().unwrap();
     assert!(code.starts_with("IRG-") && code.len() == 18, "{code}");
     let first = store::hash_code(&code).unwrap();
     let second = store::hash_code(&code).unwrap();
     assert_ne!(first, second, "each hash gets its own salt");
-    assert!(first.starts_with("v1:") && !first.contains(&code[4..8]));
+    assert!(first.starts_with("v2:1000:") && !first.contains(&code[4..8]));
+    // Hashes written before the KDF still verify.
+    assert!(store::verify_code(&code, &store::hash_code_v1(&code)));
+    assert!(
+        !store::verify_code(&code, "v2:99999999:00:00"),
+        "rounds are bounded"
+    );
     assert!(store::verify_code(&code, &first));
     assert!(store::verify_code(
         &code.to_lowercase().replace('-', " "),

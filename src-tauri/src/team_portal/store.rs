@@ -241,12 +241,12 @@ pub(super) fn utc_date(ms: u64) -> String {
     )
 }
 
-pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
+pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0u8; N];
     ring::rand::SystemRandom::new()
         .fill(&mut bytes)
-        .expect("the system random source failed");
-    bytes
+        .map_err(|_| "The system random source failed".to_string())?;
+    Ok(bytes)
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -269,23 +269,23 @@ pub(super) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// A 256-bit random token for a browser session cookie.
-pub(super) fn new_session_token() -> String {
-    hex(&random_bytes::<32>())
+pub(super) fn new_session_token() -> Result<String, String> {
+    Ok(hex(&random_bytes::<32>()?))
 }
 
 /// `IRG-XXXX-XXXX-XXXX`, 60 random bits.
-pub fn new_code() -> String {
-    let bytes = random_bytes::<CODE_CHARS>();
+pub fn new_code() -> Result<String, String> {
+    let bytes = random_bytes::<CODE_CHARS>()?;
     let body: String = bytes
         .iter()
         .map(|b| CODE_ALPHABET[(b & 31) as usize] as char)
         .collect();
-    format!(
+    Ok(format!(
         "{CODE_PREFIX}-{}-{}-{}",
         &body[0..4],
         &body[4..8],
         &body[8..12]
-    )
+    ))
 }
 
 /// The 12 code characters, however the person typed them: any case, with
@@ -310,36 +310,83 @@ pub(super) fn canonical_code(typed: &str) -> Option<String> {
     (body.len() == CODE_CHARS && body.bytes().all(|b| CODE_ALPHABET.contains(&b))).then_some(body)
 }
 
-fn digest(salt: &[u8], canonical: &str) -> [u8; 32] {
+/// PBKDF2-HMAC-SHA256 rounds for new hashes, so a leaked members file
+/// costs a guesser real time per code tried. Lower in tests, which hash a lot.
+#[cfg(not(test))]
+const KDF_ROUNDS: u32 = 100_000;
+#[cfg(test)]
+const KDF_ROUNDS: u32 = 1_000;
+/// Anything above this in a stored hash is refused, so a tampered file
+/// cannot make every login spin.
+const KDF_ROUNDS_MAX: u32 = 1_000_000;
+
+fn sha256_digest(salt: &[u8], canonical: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(salt);
     hasher.update(canonical.as_bytes());
     hasher.finalize().into()
 }
 
+/// `v2:<rounds>:<salt>:<pbkdf2>`; `v1:<salt>:<sha256>` hashes still verify.
 pub fn hash_code(code: &str) -> Result<String, String> {
     let canonical = canonical_code(code).ok_or("Invalid access code")?;
-    let salt = random_bytes::<16>();
-    Ok(format!(
-        "v1:{}:{}",
-        hex(&salt),
-        hex(&digest(&salt, &canonical))
-    ))
+    let salt = random_bytes::<16>()?;
+    let mut out = [0u8; 32];
+    let rounds = std::num::NonZeroU32::new(KDF_ROUNDS).ok_or("Invalid rounds")?;
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        rounds,
+        &salt,
+        canonical.as_bytes(),
+        &mut out,
+    );
+    Ok(format!("v2:{KDF_ROUNDS}:{}:{}", hex(&salt), hex(&out)))
 }
 
 pub fn verify_code(code: &str, stored: &str) -> bool {
-    let mut parts = stored.split(':');
-    let (Some("v1"), Some(salt), Some(expected), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let Some(canonical) = canonical_code(code) else {
         return false;
     };
-    let (Some(salt), Some(expected), Some(canonical)) =
-        (unhex(salt), unhex(expected), canonical_code(code))
-    else {
-        return false;
-    };
-    same_bytes(&digest(&salt, &canonical), &expected)
+    let parts: Vec<&str> = stored.split(':').collect();
+    match parts.as_slice() {
+        ["v1", salt, expected] => match (unhex(salt), unhex(expected)) {
+            (Some(salt), Some(expected)) => {
+                same_bytes(&sha256_digest(&salt, &canonical), &expected)
+            }
+            _ => false,
+        },
+        ["v2", rounds, salt, expected] => {
+            let rounds = rounds
+                .parse::<u32>()
+                .ok()
+                .filter(|r| *r <= KDF_ROUNDS_MAX)
+                .and_then(std::num::NonZeroU32::new);
+            let (Some(rounds), Some(salt), Some(expected)) = (rounds, unhex(salt), unhex(expected))
+            else {
+                return false;
+            };
+            ring::pbkdf2::verify(
+                ring::pbkdf2::PBKDF2_HMAC_SHA256,
+                rounds,
+                &salt,
+                canonical.as_bytes(),
+                &expected,
+            )
+            .is_ok()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn hash_code_v1(code: &str) -> String {
+    let canonical = canonical_code(code).unwrap_or_default();
+    let salt = [7u8; 16];
+    format!(
+        "v1:{}:{}",
+        hex(&salt),
+        hex(&sha256_digest(&salt, &canonical))
+    )
 }
 
 /// The first group only, so Boss can tell codes apart.
@@ -353,10 +400,17 @@ pub(super) fn valid_public_url(text: &str) -> bool {
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
 }
 
+/// Ports other Irgatos listeners own: Web Access and the MCP HTTP server
+/// (`mcp/http.ts` DEFAULT_HTTP_PORT).
+const RESERVED_PORTS: [(u16, &str); 2] = [
+    (crate::web_access::PORT, "Web Access"),
+    (47621, "the Irgatos MCP server"),
+];
+
 pub(super) fn validate_config(config: &Config) -> Result<(), String> {
-    if config.port == crate::web_access::PORT {
+    if let Some((_, owner)) = RESERVED_PORTS.iter().find(|(port, _)| *port == config.port) {
         return Err(format!(
-            "Port {} belongs to Web Access; choose another",
+            "Port {} belongs to {owner}; choose another",
             config.port
         ));
     }

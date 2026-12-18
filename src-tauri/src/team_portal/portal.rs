@@ -116,6 +116,27 @@ impl Events {
     }
 }
 
+/// Concurrent calls and event streams one member may hold.
+pub(super) const MEMBER_CALLS: usize = 4;
+pub(super) const MEMBER_STREAMS: usize = 4;
+
+pub(super) struct MemberSlot<'a> {
+    portal: &'a Portal,
+    key: (String, bool),
+}
+
+impl Drop for MemberSlot<'_> {
+    fn drop(&mut self) {
+        let mut busy = lock(&self.portal.busy);
+        if let Some(count) = busy.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                busy.remove(&self.key);
+            }
+        }
+    }
+}
+
 pub(super) struct Portal {
     pub dir: PathBuf,
     pub uploads: PathBuf,
@@ -124,6 +145,8 @@ pub(super) struct Portal {
     load_error: Option<String>,
     sessions: Mutex<HashMap<String, MemberSession>>,
     limiter: Mutex<Limiter>,
+    /// Calls and streams in progress per (member, is_stream).
+    busy: Mutex<HashMap<(String, bool), usize>>,
     pub events: Events,
     /// A fixed clock for tests; 0 reads the system clock.
     clock: AtomicU64,
@@ -142,6 +165,7 @@ impl Portal {
             load_error,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
+            busy: Mutex::default(),
             events: Events::default(),
             clock: AtomicU64::new(0),
         }
@@ -200,7 +224,7 @@ impl Portal {
 
     pub fn create(&self, input: MemberInput) -> Result<(MemberView, String), String> {
         let input = input.validated()?;
-        let code = store::new_code();
+        let code = store::new_code()?;
         let mut member = Member {
             id: uuid::Uuid::new_v4().to_string(),
             name: String::new(),
@@ -237,7 +261,7 @@ impl Portal {
 
     /// A new code; the old one and every browser signed in with it stop working.
     pub fn rotate(&self, id: &str) -> Result<(MemberView, String), String> {
-        let code = store::new_code();
+        let code = store::new_code()?;
         let hash = store::hash_code(&code)?;
         let view = self.edit_member(id, |member| {
             member.code_hash = hash;
@@ -254,6 +278,7 @@ impl Portal {
             Ok(member.view())
         })?;
         self.sign_out_member(id);
+        self.remove_uploads(id);
         Ok(view)
     }
 
@@ -267,7 +292,29 @@ impl Portal {
             Ok(())
         })?;
         self.sign_out_member(id);
+        self.remove_uploads(id);
         Ok(())
+    }
+
+    /// A member who can no longer sign in has no use for their files.
+    fn remove_uploads(&self, id: &str) {
+        if let Some(dir) = super::api::member_dir(&self.uploads, id) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// One of a member's few concurrent calls (or streams), so one member
+    /// cannot take every server slot; `None` when theirs are all in use.
+    pub fn member_slot(&self, id: &str, stream: bool) -> Option<MemberSlot<'_>> {
+        let max = if stream { MEMBER_STREAMS } else { MEMBER_CALLS };
+        let key = (id.to_string(), stream);
+        let mut busy = lock(&self.busy);
+        let count = busy.entry(key.clone()).or_default();
+        if *count >= max {
+            return None;
+        }
+        *count += 1;
+        Some(MemberSlot { portal: self, key })
     }
 
     pub fn sign_out_member(&self, id: &str) {
@@ -290,13 +337,19 @@ impl Portal {
             });
         }
         // Every hash is checked, so timing does not depend on where a match sits.
-        let matched = lock(&self.members)
+        // Hashes are slow by design: check them on a copy, not under the lock.
+        let candidates: Vec<(String, String, bool)> = lock(&self.members)
             .iter()
-            .filter(|member| store::verify_code(code, &member.code_hash))
+            .map(|m| (m.id.clone(), m.code_hash.clone(), m.active(now)))
+            .collect();
+        // Every hash is checked, so timing does not depend on where a match sits.
+        let matched = candidates
+            .into_iter()
+            .filter(|(_, hash, _)| store::verify_code(code, hash))
             .collect::<Vec<_>>()
             .into_iter()
-            .find(|member| member.active(now))
-            .map(|member| member.id.clone());
+            .find(|(_, _, active)| *active)
+            .map(|(id, _, _)| id);
         let Some(member_id) = matched else {
             lock(&self.limiter).fail(client, now);
             return Err(Refusal::new(401, "That access code is not valid."));
@@ -307,7 +360,7 @@ impl Portal {
                 Ok(member.clone())
             })
             .map_err(|error| Refusal::new(500, error))?;
-        let token = store::new_session_token();
+        let token = store::new_session_token().map_err(|e| Refusal::new(500, e))?;
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, session| session.live(now));
         let oldest = |sessions: &HashMap<String, MemberSession>, member: Option<&str>| {

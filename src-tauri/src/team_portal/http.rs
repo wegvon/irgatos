@@ -176,26 +176,33 @@ pub(super) fn bundled(app: &AppHandle, path: &str) -> bool {
     .contains(path)
 }
 
-fn serve_static(request: tiny_http::Request, app: &AppHandle, path: &str) {
-    let asset = bundled(app, path)
-        .then(|| app.asset_resolver().get(path.to_string()))
-        .flatten();
+/// A bundled file's bytes and MIME type by path, or `None`.
+pub(super) type Assets = dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync;
+
+/// The app's own bundled frontend files.
+pub(super) fn app_assets(app: AppHandle) -> impl Fn(&str) -> Option<(Vec<u8>, String)> {
+    move |path| {
+        bundled(&app, path)
+            .then(|| app.asset_resolver().get(path.to_string()))
+            .flatten()
+            .map(|asset| (asset.bytes, asset.mime_type))
+    }
+}
+
+fn serve_static(request: tiny_http::Request, assets: &Assets, path: &str) {
+    let asset = assets(path);
     let page = path == PAGE;
     let csp = ("Content-Security-Policy", PAGE_CSP.to_string());
     match asset {
-        Some(asset) if page => respond(
-            request,
-            200,
-            "text/html; charset=utf-8",
-            asset.bytes,
-            &[csp],
-        ),
-        Some(asset) => {
+        Some((bytes, _)) if page => {
+            respond(request, 200, "text/html; charset=utf-8", bytes, &[csp])
+        }
+        Some((bytes, mime)) => {
             let cache = (
                 "Cache-Control",
                 "public, max-age=31536000, immutable".into(),
             );
-            respond(request, 200, &asset.mime_type, asset.bytes, &[cache])
+            respond(request, 200, &mime, bytes, &[cache])
         }
         None if page => respond(
             request,
@@ -209,6 +216,15 @@ fn serve_static(request: tiny_http::Request, app: &AppHandle, path: &str) {
             super::portal::Refusal::new(404, "Not found").into(),
         ),
     }
+}
+
+fn too_many() -> ApiResponse {
+    super::portal::Refusal {
+        status: 429,
+        error: "Too many requests at once. Try again shortly.".into(),
+        retry_after: Some(1),
+    }
+    .into()
 }
 
 fn send_chunk(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
@@ -227,6 +243,9 @@ fn stream_events(
     let member = match portal.authenticate(session) {
         Ok(member) => member,
         Err(refusal) => return respond_api(request, refusal.into()),
+    };
+    let Some(_slot) = portal.member_slot(&member.id, true) else {
+        return respond_api(request, too_many());
     };
     let subscription = portal.events.subscribe(&member.id);
     // A sign-out between the check and the subscribe must still end it.
@@ -265,7 +284,7 @@ fn stream_events(
 
 pub(super) fn serve(
     mut request: tiny_http::Request,
-    app: &AppHandle,
+    assets: &Assets,
     portal: &Portal,
     bridge: &dyn Bridge,
     stop: &AtomicBool,
@@ -282,7 +301,7 @@ pub(super) fn serve(
         .map(str::to_string);
     if !path.starts_with("/api/") {
         return match static_path(&path).filter(|_| method == "GET") {
-            Some(path) => serve_static(request, app, &path),
+            Some(path) => serve_static(request, assets, &path),
             None => respond_api(
                 request,
                 super::portal::Refusal::new(404, "Not found").into(),
@@ -293,15 +312,31 @@ pub(super) fn serve(
     if route == Some(Route::Events) {
         return stream_events(request, portal, session.as_deref(), stop);
     }
-    let limit = match route {
-        // Only a signed-in member may send 10 MB; check before reading it.
-        Some(Route::Upload) => match portal.authenticate(session.as_deref()) {
-            Ok(_) => api::MAX_UPLOAD_BYTES,
+    // Signed-in routes take one of the member's few slots before any body is
+    // read, so neither an outsider nor one member can tie up the server.
+    let needs_member = !matches!(route, None | Some(Route::Login) | Some(Route::Logout));
+    let _slot = if needs_member {
+        let member = match portal.authenticate(session.as_deref()) {
+            Ok(member) => member,
             Err(refusal) => return respond_api(request, refusal.into()),
-        },
+        };
+        match portal.member_slot(&member.id, false) {
+            Some(slot) => Some(slot),
+            None => return respond_api(request, too_many()),
+        }
+    } else {
+        None
+    };
+    let limit = match route {
+        Some(Route::Upload) => api::MAX_UPLOAD_BYTES,
         Some(_) if method == "POST" => api::MAX_JSON_BYTES,
         _ => 0,
     };
+    let declared = header(&request, "Content-Length").and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit as u64) {
+        let refusal = super::portal::Refusal::new(413, "Request too large");
+        return respond_api(request, refusal.into());
+    }
     let mut body = Vec::new();
     if limit > 0 {
         let read = request
@@ -352,6 +387,11 @@ pub(super) fn listen(
             Err(error) => return Err(format!("Port {port} is not free: {error}")),
         }
     };
+    // The port actually bound, which differs from `port` only when it is 0.
+    let port = server
+        .server_addr()
+        .to_ip()
+        .map_or(port, |addr| addr.port());
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = Arc::clone(&stop);
     let (stopped_tx, stopped) = mpsc::channel::<()>();
