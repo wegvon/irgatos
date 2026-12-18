@@ -28,6 +28,7 @@ import {
   Settings,
   Sparkles,
   StickyNote,
+  UserGroup,
 } from "../../../shared/ui/icons";
 import type { IrgatFiles } from "../model/irgatFiles";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
@@ -53,6 +54,7 @@ import { isOpenTask } from "../model/irgatTasks";
 import { NewHabitPage } from "./NewHabitPage";
 import {
   MemoryPage,
+  PersonnelPage,
   PlaybookPage,
   SoulPage,
   StatePage,
@@ -138,7 +140,8 @@ type Route =
   | { kind: "soul" }
   | { kind: "memory" }
   | { kind: "state" }
-  | { kind: "playbook" };
+  | { kind: "playbook" }
+  | { kind: "personnel" };
 
 function sameRoute(a: Route | undefined, b: Route): boolean {
   if (!a || a.kind !== b.kind) return false;
@@ -309,6 +312,15 @@ export function IrgatOverview({
           key: "playbook",
           node: (
             <PlaybookPage irgatId={irgatId} agent={agent} files={files} onBack={back} />
+          ),
+        },
+      ];
+    if (route.kind === "personnel")
+      return [
+        {
+          key: "personnel",
+          node: (
+            <PersonnelPage irgatId={irgatId} agent={agent} files={files} onBack={back} />
           ),
         },
       ];
@@ -919,6 +931,7 @@ const IRGAT_FILE_ROWS = [
   { kind: "memory", label: "Memory", file: "MEMORY.md", icon: StickyNote },
   { kind: "state", label: "State", file: "STATE.md", icon: Activity },
   { kind: "playbook", label: "Playbook", file: "PLAYBOOK.md", icon: CheckList },
+  { kind: "personnel", label: "Personnel", file: "PERSONNEL.md", icon: UserGroup },
 ] as const;
 
 /** The Irgat's own files, above the documents it wrote. */
@@ -932,7 +945,7 @@ function IrgatFileRows({
   const summary = (kind: (typeof IRGAT_FILE_ROWS)[number]["kind"]) => {
     if (!files) return "Loading…";
     const text = (files[kind] ?? "").trim();
-    if (!text) return kind === "state" || kind === "playbook" ? "Empty" : "";
+    if (!text) return kind === "soul" || kind === "memory" ? "" : "Empty";
     const lines = text.split("\n").filter((line) => line.trim()).length;
     return lines === 1 ? "1 line" : `${lines} lines`;
   };

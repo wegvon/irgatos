@@ -152,6 +152,11 @@ impl Tunnel {
         Ok(())
     }
 
+    /// Whether cloudflared is running or still connecting.
+    pub fn active(&self) -> bool {
+        lock(&self.inner).child.is_some()
+    }
+
     /// Ends cloudflared, if running, and waits for it to go.
     pub fn stop(&self) {
         let child = {

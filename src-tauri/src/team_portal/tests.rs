@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 
 use super::api::{self, ApiRequest, ApiResponse, Bridge, Route};
-use super::portal::{Portal, Refusal, FAILURE_WINDOW_MS, MAX_FAILURES};
+use super::portal::{self, Portal, Refusal, FAILURE_WINDOW_MS, MAX_FAILURES};
 use super::store::{self, MemberInput};
 use super::*;
 
@@ -397,6 +397,11 @@ fn daily_quota_is_enforced_rolled_back_and_reset_each_day() {
     assert_eq!(ok.actions().len(), 2);
     assert_eq!(used(), 2);
 
+    // Kept in use overnight, so the session outlives its idle limit.
+    for hours in [11, 22] {
+        portal.set_clock(NOON + hours * DAY_MS / 24);
+        assert!(portal.authenticate(Some(&token)).is_ok());
+    }
     portal.set_clock(NOON + DAY_MS);
     assert_eq!(send(&ok), 200);
     let member = portal.member(&member.id).unwrap();
@@ -404,4 +409,66 @@ fn daily_quota_is_enforced_rolled_back_and_reset_each_day() {
         (member.messages_today, member.messages_today_date.as_str()),
         (1, "2026-12-19")
     );
+}
+
+#[test]
+fn sessions_end_when_idle_or_old_and_are_capped_per_member() {
+    use super::portal::{MAX_MEMBER_SESSIONS, SESSION_IDLE_MS, SESSION_MAX_MS};
+    let (_dir, portal) = portal();
+    let (_, code) = portal.create(input("S", &[], 0)).unwrap();
+    let idle = cookie_token(&login(&portal, &code));
+    portal.set_clock(NOON + SESSION_IDLE_MS);
+    assert_eq!(portal.authenticate(Some(&idle)).unwrap_err().status, 401);
+
+    let busy = cookie_token(&login(&portal, &code));
+    let start = NOON + SESSION_IDLE_MS;
+    let mut at = start;
+    while at + SESSION_IDLE_MS / 2 < start + SESSION_MAX_MS {
+        at += SESSION_IDLE_MS / 2;
+        portal.set_clock(at);
+        assert!(
+            portal.authenticate(Some(&busy)).is_ok(),
+            "use keeps it alive"
+        );
+    }
+    portal.set_clock(start + SESSION_MAX_MS);
+    assert_eq!(portal.authenticate(Some(&busy)).unwrap_err().status, 401);
+
+    let (_, other_code) = portal.create(input("Other", &[], 0)).unwrap();
+    let other = cookie_token(&login(&portal, &other_code));
+    let first = cookie_token(&login(&portal, &code));
+    for step in 1..=MAX_MEMBER_SESSIONS as u64 {
+        portal.set_clock(start + SESSION_MAX_MS + step);
+        login(&portal, &code);
+    }
+    assert!(
+        portal.authenticate(Some(&first)).is_err(),
+        "oldest own session ends"
+    );
+    assert!(
+        portal.authenticate(Some(&other)).is_ok(),
+        "other members keep theirs"
+    );
+}
+
+#[test]
+fn a_rotating_guesser_is_held_by_subnet_without_locking_everyone_out() {
+    use super::portal::MAX_SUBNET_FAILURES;
+    let (_dir, portal) = portal();
+    let (_, code) = portal.create(input("A", &[], 0)).unwrap();
+    let bridge = FakeBridge::ok();
+    let attempt = |client: String, code: &str| {
+        let mut req = request("POST", "/api/login", None, json!({"code": code}));
+        req.client = client;
+        api::handle(&portal, &bridge, req).status
+    };
+    for i in 0..MAX_SUBNET_FAILURES {
+        assert_eq!(
+            attempt(format!("203.0.113.{}", i + 1), "IRG-0000-0000-0000"),
+            401
+        );
+    }
+    assert_eq!(attempt("203.0.113.250".into(), &code), 429);
+    assert_eq!(attempt("198.51.100.9".into(), &code), 200);
+    assert_eq!(portal::subnet("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
 }

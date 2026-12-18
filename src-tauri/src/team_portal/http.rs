@@ -14,7 +14,7 @@ use tauri::AppHandle;
 use super::api::{self, ApiRequest, ApiResponse, Bridge, Route};
 use super::portal::Portal;
 
-const PAGE: &str = "/team.html";
+pub(super) const PAGE: &str = "/team.html";
 const MAX_IN_FLIGHT: usize = 16;
 const MAX_STREAMS: usize = 32;
 const RECV_POLL: Duration = Duration::from_millis(250);
@@ -162,17 +162,22 @@ fn respond_api(request: tiny_http::Request, reply: ApiResponse) {
     );
 }
 
-fn serve_static(request: tiny_http::Request, app: &AppHandle, path: &str) {
+/// Whether `path` is one of the bundled frontend files, so a missing one
+/// is a 404 rather than the resolver's fallback to the app's `index.html`.
+pub(super) fn bundled(app: &AppHandle, path: &str) -> bool {
     static KEYS: std::sync::OnceLock<std::collections::HashSet<String>> =
         std::sync::OnceLock::new();
-    let keys = KEYS.get_or_init(|| {
+    KEYS.get_or_init(|| {
         app.asset_resolver()
             .iter()
             .map(|(key, _)| format!("/{}", key.trim_start_matches('/')))
             .collect()
-    });
-    let asset = keys
-        .contains(path)
+    })
+    .contains(path)
+}
+
+fn serve_static(request: tiny_http::Request, app: &AppHandle, path: &str) {
+    let asset = bundled(app, path)
         .then(|| app.asset_resolver().get(path.to_string()))
         .flatten();
     let page = path == PAGE;

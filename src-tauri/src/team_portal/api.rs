@@ -19,6 +19,9 @@ const MAX_SESSION_ID: usize = 256;
 const MAX_FILE_NAME: usize = 120;
 /// Uploads older than this are swept when the member uploads again.
 const UPLOAD_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Bytes and files one member may keep uploaded; the oldest go first.
+pub(super) const MAX_MEMBER_UPLOAD_BYTES: u64 = 200 * 1024 * 1024;
+pub(super) const MAX_MEMBER_UPLOADS: usize = 500;
 
 /// Hands one call to the app's window and waits for its `result`.
 pub(super) trait Bridge {
@@ -422,19 +425,36 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn sweep_old(dir: &Path, now: u64) {
+/// Removes uploads past their day, then the oldest ones until `incoming`
+/// more bytes fit the member's budget.
+pub(super) fn make_room(dir: &Path, now: u64, incoming: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta
+            .modified()
             .ok()
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|at| now.saturating_sub(at.as_millis() as u64) > UPLOAD_TTL_MS);
-        if old {
+            .map_or(0, |at| at.as_millis() as u64);
+        if now.saturating_sub(modified) > UPLOAD_TTL_MS {
             let _ = std::fs::remove_file(entry.path());
+        } else {
+            files.push((modified, meta.len(), entry.path()));
+        }
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    let mut count = files.len();
+    for (_, size, path) in files {
+        if total + incoming as u64 <= MAX_MEMBER_UPLOAD_BYTES && count < MAX_MEMBER_UPLOADS {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= size;
+            count -= 1;
         }
     }
 }
@@ -451,7 +471,7 @@ fn upload(portal: &Portal, member: &Member, request: &ApiRequest) -> Result<Valu
     let failed = |e: std::io::Error| Refusal::new(500, format!("Could not save the file: {e}"));
     private_dir(&portal.uploads).map_err(failed)?;
     private_dir(&dir).map_err(failed)?;
-    sweep_old(&dir, portal.now());
+    make_room(&dir, portal.now(), request.body.len());
     let name = safe_file_name(request.file_name.as_deref().unwrap_or("file"));
     let mime = safe_mime(request.content_type.as_deref());
     let upload_id = super::store::hex(&super::store::random_bytes::<16>());

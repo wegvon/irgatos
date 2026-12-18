@@ -7,6 +7,7 @@ import {
   IrgatFileConflict,
   editIrgatFile,
   loadIrgatFiles,
+  PERSONNEL_MAX_BYTES,
   PLAYBOOK_MAX_BYTES,
   STATE_MAX_BYTES,
   subscribeIrgatFiles,
@@ -94,7 +95,15 @@ export function SoulPage({
   );
 }
 
-/** STATE.md or PLAYBOOK.md as Markdown, editable in place; saved when you leave it. */
+type LiveFile = "state" | "playbook" | "personnel";
+
+const LIVE_FILES = {
+  state: { hash: "stateHash", maxBytes: STATE_MAX_BYTES },
+  playbook: { hash: "playbookHash", maxBytes: PLAYBOOK_MAX_BYTES },
+  personnel: { hash: "personnelHash", maxBytes: PERSONNEL_MAX_BYTES },
+} as const satisfies Record<LiveFile, { hash: keyof IrgatFiles; maxBytes: number }>;
+
+/** STATE.md, PLAYBOOK.md or PERSONNEL.md as Markdown, edited in place; saved when you leave it. */
 function LiveFilePage({
   irgatId,
   agent,
@@ -108,7 +117,7 @@ function LiveFilePage({
   irgatId: string;
   agent: IrgatLook;
   files: IrgatFiles | undefined;
-  file: "state" | "playbook";
+  file: LiveFile;
   title: string;
   hint: string;
   placeholder: string;
@@ -128,11 +137,11 @@ function LiveFilePage({
               irgatId={irgatId}
               file={file}
               value={files[file] ?? ""}
-              hash={file === "state" ? files.stateHash : files.playbookHash}
+              hash={files[LIVE_FILES[file].hash] ?? ""}
               label={`${agent.name} ${title.toLowerCase()}`}
               author={agent.name}
               placeholder={placeholder}
-              maxBytes={file === "state" ? STATE_MAX_BYTES : PLAYBOOK_MAX_BYTES}
+              maxBytes={LIVE_FILES[file].maxBytes}
             />
           </>
         ) : (
@@ -140,6 +149,24 @@ function LiveFilePage({
         )}
       </div>
     </div>
+  );
+}
+
+/** PERSONNEL.md: what Team Portal staff may ask this Irgat. Only the user writes it. */
+export function PersonnelPage(props: {
+  irgatId: string;
+  agent: IrgatLook;
+  files: IrgatFiles | undefined;
+  onBack?: () => void;
+}) {
+  return (
+    <LiveFilePage
+      {...props}
+      file="personnel"
+      title="Personnel"
+      hint={`What staff using the Team Portal may ask ${props.agent.name} to do, and what it must refuse them. Only you can change this.`}
+      placeholder={"## Staff may\n- …\n\n## Never for staff\n- …"}
+    />
   );
 }
 

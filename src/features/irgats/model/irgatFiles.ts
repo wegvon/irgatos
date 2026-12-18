@@ -30,6 +30,9 @@ export type IrgatFiles = {
   /** PLAYBOOK.md: standard procedures and safety rules; "" until first written. */
   playbook: string;
   playbookHash: string;
+  /** PERSONNEL.md: what Team Portal staff may ask; only the user edits it. */
+  personnel?: string;
+  personnelHash?: string;
   /** tasks.json: the task ledger; "" until first written. */
   tasks?: string;
   tasksHash?: string;
@@ -39,7 +42,7 @@ export type IrgatFiles = {
 
 type LoadedFiles = Omit<IrgatFiles, "soul"> & { soul: string | null };
 
-export type IrgatFile = "soul" | "memory" | "state" | "playbook";
+export type IrgatFile = "soul" | "memory" | "state" | "playbook" | "personnel";
 
 /** An agent file by its path in the agent's folder. */
 export type AgentFilePath =
@@ -47,6 +50,7 @@ export type AgentFilePath =
   | "MEMORY.md"
   | "STATE.md"
   | "PLAYBOOK.md"
+  | "PERSONNEL.md"
   | "habits.json"
   | "tasks.json"
   | `memory/${string}.md`;
@@ -56,6 +60,7 @@ export const FILE_PATH: Record<IrgatFile, AgentFilePath> = {
   memory: "MEMORY.md",
   state: "STATE.md",
   playbook: "PLAYBOOK.md",
+  personnel: "PERSONNEL.md",
 };
 
 /** A save refused because the file changed since it was opened. */
@@ -71,6 +76,8 @@ export const MEMORY_MAX_BYTES = 24 * 1024;
 /** STATE.md and PLAYBOOK.md stay this small, so both load in full. */
 export const STATE_MAX_BYTES = 24 * 1024;
 export const PLAYBOOK_MAX_BYTES = 24 * 1024;
+/** The backend refuses PERSONNEL.md past this. */
+export const PERSONNEL_MAX_BYTES = 24 * 1024;
 
 /** Whole lines of `text` within `maxBytes`, and whether any were cut. */
 export function withinBytes(

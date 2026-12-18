@@ -244,3 +244,33 @@ fn tunnel_gets_the_token_by_environment_only_and_stops_cleanly() {
     tunnel.stop();
     assert_eq!(tunnel.status().state, tunnel::TunnelState::Stopped);
 }
+
+#[test]
+fn uploads_keep_within_the_member_budget_oldest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = store::now_ms();
+    for name in ["a", "b", "c"] {
+        std::fs::write(dir.path().join(name), vec![0u8; 10]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    // Room for one more file of the full budget means everything goes.
+    api::make_room(dir.path(), now, api::MAX_MEMBER_UPLOAD_BYTES as usize - 15);
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["c"], "the oldest went first");
+}
+
+#[test]
+fn a_bad_tunnel_token_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = ConfigInput {
+        enabled: Some(true),
+        tunnel_token: Some("has a space".into()),
+        ..ConfigInput::default()
+    };
+    assert!(save_config(dir.path(), bad).is_err());
+    assert!(!dir.path().join(store::CONFIG_FILE).exists());
+    assert!(!store::has_tunnel_token(dir.path()));
+}

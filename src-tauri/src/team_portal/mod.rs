@@ -14,12 +14,14 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 mod api;
+mod config;
 mod http;
+mod limiter;
 mod portal;
 mod store;
 #[cfg(test)]
@@ -28,8 +30,9 @@ mod store_tests;
 mod tests;
 mod tunnel;
 
+use config::{config_view, save_config, ConfigInput, ConfigView};
 use portal::{lock, Portal, Refusal};
-use store::{Config, MemberInput, MemberView};
+use store::{MemberInput, MemberView};
 
 const EVENT: &str = "team-portal:request";
 const WINDOW: &str = "main";
@@ -103,16 +106,6 @@ impl api::Bridge for AppBridge {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConfigView {
-    enabled: bool,
-    port: u16,
-    public_url: String,
-    auto_start_tunnel: bool,
-    has_tunnel_token: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TeamPortalStatus {
     enabled: bool,
     running: bool,
@@ -121,22 +114,12 @@ pub struct TeamPortalStatus {
     public_url: String,
     error: Option<String>,
     has_tunnel_token: bool,
+    /// Where the tunnel's ingress in Cloudflare must point.
+    tunnel_service: String,
     tunnel: tunnel::TunnelStatus,
     members: usize,
     active_sessions: usize,
     open_streams: usize,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigInput {
-    enabled: Option<bool>,
-    port: Option<u16>,
-    public_url: Option<String>,
-    auto_start_tunnel: Option<bool>,
-    tunnel_token: Option<String>,
-    #[serde(default)]
-    clear_tunnel_token: bool,
 }
 
 #[derive(Serialize)]
@@ -151,49 +134,6 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 
-fn config_view(dir: &std::path::Path) -> ConfigView {
-    let config = store::read_config(dir);
-    ConfigView {
-        enabled: config.enabled,
-        port: config.port,
-        public_url: config.public_url,
-        auto_start_tunnel: config.auto_start_tunnel,
-        has_tunnel_token: store::has_tunnel_token(dir),
-    }
-}
-
-/// Saves `input` over the current settings; the token is written as its
-/// own 0600 file and never read back out.
-fn save_config(dir: &std::path::Path, input: ConfigInput) -> Result<Config, String> {
-    let mut config = store::read_config(dir);
-    if let Some(enabled) = input.enabled {
-        config.enabled = enabled;
-    }
-    if let Some(port) = input.port {
-        config.port = port;
-    }
-    if let Some(url) = input.public_url {
-        config.public_url = url.trim().trim_end_matches('/').to_string();
-    }
-    if let Some(auto) = input.auto_start_tunnel {
-        config.auto_start_tunnel = auto;
-    }
-    store::write_config(dir, &config)?;
-    if input.clear_tunnel_token {
-        crate::voice::store_secret(&store::token_path(dir), "")?;
-    } else if let Some(token) = input.tunnel_token.filter(|t| !t.trim().is_empty()) {
-        if token
-            .trim()
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err("The tunnel token cannot contain spaces".into());
-        }
-        crate::voice::store_secret(&store::token_path(dir), &token)?;
-    }
-    Ok(config)
-}
-
 impl TeamPortal {
     fn status(&self) -> TeamPortalStatus {
         let config = store::read_config(&self.portal.dir);
@@ -206,6 +146,7 @@ impl TeamPortal {
             public_url: config.public_url,
             error: lock(&self.error).clone(),
             has_tunnel_token: store::has_tunnel_token(&self.portal.dir),
+            tunnel_service: format!("http://127.0.0.1:{}", config.port),
             tunnel: self.tunnel.status(),
             members: self.portal.list().len(),
             active_sessions: self.portal.session_count(),
@@ -291,12 +232,23 @@ pub fn init(app: &AppHandle) {
         .spawn(move || {
             let host = app.state::<TeamPortal>();
             host.start_server(&app);
-            if config.auto_start_tunnel && store::has_tunnel_token(&dir) {
+            if config.auto_start_tunnel && store::has_tunnel_token(&dir) && page_ready(&app).is_ok()
+            {
                 if let Err(error) = host.start_tunnel() {
                     eprintln!("[team-portal] tunnel did not start: {error}");
                 }
             }
         });
+}
+
+/// Refuses to publish the portal before its page is part of the build:
+/// without it the app answers no staff request.
+fn page_ready(app: &AppHandle) -> Result<(), String> {
+    if http::bundled(app, http::PAGE) {
+        Ok(())
+    } else {
+        Err("The Team Portal page is not built yet. Update Irgatos first.".into())
+    }
 }
 
 pub fn shutdown(app: &AppHandle) {
@@ -321,10 +273,16 @@ pub fn team_portal_config_save(
     host: State<'_, TeamPortal>,
     input: ConfigInput,
 ) -> Result<ConfigView, String> {
+    let old_port = store::read_config(&host.portal.dir).port;
     let config = save_config(&host.portal.dir, input)?;
     if config.enabled && lock(&host.server).is_some() {
         // Picks up a new port; a no-op otherwise.
         host.start_server(&app);
+    }
+    if config.port != old_port && host.tunnel.active() {
+        // Reconnects so its status reflects the new port; Boss points the
+        // Cloudflare ingress at `tunnelService`.
+        host.start_tunnel()?;
     }
     Ok(config_view(&host.portal.dir))
 }
@@ -334,6 +292,7 @@ pub fn team_portal_start(
     app: AppHandle,
     host: State<'_, TeamPortal>,
 ) -> Result<TeamPortalStatus, String> {
+    page_ready(&app)?;
     save_config(
         &host.portal.dir,
         ConfigInput {
@@ -366,7 +325,11 @@ pub fn team_portal_stop(host: State<'_, TeamPortal>) -> Result<TeamPortalStatus,
 }
 
 #[tauri::command(async)]
-pub fn team_portal_tunnel_start(host: State<'_, TeamPortal>) -> Result<TeamPortalStatus, String> {
+pub fn team_portal_tunnel_start(
+    app: AppHandle,
+    host: State<'_, TeamPortal>,
+) -> Result<TeamPortalStatus, String> {
+    page_ready(&app)?;
     host.start_tunnel()?;
     Ok(host.status())
 }

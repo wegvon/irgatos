@@ -2,22 +2,24 @@
 //! members, signed-in browser sessions, login rate limits, daily quotas and
 //! each member's event streams.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 
+use super::limiter::Limiter;
+#[cfg(test)]
+pub(super) use super::limiter::{subnet, FAILURE_WINDOW_MS, MAX_FAILURES, MAX_SUBNET_FAILURES};
 use super::store::{self, Member, MemberInput, MemberView};
 
-/// Failed logins one client may make per window before it is turned away.
-pub(super) const MAX_FAILURES: usize = 5;
-/// Failed logins from everyone together per window, against a spread-out guess.
-pub(super) const MAX_GLOBAL_FAILURES: usize = 50;
-pub(super) const FAILURE_WINDOW_MS: u64 = 60_000;
 /// Signed-in browsers kept at once; the oldest goes first.
 const MAX_SESSIONS: usize = 1000;
-/// Clients whose failures are tracked at once.
-const MAX_TRACKED_CLIENTS: usize = 10_000;
+/// Signed-in browsers per member; a new login past this ends their oldest.
+pub(super) const MAX_MEMBER_SESSIONS: usize = 5;
+/// A session unused this long ends.
+pub(super) const SESSION_IDLE_MS: u64 = 12 * 60 * 60 * 1000;
+/// A session ends this long after login, however busy.
+pub(super) const SESSION_MAX_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -27,6 +29,14 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) struct MemberSession {
     pub member_id: String,
     pub created_at: u64,
+    pub last_used: u64,
+}
+
+impl MemberSession {
+    fn live(&self, now: u64) -> bool {
+        now.saturating_sub(self.last_used) < SESSION_IDLE_MS
+            && now.saturating_sub(self.created_at) < SESSION_MAX_MS
+    }
 }
 
 /// Why a request was refused, as an HTTP status and a short message.
@@ -44,57 +54,6 @@ impl Refusal {
             error: error.into(),
             retry_after: None,
         }
-    }
-}
-
-#[derive(Default)]
-struct Limiter {
-    clients: HashMap<String, VecDeque<u64>>,
-    global: VecDeque<u64>,
-}
-
-impl Limiter {
-    fn prune(times: &mut VecDeque<u64>, now: u64) {
-        while times
-            .front()
-            .is_some_and(|at| now.saturating_sub(*at) >= FAILURE_WINDOW_MS)
-        {
-            times.pop_front();
-        }
-    }
-
-    /// Seconds to wait, when `client` or everyone has failed too often.
-    fn blocked(&mut self, client: &str, now: u64) -> Option<u64> {
-        Self::prune(&mut self.global, now);
-        let wait = |oldest: Option<&u64>| {
-            oldest.map(|at| {
-                (FAILURE_WINDOW_MS - now.saturating_sub(*at))
-                    .div_ceil(1000)
-                    .max(1)
-            })
-        };
-        if self.global.len() >= MAX_GLOBAL_FAILURES {
-            return wait(self.global.front());
-        }
-        let times = self.clients.get_mut(client)?;
-        Self::prune(times, now);
-        (times.len() >= MAX_FAILURES)
-            .then(|| wait(times.front()))
-            .flatten()
-    }
-
-    fn fail(&mut self, client: &str, now: u64) {
-        if self.clients.len() >= MAX_TRACKED_CLIENTS {
-            self.clients.retain(|_, times| {
-                Self::prune(times, now);
-                !times.is_empty()
-            });
-        }
-        self.clients
-            .entry(client.to_string())
-            .or_default()
-            .push_back(now);
-        self.global.push_back(now);
     }
 }
 
@@ -350,20 +309,34 @@ impl Portal {
             .map_err(|error| Refusal::new(500, error))?;
         let token = store::new_session_token();
         let mut sessions = lock(&self.sessions);
-        if sessions.len() >= MAX_SESSIONS {
-            if let Some(oldest) = sessions
+        sessions.retain(|_, session| session.live(now));
+        let oldest = |sessions: &HashMap<String, MemberSession>, member: Option<&str>| {
+            sessions
                 .iter()
-                .min_by_key(|(_, session)| session.created_at)
+                .filter(|(_, s)| member.is_none_or(|id| s.member_id == id))
+                .min_by_key(|(_, s)| s.created_at)
                 .map(|(token, _)| token.clone())
-            {
-                sessions.remove(&oldest);
-            }
+        };
+        let own = sessions
+            .values()
+            .filter(|s| s.member_id == member_id)
+            .count();
+        let evict = if own >= MAX_MEMBER_SESSIONS {
+            oldest(&sessions, Some(&member_id))
+        } else if sessions.len() >= MAX_SESSIONS {
+            oldest(&sessions, None)
+        } else {
+            None
+        };
+        if let Some(token) = evict {
+            sessions.remove(&token);
         }
         sessions.insert(
             token.clone(),
             MemberSession {
                 member_id,
                 created_at: now,
+                last_used: now,
             },
         );
         Ok((token, member))
@@ -378,12 +351,20 @@ impl Portal {
     pub fn authenticate(&self, token: Option<&str>) -> Result<Member, Refusal> {
         let unauthorized = || Refusal::new(401, "Sign in with your access code.");
         let token = token.ok_or_else(unauthorized)?;
-        let session = lock(&self.sessions)
-            .get(token)
-            .cloned()
-            .ok_or_else(unauthorized)?;
+        let now = self.now();
+        let session = {
+            let mut sessions = lock(&self.sessions);
+            let live = sessions.get(token).is_some_and(|s| s.live(now));
+            if !live {
+                sessions.remove(token);
+                return Err(unauthorized());
+            }
+            let session = sessions.get_mut(token).ok_or_else(unauthorized)?;
+            session.last_used = now;
+            session.clone()
+        };
         match self.member(&session.member_id) {
-            Some(member) if member.active(self.now()) => Ok(member),
+            Some(member) if member.active(now) => Ok(member),
             Some(_) => {
                 self.logout(token);
                 Err(Refusal::new(
