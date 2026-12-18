@@ -8,8 +8,8 @@ import type {
 import { CONTINUE_PROMPT } from "../../../features/sessions/model/inFlight";
 import {
   canSteerQueuedHead,
+  dispatchableQueuedMessage,
   retryUnsentMessages,
-  canDispatchQueuedHead,
 } from "../../../features/sessions/model/messageQueue";
 import { consumeOperatorCommand } from "../../../features/sessions/model/operatorCommand";
 import { irgatForSession } from "../../../features/irgats/model/irgat";
@@ -121,21 +121,20 @@ export function dispatchQueuedMessages(ctx: DispatchQueuedMessagesContext) {
     }
     // Its provider is out of quota: the prompt waits for the reset.
     if (!session.busy && providerOnHold(session)) continue;
-    if (
-      !(
-        canDispatchQueuedHead(session) ||
-        (irgatForSession(session.id) &&
-          canSteerQueuedHead(session) &&
-          canSteerHarness(session.harness) &&
-          !consumeOperatorCommand(queued[0].text).matched)
-      ) ||
-      queueDispatchingRef.current.has(session.id)
-    ) {
+    const idleCandidate = dispatchableQueuedMessage(session);
+    const steerCandidate =
+      !idleCandidate &&
+      irgatForSession(session.id) &&
+      canSteerQueuedHead(session) &&
+      canSteerHarness(session.harness) &&
+      !consumeOperatorCommand(queued[0].text).matched
+        ? queued[0]
+        : undefined;
+    const next = idleCandidate ?? steerCandidate;
+    if (!next || queueDispatchingRef.current.has(session.id)) {
       continue;
     }
 
-    const next = queued[0];
-    if (!next) continue;
     queueDispatchingRef.current.add(session.id);
     scheduled.add(session.id);
     timers.push(
@@ -144,19 +143,26 @@ export function dispatchQueuedMessages(ctx: DispatchQueuedMessagesContext) {
         const latest = sessionsRef.current.find(
           (entry) => entry.id === session.id,
         );
-        const head = latest?.queuedMessages?.[0];
+        const latestIdle = latest
+          ? dispatchableQueuedMessage(latest)
+          : undefined;
+        const latestFirst = latest?.queuedMessages?.[0];
+        const latestSteer =
+          !latestIdle &&
+          latest &&
+          latestFirst &&
+          irgatForSession(latest.id) &&
+          canSteerQueuedHead(latest) &&
+          canSteerHarness(latest.harness) &&
+          !consumeOperatorCommand(latestFirst.text).matched
+            ? latestFirst
+            : undefined;
+        const head = latestIdle ?? latestSteer;
         if (
           !latest ||
           !head ||
           head.id !== next.id ||
-          (!latest.busy && providerOnHold(latest)) ||
-          !(
-            canDispatchQueuedHead(latest) ||
-            (irgatForSession(latest.id) &&
-              canSteerQueuedHead(latest) &&
-              canSteerHarness(latest.harness) &&
-              !consumeOperatorCommand(head.text).matched)
-          )
+          (!latest.busy && providerOnHold(latest))
         ) {
           queueDispatchingRef.current.delete(session.id);
           return;
@@ -197,9 +203,9 @@ export function dispatchQueuedMessages(ctx: DispatchQueuedMessagesContext) {
             if (
               current &&
               (steering
-                ? canSteerQueuedHead(current)
-                : canDispatchQueuedHead(current)) &&
-              current.queuedMessages?.[0] === head
+                ? canSteerQueuedHead(current) &&
+                  current.queuedMessages?.[0]?.id === head.id
+                : dispatchableQueuedMessage(current)?.id === head.id)
             ) {
               setSessions((prev) =>
                 prev.map((entry) =>

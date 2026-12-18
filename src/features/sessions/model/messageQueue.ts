@@ -50,6 +50,34 @@ export function canDispatchQueuedHead(session: Session): boolean {
   return true;
 }
 
+/**
+ * The next queued message an idle session may send automatically: normally
+ * the active queue head, or an unfailed Irgat completion notification
+ * waiting behind paused user messages so replies from other Irgats and
+ * background sessions are never stranded by an earlier paused prompt.
+ */
+export function dispatchableQueuedMessage(
+  session: Session,
+): QueuedMessage | undefined {
+  if (canDispatchQueuedHead(session)) return queuedHead(session);
+  if (
+    session.busy ||
+    session.worktreePreparing ||
+    session.worktreeRemoved ||
+    session.usageLimit ||
+    session.queueStatus !== "paused" ||
+    isPreparingHandoff(session)
+  ) {
+    return undefined;
+  }
+  return session.queuedMessages?.find(
+    (message) =>
+      !!message.irgatSessionCompletion &&
+      !message.error &&
+      session.sendingQueuedMessageId !== message.id,
+  );
+}
+
 /** Irgats deliver one waiting follow-up at a time after the provider is ready. */
 export function canSteerQueuedHead(session: Session): boolean {
   const head = queuedHead(session);

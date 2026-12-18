@@ -5,6 +5,7 @@ import {
   canSteerQueuedHead,
   canSteerQueuedMessage,
   dequeueQueuedMessage,
+  dispatchableQueuedMessage,
   isEditingQueuedHead,
   queuedHead,
   keepUnsentMessage,
@@ -225,5 +226,54 @@ describe("queued plans", () => {
   it("can still be sent explicitly once the agent is idle", () => {
     const session = chat({ queuedMessages: [plan] });
     expect(queuedMessageForSubmit(session, "plan", "steer")).toBe(plan);
+  });
+});
+
+describe("dispatchableQueuedMessage", () => {
+  const completion: QueuedMessage = {
+    id: "comp-1",
+    text: "Irgatos notification: Ripefy has answered.",
+    attachments: [],
+    irgatSessionCompletion: {
+      sessionId: "ripefy-1",
+      title: "Ripefy",
+      status: "completed",
+      agentReply: true,
+    },
+  };
+
+  it("delivers an Irgat completion even when an earlier user message is paused", () => {
+    const session = chat({
+      queueStatus: "paused",
+      queuedMessages: [queued("paused-user", "held"), completion],
+    });
+    expect(canDispatchQueuedHead(session)).toBe(false);
+    expect(dispatchableQueuedMessage(session)).toEqual(completion);
+  });
+
+  it("still holds normal paused user messages and failed completions", () => {
+    expect(
+      dispatchableQueuedMessage(chat({ queueStatus: "paused" })),
+    ).toBeUndefined();
+    expect(
+      dispatchableQueuedMessage(
+        chat({
+          queueStatus: "paused",
+          queuedMessages: [
+            queued("paused-user", "held"),
+            { ...completion, error: "Delivery failed" },
+          ],
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      dispatchableQueuedMessage(
+        chat({
+          busy: true,
+          queueStatus: "paused",
+          queuedMessages: [queued("paused-user", "held"), completion],
+        }),
+      ),
+    ).toBeUndefined();
   });
 });

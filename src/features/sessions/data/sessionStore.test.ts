@@ -1053,3 +1053,27 @@ it("keeps a secret request card's name and limits, never a value", () => {
   expect(saved.blocks[1].secretRequest).toEqual(secretRequest);
   expect(JSON.stringify(saved)).not.toContain("sk_test_FAKE");
 });
+
+it("drops stale <follow_through> entries from queuedMessages", () => {
+  const session = newSession("claude", "/tmp");
+  session.queuedMessages = [
+    {
+      id: "ft-1",
+      text: "<follow_through>\nYour last reply said you would do something...\n</follow_through>",
+      attachments: [],
+    },
+    {
+      id: "real-1",
+      text: "Irgatos notification: Ripefy has answered.",
+      attachments: [],
+      irgatSessionCompletion: {
+        sessionId: "ripefy-1",
+        title: "Ripefy",
+        status: "completed",
+        agentReply: true,
+      },
+    },
+  ];
+  const saved = sanitizeSessionForPersist(session);
+  expect(saved.queuedMessages?.map((m) => m.id)).toEqual(["real-1"]);
+});

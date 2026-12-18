@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.35.2] - 2026-12-18
+
+### Fixed
+
+- **Inter-Irgat replies are no longer blocked by paused user queues.** `dispatchableQueuedMessage` now delivers incoming `irgatSessionCompletion` notifications (such as replies from `irgats.send` or finished background sessions) even when an older user message sits paused in the queue, and `sessionStore` strips any stale `<follow_through>` entries left over from earlier versions when loading saved sessions.
+
 ## [2.35.1] - 2026-12-17
 
 ### Fixed

@@ -8,6 +8,7 @@ import {
 } from "../../../integrations/harness/core/preview";
 import { codexCommandPresentation } from "../../../integrations/harness/providers/codex/codexProtocol";
 import { recoverCursorSubagents } from "../../../integrations/harness/providers/cursor/cursorSubagents";
+import { FOLLOW_THROUGH_TAG } from "../../irgats/model/irgatFollowThrough";
 import { persistableAttachment } from "../model/attachments";
 import { ARTIFACT_KINDS } from "../../artifacts/artifacts";
 import { forgetAdhdChat } from "../../adhd/model/adhdMode";
@@ -293,7 +294,8 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
       typeof message.id !== "string" ||
       !isPersistableId(message.id) ||
       seen.has(message.id) ||
-      typeof message.text !== "string"
+      typeof message.text !== "string" ||
+      message.text.trimStart().startsWith(FOLLOW_THROUGH_TAG)
     )
       return [];
     seen.add(message.id);
@@ -1823,10 +1825,36 @@ function recordToSession(
   record: SessionRecord,
   { live = false }: { live?: boolean } = {},
 ): Session {
+  const droppedFollowThroughBlockIds = new Set(
+    Array.isArray(record.queuedMessages)
+      ? record.queuedMessages.flatMap((entry) => {
+          if (!entry || typeof entry !== "object") return [];
+          const message = entry as QueuedMessage;
+          if (
+            typeof message.text !== "string" ||
+            !message.text.trimStart().startsWith(FOLLOW_THROUGH_TAG)
+          )
+            return [];
+          return [
+            ...(typeof message.id === "string" ? [message.id] : []),
+            ...(typeof message.blockId === "string" ? [message.blockId] : []),
+          ];
+        })
+      : [],
+  );
   const blocks = Array.isArray(record.blocks)
     ? record.blocks
         .map((block) => sanitizeBlock(block, { hydrate: true }))
-        .filter((block): block is Block => block != null)
+        .filter(
+          (block): block is Block =>
+            block != null &&
+            !(
+              droppedFollowThroughBlockIds.has(block.id) &&
+              block.role === "user" &&
+              !block.internal &&
+              block.text.trimStart().startsWith(FOLLOW_THROUGH_TAG)
+            ),
+        )
     : [];
   const linkedWorkItem = sanitizeLinkedWorkItem(record.linkedWorkItem);
   const queuedMessages = sanitizeQueuedMessages(record.queuedMessages);
