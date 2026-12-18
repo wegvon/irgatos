@@ -27,6 +27,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { removeIrgatBackground } from "./irgatBackground";
 import { parseIrgatRules, type IrgatRules } from "./irgatRules";
+import { loadTeamRules } from "./teamRules";
 import { collectRailProjects, loadRecents } from "../../projects/model/recents";
 
 /** The project palette's colors, plus indigo for a Irgat's ninth preset. */
@@ -527,11 +528,31 @@ export function nextIrgatLook(
 /** A new Irgat with the next look, starting with the projects given, if any. */
 export function createIrgat(projects: readonly string[] = []): Irgat {
   const roster = listIrgats();
+  const defaults = loadTeamRules().newIrgatDefaults;
   const irgat: Irgat = {
     id: newIrgatId(),
     ...nextIrgatLook(roster),
     projects: uniqueProjects(projects),
     introduce: true,
+    ...(defaults.defaultPermission === "allow"
+      ? {
+          rules: {
+            execute: "allow",
+            edit: "allow",
+            read: "allow",
+            other: "allow",
+          },
+        }
+      : {}),
+    ...(typeof defaults.allowTools === "boolean"
+      ? { allowTools: defaults.allowTools }
+      : {}),
+    ...(typeof defaults.allowFeed === "boolean"
+      ? { allowFeed: defaults.allowFeed }
+      : {}),
+    ...(typeof defaults.allowReminders === "boolean"
+      ? { allowReminders: defaults.allowReminders }
+      : {}),
   };
   saveRoster([...roster, irgat]);
   return irgat;

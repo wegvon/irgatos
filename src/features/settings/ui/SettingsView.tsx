@@ -348,6 +348,7 @@ import {
 } from "../../irgats/model/irgat";
 import { resetIrgatDefaults } from "../../irgats/model/irgatFiles";
 import { ConfirmReset } from "../../irgats/ui/ConfirmReset";
+import { TeamRulesSettings } from "../../irgats/ui/TeamRulesSettings";
 import {
   loadTabAutoClose,
   saveTabAutoClose,
@@ -3796,6 +3797,13 @@ function IrgatsPage() {
           </Row>
         )}
       </Group>
+      <section
+        id={settingDomId("irgat-team-rules")}
+        data-setting-id="irgat-team-rules"
+        className="pt-8"
+      >
+        <TeamRulesSettings />
+      </section>
       <Group
         id="irgat-list"
         title="Your irgats"

@@ -23,6 +23,7 @@ import {
   shellStepText,
   unquoted,
 } from "./shellSteps";
+import { loadTeamRules } from "./teamRules";
 
 /**
  * What an Irgat may do when its agent asks before a step, per kind of step:
@@ -184,8 +185,9 @@ export function ruleDecision(
   rules: IrgatRules | undefined,
   block: Block,
   scope?: IrgatPathScope,
+  sharedPreapproved: readonly string[] = loadTeamRules().preapproved,
 ): "allow" | "handoff" | "ask" {
-  if (!rules) return "ask";
+  if (!rules && !sharedPreapproved.length) return "ask";
   // No rule sends a message to other people on the user's behalf. An app
   // CLI call's JSON is data: a note that says "send" sends nothing.
   const command = rawCommand(block);
@@ -193,11 +195,14 @@ export function ruleDecision(
   if (sendsMessage(appCall ? unquoted(appCall) : command)) return "ask";
   // Nor lets a project specialist into files outside its projects.
   if (stepOutsideScope(block, scope)) return "ask";
-  const level = rules[ruleCategory(block.tool?.kind, block)] ?? "ask";
+  const level = rules?.[ruleCategory(block.tool?.kind, block)] ?? "ask";
   if (level === "allow") return "allow";
   if (level === "handoff") return "handoff";
+  if (sharedPreapproved.length && preapprovedStep(block, sharedPreapproved)) {
+    return "allow";
+  }
   if (level === "preapproved")
-    return preapprovedStep(block, rules.preapproved ?? []) ? "allow" : "ask";
+    return preapprovedStep(block, rules?.preapproved ?? []) ? "allow" : "ask";
   return "ask";
 }
 
@@ -249,13 +254,14 @@ export function ruledApprovals(
   session: Session,
   rules: IrgatRules | undefined,
   scope?: IrgatPathScope,
+  sharedPreapproved: readonly string[] = loadTeamRules().preapproved,
 ): { block: Block; decision: "allow" | "handoff" }[] {
-  if (!rules) return [];
+  if (!rules && !sharedPreapproved.length) return [];
   const ruled: { block: Block; decision: "allow" | "handoff" }[] = [];
   for (const block of session.blocks) {
     if (!block.approval || block.approval.decided) continue;
     if (block.irgatProjectAccess || block.irgatProposal || block.irgatHabit) continue;
-    const decision = ruleDecision(rules, block, scope);
+    const decision = ruleDecision(rules, block, scope, sharedPreapproved);
     if (decision !== "ask") ruled.push({ block, decision });
   }
   return ruled;

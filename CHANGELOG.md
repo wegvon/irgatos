@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.37.0] - 2026-12-18
+
+### Added
+
+- **Shared Irgat rules & defaults (`Settings → Irgats`).** Manage company-wide standing rules (`<team_rules>`), shared pre-approved commands (such as `irgat-share`), and defaults for newly created Irgats (auto-approve steps, server tools, Feed, and Apple Reminders) in one place — automatically applied to every existing and future Irgat.
+
 ## [2.36.0] - 2026-12-18
 
 ### Added

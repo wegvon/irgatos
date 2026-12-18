@@ -357,6 +357,13 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       ]
     : []),
   {
+    id: "irgat-team-rules",
+    section: "irgats",
+    label: "Shared Irgat rules & defaults",
+    keywords:
+      "shared rules team rules ortak kurallar preapproved commands defaults new irgat irgat-share permissions",
+  },
+  {
     id: "irgat-list",
     section: "irgats",
     label: "Your irgats",
