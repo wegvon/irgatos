@@ -87,7 +87,7 @@ const STAFF_READ_SUFFIXES: [&str; 14] = [
 
 /// Areas no staff chat may touch: the Vault, Boss's mail and chats, the
 /// Mac itself, other Irgats, backups and the Irgat's own soul and rules.
-const STAFF_BLOCKED_PREFIXES: [&str; 9] = [
+const STAFF_BLOCKED_PREFIXES: [&str; 11] = [
     "secrets.",
     "mail.",
     "sessions.",
@@ -97,8 +97,12 @@ const STAFF_BLOCKED_PREFIXES: [&str; 9] = [
     "folders.",
     "widgets.",
     "habits.",
+    // Boss's signed-in browser: webmail, banks and admin pages.
+    "browser.",
+    // The task ledger; only `tasks.list` reads it.
+    "tasks.",
 ];
-const STAFF_BLOCKED: [&str; 14] = [
+const STAFF_BLOCKED: [&str; 11] = [
     "soul.update",
     "memory.add",
     "memory.replace",
@@ -106,13 +110,10 @@ const STAFF_BLOCKED: [&str; 14] = [
     "state.update",
     "state.patch",
     "playbook.update",
-    "tasks.add",
-    "tasks.update",
     "irgats.send",
     "irgats.propose",
     "irgats.suggest",
     "projects.requestAccess",
-    "browser.eval",
 ];
 
 impl StaffLimit {
@@ -121,8 +122,9 @@ impl StaffLimit {
         if namespace != "app" {
             return Some(STAFF_REFUSED);
         }
-        let blocked = STAFF_BLOCKED.contains(&action)
-            || STAFF_BLOCKED_PREFIXES.iter().any(|p| action.starts_with(p));
+        let blocked = action != "tasks.list"
+            && (STAFF_BLOCKED.contains(&action)
+                || STAFF_BLOCKED_PREFIXES.iter().any(|p| action.starts_with(p)));
         let writes = self.read_only
             && action != "code.search"
             && !action
@@ -768,6 +770,12 @@ mod tests {
             "habits.add",
             "memory.add",
             "irgats.send",
+            "tasks.add",
+            "tasks.done",
+            "tasks.cancel",
+            "browser.read",
+            "browser.screenshot",
+            "browser.click",
         ] {
             assert!(standard.refusal("app", action).is_some(), "{action}");
         }
@@ -778,7 +786,13 @@ mod tests {
         for action in ["notes.write", "kanban.add", "tools.run", "browser.click"] {
             assert!(read_only.refusal("app", action).is_some(), "{action}");
         }
-        for action in ["notes.read", "kanban.list", "code.search", "playbook.read"] {
+        for action in [
+            "notes.read",
+            "kanban.list",
+            "code.search",
+            "playbook.read",
+            "tasks.list",
+        ] {
             assert!(read_only.refusal("app", action).is_none(), "{action}");
         }
     }

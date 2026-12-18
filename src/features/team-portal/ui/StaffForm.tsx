@@ -4,18 +4,18 @@ import { button, field } from "./TunnelCard";
 
 export type IrgatOption = { id: string; name: string };
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** `YYYY-MM-DD` for a date input, in local time. */
-function dateValue(at: number | null): string {
+/** `YYYY-MM-DD` for a date input: the local day before the stored midnight. */
+export function dateValue(at: number | null): string {
   if (!at) return "";
-  const date = new Date(at - DAY_MS);
+  const end = new Date(at);
+  // Calendar arithmetic, not 24h, so a DST change never shifts the day.
+  const date = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 /** The end of the chosen day: access lasts through it. */
-function expiresAt(value: string): number | null {
+export function expiresAt(value: string): number | null {
   if (!value) return null;
   const [year, month, day] = value.split("-").map(Number);
   return new Date(year!, month! - 1, day! + 1).getTime();

@@ -9,7 +9,7 @@ export const READ_ONLY_RUNTIME_MODE: RuntimeMode = "supervised";
 
 /** Blocks the app adds to a turn; never shown back to staff. */
 const HIDDEN_BLOCKS =
-  /<(team_member_context|irgat_context|irgat_app|system-reminder)>[\s\S]*?(<\/\1>|$)/g;
+  /<(team_member_context|irgat_[a-z_]+|system-reminder|memory[a-z_]*|follow_through[a-z_]*|[a-z_]+_rules|[a-z_]+_context)>[\s\S]*?(<\/\1>|$)/g;
 
 /** Plain text for staff: no hidden context, no credentials. */
 export function staffVisibleText(text: string): string {

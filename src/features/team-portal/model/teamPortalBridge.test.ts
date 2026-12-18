@@ -330,3 +330,14 @@ describe("approval policy and notifications", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("staff-visible text", () => {
+  it("strips any app-added block, not only today's known tags", async () => {
+    const { staffVisibleText } = await import("./staffSecurity");
+    expect(
+      staffVisibleText(
+        "<memory_recall>private</memory_recall><follow_through>x</follow_through><reply_style_rules>r</reply_style_rules><irgat_new_thing>y</irgat_new_thing>Merhaba",
+      ),
+    ).toBe("Merhaba");
+  });
+});
