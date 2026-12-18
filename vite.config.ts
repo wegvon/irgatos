@@ -40,6 +40,8 @@ export default defineConfig(async ({ mode }) => {
           island: "island.html",
           // Browser access: the page phones and tablets open over Tailscale.
           web: "web.html",
+          // Team Portal: the staff page the Mac serves over a Cloudflare Tunnel.
+          team: "team.html",
         },
       },
     },
