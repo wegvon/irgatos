@@ -4,7 +4,6 @@ use std::collections::{HashMap, VecDeque};
 
 /// Failed logins one client may make per window before it is turned away.
 pub(super) const MAX_FAILURES: usize = 5;
-/// Failed logins from everyone together per window, against a spread-out guess.
 /// Failed logins from one network (/24 or /64) per window: a guesser who
 /// rotates addresses within it is held up without blocking anyone else.
 pub(super) const MAX_SUBNET_FAILURES: usize = 20;

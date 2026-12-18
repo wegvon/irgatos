@@ -303,3 +303,40 @@ fn deleting_a_member_removes_their_uploads_and_calls_are_capped_per_member() {
     portal.delete(&member.id).unwrap();
     assert!(!folder.exists());
 }
+
+#[test]
+fn logins_run_one_per_client_within_a_small_total() {
+    use super::portal::LOGINS_AT_ONCE;
+    let (_dir, portal) = portal();
+    let first = portal.login_slot("203.0.113.1").unwrap();
+    assert!(
+        portal.login_slot("203.0.113.1").is_none(),
+        "one at a time per client"
+    );
+    let others: Vec<_> = (2..=LOGINS_AT_ONCE)
+        .map(|i| portal.login_slot(&format!("203.0.113.{i}")).unwrap())
+        .collect();
+    assert!(
+        portal.login_slot("198.51.100.1").is_none(),
+        "total is capped"
+    );
+    drop((first, others));
+    assert!(portal.login_slot("203.0.113.1").is_some());
+}
+
+#[test]
+fn a_stream_check_does_not_keep_an_idle_session_alive() {
+    use super::portal::SESSION_IDLE_MS;
+    let (_dir, portal) = portal();
+    let (_, code) = portal.create(input("S", &[], 0)).unwrap();
+    let token = cookie_token(&login(&portal, &code));
+    let start = super::tests::NOON;
+    portal.set_clock(start + SESSION_IDLE_MS / 2);
+    assert!(portal.still_valid(&token));
+    portal.set_clock(start + SESSION_IDLE_MS);
+    assert!(
+        !portal.still_valid(&token),
+        "the check did not count as use"
+    );
+    assert!(!portal.still_valid("forged"));
+}

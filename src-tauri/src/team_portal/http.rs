@@ -206,7 +206,7 @@ fn serve_static(request: tiny_http::Request, assets: &Assets, path: &str) {
         }
         None if page => respond(
             request,
-            200,
+            503,
             "text/html; charset=utf-8",
             FALLBACK_PAGE.as_bytes().to_vec(),
             &[csp],
@@ -269,6 +269,10 @@ fn stream_events(
         let chunk = match subscription.rx.recv_timeout(RECV_POLL) {
             Ok(message) => format!("data: {message}\n\n"),
             Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() >= KEEPALIVE => {
+                // The session's idle and age limits hold for streams too.
+                if !session.is_some_and(|token| portal.still_valid(token)) {
+                    break;
+                }
                 ": keepalive\n\n".to_string()
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -314,6 +318,18 @@ pub(super) fn serve(
     }
     // Signed-in routes take one of the member's few slots before any body is
     // read, so neither an outsider nor one member can tie up the server.
+    let client = client_key(
+        header(&request, "CF-Connecting-IP"),
+        request.remote_addr().map(|addr| addr.ip()),
+    );
+    let _login = if route == Some(Route::Login) {
+        match portal.login_slot(&client) {
+            Some(slot) => Some(slot),
+            None => return respond_api(request, too_many()),
+        }
+    } else {
+        None
+    };
     let needs_member = !matches!(route, None | Some(Route::Login) | Some(Route::Logout));
     let _slot = if needs_member {
         let member = match portal.authenticate(session.as_deref()) {
@@ -355,10 +371,7 @@ pub(super) fn serve(
             .unwrap_or_default()
     });
     let api_request = ApiRequest {
-        client: client_key(
-            header(&request, "CF-Connecting-IP"),
-            request.remote_addr().map(|addr| addr.ip()),
-        ),
+        client,
         https: header(&request, "X-Forwarded-Proto")
             .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https")),
         same_origin: same_origin(header(&request, "Origin"), header(&request, "Host")),

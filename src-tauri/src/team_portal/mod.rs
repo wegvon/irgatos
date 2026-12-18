@@ -238,10 +238,14 @@ pub fn init(app: &AppHandle) {
     let _ = std::thread::Builder::new()
         .name("team-portal-start".into())
         .spawn(move || {
+            // The same gate as Start: nothing serves before the page is built.
+            if let Err(error) = page_ready(&app) {
+                eprintln!("[team-portal] not started: {error}");
+                return;
+            }
             let host = app.state::<TeamPortal>();
             host.start_server(&app);
-            if config.auto_start_tunnel && store::has_tunnel_token(&dir) && page_ready(&app).is_ok()
-            {
+            if config.auto_start_tunnel && store::has_tunnel_token(&dir) {
                 if let Err(error) = host.start_tunnel() {
                     eprintln!("[team-portal] tunnel did not start: {error}");
                 }

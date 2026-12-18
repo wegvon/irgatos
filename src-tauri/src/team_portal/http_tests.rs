@@ -84,7 +84,7 @@ fn the_server_serves_logs_in_relays_streams_and_refuses_over_a_real_socket() {
 
     // Static files: the page (its stand-in until built) and bundles only.
     let page = call(port, "GET", "/", &[], b"");
-    assert_eq!(page.status, 200);
+    assert_eq!(page.status, 503, "a stand-in page is not a working portal");
     assert!(page.head.contains("Content-Security-Policy") && page.body.contains("Team Portal"));
     assert_eq!(call(port, "GET", "/assets/team-1.js", &[], b"").status, 200);
     assert_eq!(call(port, "GET", "/index.html", &[], b"").status, 404);

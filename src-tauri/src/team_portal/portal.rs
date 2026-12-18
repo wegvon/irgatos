@@ -119,6 +119,8 @@ impl Events {
 /// Concurrent calls and event streams one member may hold.
 pub(super) const MEMBER_CALLS: usize = 4;
 pub(super) const MEMBER_STREAMS: usize = 4;
+/// Logins hashing at once across everyone, so they never take every core.
+pub(super) const LOGINS_AT_ONCE: usize = 2;
 
 pub(super) struct MemberSlot<'a> {
     portal: &'a Portal,
@@ -303,11 +305,16 @@ impl Portal {
         }
     }
 
-    /// One of a member's few concurrent calls (or streams), so one member
-    /// cannot take every server slot; `None` when theirs are all in use.
-    pub fn member_slot(&self, id: &str, stream: bool) -> Option<MemberSlot<'_>> {
-        let max = if stream { MEMBER_STREAMS } else { MEMBER_CALLS };
-        let key = (id.to_string(), stream);
+    /// The one login a client may have in progress, within a small total:
+    /// a login hashes every member's code, so it is the costly anonymous call.
+    pub fn login_slot(&self, client: &str) -> Option<(MemberSlot<'_>, MemberSlot<'_>)> {
+        let all = self.counted(String::from("login:*"), false, LOGINS_AT_ONCE)?;
+        let own = self.counted(format!("login:{client}"), false, 1)?;
+        Some((all, own))
+    }
+
+    fn counted(&self, key: String, stream: bool, max: usize) -> Option<MemberSlot<'_>> {
+        let key = (key, stream);
         let mut busy = lock(&self.busy);
         let count = busy.entry(key.clone()).or_default();
         if *count >= max {
@@ -315,6 +322,25 @@ impl Portal {
         }
         *count += 1;
         Some(MemberSlot { portal: self, key })
+    }
+
+    /// Whether a session still holds, without counting as use: an open
+    /// event stream must not keep an idle session alive.
+    pub fn still_valid(&self, token: &str) -> bool {
+        let now = self.now();
+        let member_id = match lock(&self.sessions).get(token) {
+            Some(session) if session.live(now) => session.member_id.clone(),
+            _ => return false,
+        };
+        self.member(&member_id)
+            .is_some_and(|member| member.active(now))
+    }
+
+    /// One of a member's few concurrent calls (or streams), so one member
+    /// cannot take every server slot; `None` when theirs are all in use.
+    pub fn member_slot(&self, id: &str, stream: bool) -> Option<MemberSlot<'_>> {
+        let max = if stream { MEMBER_STREAMS } else { MEMBER_CALLS };
+        self.counted(id.to_string(), stream, max)
     }
 
     pub fn sign_out_member(&self, id: &str) {
@@ -342,7 +368,6 @@ impl Portal {
             .iter()
             .map(|m| (m.id.clone(), m.code_hash.clone(), m.active(now)))
             .collect();
-        // Every hash is checked, so timing does not depend on where a match sits.
         let matched = candidates
             .into_iter()
             .filter(|(_, hash, _)| store::verify_code(code, hash))
