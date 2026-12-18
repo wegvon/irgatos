@@ -239,11 +239,11 @@ pub fn init(app: &AppHandle) {
         .name("team-portal-start".into())
         .spawn(move || {
             // The same gate as Start: nothing serves before the page is built.
+            let host = app.state::<TeamPortal>();
             if let Err(error) = page_ready(&app) {
-                eprintln!("[team-portal] not started: {error}");
+                *lock(&host.error) = Some(error);
                 return;
             }
-            let host = app.state::<TeamPortal>();
             host.start_server(&app);
             if config.auto_start_tunnel && store::has_tunnel_token(&dir) {
                 if let Err(error) = host.start_tunnel() {
