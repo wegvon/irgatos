@@ -35,7 +35,13 @@ export function Composer({
   onSend: (text: string, files: TeamUpload[]) => Promise<boolean>;
 }) {
   const [text, setText] = useState("");
-  const [files, setFiles] = useState<Pending[]>([]);
+  const [files, setShownFiles] = useState<Pending[]>([]);
+  // Mirrors `files` synchronously, so two adds in one tick share the 10-file cap.
+  const current = useRef<Pending[]>([]);
+  const setFiles = (next: (all: Pending[]) => Pending[]) => {
+    current.current = next(current.current);
+    setShownFiles(current.current);
+  };
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -57,7 +63,7 @@ export function Composer({
   const add = (list: Iterable<File>) => {
     if (disabled) return;
     const incoming = [...list];
-    const room = MAX_FILES - files.length;
+    const room = MAX_FILES - current.current.length;
     if (incoming.length > room) setError(`En fazla ${MAX_FILES} dosya ekleyebilirsiniz.`);
     else setError("");
     for (const file of incoming.slice(0, Math.max(0, room))) {
@@ -89,7 +95,7 @@ export function Composer({
       );
       if (sent) {
         setText("");
-        setFiles([]);
+        setFiles(() => []);
       }
     } catch (failure) {
       setError(chatErrorText(failure));

@@ -77,6 +77,11 @@ describe("team portal client", () => {
     // A send's 429 without Retry-After is the daily limit.
     expect(chatErrorText(new ApiError("limit", 429))).toContain("mesaj sınırınıza");
     expect(chatErrorText(new ApiError("busy", 429, 1))).toContain("meşgul");
+    // Server text is English: the page never shows it.
+    const down = new ApiError("Irgatos is not answering right now.", 503);
+    expect(chatErrorText(down)).toContain("yanıt vermiyor");
+    expect(loginErrorText(down)).toContain("yanıt vermiyor");
+    expect(chatErrorText(new ApiError("Some English error", 500))).not.toContain("English");
   });
 
   it("reports an unreachable server as status 0", async () => {

@@ -21,7 +21,7 @@ export function LoginView({
 }: {
   initialCode?: string;
   notice?: string;
-  onSignedIn: () => void;
+  onSignedIn: () => Promise<void>;
 }) {
   const [code, setCode] = useState(() => formatCode(initialCode));
   const [error, setError] = useState(notice ?? "");
@@ -51,7 +51,7 @@ export function LoginView({
     setError("");
     try {
       await login(code);
-      onSignedIn();
+      await onSignedIn();
     } catch (failure) {
       setError(loginErrorText(failure));
       if (failure instanceof ApiError && failure.status === 429) {

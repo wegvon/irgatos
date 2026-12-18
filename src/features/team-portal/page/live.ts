@@ -55,6 +55,7 @@ export function useLiveUpdates(
         source?.close();
         // A 401 here calls the signed-out listeners; anything else retries.
         fetchMe().catch(() => undefined);
+        clearTimeout(retry);
         if (!stopped) retry = setTimeout(open, POLL_MS);
       };
     };

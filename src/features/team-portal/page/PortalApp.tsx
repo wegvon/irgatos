@@ -57,6 +57,7 @@ export function PortalApp({ createSource }: { createSource?: SourceFactory }) {
     setChats([]);
     setChat(null);
     setActiveId(null);
+    setIrgatId(null);
     active.current = null;
   }, []);
 
@@ -88,15 +89,12 @@ export function PortalApp({ createSource }: { createSource?: SourceFactory }) {
     fetchMe().then(setMe, () => undefined);
   }, []);
 
-  const signedIn = () => {
+  // Throws when the workspace cannot load, so the login form shows why.
+  const signedIn = async () => {
+    const result = await fetchMe();
     setNotice("");
-    fetchMe().then(
-      (result) => {
-        setMe(result);
-        setPhase("app");
-      },
-      () => setPhase("login"),
-    );
+    setMe(result);
+    setPhase("app");
   };
 
   // One Irgat: nothing to choose.

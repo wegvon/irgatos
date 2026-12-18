@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchChats, type TeamChat, type TeamMember } from "./client";
-import type { LiveSource } from "./live";
+import { POLL_MS, type LiveSource } from "./live";
 import { Markdown } from "./Markdown";
 import { PortalApp } from "./PortalApp";
 
@@ -12,10 +12,18 @@ class FakeSource implements LiveSource {
   onopen: LiveSource["onopen"] = null;
   onmessage: LiveSource["onmessage"] = null;
   onerror: LiveSource["onerror"] = null;
+  closed = false;
   addEventListener() {}
-  close() {}
+  close() {
+    this.closed = true;
+  }
 }
-const createSource = () => new FakeSource();
+let sources: FakeSource[] = [];
+const createSource = () => {
+  const source = new FakeSource();
+  sources.push(source);
+  return source;
+};
 
 const member = (over: Partial<TeamMember> = {}): TeamMember => ({
   id: "m1",
@@ -46,6 +54,8 @@ interface Server {
   irgats: { id: string; name: string; description: string }[];
   chats: TeamChat[];
   calls: { url: string; method: string; body: unknown; headers: Record<string, string> }[];
+  /** Status /api/me answers with while signed in, to fake a bridge failure. */
+  meStatus?: number;
 }
 
 let server: Server;
@@ -69,6 +79,9 @@ function route(url: string, init: RequestInit = {}): Response {
   }
   if (!server.signedIn) return json(401, { ok: false, error: "Sign in" });
   const summaries = () => server.chats.map(({ messages: _, ...rest }) => rest);
+  if (url === "/api/me" && server.meStatus) {
+    return json(server.meStatus, { ok: false, error: "Irgatos is not answering right now." });
+  }
   if (url === "/api/me") return ok({ member: server.member, irgats: server.irgats });
   if (url === "/api/chats" && method === "GET") return ok({ chats: summaries() });
   if (url === "/api/upload") {
@@ -132,6 +145,7 @@ beforeEach(() => {
     chats: [],
     calls: [],
   };
+  sources = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => route(url, init)));
   window.history.replaceState(null, "", "/team.html");
   container = document.createElement("div");
@@ -252,6 +266,86 @@ describe("team portal page", () => {
     await flush();
     expect(text()).toContain("Oturumunuz sona erdi");
     expect(container.querySelector("input[name=code]")).toBeTruthy();
+  });
+
+  it("shows an error instead of hanging when the workspace fails to load after login", async () => {
+    server.signedIn = false;
+    server.meStatus = 503;
+    await render();
+    const input = container.querySelector("input[name=code]") as HTMLInputElement;
+    await act(async () => setValue(input, "irg-abcd-efgh-jkmn"));
+    await click(button("Giriş Yap"));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain(
+      "Irgatos şu anda yanıt vermiyor",
+    );
+    expect(button("Giriş Yap")?.disabled).toBe(false);
+    expect(text()).not.toContain("Giriş yapılıyor");
+  });
+
+  it("polls while the live stream is down, reconnects, and signs out on a 401", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      await render();
+      expect(sources).toHaveLength(1);
+      await act(async () => sources[0].onopen?.(new Event("open")));
+      await flush();
+      const chatsCalls = () =>
+        server.calls.filter((c) => c.url === "/api/chats" && c.method === "GET").length;
+
+      // Live and idle: no polling.
+      let before = chatsCalls();
+      await act(async () => void vi.advanceTimersByTime(POLL_MS * 2));
+      await flush();
+      expect(chatsCalls()).toBe(before);
+
+      // A pushed change reloads the list.
+      await act(async () => sources[0].onmessage?.({ data: '{"type":"chat"}' } as MessageEvent));
+      await flush();
+      expect(chatsCalls()).toBe(before + 1);
+
+      // The stream drops twice: one source closes, one retry, polling starts.
+      await act(async () => {
+        sources[0].onerror?.(new Event("error"));
+        sources[0].onerror?.(new Event("error"));
+      });
+      await flush();
+      expect(sources[0].closed).toBe(true);
+      expect(text()).toContain("Yeniden bağlanıyor");
+      before = chatsCalls();
+      await act(async () => void vi.advanceTimersByTime(POLL_MS));
+      await flush();
+      expect(chatsCalls()).toBeGreaterThan(before);
+      // Exactly one reconnect, not one per error.
+      expect(sources).toHaveLength(2);
+
+      // The session is revoked: the next drop's /api/me check signs out.
+      server.signedIn = false;
+      await act(async () => sources[1].onerror?.(new Event("error")));
+      await flush();
+      expect(text()).toContain("Oturumunuz sona erdi");
+      expect(container.querySelector("input[name=code]")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never holds more than 10 attachments, even when added twice in one tick", async () => {
+    await render();
+    const area = container.querySelector("textarea") as HTMLTextAreaElement;
+    const many = (n: number, tag: string) =>
+      Array.from({ length: n }, (_, i) => new File(["x"], `${tag}${i}.txt`));
+    const paste = (files: File[]) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files } });
+      area.dispatchEvent(event);
+    };
+    await act(async () => {
+      paste(many(6, "a"));
+      paste(many(6, "b"));
+    });
+    await flush();
+    expect(container.querySelectorAll(".tp-composer .tp-chip")).toHaveLength(10);
+    expect(text()).toContain("En fazla 10 dosya");
   });
 });
 

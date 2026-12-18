@@ -179,6 +179,10 @@ export function loginErrorText(error: unknown): string {
       return "Bu kodun süresi dolmuş ya da iptal edilmiş. Yöneticinizden yeni kod isteyin.";
     case 429:
       return "Çok fazla deneme yapıldı. Biraz bekleyip tekrar deneyin.";
+    case 502:
+    case 503:
+    case 504:
+      return "Irgatos şu anda yanıt vermiyor. Biraz sonra tekrar deneyin.";
     default:
       return "Giriş şu anda yapılamıyor. Biraz sonra tekrar deneyin.";
   }
@@ -200,8 +204,15 @@ export function chatErrorText(error: unknown): string {
         : "Bugünkü mesaj sınırınıza ulaştınız.";
     case 403:
       return "Bu işlem için izniniz yok.";
+    case 400:
+      return "İstek gönderilemedi. Ekleri yeniden ekleyip tekrar deneyin.";
+    case 502:
+    case 503:
+    case 504:
+      return "Irgatos şu anda yanıt vermiyor. Biraz sonra tekrar deneyin.";
     default:
-      return error.message || "Bir şeyler ters gitti. Tekrar deneyin.";
+      // Server messages are English; this page speaks Turkish only.
+      return "Bir şeyler ters gitti. Tekrar deneyin.";
   }
 }
 
