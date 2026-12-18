@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.36.0] - 2026-12-18
+
+### Added
+
+- **Team Portal (Ekip Erişimi) for isolated staff access to selected Irgats.** Staff members can connect from the internet via a supervised permanent Cloudflare Tunnel (`cloudflared`, token stored in `0600` file and passed via `TUNNEL_TOKEN` env var) to a dedicated loopback-only portal (`127.0.0.1:47624`, bundled as `team.html`) using per-member salted PBKDF2 access codes, optional expiry dates, daily UTC message quotas, one-click code rotation/revocation, and live SSE streaming with file/image uploads.
+- **Hard staff isolation and per-Irgat `PERSONNEL.md` rules.** Staff chats run in isolated child sessions tagged with a `Personel · <name>` badge and enforced by a sticky Rust scope (`irgat_scope`) that blocks Vault/1Password, Mail, Browser, Computer Use, account tools, other chats, and private SOUL/STATE/MEMORY/tasks/habits mutations, while injecting Boss-editable `PERSONNEL.md` rules on every turn and stripping secrets/internal tool steps from staff transcripts. Per-member approval policies route risky actions either to Boss's Mac/iPhone Fleet (`ask_boss`, labeled `Personel: <name> · <irgat>`) or deny them silently (`auto_deny`).
+- **Settings › Connections › Team Access.** Manage the Cloudflare Tunnel, public domain, and staff members (allowed Irgats, `read_only` vs `standard` access, `ask_boss` vs `auto_deny` approvals, daily limits, expiry, copyable invite link + one-time code, rotate, revoke, delete) from one card.
+
 ## [2.35.2] - 2026-12-18
 
 ### Fixed
