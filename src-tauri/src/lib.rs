@@ -97,6 +97,7 @@ pub mod ssh_askpass;
 mod state_file;
 mod sys_info;
 mod system_health;
+mod team_portal;
 #[cfg(target_os = "macos")]
 mod trackpad_zoom;
 #[cfg(target_os = "windows")]
@@ -334,6 +335,7 @@ pub fn run() {
             local_engine::init(app.handle());
             shared_mcp::init(app.handle())?;
             web_access::init(app.handle())?;
+            team_portal::init(app.handle());
             reminders::init(app.handle());
             apple_reminders::init(app.handle());
             feed::init(app.handle());
@@ -703,6 +705,22 @@ pub fn run() {
             web_access::web_access_rotate_token,
             web_access::web_access_reply,
             web_access::web_access_emit,
+            team_portal::team_portal_status,
+            team_portal::team_portal_config_get,
+            team_portal::team_portal_config_save,
+            team_portal::team_portal_start,
+            team_portal::team_portal_stop,
+            team_portal::team_portal_tunnel_start,
+            team_portal::team_portal_tunnel_stop,
+            team_portal::team_portal_members_list,
+            team_portal::team_portal_member_create,
+            team_portal::team_portal_member_update,
+            team_portal::team_portal_member_rotate_code,
+            team_portal::team_portal_member_revoke,
+            team_portal::team_portal_member_delete,
+            team_portal::team_portal_reply,
+            team_portal::team_portal_notify,
+            team_portal::team_portal_read_upload,
             mail::mail_settings,
             mail::mail_accounts,
             mail::mail_save_settings,
@@ -1063,6 +1081,7 @@ pub fn run() {
         }
         tauri::RunEvent::Exit => {
             handle.state::<remote::RemoteConnections>().shutdown();
+            team_portal::shutdown(handle);
             // Interrupts the engine's turns cleanly and closes its database.
             handle.state::<local_engine::LocalEngine>().shutdown();
             worktree_lifecycle::stop_all_setups();

@@ -11,6 +11,7 @@
 //!     ├── MEMORY.md         what it has learned; loads into every turn
 //!     ├── STATE.md          live inventory and status it keeps current
 //!     ├── PLAYBOOK.md       standard procedures; changed at the user's request
+//!     ├── PERSONNEL.md      what Team Portal staff may ask; only the user edits it
 //!     ├── habits.json       what it does on its own, on a schedule
 //!     ├── tasks.json        open work and timed follow-ups it must not forget
 //!     └── memory/           topic notes read on demand, and archive.md
@@ -37,6 +38,10 @@ const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
 const STATE_FILE: &str = "STATE.md";
 const PLAYBOOK_FILE: &str = "PLAYBOOK.md";
+/// Staff rules for the Team Portal. Only the desktop editor writes it: the
+/// agent CLI has no action for it.
+const PERSONNEL_FILE: &str = "PERSONNEL.md";
+const PERSONNEL_MAX: usize = 24 * 1024;
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 const TASKS_FILE: &str = "tasks.json";
@@ -98,6 +103,9 @@ pub struct AgentFiles {
     /// PLAYBOOK.md, "" until it is first written.
     pub playbook: String,
     pub playbook_hash: String,
+    /// PERSONNEL.md, "" until it is first written.
+    pub personnel: String,
+    pub personnel_hash: String,
     /// tasks.json, "" until it is first written.
     pub tasks: String,
     pub tasks_hash: String,
@@ -115,6 +123,7 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         MEMORY_FILE,
         STATE_FILE,
         PLAYBOOK_FILE,
+        PERSONNEL_FILE,
         HABITS_FILE,
         TASKS_FILE,
     ]
@@ -261,6 +270,7 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
     let memory = read_optional(&memory_path)?.unwrap_or_default();
     let state = read_optional(&dir.join(STATE_FILE))?.unwrap_or_default();
     let playbook = read_optional(&dir.join(PLAYBOOK_FILE))?.unwrap_or_default();
+    let personnel = read_optional(&dir.join(PERSONNEL_FILE))?.unwrap_or_default();
     let tasks = read_optional(&dir.join(TASKS_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: irgat.to_string(),
@@ -273,6 +283,8 @@ fn load(root: &Path, irgat: &str, legacy_project: Option<&str>) -> Result<AgentF
         state,
         playbook_hash: content_hash(&playbook),
         playbook,
+        personnel_hash: content_hash(&personnel),
+        personnel,
         tasks_hash: content_hash(&tasks),
         tasks,
         topics: topics(&dir),
@@ -310,6 +322,9 @@ fn save(
     }
     if relative == TASKS_FILE {
         check_tasks(text)?;
+    }
+    if relative == PERSONNEL_FILE && text.len() > PERSONNEL_MAX {
+        return Err(format!("{PERSONNEL_FILE} can be at most 24 KB"));
     }
     let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
     let dir = agent_dir(root, irgat, legacy_project)?;
@@ -703,6 +718,45 @@ mod tests {
         assert_eq!(loaded.state, "## Servers\n- web-1");
         assert_eq!(loaded.playbook_hash, content_hash("## Servers\n- web-1"));
         assert!(loaded.topics.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn personnel_round_trips_and_is_capped_at_24_kb() {
+        let root = temp_root();
+        let fresh = load(&root, "p", None).unwrap();
+        assert_eq!(fresh.personnel, "");
+        assert_eq!(fresh.personnel_hash, content_hash(""));
+        let text = "## Staff may\n- check order status";
+        let hash = save(
+            &root,
+            "p",
+            None,
+            PERSONNEL_FILE,
+            text,
+            Some(&fresh.personnel_hash),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&root, "p", None, PERSONNEL_FILE)
+                .unwrap()
+                .text
+                .as_deref(),
+            Some(text)
+        );
+        let loaded = load(&root, "p", None).unwrap();
+        assert_eq!(
+            (loaded.personnel.as_str(), loaded.personnel_hash.as_str()),
+            (text, hash.as_str())
+        );
+        let full = "x".repeat(PERSONNEL_MAX);
+        assert!(save(&root, "p", None, PERSONNEL_FILE, &full, None).is_ok());
+        let over = "x".repeat(PERSONNEL_MAX + 1);
+        assert!(save(&root, "p", None, PERSONNEL_FILE, &over, None).is_err());
+        assert_eq!(
+            read(&root, "p", None, PERSONNEL_FILE).unwrap().text,
+            Some(full)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

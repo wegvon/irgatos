@@ -236,6 +236,14 @@ fn app_mode_exposes_state_and_playbook_actions() {
 }
 
 #[test]
+fn app_mode_has_no_personnel_actions() {
+    for action in ["personnel.read", "personnel.update"] {
+        assert!(parse_args_for(&args(&[action, "--json", "{}"]), true).is_err());
+        assert!(!app_help().contains(action));
+    }
+}
+
+#[test]
 fn app_mode_exposes_every_feed_action() {
     for action in crate::feed::AGENT_ACTIONS {
         assert!(matches!(
