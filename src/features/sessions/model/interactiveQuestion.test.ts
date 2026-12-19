@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { newSession } from "./session";
 import {
   INTERACTIVE_QUESTION_RULES,
+  answerTextQuestion,
+  TEXT_QUESTION_ID,
   textQuestion,
+  turnAwaitsAnswer,
   textQuestionAnswer,
 } from "./interactiveQuestion";
 const session = (text: string) => ({
@@ -80,5 +83,29 @@ describe("interactive question rules", () => {
     expect(rules).toContain("never keep findings in your thinking");
     // Said before the rule to ask through the question tool.
     expect(visible).toBeLessThan(rules.indexOf("Ask every user question"));
+  });
+});
+
+describe("questions parsed from a reply, outside the chat", () => {
+  const asked = { ...session("Which database?\n1. SQLite (Recommended)\n2. Postgres"), id: "s1" };
+
+  it("holds a finished turn that ended on one", () => {
+    expect(turnAwaitsAnswer(asked)).toBe(true);
+    expect(turnAwaitsAnswer({ ...asked, busy: true })).toBe(true);
+    expect(turnAwaitsAnswer(session("Done. All tests pass."))).toBe(false);
+  });
+
+  it("answers it as the next turn, and leaves tool questions alone", () => {
+    const submit = vi.fn();
+    const reply = { kind: "answered" as const, answers: { answer: ["2"] } };
+    expect(answerTextQuestion([asked], "s1", TEXT_QUESTION_ID, reply, submit)).toBe(true);
+    expect(submit).toHaveBeenCalledWith("s1", "Which database?\nPostgres", []);
+    expect(answerTextQuestion([asked], "s1", 7, reply, submit)).toBe(false);
+    const tool = {
+      ...asked,
+      pendingQuestion: { requestId: TEXT_QUESTION_ID, questions: [] },
+    };
+    expect(answerTextQuestion([tool], "s1", TEXT_QUESTION_ID, reply, submit)).toBe(false);
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 });

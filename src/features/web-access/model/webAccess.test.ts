@@ -6,6 +6,7 @@ import {
   type Session,
 } from "../../sessions/model/session";
 import type { UserQuestionPrompt } from "../../sessions/model/userQuestion";
+import { TEXT_QUESTION_ID } from "../../sessions/model/interactiveQuestion";
 import { saveLastModelSettings } from "../../sessions/model/models";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type {
@@ -1054,6 +1055,45 @@ describe("handleWebAccess", () => {
       handleWebAccess(d, "answer", { sessionId: "a", requestId: 9, answers: { database: ["sqlite"] } }),
     ).rejects.toThrow("match none of the questions");
     expect(d.answer).not.toHaveBeenCalled();
+  });
+
+  it("lists and answers a numbered question from the last reply as a turn", async () => {
+    const asked: Block = {
+      id: "r1",
+      role: "assistant",
+      text: "Which database?\n1. SQLite (Recommended)\n2. Postgres",
+    };
+    const d = deps([chat("a", { blocks: [sent, asked] })]);
+    const view = (await handleWebAccess(d, "session", { id: "a" })) as WebSession;
+    expect(view.requests).toEqual([
+      expect.objectContaining({ kind: "question", requestId: TEXT_QUESTION_ID }),
+    ]);
+    await handleWebAccess(d, "answer", {
+      sessionId: "a",
+      requestId: TEXT_QUESTION_ID,
+      answers: { r1: ["1"] },
+    });
+    expect(d.submit).toHaveBeenLastCalledWith("a", "Which database?\nSQLite", []);
+    await handleWebAccess(d, "answer", {
+      sessionId: "a",
+      requestId: TEXT_QUESTION_ID,
+      custom: { r1: "MySQL" },
+    });
+    expect(d.submit).toHaveBeenLastCalledWith("a", "Which database?\nMySQL", []);
+    expect(
+      await handleWebAccess(d, "answer", { sessionId: "a", requestId: TEXT_QUESTION_ID, skip: true }),
+    ).toEqual({ answered: "skipped" });
+    expect(d.submit).toHaveBeenLastCalledWith(
+      "a",
+      "Bu soruyu atla; yanıt veya onay verdiğimi varsayma.",
+      [],
+    );
+    expect(d.answer).not.toHaveBeenCalled();
+    // Once the user replied, the question is gone.
+    const replied = deps([chat("a", { blocks: [sent, asked, { ...sent, id: "u2" }] })]);
+    await expect(
+      handleWebAccess(replied, "answer", { sessionId: "a", requestId: TEXT_QUESTION_ID, skip: true }),
+    ).rejects.toThrow("already answered");
   });
 
   it("stops only a running chat", async () => {

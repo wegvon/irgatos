@@ -78,6 +78,10 @@ import {
 } from "../../irgats/model/irgatStoredTitles";
 import { loadTasks, type IrgatTask } from "../../irgats/model/irgatTasks";
 import {
+  textQuestion,
+  textQuestionAnswer,
+} from "../../sessions/model/interactiveQuestion";
+import {
   carryModelSettings,
   findRemoteModel,
 } from "../../connections/model/remoteModels";
@@ -1448,7 +1452,7 @@ export async function handleWebAccess(
     }
     case "answer": {
       const session = await findSession(deps, input);
-      const prompt = session.pendingQuestion;
+      const prompt = session.pendingQuestion ?? textQuestion(session);
       if (!prompt || prompt.requestId !== requestId(input))
         throw new Error("This question was already answered.");
       const answers = stringLists(input.answers);
@@ -1462,6 +1466,15 @@ export async function handleWebAccess(
         throw new Error(
           "These answers match none of the questions. Answer with their ids, or skip.",
         );
+      // A question parsed from the reply has no live tool call: answer it as a turn.
+      if (!session.pendingQuestion) {
+        const answer = textQuestionAnswer(prompt, reply);
+        if (await deps.submit(session.id, answer, [])) return { answered: reply.kind };
+        const remoteSend = isRemotePath(session.cwd) ? deps.remote?.send : undefined;
+        if (!remoteSend) throw new Error("Irgatos could not send this answer right now.");
+        await remoteSend(session, answer, [], "default");
+        return { answered: reply.kind };
+      }
       deps.answer(session.id, prompt.requestId, reply);
       return { answered: reply.kind };
     }

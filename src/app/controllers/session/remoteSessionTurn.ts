@@ -4,6 +4,7 @@ import {
   sessionWorkCwd,
 } from "../../../features/sessions/model/session";
 import { autoReviewAppliesToTurn } from "../../../features/code-pipeline/model/autoReview";
+import { turnAwaitsAnswer } from "../../../features/sessions/model/interactiveQuestion";
 import { isHiddenRun } from "../../../features/irgats/model/irgatHabits";
 import {
   remoteSessionActions,
@@ -55,6 +56,7 @@ export function submitRemoteSessionTurn(
               appRequest: !!options?.appRequestId,
               plan: (options?.intent ?? "default") === "plan",
               orchestration: (options?.intent ?? "default") === "orchestrate",
+              awaitingAnswer: turnAwaitsAnswer(ended),
             })
           ) {
             void autoReview.afterTurn({

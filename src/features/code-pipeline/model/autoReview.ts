@@ -221,9 +221,12 @@ export function autoReviewAppliesToTurn(input: {
   appRequest: boolean;
   plan: boolean;
   orchestration: boolean;
+  /** The turn ended on an open question: review once it is answered. */
+  awaitingAnswer: boolean;
 }): boolean {
   return (
     input.completed &&
+    !input.awaitingAnswer &&
     !input.ephemeral &&
     !input.inboxAsk &&
     !input.habitRun &&

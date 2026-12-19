@@ -216,3 +216,16 @@ describe("formatLiveElapsed", () => {
     expect(formatLiveElapsed(0, 3_720_000)).toBe("1h 2m");
   });
 });
+
+describe("a finished chat that ended on a numbered question", () => {
+  it("is marked as waiting on the user", () => {
+    const session = chat("/tmp/a", {
+      blocks: [
+        { id: "u1", role: "user", text: "hello", startedAt: 1_000 },
+        { id: "r1", role: "assistant", text: "Which database?\n1. SQLite (Recommended)\n2. Postgres" },
+      ],
+    });
+    const [agent] = liveAgentsFromSessions([session], new Set([session.id]));
+    expect(agent.needsApproval).toBe(true);
+  });
+});

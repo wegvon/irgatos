@@ -34,6 +34,7 @@ import {
   triggerAutoReviewAfterTurn,
 } from "../../code-pipeline/model/autoReview";
 import { remoteTurnCommand } from "../model/remoteTurnCommand";
+import { turnAwaitsAnswer } from "../../sessions/model/interactiveQuestion";
 import {
   applyRemoteSessionSync,
   clearPendingRemoteCommand,
@@ -1376,7 +1377,9 @@ function ConnectedRemoteSession({
       errored ||
       intent === "plan" ||
       session.ephemeral ||
-      session.inboxAsk
+      session.inboxAsk ||
+      // An open question waits for its answer; the answered turn is reviewed.
+      (snapshot && turnAwaitsAnswer(snapshot.session))
     ) {
       return;
     }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  autoReviewAppliesToTurn,
   autoReviewStatus,
   createAutoReviewController,
   isPipelineManagedSession,
@@ -397,5 +398,24 @@ describe("one-time sweep record", () => {
     markAutoReviewSweepDone("/work/app");
     expect(autoReviewSweepDone("/work/app")).toBe(true);
     expect(autoReviewSweepDone("/work/other")).toBe(false);
+  });
+});
+
+describe("Auto Review and open questions", () => {
+  const turn = {
+    completed: true,
+    sessionId: "chat-q",
+    ephemeral: false,
+    inboxAsk: false,
+    habitRun: false,
+    managed: false,
+    appRequest: false,
+    plan: false,
+    orchestration: false,
+  };
+
+  it("waits while the turn ended on a question, then reviews the answered turn", () => {
+    expect(autoReviewAppliesToTurn({ ...turn, awaitingAnswer: true })).toBe(false);
+    expect(autoReviewAppliesToTurn({ ...turn, awaitingAnswer: false })).toBe(true);
   });
 });

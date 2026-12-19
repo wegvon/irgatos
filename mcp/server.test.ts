@@ -417,6 +417,69 @@ describe('tools', () => {
     expect(calls.at(-1)!.body).toEqual({ id: 's1', requestId: 9, skip: true });
   });
 
+  it('shows and answers a numbered question parsed from the last reply', async () => {
+    const TEXT_QUESTION_ID = -2147483647;
+    const textQuestion = {
+      kind: 'question',
+      requestId: TEXT_QUESTION_ID,
+      prompt: {
+        requestId: TEXT_QUESTION_ID,
+        questions: [
+          {
+            id: 'r1',
+            prompt: 'Which database?',
+            multiSelect: false,
+            allowCustom: true,
+            options: [
+              { id: '1', label: 'SQLite', wireLabel: 'SQLite (Recommended)', recommended: true },
+              { id: '2', label: 'Postgres' },
+            ],
+          },
+        ],
+      },
+    };
+    const { ctx, calls } = fakeApp({
+      session: session({ requests: [textQuestion] }),
+      answer: { answered: 'answered' },
+    });
+    const waited = await callTool(ctx, 'irgatos_wait', { sessionId: 's1' });
+    expect(waited.data).toMatchObject({
+      state: 'needsInput',
+      waitingOn: [
+        {
+          kind: 'question',
+          requestId: TEXT_QUESTION_ID,
+          questions: [{ key: 'q1', question: 'Which database?', options: [{ recommended: true }, {}] }],
+          howToAnswer: expect.stringContaining('irgatos_answer'),
+        },
+      ],
+    });
+    const status = await callTool(ctx, 'irgatos_status', { sessionId: 's1' });
+    expect(status.data).toMatchObject({ state: 'needsInput', waitingOn: [{ requestId: TEXT_QUESTION_ID }] });
+
+    const chosen = await callTool(ctx, 'irgatos_answer', {
+      sessionId: 's1',
+      requestId: TEXT_QUESTION_ID,
+      answers: { q1: ['2'] },
+    });
+    expect(chosen.isError).toBe(false);
+    expect(calls.at(-1)!.body).toEqual({
+      id: 's1',
+      requestId: TEXT_QUESTION_ID,
+      answers: { r1: ['2'] },
+      custom: {},
+    });
+    await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: TEXT_QUESTION_ID, custom: { q1: 'MySQL' } });
+    expect(calls.at(-1)!.body).toEqual({
+      id: 's1',
+      requestId: TEXT_QUESTION_ID,
+      answers: {},
+      custom: { r1: 'MySQL' },
+    });
+    await callTool(ctx, 'irgatos_answer', { sessionId: 's1', requestId: TEXT_QUESTION_ID, skip: true });
+    expect(calls.at(-1)!.body).toEqual({ id: 's1', requestId: TEXT_QUESTION_ID, skip: true });
+  });
+
   it('groups projects by host', async () => {
     const choice = { harness: 'claude', model: 'opus' };
     const { ctx } = fakeApp({

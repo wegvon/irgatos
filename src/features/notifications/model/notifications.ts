@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { isStaffChat, staffAutoDenies } from "../../team-portal/model/teamPortalSessionStore";
 import { HARNESS_TITLE, type Session } from "../../sessions/model/session";
+import { textQuestion } from "../../sessions/model/interactiveQuestion";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
 import {
   allowsProjectNotification,
@@ -239,10 +240,8 @@ export function notificationText(
   if (event !== "finished") {
     const title = decisionPlaceLine(place);
     if (event.kind === "question") {
-      const question =
-        session.pendingQuestion?.requestId === event.requestId
-          ? session.pendingQuestion
-          : undefined;
+      const open = session.pendingQuestion ?? textQuestion(session);
+      const question = open?.requestId === event.requestId ? open : undefined;
       const prompt = clip(
         question?.title || question?.questions[0]?.prompt || "",
       );

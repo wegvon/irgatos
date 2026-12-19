@@ -1,5 +1,6 @@
 import { composeToolTitle } from "../../../integrations/harness/core/preview";
 import { isInFlightSession } from "./inFlight";
+import { textQuestion } from "./interactiveQuestion";
 import { displayPath } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -61,7 +62,7 @@ function toLiveAgent(session: Session, unseenFinished: boolean): LiveAgent {
   const pending = session.blocks.find(
     (block) => block.approval && !block.approval.decided,
   );
-  const pendingQuestion = session.pendingQuestion;
+  const pendingQuestion = session.pendingQuestion ?? textQuestion(session);
   const done = unseenFinished && !isInFlightSession(session);
   const activityBlock = pending ?? lastActivityBlock(session.blocks);
   return {

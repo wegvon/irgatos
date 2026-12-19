@@ -7,6 +7,7 @@ import {
 import { remoteSessionActions } from "../../features/connections/model/remoteSessionActions";
 import { irgatForSession, irgatLook } from "../../features/irgats/model/irgat";
 import { respondSessionQuestion } from "../../features/local-engine/model/localEngineRouting";
+import { answerTextQuestion } from "../../features/sessions/model/interactiveQuestion";
 import {
   sessionDisplayTitle,
   type Session,
@@ -85,6 +86,8 @@ export function useSessionRequestAnswers({
 
   const onQuestionReply = useCallback(
     (sessionId: string, requestId: number, reply: UserQuestionReply) => {
+      if (answerTextQuestion(sessionsRef.current, sessionId, requestId, reply, submitSessionRef.current))
+        return;
       if (remoteRunningTarget(sessionId)) {
         void answerRemoteRunning(remoteRunningRef.current, sessionId, {
           type: "answer",
@@ -101,7 +104,7 @@ export function useSessionRequestAnswers({
       }
       respondSessionQuestion(session.harness, sessionId, requestId, reply);
     },
-    [remoteRunningRef, sessionsRef],
+    [remoteRunningRef, sessionsRef, submitSessionRef],
   );
 
   // Voice mode's "bekleyen ne var" round answers requests in any session.

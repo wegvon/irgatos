@@ -11,6 +11,7 @@ import {
 import { createIrgat, saveIrgatSessionId } from "../../irgats/model/irgat";
 import { formatClock } from "./decisionUrgency";
 import { newSession, type Session } from "../../sessions/model/session";
+import { TEXT_QUESTION_ID } from "../../sessions/model/interactiveQuestion";
 
 const KEY = "irgat.notifications";
 
@@ -359,3 +360,22 @@ function mockLocalStorage() {
     },
   });
 }
+
+describe("a numbered question in the last reply", () => {
+  const session = chat({
+    blocks: [
+      { id: "u1", role: "user", text: "hello" },
+      { id: "r1", role: "assistant", text: "Which database?\n1. SQLite (Recommended)\n2. Postgres" },
+    ],
+  });
+
+  it("adds no second banner to the finished one", () => {
+    expect(pendingInputNotifications([session]).size).toBe(0);
+  });
+
+  it("names it when asked about", () => {
+    expect(
+      notificationText(session, { kind: "question", requestId: TEXT_QUESTION_ID }).body,
+    ).toBe("Which database?");
+  });
+});

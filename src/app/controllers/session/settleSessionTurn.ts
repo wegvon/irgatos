@@ -23,6 +23,7 @@ import {
   resolveCompletionGate,
 } from "../../../features/sessions/model/completionGate";
 import { autoReviewAppliesToTurn } from "../../../features/code-pipeline/model/autoReview";
+import { turnAwaitsAnswer } from "../../../features/sessions/model/interactiveQuestion";
 import {
   findIrgat,
   isIrgatSession,
@@ -112,6 +113,7 @@ export function settleSessionTurn(
       appRequest: !!options?.appRequestId,
       plan: intent === "plan",
       orchestration: !!proposalId,
+      awaitingAnswer: turnAwaitsAnswer(ended),
     });
   if (
     ended &&

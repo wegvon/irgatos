@@ -13,6 +13,7 @@ import {
 } from "./fleet";
 import { newSession, type Block, type Session } from "../../sessions/model/session";
 import type { UserQuestionPrompt } from "../../sessions/model/userQuestion";
+import { TEXT_QUESTION_ID } from "../../sessions/model/interactiveQuestion";
 
 const NOW = 10 * REVIEW_WINDOW_MS;
 
@@ -67,6 +68,18 @@ const question: UserQuestionPrompt = {
     },
   ],
 };
+
+describe("fleetRequests with a question in the last reply", () => {
+  it("lists it until the user replies", () => {
+    const asked: Block = { id: "r1", role: "assistant", text: "Which database?\n1. SQLite (Recommended)\n2. Postgres" };
+    const session = chat("/repo", { blocks: [sent(1_000), asked] });
+    expect(fleetRequests(session)).toEqual([
+      expect.objectContaining({ kind: "question", requestId: TEXT_QUESTION_ID }),
+    ]);
+    expect(fleetRequests({ ...session, blocks: [...session.blocks, sent(2_000)] })).toEqual([]);
+    expect(fleetRequests({ ...session, busy: true })).toEqual([]);
+  });
+});
 
 describe("fleetRequests", () => {
   it("lists undecided approvals with their exact command, then the open question", () => {

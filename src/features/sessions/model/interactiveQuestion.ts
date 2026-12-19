@@ -66,6 +66,16 @@ export function textQuestion(
   };
 }
 
+/**
+ * A turn that just ended with a question still open, from a tool or parsed
+ * from its last reply. Busy is ignored: the caller knows the turn is over.
+ */
+export function turnAwaitsAnswer(
+  session: Pick<Session, "blocks" | "pendingQuestion">,
+): boolean {
+  return !!session.pendingQuestion || !!textQuestion({ ...session, busy: false });
+}
+
 export function textQuestionAnswer(
   prompt: UserQuestionPrompt,
   reply: UserQuestionReply,
@@ -82,4 +92,23 @@ export function textQuestionAnswer(
       return `${question.prompt}\n${custom || labels.join(", ")}`;
     })
     .join("\n\n");
+}
+
+/**
+ * Answers a question parsed from a reply as the next turn: it has no live
+ * tool call to answer. False when the request is not such a question.
+ */
+export function answerTextQuestion(
+  sessions: readonly Session[],
+  sessionId: string,
+  requestId: number,
+  reply: UserQuestionReply,
+  submit: (sessionId: string, text: string, attachments: []) => unknown,
+): boolean {
+  if (requestId !== TEXT_QUESTION_ID) return false;
+  const session = sessions.find((entry) => entry.id === sessionId);
+  if (!session || session.pendingQuestion) return false;
+  const prompt = textQuestion(session);
+  if (prompt) submit(sessionId, textQuestionAnswer(prompt, reply), []);
+  return true;
 }

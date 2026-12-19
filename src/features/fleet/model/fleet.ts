@@ -17,6 +17,7 @@ import {
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { UserQuestionPrompt } from "../../sessions/model/userQuestion";
+import { textQuestion } from "../../sessions/model/interactiveQuestion";
 import { pathKey, projectName } from "../../../shared/lib/paths";
 import { isFreeChatCwd } from "../../freechat/model/freeChatPath";
 import type {
@@ -346,11 +347,13 @@ export function fleetRequests(session: Session): FleetRequest[] {
     const request = approvalRequest(block, session);
     if (request) requests.push(request);
   }
-  if (session.pendingQuestion) {
+  // A numbered question in the last reply waits on the user like a tool's.
+  const question = session.pendingQuestion ?? textQuestion(session);
+  if (question) {
     requests.push({
       kind: "question",
-      requestId: session.pendingQuestion.requestId,
-      prompt: session.pendingQuestion,
+      requestId: question.requestId,
+      prompt: question,
     });
   }
   return requests;
