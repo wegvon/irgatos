@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.38.0] - 2026-12-19
+
 ### Added
 
 - **Notification mode and one-click Focus.** A bell in the title bar (and Settings › General) picks what may notify you — **Needs you** (approvals, questions, reminders), **Irgats**, or **All** — and starts Focus for 1h, 2h or until off, which mutes banners, phone pushes and sounds. Optionally lets Asistan approvals through, and shows a catch-up line ("3 finished · 1 waiting on you") with the held chats, each one click away. The update-available sound also stays quiet during Focus.
