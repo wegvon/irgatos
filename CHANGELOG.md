@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.38.1] - 2026-12-19
+
 ### Fixed
 
 - **Numbered questions at the end of a reply now wait for you everywhere.** Fleet, the phone/web view and MCP (`irgatos_overview`, `irgatos_status`, `irgatos_wait`) list them as needing you, and answering from Fleet, the phone or `irgatos_answer` (a choice, your own text, or skip) sends the answer to the agent. Auto Review waits until the question is answered instead of starting a review over it.
