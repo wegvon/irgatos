@@ -476,6 +476,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "notify alert toast permission reminder background",
   },
   {
+    id: "notification-mode",
+    section: "general",
+    label: "Notification mode and Focus",
+    keywords: "focus dnd do not disturb mute needs you irgats only catch-up",
+  },
+  {
     id: "notes",
     section: "general",
     label: "Notes",

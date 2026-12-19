@@ -4,6 +4,7 @@ import {
   allowsProjectNotification,
   type NotificationSubject,
 } from "../../notifications/model/notificationPreferences";
+import { allowsGlobalNotification } from "../../notifications/model/notificationMode";
 import { inboxNotificationProject } from "../../notifications/model/notificationProjects";
 
 const KEY = "irgat.sounds";
@@ -78,7 +79,11 @@ export function playCue(
 ): boolean;
 export function playCue(cue: SoundCue, subject?: NotificationSubject): boolean {
   if (!loadSoundsEnabled()) return false;
-  if (subject && !allowsProjectNotification(subject)) return false;
+  if (
+    subject &&
+    !(allowsProjectNotification(subject) && allowsGlobalNotification(subject))
+  )
+    return false;
   if (subject?.occurredAt !== undefined) {
     try {
       if (subject.occurredAt < Number(localStorage.getItem(ENABLED_AT_KEY)))

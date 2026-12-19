@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { staffAutoDenies } from "../../team-portal/model/teamPortalSessionStore";
+import { isStaffChat, staffAutoDenies } from "../../team-portal/model/teamPortalSessionStore";
 import { HARNESS_TITLE, type Session } from "../../sessions/model/session";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
 import {
@@ -32,6 +32,11 @@ import {
   urgencyLine,
 } from "./decisionNotice";
 import { clipWords, plainParagraph } from "./plainText";
+import {
+  allowsGlobalNotification,
+  heldByFocus,
+  recordFocusSuppressed,
+} from "./notificationMode";
 
 const KEY = "irgat.notifications";
 
@@ -307,6 +312,7 @@ export async function notifySession(
     occurredAt,
   };
   if (event === "finished") {
+    if (isStaffChat(session.id)) return false;
     return notifyProjectSession(session, event, sessionVisible, subject);
   }
   return deliverNotification(
@@ -372,7 +378,8 @@ export async function announceSessionFinished(
   session: Session,
   sessionVisible: boolean,
 ): Promise<void> {
-  if (session.inboxAsk) return;
+  // Staff portal chats reach Boss only when an approval or answer is needed.
+  if (session.inboxAsk || isStaffChat(session.id)) return;
   const occurredAt = Date.now();
   const project = sessionNotificationProject(session);
   if (!project) return;
@@ -412,6 +419,17 @@ async function deliverNotification(
   tag?: string,
 ): Promise<boolean> {
   if (!allowsProjectNotification(subject)) return false;
+  if (!allowsGlobalNotification(subject)) {
+    if (heldByFocus(subject) && !(windowFocused && visible)) {
+      recordFocusSuppressed({
+        sessionId: targetId,
+        title: text().title,
+        kind: subject.category === "agentFinished" ? "finished" : "input",
+        at: Date.now(),
+      });
+    }
+    return false;
+  }
   const enabled = loadNotificationsEnabled();
   if (tag) retiredForDevices.delete(tag);
   if (enabled && !(windowFocused && visible))

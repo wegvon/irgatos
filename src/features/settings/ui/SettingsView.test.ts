@@ -1268,6 +1268,7 @@ describe("settings search", () => {
     expect(
       options().map((item) => item.querySelector("span")!.textContent),
     ).toEqual([
+      "Notification mode and Focus",
       "Notifications",
       "Project notifications",
       "Claude Code hooks",

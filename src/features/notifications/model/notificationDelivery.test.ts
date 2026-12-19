@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { setNotificationMode } from "./notificationMode";
 import {
   announceSessionFinished,
   notifyHabitApproval,
@@ -17,6 +18,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("cuelume", () => ({ play, setEnabled: vi.fn(), setVolume: vi.fn() }));
 beforeEach(() => {
   localStorage.clear();
+  // These cover per-project delivery, so the quiet global default stays out of the way.
+  setNotificationMode("all");
   invoke.mockReset();
   play.mockClear();
   invoke.mockResolvedValue(undefined);

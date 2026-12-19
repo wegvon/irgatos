@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setNotificationMode } from "../model/notificationMode";
 import { inboxItemKey, type InboxItem } from "../../inbox/model/githubTasks";
 import {
   isInboxEntryUnseen,
@@ -90,6 +91,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2030-01-15T12:00:00Z"));
   localStorage.clear();
+  // These cover per-project delivery, so the quiet global default stays out of the way.
+  setNotificationMode("all");
   play.mockClear();
   items = ["one", "two"].map((name) => ({
     provider: "github",

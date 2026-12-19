@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setNotificationMode } from "../../notifications/model/notificationMode";
 
 const play = vi.fn();
 const setEnabled = vi.fn();
@@ -50,6 +51,8 @@ function mockLocalStorage() {
 describe("sounds", () => {
   beforeEach(() => {
     mockLocalStorage();
+    // These cover per-project delivery, so the quiet global default stays out of the way.
+    setNotificationMode("all");
     play.mockClear();
     setEnabled.mockClear();
     setVolume.mockClear();

@@ -80,6 +80,10 @@ export function staffChat(sessionId: string): StaffChat | undefined {
   return load().get(sessionId);
 }
 
+export function isStaffChat(sessionId: string): boolean {
+  return load().has(sessionId);
+}
+
 export function staffChatIds(): string[] {
   return [...load().keys()];
 }

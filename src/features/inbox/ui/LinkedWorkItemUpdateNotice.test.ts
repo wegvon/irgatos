@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setNotificationMode } from "../../notifications/model/notificationMode";
 import type { LinkedWorkItemUpdateCard } from "../model/linkedWorkItemActivity";
 import { resetSoundCues } from "../../settings/model/sounds";
 import { LinkedWorkItemUpdateNotice } from "./LinkedWorkItemUpdateNotice";
@@ -57,6 +58,8 @@ beforeEach(() => {
   play.mockReset();
   resetSoundCues();
   localStorage.clear();
+  // These cover per-project delivery, so the quiet global default stays out of the way.
+  setNotificationMode("all");
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);

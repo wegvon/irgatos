@@ -41,6 +41,7 @@ import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { TabLabel } from "../../shared/ui/TabLabel";
 import { ConfirmConversationReset } from "../../features/irgats/ui/ConfirmReset";
 import { WindowControls } from "./WindowControls";
+import { NotificationFocusChip } from "../../features/notifications/ui/NotificationFocusChip";
 import { CodeGraphHeaderButton } from "../../features/code-graph/ui/CodeGraphHeaderButton";
 import { PixelMascot } from "../../features/projects/ui/PixelMascot";
 import {
@@ -1189,6 +1190,7 @@ function TitleBarComponent({
             </span>
           </div>
         ) : null}
+        <div className="flex shrink-0 items-center pl-2"><NotificationFocusChip /></div>
         {trailingControls}
       </div>
       {tabMenu && contextTab ? (

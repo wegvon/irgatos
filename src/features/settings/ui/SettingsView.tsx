@@ -452,6 +452,7 @@ import { SkillsPage } from "../../skills/ui/SkillsPage";
 import {
   ProjectNotificationSettings,
 } from "../../notifications/ui/ProjectNotificationSettings";
+import { NotificationModeSettings } from "../../notifications/ui/NotificationModeSettings";
 import { WorktreesPage } from "../../source-control/ui/WorktreesPage";
 import {
   removeWorktree,
@@ -975,6 +976,13 @@ function GeneralPage({
             on={notificationsEnabled}
             onChange={onNotificationsEnabled}
           />
+        </Row>
+        <Row
+          id="notification-mode"
+          label="Notification mode and Focus"
+          description="Choose what may notify you, or mute everything for a while. Held items wait in a catch-up summary."
+        >
+          <NotificationModeSettings />
         </Row>
       </Group>
 
