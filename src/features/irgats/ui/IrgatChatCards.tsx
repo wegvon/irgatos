@@ -41,6 +41,7 @@ export function IrgatChatCards({
   cards,
   turnId,
   irgatId,
+  sessionId,
   onReply,
 }: {
   cards: readonly IrgatCard[];
@@ -48,6 +49,8 @@ export function IrgatChatCards({
   turnId: string;
   /** The Irgat whose chat this is, for starting a suggested habit. */
   irgatId?: string;
+  /** The chat where the card was shown, so habits report back to it. */
+  sessionId?: string;
   /** Sends a tapped reply; absent once the conversation has moved on. */
   onReply?: (text: string) => void;
 }) {
@@ -64,7 +67,15 @@ export function IrgatChatCards({
           case "choices":
             return <ChoicesCard key={key} options={card.options} onReply={onReply} />;
           case "habit":
-            return <HabitCard key={key} cardKey={key} card={card} irgatId={irgatId} />;
+            return (
+              <HabitCard
+                key={key}
+                cardKey={key}
+                card={card}
+                irgatId={irgatId}
+                sessionId={sessionId}
+              />
+            );
           case "playbook_rule":
             return <PlaybookRuleCard key={key} cardKey={key} card={card} irgatId={irgatId} />;
         }
@@ -170,10 +181,12 @@ function HabitCard({
   card,
   cardKey,
   irgatId,
+  sessionId,
 }: {
   card: { name: string; instructions: string; schedule: HabitSchedule };
   cardKey: string;
   irgatId?: string;
+  sessionId?: string;
 }) {
   const [state, setState] = useState<HabitState>(() =>
     declinedHabitCards().has(cardKey) ? "declined" : irgatId ? "loading" : "open",
@@ -212,7 +225,12 @@ function HabitCard({
           throw new Error(`A Irgat can have at most ${HABITS_MAX} habits`);
         const habit = {
           ...newHabit(
-            { name: card.name, instructions: card.instructions, schedule: card.schedule },
+            {
+              name: card.name,
+              instructions: card.instructions,
+              schedule: card.schedule,
+              ...(sessionId ? { sourceSessionId: sessionId } : {}),
+            },
             Date.now(),
           ),
           fromCard: cardKey,

@@ -187,6 +187,8 @@ type Props = {
   agentName?: string;
   /** The Irgat whose chat this is, for the habit cards it posts. */
   cardIrgatId?: string;
+  /** The chat session id, so habits started from cards report back to this chat. */
+  cardSessionId?: string;
   /** Sends a reply the user tapped on a Irgat's choices card. */
   onCardReply?: (text: string) => void;
   /** A Irgat's mascot and color, in place of the provider's mark. */
@@ -270,6 +272,7 @@ function AgentTranscriptComponent({
   cwd,
   agentName,
   cardIrgatId,
+  cardSessionId,
   onCardReply,
   agentMascot,
   bottomAligned = false,
@@ -1634,6 +1637,7 @@ function AgentTranscriptComponent({
                   cards={chatCards}
                   turnId={turnId}
                   irgatId={cardIrgatId}
+                  sessionId={cardSessionId}
                   onReply={isLastTurn && !busy ? onCardReply : undefined}
                 />
               ) : null}

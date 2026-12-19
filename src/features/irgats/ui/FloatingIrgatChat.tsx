@@ -452,6 +452,7 @@ function FloatingConversation({
           agentName={irgat.name}
           agentMascot={irgat}
           cardIrgatId={irgat.id}
+          cardSessionId={session.id}
           onCardReply={(text) =>
             void action({ kind: "submit", text, attachments: [] })
           }

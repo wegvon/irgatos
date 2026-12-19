@@ -867,3 +867,19 @@ describe("an unattended run's costly steps", () => {
     expect(habitStepDecision(step("  SSH prod reboot"))).toBe("ask");
   });
 });
+
+it("preserves sourceSessionId on newHabit and parseHabits round-trip", () => {
+  const created = newHabit(
+    {
+      name: "OVH stok takibi",
+      instructions: "Stok kontrol et",
+      schedule: { scheduleKind: "hourly", minute: 17, time: "09:00", dayOfWeek: 1 },
+      sourceSessionId: "child-chat-123",
+    },
+    at(5, 9),
+  );
+  expect(created.sourceSessionId).toBe("child-chat-123");
+  const parsed = parseHabits(JSON.stringify([created]));
+  expect(parsed).toHaveLength(1);
+  expect(parsed[0].sourceSessionId).toBe("child-chat-123");
+});

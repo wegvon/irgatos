@@ -123,6 +123,8 @@ export type Habit = {
   quotaHold?: HabitQuotaHold;
   /** The suggestion card in the chat it was started from. */
   fromCard?: string;
+  /** The chat where this habit was created; reports and approvals post there when still open. */
+  sourceSessionId?: string;
   /** Ask the user before each run; it waits in Fleet and on its card. */
   requestApproval?: boolean;
   /**
@@ -350,6 +352,9 @@ export function parseHabits(text: string | null | undefined): Habit[] {
       ...(value.runRequested === true ? { runRequested: true } : {}),
       ...parseQuotaHold(value.quotaHold),
       ...(isString(value.fromCard) ? { fromCard: value.fromCard } : {}),
+      ...(isString(value.sourceSessionId) && value.sourceSessionId.trim()
+        ? { sourceSessionId: value.sourceSessionId.trim() }
+        : {}),
       ...(value.requestApproval === true ? { requestApproval: true } : {}),
       ...(value.readOnly === true ? { readOnly: true } : {}),
       ...(Array.isArray(value.appActions)
@@ -614,7 +619,7 @@ export function habitSchedule(value: unknown): HabitSchedule {
 
 /** What it takes to start a habit, from the CLI or the panel. */
 export type HabitDraft = Pick<Habit, "name" | "instructions" | "schedule"> &
-  Partial<Pick<Habit, "readOnly" | "appActions">>;
+  Partial<Pick<Habit, "readOnly" | "appActions" | "sourceSessionId">>;
 
 /** A new, enabled habit first due at its next time after `now`. */
 export function newHabit(draft: HabitDraft, now: number): Habit {

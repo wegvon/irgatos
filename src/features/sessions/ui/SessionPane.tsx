@@ -1271,6 +1271,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       cwd={workCwd}
                       agentName={agent?.name}
                       cardIrgatId={irgat?.id}
+                      cardSessionId={session.id}
                       onCardReply={
                         irgat ? (text) => onSubmit(session.id, text, []) : undefined
                       }

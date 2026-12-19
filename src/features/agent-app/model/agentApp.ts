@@ -1307,7 +1307,15 @@ async function handleHabits(
       const habit = await habits.update(irgatId, (list) => {
         if (list.length >= HABITS_MAX)
           throw new Error(`A Irgat can have at most ${HABITS_MAX} habits`);
-        const plain = newHabit({ name, instructions, schedule }, now.getTime());
+        const plain = newHabit(
+          {
+            name,
+            instructions,
+            schedule,
+            ...(source.id ? { sourceSessionId: source.id } : {}),
+          },
+          now.getTime(),
+        );
         const created = guards ? setHabitGuards(plain, guards) : plain;
         return { habits: [...list, created], result: created };
       });

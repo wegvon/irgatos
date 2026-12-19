@@ -521,6 +521,13 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       const habit = await claimHabit(irgatId, habitId, now);
       const record = findIrgat(irgatId);
       if (!habit || stopped || !record) return;
+      const targetChat =
+        habit.sourceSessionId &&
+        habit.sourceSessionId !== irgatSessionId &&
+        !record.archivedChildSessionIds?.includes(habit.sourceSessionId)
+          ? await host.open(habit.sourceSessionId)
+          : undefined;
+      const reportSessionId = targetChat?.id ?? irgatSessionId;
       const look = irgatLook(record);
       const run: Session = {
         // Nobody is watching a habit's run, so it cannot stop to ask before
@@ -545,7 +552,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       try {
         // /operator gives the run the same app access the Irgat has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;
-        outcome = await watchRun(host, irgat.id, habit, run.id, () =>
+        outcome = await watchRun(host, reportSessionId, habit, run.id, () =>
           host.run(run.id, prompt),
         );
       } catch (error) {
@@ -585,7 +592,7 @@ export function useIrgatHabits(host: IrgatHabitHost, enabled = true) {
       const report =
         outcome.status === "completed" ? habitReport(reply) : undefined;
       if (report) {
-        host.post(irgatSessionId, habit, report, look.name, artifacts, cards);
+        host.post(reportSessionId, habit, report, look.name, artifacts, cards);
         void ingestHabitReport({
           irgatId,
           irgatName: look.name,

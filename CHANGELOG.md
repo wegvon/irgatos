@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.37.1] - 2026-12-19
+
+### Fixed
+
+- **Habit reports and approvals now post back to the chat where the habit was created.** Habits created via `habits.add` or a habit suggestion card now record `sourceSessionId`; when they run, `useIrgatHabits` delivers reports and relayed approvals to that topic chat (falling back to the Irgat's main chat if the topic chat was archived or deleted).
+
 ## [2.37.0] - 2026-12-18
 
 ### Added
