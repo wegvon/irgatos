@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Notification mode and one-click Focus.** A bell in the title bar (and Settings › General) picks what may notify you — **Needs you** (approvals, questions, reminders), **Irgats**, or **All** — and starts Focus for 1h, 2h or until off, which mutes banners, phone pushes and sounds. Optionally lets Asistan approvals through, and shows a catch-up line ("3 finished · 1 waiting on you") of what was held.
+- **Notification mode and one-click Focus.** A bell in the title bar (and Settings › General) picks what may notify you — **Needs you** (approvals, questions, reminders), **Irgats**, or **All** — and starts Focus for 1h, 2h or until off, which mutes banners, phone pushes and sounds. Optionally lets Asistan approvals through, and shows a catch-up line ("3 finished · 1 waiting on you") with the held chats, each one click away. The update-available sound also stays quiet during Focus.
 
 ### Changed
 
-- **Quieter by default.** Fresh installs use the **Needs you** mode, so finished turns no longer pop a banner; switch to **All** to get them back.
+- **Quieter by default on fresh installs.** New installs start in **Needs you**, so finished turns do not pop a banner; existing installs keep **All**.
+- **Code Pipeline banners follow project notification settings, the mode and Focus.** "Needs attention" counts as needing you; "PR ready" and review results count as finished work.
 - **Team Portal staff chats no longer notify when a turn finishes;** they still notify when your approval or answer is needed.
 
 ## [2.37.1] - 2026-12-19

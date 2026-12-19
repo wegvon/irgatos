@@ -118,9 +118,33 @@ function parse(raw: string | null): NotificationModeState {
   }
 }
 
+/** Keys any install that ran before this mode existed has written. */
+const EXISTING_INSTALL_KEYS = [
+  "irgat.recentProjects",
+  "irgat.notifications",
+  "irgat.projectNotifications.v1",
+  "irgat.sounds",
+];
+
+/**
+ * Existing users keep every banner they had ("all"); only fresh installs start
+ * quiet. Saved once, so the choice holds after this first read.
+ */
+function adoptExistingInstall(): string | null {
+  try {
+    if (!EXISTING_INSTALL_KEYS.some((key) => localStorage.getItem(key) != null))
+      return null;
+    const raw = JSON.stringify({ ...DEFAULT_STATE, mode: "all" });
+    localStorage.setItem(KEY, raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 /** Stable between changes, so it can back `useSyncExternalStore`. */
 export function loadNotificationModeState(): NotificationModeState {
-  const raw = read();
+  const raw = read() ?? adoptExistingInstall();
   if (cached?.raw !== raw) cached = { raw, value: parse(raw) };
   return cached.value;
 }

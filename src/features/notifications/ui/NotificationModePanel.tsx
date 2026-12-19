@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { mainIrgatId } from "../../irgats/model/mainIrgat";
+import { openNotificationTarget } from "../model/notifications";
 import {
   clearFocusSummary,
   focusSummaryLine,
@@ -16,6 +17,7 @@ import {
 } from "../model/notificationMode";
 
 const HOUR = 3_600_000;
+const HELD_ROWS = 5;
 
 export const MODE_COPY: Record<
   NotificationMode,
@@ -69,14 +71,23 @@ const pill =
 export function NotificationModePanel({
   labels = "short",
   onOpenFleet,
+  onOpenChat,
 }: {
   labels?: "short" | "long";
   onOpenFleet?: () => void;
+  /** Called after a held chat is opened, e.g. to close the popover. */
+  onOpenChat?: () => void;
 }) {
   const { state, focusActive, summary, remaining } = useNotificationMode();
   const hasMain = !!mainIrgatId();
   const allowMain = !!state.focus?.allowMainIrgat;
   const [allowNext, setAllowNext] = useState(false);
+  // Newest first; waiting-on-you before finished.
+  const held = [...(state.suppressed?.items ?? [])]
+    .reverse()
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "input" ? -1 : 1));
+  const heldRows = held.slice(0, HELD_ROWS);
+  const moreHeld = held.length - heldRows.length;
   const start = (duration: number | null) =>
     startFocusMode(duration, { allowMainIrgat: allowNext });
 
@@ -106,7 +117,9 @@ export function NotificationModePanel({
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-content/50">{MODE_COPY[state.mode].help}</p>
+        <p className="text-[11px] text-content/50">
+          {MODE_COPY[state.mode].help}
+        </p>
       </section>
 
       <section aria-label="Focus mode" className="flex flex-col gap-1.5">
@@ -166,29 +179,61 @@ export function NotificationModePanel({
       {summary ? (
         <section
           aria-label="Held while focusing"
-          className="flex items-center justify-between gap-2 rounded-md bg-content/5 px-2 py-1.5"
+          className="flex flex-col gap-1 rounded-md bg-content/5 px-2 py-1.5"
         >
-          <span role="status" className="text-content/75">
-            {summary}
-          </span>
-          <span className="flex gap-1">
-            {onOpenFleet ? (
+          <div className="flex items-center justify-between gap-2">
+            <span role="status" className="text-content/75">
+              {summary}
+            </span>
+            <span className="flex gap-1">
+              {onOpenFleet ? (
+                <button
+                  type="button"
+                  onClick={onOpenFleet}
+                  className={`${pill} text-content/70 hover:bg-content/10 hover:text-content`}
+                >
+                  Open Fleet
+                </button>
+              ) : null}
               <button
                 type="button"
-                onClick={onOpenFleet}
+                onClick={clearFocusSummary}
                 className={`${pill} text-content/70 hover:bg-content/10 hover:text-content`}
               >
-                Open Fleet
+                Dismiss
               </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={clearFocusSummary}
-              className={`${pill} text-content/70 hover:bg-content/10 hover:text-content`}
-            >
-              Dismiss
-            </button>
-          </span>
+            </span>
+          </div>
+          <ul className="flex flex-col">
+            {heldRows.map((item) => (
+              <li key={`${item.sessionId}:${item.kind}`}>
+                <button
+                  type="button"
+                  title="Open this chat"
+                  onClick={() => {
+                    openNotificationTarget(item.sessionId);
+                    onOpenChat?.();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-[11px] text-content/65 hover:bg-content/10 hover:text-content"
+                >
+                  <span
+                    className={`size-1.5 shrink-0 rounded-full ${
+                      item.kind === "input" ? "bg-accent" : "bg-content/30"
+                    }`}
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    {item.title || "Chat"}
+                  </span>
+                  <span className="shrink-0 text-content/40">
+                    {item.kind === "input" ? "waiting" : "finished"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {moreHeld ? (
+            <p className="px-1 text-[11px] text-content/40">+{moreHeld} more</p>
+          ) : null}
         </section>
       ) : null}
     </div>

@@ -17,13 +17,17 @@ import {
 import type { NotificationSubject } from "./notificationPreferences";
 import {
   announceSessionFinished,
+  notifyProjectActivity,
   notifySession,
-  saveNotificationsEnabled,
   setWindowFocused,
 } from "./notifications";
 import { newSession } from "../../sessions/model/session";
 import { recordStaffChat } from "../../team-portal/model/teamPortalSessionStore";
-import { playCue } from "../../settings/model/sounds";
+import {
+  announceUpdateAvailable,
+  playCue,
+  resetSoundCues,
+} from "../../settings/model/sounds";
 
 const { invoke, play, main } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -52,7 +56,6 @@ beforeEach(() => {
   invoke.mockResolvedValue(undefined);
   play.mockClear();
   main.id = undefined;
-  saveNotificationsEnabled(true);
   setWindowFocused(false);
 });
 
@@ -67,7 +70,9 @@ describe("global mode", () => {
 
   it("lets only Irgats and reminders through in irgats_only", () => {
     setNotificationMode("irgats_only");
-    expect(allowsGlobalNotification(subject("agentFinished", "irgat:a"))).toBe(true);
+    expect(allowsGlobalNotification(subject("agentFinished", "irgat:a"))).toBe(
+      true,
+    );
     expect(allowsGlobalNotification(subject("agentInput"))).toBe(false);
     expect(allowsGlobalNotification(subject("reminders"))).toBe(true);
   });
@@ -86,6 +91,16 @@ describe("global mode", () => {
     stop();
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(loadNotificationModeState()).not.toBe(first);
+  });
+
+  it("keeps existing installs on all and saves that choice", () => {
+    localStorage.setItem("irgat.recentProjects", "[]");
+    expect(loadNotificationModeState().mode).toBe("all");
+    expect(localStorage.getItem("irgat.notificationMode.v1")).toContain(
+      '"all"',
+    );
+    setNotificationMode("needs_you");
+    expect(loadNotificationModeState().mode).toBe("needs_you");
   });
 
   it("falls back to defaults on bad storage", () => {
@@ -115,34 +130,70 @@ describe("focus", () => {
 
   it("ends a timed focus on its own", () => {
     startFocusMode(3_600_000, {}, 0);
-    expect(allowsGlobalNotification(subject("agentInput"), 3_599_999)).toBe(false);
-    expect(allowsGlobalNotification(subject("agentInput"), 3_600_000)).toBe(true);
+    expect(allowsGlobalNotification(subject("agentInput"), 3_599_999)).toBe(
+      false,
+    );
+    expect(allowsGlobalNotification(subject("agentInput"), 3_600_000)).toBe(
+      true,
+    );
     expect(formatFocusRemaining(3_600_000, 0)).toBe("1h");
-    expect(formatFocusRemaining(3_600_000, 3_600_000 - 54 * 60_000)).toBe("54m");
+    expect(formatFocusRemaining(3_600_000, 3_600_000 - 54 * 60_000)).toBe(
+      "54m",
+    );
   });
 
   it("lets the main Irgat's questions through only when allowed", () => {
     main.id = "boss";
     startFocusMode(null, { allowMainIrgat: true });
-    expect(allowsGlobalNotification(subject("agentInput", "irgat:boss"))).toBe(true);
-    expect(allowsGlobalNotification(subject("agentFinished", "irgat:boss"))).toBe(false);
-    expect(allowsGlobalNotification(subject("agentInput", "irgat:other"))).toBe(false);
+    expect(allowsGlobalNotification(subject("agentInput", "irgat:boss"))).toBe(
+      true,
+    );
+    expect(
+      allowsGlobalNotification(subject("agentFinished", "irgat:boss")),
+    ).toBe(false);
+    expect(allowsGlobalNotification(subject("agentInput", "irgat:other"))).toBe(
+      false,
+    );
     startFocusMode(null);
-    expect(allowsGlobalNotification(subject("agentInput", "irgat:boss"))).toBe(false);
+    expect(allowsGlobalNotification(subject("agentInput", "irgat:boss"))).toBe(
+      false,
+    );
   });
 
   it("keeps one catch-up entry per chat and kind, capped, until dismissed", () => {
     startFocusMode(null);
-    recordFocusSuppressed({ sessionId: "a", title: "A", kind: "finished", at: 1 });
-    recordFocusSuppressed({ sessionId: "a", title: "A", kind: "finished", at: 2 });
+    recordFocusSuppressed({
+      sessionId: "a",
+      title: "A",
+      kind: "finished",
+      at: 1,
+    });
+    recordFocusSuppressed({
+      sessionId: "a",
+      title: "A",
+      kind: "finished",
+      at: 2,
+    });
     recordFocusSuppressed({ sessionId: "a", title: "A", kind: "input", at: 3 });
-    recordFocusSuppressed({ sessionId: "b", title: "B", kind: "finished", at: 4 });
+    recordFocusSuppressed({
+      sessionId: "b",
+      title: "B",
+      kind: "finished",
+      at: 4,
+    });
     stopFocusMode();
     const summary = loadNotificationModeState().suppressed;
     expect(focusSummaryLine(summary)).toBe("2 finished · 1 waiting on you");
     for (let i = 0; i < FOCUS_HELD_MAX + 5; i++)
-      recordFocusSuppressed({ sessionId: `s${i}`, title: "", kind: "finished", at: i });
-    expect(loadNotificationModeState().suppressed?.items).toHaveLength(FOCUS_HELD_MAX);
+      recordFocusSuppressed({
+        sessionId: `s${i}`,
+        title: "",
+        kind: "finished",
+        at: i,
+      });
+    expect(loadNotificationModeState().suppressed?.items).toHaveLength(
+      FOCUS_HELD_MAX,
+    );
     clearFocusSummary();
     expect(loadNotificationModeState().suppressed).toBeNull();
   });
@@ -205,5 +256,62 @@ describe("delivery", () => {
     startFocusMode(null);
     expect(playCue("turnFinished", subject("agentFinished"))).toBe(false);
     expect(playCue("switch")).toBe(true);
+  });
+
+  it("routes Code Pipeline banners through the mode and Focus", async () => {
+    expect(
+      await notifyProjectActivity(
+        "s1",
+        "/work/app",
+        "finished",
+        {
+          title: "PR #1 Hazır",
+          subtitle: "Review geçti",
+          body: "ok",
+        },
+        "pipeline:1",
+      ),
+    ).toBe(false);
+    expect(
+      await notifyProjectActivity(
+        "s1",
+        "/work/app",
+        "input",
+        {
+          title: "Code Pipeline",
+          subtitle: "Müdahale gerekiyor",
+          body: "x",
+        },
+        "pipeline:1",
+      ),
+    ).toBe(true);
+    invoke.mockClear();
+    startFocusMode(null);
+    await notifyProjectActivity(
+      "s2",
+      "/work/app",
+      "input",
+      {
+        title: "Code Pipeline",
+        subtitle: "Müdahale gerekiyor",
+        body: "x",
+      },
+      "pipeline:2",
+    );
+    expect(banners()).toEqual([]);
+    expect(play).not.toHaveBeenCalled();
+    expect(focusSummaryLine(loadNotificationModeState().suppressed)).toBe(
+      "1 waiting on you",
+    );
+  });
+
+  it("keeps the update sound quiet during focus", () => {
+    resetSoundCues();
+    startFocusMode(null);
+    announceUpdateAvailable("9.9.9");
+    expect(play).not.toHaveBeenCalled();
+    stopFocusMode();
+    announceUpdateAvailable("9.9.10");
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });

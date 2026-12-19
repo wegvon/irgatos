@@ -8,7 +8,11 @@ import {
 } from "../model/notificationMode";
 import { NotificationFocusChip } from "./NotificationFocusChip";
 
-const { main } = vi.hoisted(() => ({ main: { id: undefined as string | undefined } }));
+const { main, emit } = vi.hoisted(() => ({
+  main: { id: undefined as string | undefined },
+  emit: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ emit }));
 vi.mock("../../irgats/model/mainIrgat", () => ({ mainIrgatId: () => main.id }));
 
 let container: HTMLDivElement;
@@ -96,6 +100,7 @@ it("shows the catch-up line, opens Fleet and dismisses it", () => {
   expect(document.body.textContent).toContain("1 finished · 1 waiting on you");
   click("Open Fleet");
   expect(onOpenFleet).toHaveBeenCalled();
+  expect(document.body.textContent).toContain("B");
   click("Dismiss");
   expect(loadNotificationModeState().suppressed).toBeNull();
 });
@@ -106,5 +111,17 @@ it("closes on Escape", () => {
   act(() => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("opens a held chat like a banner click and closes the popover", () => {
+  recordFocusSuppressed({ sessionId: "s1", title: "Fix login", kind: "input", at: 1 });
+  render();
+  click("Notifications");
+  const row = [...document.querySelectorAll("button")].find((item) =>
+    item.textContent?.startsWith("Fix login"),
+  );
+  act(() => row!.click());
+  expect(emit).toHaveBeenCalledWith("irgat:notification-click", "s1");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

@@ -4,7 +4,10 @@ import {
   allowsProjectNotification,
   type NotificationSubject,
 } from "../../notifications/model/notificationPreferences";
-import { allowsGlobalNotification } from "../../notifications/model/notificationMode";
+import {
+  allowsGlobalNotification,
+  isFocusActive,
+} from "../../notifications/model/notificationMode";
 import { inboxNotificationProject } from "../../notifications/model/notificationProjects";
 
 const KEY = "irgat.sounds";
@@ -130,7 +133,7 @@ export function announceUpdateAvailable(version: string | null) {
   }
   if (announcedUpdate === version) return;
   announcedUpdate = version;
-  playCue("updateAvailable");
+  if (!isFocusActive()) playCue("updateAvailable");
 }
 
 /** Test helper: forget which notification cues already fired. */

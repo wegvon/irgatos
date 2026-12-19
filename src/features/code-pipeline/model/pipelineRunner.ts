@@ -34,7 +34,7 @@ import {
   githubWorkItemComment,
   githubWorkItemDetails,
 } from "../../inbox/model/githubTasks";
-import { loadNotificationsEnabled } from "../../notifications/model/notifications";
+import { notifyProjectActivity } from "../../notifications/model/notifications";
 import type { ControlOutcome } from "../../orchestration/model/orchestration";
 import {
   DEFAULT_GATE_TIMEOUT_MS,
@@ -42,7 +42,6 @@ import {
   type CheckResult,
 } from "../../sessions/model/completionGate";
 import { newSession, type Session } from "../../sessions/model/session";
-import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
 import {
   createOrchestrationWorktree,
   prepareWorkerEnvironment,
@@ -142,6 +141,7 @@ export type PipelineOps = {
     subtitle: string,
     body: string,
     tag: string,
+    activity: { projectCwd: string; kind: "input" | "finished" },
   ) => Promise<void>;
   runRemoteBuild?: (params: {
     projectCwd: string;
@@ -237,22 +237,14 @@ const defaultOps: PipelineOps = {
       body,
     );
   },
-  notify: async (sessionId, title, subtitle, body, tag) => {
-    if (!loadNotificationsEnabled()) return;
-    const sound = loadSoundsEnabled();
-    try {
-      const accepted = await invoke<boolean>("show_notification", {
-        sessionId,
-        title,
-        subtitle,
-        body,
-        sound,
-        tag,
-      });
-      if (!accepted && sound) playCue("updateAvailable");
-    } catch {
-      if (sound) playCue("updateAvailable");
-    }
+  notify: async (sessionId, title, subtitle, body, tag, activity) => {
+    await notifyProjectActivity(
+      sessionId,
+      activity.projectCwd,
+      activity.kind,
+      { title, subtitle, body },
+      tag,
+    );
   },
   runRemoteBuild: async ({ projectCwd, worktreeCwd, choice, prompt, requestId }) => {
     const launched = await launchRemoteSession(
@@ -551,6 +543,7 @@ export async function runCodePipeline(
           verdict.verdict === "APPROVE" ? "Onaylandı — Merge hazır" : "Bulgular var",
           verdict.summary,
           `pipeline:${runId}`,
+          { projectCwd: input.projectCwd, kind: "finished" },
         );
       }
       return getPipelineRun(runId) ?? initialRun;
@@ -715,6 +708,7 @@ export async function runCodePipeline(
               "Müdahale gerekiyor",
               detail,
               `pipeline:${runId}`,
+              { projectCwd: input.projectCwd, kind: "input" },
             );
           }
           return getPipelineRun(runId) ?? initialRun;
@@ -833,6 +827,7 @@ export async function runCodePipeline(
           "İncelemen gerekiyor",
           detail,
           `pipeline:${runId}`,
+          { projectCwd: input.projectCwd, kind: "input" },
         );
       }
       return getPipelineRun(runId) ?? initialRun;
@@ -950,6 +945,7 @@ export async function runCodePipeline(
         prInfo ? "Review geçti · Tek tıkla merge edebilirsin" : "Review geçti",
         summaryText,
         `pipeline:${runId}`,
+        { projectCwd: input.projectCwd, kind: "finished" },
       );
     }
     return getPipelineRun(runId) ?? initialRun;

@@ -65,7 +65,10 @@ export function NotificationFocusChip({
           onDismiss={() => setOpen(false)}
           className="p-3"
         >
-          <NotificationModePanel onOpenFleet={onOpenFleet} />
+          <NotificationModePanel
+            onOpenFleet={onOpenFleet}
+            onOpenChat={() => setOpen(false)}
+          />
         </Popover>
       ) : null}
     </>

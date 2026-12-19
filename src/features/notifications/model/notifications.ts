@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { isStaffChat, staffAutoDenies } from "../../team-portal/model/teamPortalSessionStore";
 import { HARNESS_TITLE, type Session } from "../../sessions/model/session";
 import { loadSoundsEnabled, playCue } from "../../settings/model/sounds";
@@ -50,6 +51,11 @@ export const NOTIFICATIONS_CHANGE_EVENT = "irgat:notifications-change";
 
 /** Rust emits this with the session id when a notification is clicked. */
 export const NOTIFICATION_CLICK_EVENT = "irgat:notification-click";
+
+/** Opens a chat the way a banner click does, in whichever window holds it. */
+export function openNotificationTarget(targetId: string) {
+  void emit(NOTIFICATION_CLICK_EVENT, targetId).catch(() => {});
+}
 
 export type NotificationPermission =
   "prompt" | "granted" | "denied" | "unsupported";
@@ -409,6 +415,29 @@ async function notifyProjectSession(
     sessionVisible,
     subject,
   );
+}
+
+/**
+ * Banner for app work tied to a project path (Code Pipeline), under the same
+ * project preferences, global mode and Focus as chat banners.
+ */
+export async function notifyProjectActivity(
+  targetId: string,
+  projectPath: string,
+  kind: "input" | "finished",
+  text: NotificationText,
+  tag: string,
+): Promise<boolean> {
+  const project = knownNotificationProject(projectPath);
+  if (!project) return false;
+  const subject: NotificationSubject = {
+    projectId: project.id,
+    category: kind === "input" ? "agentInput" : "agentFinished",
+    occurredAt: Date.now(),
+  };
+  const sent = await deliverNotification(targetId, () => text, false, subject, tag);
+  if (!sent) playCue("turnFinished", subject);
+  return sent;
 }
 
 async function deliverNotification(
